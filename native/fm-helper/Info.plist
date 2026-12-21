@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>CFBundleIdentifier</key>
+    <string>dev.ferripost.app.fm-helper</string>
+    <key>CFBundleName</key>
+    <string>ferripost-fm</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Ferripost uses the microphone for on-device dictation in Ferris.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Ferripost erkennt diktierte Sprache direkt auf diesem Mac. Die Aufnahme verlässt das Gerät nicht.</string>
+  </dict>
+</plist>

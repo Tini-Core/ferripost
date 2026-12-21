@@ -1,0 +1,83 @@
+#![forbid(unsafe_code)]
+
+mod ai_policy;
+mod confusables;
+mod diagnostics;
+mod domain;
+pub mod i18n;
+mod link_check;
+mod network_connections;
+mod org;
+mod priority_gate;
+mod services;
+mod settings;
+mod signature;
+mod tls;
+mod util;
+pub mod vault;
+pub use ai_policy::*;
+pub use confusables::*;
+pub use diagnostics::*;
+pub use domain::*;
+pub use link_check::*;
+pub use network_connections::*;
+pub use org::*;
+pub use priority_gate::*;
+pub use services::*;
+pub use settings::*;
+pub use signature::*;
+pub use tls::*;
+pub use util::*;
+pub use vault::{MemoryVault, Secret, SecretVault, VaultError};
+
+use std::num::NonZeroUsize;
+use tokio::sync::broadcast;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppEvent {
+    AccountChanged(AccountId),
+    FolderChanged(FolderId),
+    MessageChanged(MessageId),
+    CalendarChanged(CalendarId),
+    /// A sync may also create or remove entire calendar collections.
+    CalendarsRefreshed,
+    SettingsChanged(SettingsKey),
+    LockChanged(bool),
+    /// The outbox gained or lost a row (enqueue, cancel, send, failure).
+    OutboxChanged,
+    /// A newer release is available; carries the latest version string.
+    UpdateAvailable(String),
+}
+
+#[derive(Clone)]
+pub struct EventBus(broadcast::Sender<AppEvent>);
+
+impl EventBus {
+    pub fn new(capacity: NonZeroUsize) -> Self {
+        Self(broadcast::channel(capacity.get()).0)
+    }
+    pub fn subscribe(&self) -> broadcast::Receiver<AppEvent> {
+        self.0.subscribe()
+    }
+    /// Events invalidate cached views. No listeners is a normal startup state.
+    pub fn publish(&self, event: AppEvent) {
+        let _ = self.0.send(event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn subscribers_detect_lag_and_resume() {
+        let bus = EventBus::new(NonZeroUsize::MIN);
+        let mut rx = bus.subscribe();
+        bus.publish(AppEvent::LockChanged(true));
+        bus.publish(AppEvent::LockChanged(false));
+        assert_eq!(
+            rx.try_recv(),
+            Err(broadcast::error::TryRecvError::Lagged(1))
+        );
+        assert_eq!(rx.try_recv(), Ok(AppEvent::LockChanged(false)));
+    }
+}

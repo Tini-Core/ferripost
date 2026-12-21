@@ -1,0 +1,28 @@
+#![deny(unsafe_code)]
+
+//! Isolated macOS native platform bindings for Ferripost.
+//!
+//! This crate is the only place in the workspace where `unsafe` Objective-C
+//! FFI lives. Every binding is wrapped behind a safe, testable Rust trait or
+//! plain data type so that `ferripost-app` and `ferripost-security` can keep
+//! `#![forbid(unsafe_code)]`:
+//!
+//! - [`biometrics`]: Touch ID via `LocalAuthentication` (`LAContext`).
+//! - [`lock_monitor`]: macOS sleep & screen-lock notifications.
+//! - [`notifications`]: native notification sink (`UNUserNotificationCenter`).
+//! - [`file_picker`]: bounded attachment picker (`NSOpenPanel`).
+//! - [`webview`]: native `WKWebView` + `WKContentRuleListStore` bridge.
+//!
+//! All bindings fail closed: when the OS facility is unavailable (wrong
+//! platform, not on the main thread, unbundled binary, headless test
+//! process), the safe API returns `Err(AppError::Unavailable)` or `false`
+//! instead of panicking, aborting, or silently succeeding.
+//!
+//! `unsafe` is denied crate-wide and allowed only on the minimal FFI blocks,
+//! each carrying a `// SAFETY:` comment.
+
+pub mod biometrics;
+pub mod file_picker;
+pub mod lock_monitor;
+pub mod notifications;
+pub mod webview;

@@ -1,0 +1,42 @@
+[package]
+name = "ferripost-mail"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ferripost-core.workspace = true
+ferripost-db.workspace = true
+ferripost-security = { path = "../ferripost-security" }
+base64 = "0.22"
+html5ever = "0.38"
+imap-proto = "0.17.0"
+mail-parser = "=0.11.1"
+markup5ever_rcdom = "0.38"
+rand = "0.8"
+reqwest = { version = "=0.12.24", default-features = false, features = ["rustls-tls"] }
+rusqlite.workspace = true
+rustls = { version = "=0.23.49", features = ["aws_lc_rs"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "=0.10.9"
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "rt", "net", "io-util", "macros"] }
+tokio-rustls = "=0.26.6"
+tokio-util = { version = "=0.7.20", features = ["rt"] }
+url.workspace = true
+uuid = { version = "=1.29.3", features = ["v4"] }
+webpki-roots = "=1.0.12"
+zeroize.workspace = true
+
+[dev-dependencies]
+ferripost-test-harness = { path = "../ferripost-test-harness" }
+rcgen = "=0.14.12"
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

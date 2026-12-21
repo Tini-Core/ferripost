@@ -1,0 +1,48 @@
+[package]
+name = "ferripost-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ferripost-core.workspace = true
+ferripost-db.workspace = true
+ferripost-security = { path = "../ferripost-security" }
+ferripost-mail = { path = "../ferripost-mail" }
+ferripost-dav = { path = "../ferripost-dav" }
+ferripost-ai = { path = "../ferripost-ai" }
+ferripost-search = { path = "../ferripost-search" }
+ferripost-macos = { path = "../ferripost-macos" }
+gpui.workspace = true
+rusqlite.workspace = true
+rustls = "=0.23.49"
+tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "net", "io-util", "process"] }
+tokio-util = "=0.7.20"
+reqwest = { version = "=0.12.24", default-features = false, features = ["rustls-tls", "json"] }
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+iana-time-zone = "=0.1.65"
+futures-util = "=0.3.34"
+regex = "=1.13.2"
+url.workspace = true
+serde_json.workspace = true
+html5ever = "0.38"
+markup5ever = "0.38"
+markup5ever_rcdom = "0.38"
+icu_normalizer = "=2.4.0"
+lyon = "=1.0.19"
+zeroize.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+ferripost-test-harness = { path = "../ferripost-test-harness" }
+tempfile.workspace = true
+
+[[example]]
+name = "visual-review"
+path = "src/review.rs"

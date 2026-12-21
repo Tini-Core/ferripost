@@ -1,0 +1,62 @@
+# Ferripost workspace
+
+Ferripost is a native macOS mail and calendar client built with Rust and GPUI. Run commands at the repository root with Rust and Cargo 1.94.1 on Apple Silicon. All ten crates use edition 2024 and resolver 3. Cargo writes to `crates/target` and the lockfile belongs in version control.
+
+## Verification
+
+```sh
+cargo fmt --all --check
+cargo check --workspace
+cargo check --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build -p ferripost-app
+cargo run -p ferripost-app
+```
+
+The tests use temporary files, in-memory fixtures and GPUI's headless test platform. Never point tests at a user profile or a real vault.
+
+## Native build
+
+The macOS build needs the SDK, Clang and libclang. GPUI compiles Metal shaders at runtime. Use the [development setup](../README.md#development) to select Homebrew OpenSSL for disposable S/MIME fixtures. Cargo.lock pins dependencies for CI. The headless tests exercise window layout, theme selection and resizing. Check GPU output, text rendering and macOS permissions on a Mac.
+
+## Ownership and dependencies
+
+| Crate | Responsibility |
+| --- | --- |
+| [app](ferripost-app/src/) | GPUI shell, composition, service wiring, Tokio workers and native menus |
+| [core](ferripost-core/src/) | Shared types, service contracts, settings, diagnostics and translations |
+| [db](ferripost-db/src/) | SQLCipher, sqlite-vec, migrations, typed repositories and the Keychain vault |
+| [mail](ferripost-mail/src/) | IMAP, SMTP, OAuth, MIME and the outbox |
+| [dav](ferripost-dav/src/) | Calendars, invitations, tasks and contacts |
+| [security](ferripost-security/src/) | App lock, HTML sanitization, threat signals, OpenPGP and S/MIME |
+| [ai](ferripost-ai/src/) | Providers, chat, drafting, embeddings, rules and classification |
+| [search](ferripost-search/src/) | Query parsing, filtering and ranked search |
+| [macos](ferripost-macos/src/) | Biometrics, WebKit, notifications and system integration |
+| [test-harness](ferripost-test-harness/src/) | Temporary databases and loopback fixtures for tests |
+
+The [runtime](ferripost-app/src/app/runtime.rs) opens the profile and composes services. The [startup scheduler](ferripost-app/src/app/startup.rs) defers autonomous work until the inbox signals readiness or a bounded wait expires. [Background workers](ferripost-app/src/app/background/) handle mail, AI housekeeping, calendars and update checks. The [visual preview](ferripost-app/src/review.rs) instead supplies a temporary profile, in-memory vault and synthetic data.
+
+Keep each crate's public surface in `src/lib.rs`. Put implementations in focused private modules, re-exporting shared interfaces instead of redefining them. Add synthetic tests alongside new logic. Inherit workspace lints in every crate. No `unwrap()`, no unchecked secret logging or copies, and no unsafe code outside essential FFI with a preceding `// SAFETY:` invariant. Never put untrusted message content in diagnostics.
+
+## Security boundaries
+
+Use the workspace libraries and native frameworks for cryptography, TLS, MIME, XML, HTML sanitization and biometric checks. Apply AI policy before dispatch. Gate private notifications on lock state. Keep WebKit content scripts disabled and fail closed when content rules cannot be installed.
+
+## Contracts
+
+[Core services](ferripost-core/src/services.rs) are object-safe, `Send + Sync`, with borrowed accessors on `AppServices`. An asynchronous result uses `ServiceFuture<'_, T>`, a boxed, pinned, sendable future returning `Result<T, AppError>`. Own inputs across awaits. Do blocking work off GPUI's foreground thread and publish invalidations after commit. On broadcast lag, reload from the authoritative service. Only localized `UserFacingError` messages should reach users.
+
+## Storage and policy
+
+Use one shared `DbHandle` per file. `read` borrows one of two read-only WAL connections. `write` serializes a transaction, commits on success and rolls back on error. Keep callbacks synchronous, bounded and non-recursive. Bind every SQL value. Disk opens require `Zeroizing<[u8; 32]>`. The driver uses a scrubbed raw-hex buffer with `sqlite3_key_v2` and `cipher_compatibility=4`. No plaintext fallback. The vault contract distinguishes absent entries from failures. `MemoryVault` is for fixtures only.
+
+[Migrations](ferripost-db/src/migrate.rs) embed 001–057 SQL in index order from `crates/ferripost-db/migrations/`. Append only. Reject downgrades before WAL setup. Existing versioned databases get an encrypted, reopened and verified `.bak-vN` via `VACUUM INTO` before upgrades. Foreign key enforcement pauses for table rebuilds. Each transaction checks foreign keys before advancing `user_version`. Backups currently remain per source version.
+
+See [organization builds](../docs/ORG-CONFIG.md) for embedded configuration and policy enforcement.
+
+## Window, themes and fonts
+
+The 52 px titlebar reserves 84 px for traffic lights. Cmd-B toggles the 208/64 px sidebar. The 290 px Ferris rail disappears first, then the 368 px list, preserving at least 520 px for the center. Cmd-Option-T cycles themes and Cmd-Shift-L toggles light/dark. Each of the ten palettes defines **28** color roles (checked for WCAG AA contrast), and the sidebar and rail alias `pane`.
+
+The shell uses system fonts by default. For native font bundling, embed licensed TTF/OTF faces with German coverage via `include_bytes!` and register them with `cx.text_system().add_fonts(...)` before creating views.

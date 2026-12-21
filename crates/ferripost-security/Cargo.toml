@@ -1,0 +1,70 @@
+[package]
+name = "ferripost-security"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ferripost-core.workspace = true
+ferripost-db.workspace = true
+rusqlite.workspace = true
+zeroize.workspace = true
+url.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
+getrandom = "0.2"
+regex = "1.13"
+scrypt = "0.11"
+subtle = "2.6"
+unicode-normalization = "0.1"
+html5ever = "0.38"
+markup5ever = "0.38"
+markup5ever_rcdom = "0.38"
+idna = "1"
+hex = "0.4"
+rand = "0.10"
+# rPGP (pgp 0.22) is built on rand 0.8; its API takes rand 0.8 RNGs.
+rand08 = { package = "rand", version = "0.8" }
+sha2 = "0.11"
+sha1 = "0.11"
+hmac = "0.13"
+pbkdf2 = "0.13"
+aes = "0.9"
+aes-gcm = { version = "0.11", features = ["zeroize"] }
+aes-kw = { version = "0.3.1", features = ["zeroize"] }
+ansi-x963-kdf = "0.1"
+cbc = { version = "0.2.1", features = ["alloc", "zeroize"] }
+cms = { version = "=0.3.0-rc.2", default-features = false }
+des = { version = "0.9", features = ["zeroize"] }
+rc2 = { version = "0.9", features = ["zeroize"] }
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+p256 = { version = "0.14", features = ["ecdsa", "ecdh"] }
+p384 = { version = "0.14", features = ["ecdsa", "ecdh"] }
+der = { version = "0.8", features = ["derive", "alloc", "oid", "pem"] }
+spki = { version = "0.8", features = ["alloc"] }
+const-oid = { version = "0.10", features = ["db"] }
+pkcs1 = "0.8"
+pkcs5 = { version = "0.8.1", default-features = false }
+pkcs8 = { version = "0.11", features = ["alloc", "pem", "std"] }
+pkcs12 = { version = "=0.2.0-rc.0", default-features = false, features = ["kdf"] }
+sec1 = { version = "0.8", features = ["alloc", "pem", "std"] }
+x509-cert = { version = "0.3", features = ["std", "pem"] }
+pgp = { version = "0.22", default-features = false, features = ["pqc"] }
+mail-parser = { version = "=0.11.1", features = ["full_encoding"] }
+psl = "=2.1.140"
+reqwest = { version = "=0.12.24", default-features = false, features = ["blocking", "rustls-tls"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+security-framework = { workspace = true, features = ["macos-12"] }
+
+[dev-dependencies]
+rcgen = "=0.14.12"
+tempfile.workspace = true

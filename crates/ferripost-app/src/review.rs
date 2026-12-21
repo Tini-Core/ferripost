@@ -1,0 +1,337 @@
+//! Launch the native shell with rich synthetic data or a fresh onboarding wizard.
+//! cargo run -p ferripost-app --example visual-review [-- inbox|paper|reply|compose|waiting|tasks|calendar|ferris|settings|accounts-settings|calendar-settings|privacy-settings|onboarding]
+#![forbid(unsafe_code)]
+pub mod app;
+pub mod calendar_ui;
+pub mod chrome;
+pub mod composer;
+pub mod ferris_sprite;
+pub mod icons;
+pub mod keyboard;
+pub mod lists;
+pub mod overlays;
+pub mod reader;
+pub mod settings_ui;
+mod shell;
+pub mod theme;
+pub mod views;
+
+use app::runtime::{AppDataDirs, AppRuntime};
+use chrono::Local;
+use ferripost_db::vault::MemoryVault;
+use gpui::{
+    AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
+};
+use std::sync::Arc;
+
+gpui::actions!(ferripost, [Quit]);
+
+fn seed_review_data(db: &ferripost_db::DbHandle) {
+    let now_ms = Local::now().timestamp_millis();
+    let today = Local::now().date_naive();
+    let tz_offset_ms = Local::now().offset().local_minus_utc() as i64 * 1000;
+    let day_start_utc_ms = today
+        .and_hms_opt(0, 0, 0)
+        .map(|dt| dt.and_utc().timestamp_millis() - tz_offset_ms)
+        .unwrap_or(now_ms);
+
+    db.write(|tx| {
+        tx.execute_batch(
+            r#"
+            INSERT INTO accounts(id,account_name,email,provider,credential_type,imap_host,imap_port,smtp_host,smtp_port,color,created_at)
+            VALUES(1,'Studio','studio@example.invalid','imap','password','example.invalid',993,'example.invalid',465,'#f5c6aa',0);
+            INSERT INTO folders(id,account_id,path,special_use) VALUES(1,1,'INBOX','\Inbox');
+            INSERT INTO folders(id,account_id,path,special_use) VALUES(2,1,'Sent','\Sent');
+            INSERT INTO settings(key,value) VALUES('sig.1','{"blocks":["name","title","studio","rule","website"],"values":{"name":"Clara Weber","title":"Editorial Lead","studio":"Linden Studio","website":"https://linden.example"},"img":false}');
+            INSERT INTO settings(key,value) VALUES('meetings.jitsiServer','https://meet.example.invalid');
+            "#,
+        )?;
+
+        for (i, (sender, addr, subject, snippet)) in [
+            (
+                "Linden Studio",
+                "clara@linden.example",
+                "Proofs for the winter issue",
+                "The new cover and opening spread are ready to review.",
+            ),
+            (
+                "Field Notes",
+                "editor@fieldnotes.example",
+                "Your Friday reading list",
+                "Three stories about cities after dark.",
+            ),
+            (
+                "Orchard Press",
+                "print@orchard.example",
+                "Print schedule",
+                "We have reserved Tuesday for the first run.",
+            ),
+            (
+                "West Hall",
+                "events@westhall.example",
+                "Workshop details",
+                "The room opens at nine.",
+            ),
+            (
+                "Northwind",
+                "billing@northwind.example",
+                "Invoice for December",
+                "Thanks for working with us this year.",
+            ),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let id = i as i64 + 1;
+            let date_ms = now_ms - id * 3_600_000;
+            tx.execute(
+                "INSERT INTO messages(id,account_id,folder_id,uid,thread_key,subject,from_name,from_addr,to_json,date,snippet,body_state,seen)
+                 VALUES(?1,1,1,?1,?2,?3,?4,?5,'[{\"name\":\"Studio\",\"address\":\"studio@example.invalid\"}]',?6,?7,'full',?8)",
+                rusqlite::params![
+                    id,
+                    format!("thread-{id}"),
+                    subject,
+                    sender,
+                    addr,
+                    date_ms,
+                    snippet,
+                    if i < 2 { 0 } else { 1 }
+                ],
+            )?;
+            let html = (i == 0).then_some(
+                "<h2>Winter issue</h2><p>The new cover and opening spread are ready to review.</p><p>Could you check the captions by <strong>Thursday</strong>?</p><p>Thanks,<br>Linden Studio</p>",
+            );
+            tx.execute(
+                "INSERT INTO message_bodies(message_id,text_plain,html_raw) VALUES(?1,?2,?3)",
+                rusqlite::params![id, snippet, html],
+            )?;
+        }
+
+        // Task suggestion on thread-1 + attachment on message 1
+        tx.execute(
+            "INSERT INTO ai_annotations(message_id,category,priority,summary,action_items_json,needs_reply,model,prompt_version,created_at)
+             VALUES(1,'work',4,'Winter issue proofs ready for caption check','[{\"title\":\"Review winter issue captions\",\"due\":\"2026-12-22\"}]',1,'local',1,?1)",
+            [now_ms],
+        )?;
+        tx.execute(
+            "INSERT INTO attachments(message_id,part_id,filename,mime_type,size)
+             VALUES(1,'0.2','winter-proofs-v2.pdf','application/pdf',482190)",
+            [],
+        )?;
+
+        // Sent message + Waiting follow-up
+        let sent_ms = now_ms - 4 * 86_400_000;
+        tx.execute(
+            "INSERT INTO messages(id,account_id,folder_id,uid,thread_key,subject,from_name,from_addr,to_json,date,snippet,body_state,seen)
+             VALUES(10,1,2,10,'thread-10','Paper stock quote for Q1','Studio','studio@example.invalid','[{\"name\":\"Orchard Press\",\"address\":\"print@orchard.example\"}]',?1,'Could you send the updated quote for uncoated 120gsm stock?','full',1)",
+            [sent_ms],
+        )?;
+        tx.execute(
+            "INSERT INTO message_bodies(message_id,text_plain) VALUES(10,'Hi Orchard Press,\n\nCould you send the updated quote for uncoated 120gsm stock before Friday?\n\nBest,\nStudio')",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO followups(message_id,thread_key,state,expects_reply,checked_at,nudge_draft)
+             VALUES(10,'thread-10','waiting',1,?1,'Hi Orchard Press — just checking in on the 120gsm quote whenever you have a moment.')",
+            [now_ms],
+        )?;
+
+        // Open tasks
+        tx.execute(
+            "INSERT INTO tasks(source_kind,source_id,account_id,title,notes,due_date,status,created_at)
+             VALUES('mail',3,1,'Confirm Tuesday print slot','Aus: Print schedule',?1,'open',?2)",
+            rusqlite::params![today.format("%Y-%m-%d").to_string(), now_ms - 7_200_000],
+        )?;
+        tx.execute(
+            "INSERT INTO tasks(source_kind,source_id,account_id,title,notes,due_date,status,created_at)
+             VALUES('mail',5,1,'Approve December invoice','Aus: Invoice for December',NULL,'open',?1)",
+            [now_ms - 14_400_000],
+        )?;
+
+        // Populated CalDAV calendar account + events for today
+        tx.execute(
+            "INSERT INTO cal_accounts(id,name,server_url,home_url,username,state,auto_schedule,created_at)
+             VALUES(1,'Studio Calendar','https://cal.example.invalid/dav/','https://cal.example.invalid/dav/studio/','studio@example.invalid','idle',1,?1)",
+            [now_ms],
+        )?;
+        tx.execute(
+            "INSERT INTO calendars(id,account_id,url,display_name,color,visible,read_only,components)
+             VALUES(1,1,'https://cal.example.invalid/dav/work/','Editorial','#4a7c59',1,0,'VEVENT')",
+            [],
+        )?;
+        for (idx, (uid, summary, start_h, end_h, loc, conf)) in [
+            (
+                "evt-1",
+                "Winter issue cover review",
+                10,
+                11,
+                Some("Studio Room B"),
+                Some("https://meet.example.invalid/winter-cover"),
+            ),
+            (
+                "evt-2",
+                "Print press check-in",
+                14,
+                15,
+                Some("Orchard Press"),
+                None,
+            ),
+            (
+                "evt-3",
+                "Weekly editorial sync",
+                16,
+                17,
+                None,
+                Some("https://meet.example.invalid/editorial-sync"),
+            ),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let start_ms = day_start_utc_ms + (*start_h as i64) * 3_600_000;
+            let end_ms = day_start_utc_ms + (*end_h as i64) * 3_600_000;
+            let obj_id = idx as i64 + 1;
+            let conf_line = conf
+                .map(|c| format!("CONFERENCE;VALUE=URI:{c}\r\n"))
+                .unwrap_or_default();
+            let loc_line = loc
+                .map(|l| format!("LOCATION:{l}\r\n"))
+                .unwrap_or_default();
+            let ics = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nSUMMARY:{summary}\r\n{loc_line}{conf_line}ORGANIZER;CN=Studio:mailto:studio@example.invalid\r\nATTENDEE;CN=Clara Weber;PARTSTAT=ACCEPTED;ROLE=REQ-PARTICIPANT:mailto:clara@linden.example\r\nATTENDEE;CN=Orchard Press;PARTSTAT=NEEDS-ACTION;ROLE=OPT-PARTICIPANT:mailto:print@orchard.example\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            tx.execute(
+                "INSERT INTO cal_objects(id,calendar_id,href,etag,uid,component,ics,summary,location,dtstart_utc,dtend_utc,all_day,status,organizer,last_modified)
+                 VALUES(?1,1,?2,'etag-1',?3,'VEVENT',?4,?5,?6,?7,?8,0,'CONFIRMED','studio@example.invalid',?9)",
+                rusqlite::params![
+                    obj_id,
+                    format!("/dav/work/{uid}.ics"),
+                    uid,
+                    ics,
+                    summary,
+                    loc,
+                    start_ms,
+                    end_ms,
+                    now_ms
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO cal_instances(object_id,calendar_id,start_utc,end_utc,all_day,summary,location,status)
+                 VALUES(?1,1,?2,?3,0,?4,?5,'CONFIRMED')",
+                rusqlite::params![obj_id, start_ms, end_ms, summary, loc],
+            )?;
+        }
+
+        Ok(())
+    })
+    .expect("synthetic review data");
+}
+
+fn main() {
+    ferripost_mail::loopback_tls::install_hybrid_tls_provider();
+    let dir = tempfile::tempdir().expect("temporary profile");
+    let runtime = AppRuntime::boot(
+        AppDataDirs::at(dir.path().to_owned()),
+        Arc::new(MemoryVault::default()),
+        vec![],
+        true,
+    )
+    .expect("isolated services");
+    let arg = std::env::args().nth(1);
+    if arg.as_deref() != Some("onboarding") {
+        seed_review_data(runtime.services.db());
+    }
+    Application::new().run(move |cx| {
+        cx.set_menus(app::menus::app_menus());
+        cx.bind_keys(app::menus::key_bindings(true));
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_window_closed(|cx| cx.quit()).detach();
+        let bounds = Bounds::centered(None, size(px(1350.), px(820.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(shell::MIN_WIDTH), px(480.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Ferripost · Visual Review".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(16.), px(19.))),
+                }),
+                ..Default::default()
+            },
+            move |window, cx| {
+                let view = cx
+                    .new(|cx| shell::Shell::with_services(cx, runtime.services, runtime.scheduler));
+                match arg.as_deref() {
+                    Some("paper") => {
+                        view.update(cx, |v, cx| {
+                            v.settings.update(cx, |s, cx| {
+                                s.state.theme = theme::Theme::Paper;
+                                cx.notify();
+                            });
+                        });
+                    }
+                    Some("reply") => {
+                        view.update(cx, |v, cx| {
+                            v.open_inline_reply_for_thread(
+                                "thread-1",
+                                composer::ReplyMode::Reply,
+                                cx,
+                            );
+                        });
+                    }
+                    Some("compose") => {
+                        view.update(cx, |v, cx| v.new_compose(cx));
+                    }
+                    Some("waiting") => {
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Waiting, cx));
+                    }
+                    Some("tasks") => {
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Tasks, cx));
+                    }
+                    Some("calendar") => {
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Calendar, cx));
+                    }
+                    Some("ferris") => {
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Ferris, cx));
+                    }
+                    Some("accounts-settings") => {
+                        view.read(cx).settings.clone().update(cx, |v, cx| {
+                            v.state.expert = true;
+                            v.page = settings_ui::rows::SettingsPageId::Accounts;
+                            v.state.toggle_signature_editing(1);
+                            cx.notify();
+                        });
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
+                    }
+                    Some("calendar-settings") => {
+                        view.read(cx).settings.clone().update(cx, |v, cx| {
+                            v.page = settings_ui::rows::SettingsPageId::Calendar;
+                            cx.notify();
+                        });
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
+                    }
+                    Some("privacy-settings") => {
+                        view.read(cx).settings.clone().update(cx, |v, cx| {
+                            v.state.expert = true;
+                            v.page = settings_ui::rows::SettingsPageId::Privacy;
+                            cx.notify();
+                        });
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
+                    }
+                    Some("settings") => {
+                        view.read(cx).settings.clone().update(cx, |v, cx| {
+                            v.state.expert = true;
+                            cx.notify();
+                        });
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
+                    }
+                    _ => {}
+                }
+                window.focus(&view.read(cx).focus_handle());
+                view
+            },
+        )
+        .expect("review window");
+        cx.activate(true);
+    });
+}

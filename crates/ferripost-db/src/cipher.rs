@@ -1,0 +1,51 @@
+use crate::{DbError, DbKey, Result};
+use rusqlite::{Connection, OpenFlags, auto_extension::RawAutoExtension, ffi};
+use std::{path::Path, sync::OnceLock};
+use zeroize::Zeroizing;
+
+pub(super) fn register_vec() -> Result<()> {
+    static CODE: OnceLock<i32> = OnceLock::new();
+    // SAFETY: sqlite-vec exports the SQLite extension ABI (sqlite-vec.c). Its Rust
+    // declaration omits parameters. The linked function lives for this process,
+    // registers functions on the supplied connection and never closes/reopens it.
+    let code = *CODE.get_or_init(|| unsafe {
+        let init = std::mem::transmute::<unsafe extern "C" fn(), RawAutoExtension>(
+            sqlite_vec::sqlite3_vec_init,
+        );
+        ffi::sqlite3_auto_extension(Some(init))
+    });
+    check(code)
+}
+
+fn check(code: i32) -> Result<()> {
+    if code == ffi::SQLITE_OK {
+        Ok(())
+    } else {
+        Err(DbError::Initialization(code))
+    }
+}
+
+fn apply_key(db: &Connection, key: &DbKey) -> Result<()> {
+    // SQLCipher interprets unadorned bytes as a passphrase. Use its raw-key
+    // notation directly in a scrubbed buffer, never a formatted SQL statement.
+    let mut raw = Zeroizing::new([0u8; 67]);
+    raw[..2].copy_from_slice(b"x'");
+    raw[66] = b'\'';
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for (byte, pair) in key.iter().zip(raw[2..66].chunks_exact_mut(2)) {
+        pair[0] = HEX[usize::from(byte >> 4)];
+        pair[1] = HEX[usize::from(byte & 15)];
+    }
+    // SAFETY: the live, exclusively accessed connection owns the main handle.
+    // SQLCipher copies the 67 bytes synchronously before raw is zeroized.
+    check(unsafe { ffi::sqlite3_key_v2(db.handle(), c"main".as_ptr(), raw.as_ptr().cast(), 67) })
+}
+
+pub(super) fn open(path: &Path, key: &DbKey, access: OpenFlags) -> Result<Connection> {
+    let db = Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+    apply_key(&db, key)?;
+    // Native SQLCipher equivalent of SQLite3MultipleCiphers' cipher='sqlcipher', legacy=4.
+    db.execute_batch("PRAGMA cipher_compatibility=4; PRAGMA temp_store=MEMORY;")?;
+    db.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))?;
+    Ok(db)
+}

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Ferripost</title>
+  <defs>
+    <linearGradient id="blue" x2="0" y2="1">
+      <stop stop-color="#5285ff"/>
+      <stop offset="1" stop-color="#123ebc"/>
+    </linearGradient>
+    <linearGradient id="paper" x2="0" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset="1" stop-color="#dce8ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="98" y="106" width="828" height="828" rx="188" fill="#102f85"/>
+  <rect x="98" y="94" width="828" height="828" rx="188" fill="url(#blue)"/>
+  <path d="M190 440L467 239Q512 206 557 239L834 440V727Q834 786 775 786H249Q190 786 190 727Z" fill="#123793"/>
+  <!-- Ferris uses the idle frame and colors from ferris_sprite.rs. -->
+  <g transform="translate(224 282) scale(36)">
+    <path fill="#8f2510" d="M1 0h2v1h-2ZM13 0h2v1h-2ZM0 1h1v1h-1ZM3 1h1v1h-1ZM6 1h4v1h-4ZM12 1h1v1h-1ZM15 1h1v1h-1ZM0 2h1v1h-1ZM3 2h2v1h-2ZM11 2h2v1h-2ZM15 2h1v1h-1ZM1 3h2v1h-2ZM14 3h1v1h-1ZM1 4h1v1h-1ZM14 4h1v1h-1ZM0 5h1v1h-1ZM15 5h1v1h-1ZM0 6h1v1h-1ZM15 6h1v1h-1ZM1 7h1v1h-1ZM14 7h1v1h-1ZM2 8h2v1h-2ZM12 8h2v1h-2ZM1 9h1v1h-1ZM3 9h1v1h-1ZM5 9h1v1h-1ZM10 9h1v1h-1ZM12 9h1v1h-1ZM14 9h1v1h-1ZM0 10h1v1h-1ZM3 10h1v1h-1ZM6 10h1v1h-1ZM9 10h1v1h-1ZM12 10h1v1h-1ZM15 10h1v1h-1Z"/>
+    <path fill="#e8592c" d="M1 1h1v1h-1ZM14 1h1v1h-1ZM1 2h2v1h-2ZM13 2h2v1h-2ZM3 3h1v1h-1ZM5 3h6v1h-6ZM12 3h2v1h-2ZM2 4h3v1h-3ZM7 4h2v1h-2ZM11 4h3v1h-3ZM1 5h4v1h-4ZM7 5h2v1h-2ZM11 5h4v1h-4ZM1 6h3v1h-3ZM5 6h6v1h-6ZM12 6h3v1h-3Z"/>
+    <path fill="#ff8e4f" d="M5 2h6v1h-6ZM4 3h1v1h-1ZM11 3h1v1h-1Z"/>
+    <path fill="#c63f1a" d="M2 7h5v1h-5ZM9 7h5v1h-5ZM4 8h8v1h-8Z"/>
+    <path fill="#ffaa80" d="M4 6h1v1h-1ZM11 6h1v1h-1Z"/>
+    <path fill="#fffaf5" d="M5 4h1v1h-1ZM9 4h1v1h-1Z"/>
+    <path fill="#1b1512" d="M6 4h1v1h-1ZM10 4h1v1h-1ZM5 5h2v1h-2ZM9 5h2v1h-2ZM7 7h2v1h-2Z"/>
+  </g>
+  <path fill="url(#paper)" d="M190 440L512 652L834 440V715Q834 774 775 774H249Q190 774 190 715Z"/>
+  <path fill="#b9cff8" d="M206 756L466 602Q512 574 558 602L818 756Q805 774 775 774H249Q219 774 206 756Z"/>
+  <path fill="#fff" d="M206 756L466 620Q512 595 558 620L818 756Q805 774 775 774H249Q219 774 206 756Z"/>
+</svg>

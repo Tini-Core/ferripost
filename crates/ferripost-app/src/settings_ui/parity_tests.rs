@@ -1,0 +1,258 @@
+//! Parity tests for Settings & Onboarding controls added in Wave 8:
+//! exact scroll-to-row on search jump, AppLock repeat-password validation,
+//! account controls (rename/color/signature/style/sync range), and onboarding
+//! local AI detection, model cycling, apiStyle, collapsible dictation & close.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use ferripost_ai::providers::ApiStyle;
+use ferripost_core::Language;
+use ferripost_core::i18n::{StringKey, t};
+use gpui::{TestAppContext, VisualTestContext, px};
+
+use super::events::SettingsAction;
+use super::rows::SettingsPageId;
+use super::search::SETTINGS_INDEX;
+use super::{AccountEntry, ConfigureLock, SettingsView, SyncState};
+use crate::composer::ComposerEnv;
+use crate::theme::{Mode, Theme};
+use crate::views::onboarding::{AiChoice, ObStep};
+use crate::views::onboarding_wizard::{
+    AccountProvider, DetectedServerOption, DictationChoice, FormKind, OnboardingAccount,
+    OnboardingWizard, SyncProgress,
+};
+
+#[gpui::test]
+fn search_jump_scrolls_to_lower_row_offset(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut v = SettingsView::new(cx);
+        v.state.expert = true;
+        v
+    });
+    cx.simulate_resize(gpui::size(px(1200.), px(640.)));
+    cx.run_until_parked();
+
+    let expert_entry = SETTINGS_INDEX
+        .iter()
+        .find(|e| e.id == "expert")
+        .expect("expert entry in SETTINGS_INDEX");
+    view.update(cx, |v, cx| {
+        v.open_entry(expert_entry, cx);
+    });
+    cx.run_until_parked();
+
+    let (page, focused, offset_y) = view.read_with(cx, |v, _| {
+        (
+            v.page,
+            v.state.focused_setting.clone(),
+            f32::from(v.scroll.offset().y),
+        )
+    });
+    assert_eq!(page, SettingsPageId::General);
+    assert_eq!(focused, "expert");
+    assert!(
+        offset_y < 0.0,
+        "jumping to a lower row should scroll the viewport, got offset_y={offset_y}"
+    );
+}
+
+#[gpui::test]
+fn app_lock_repeat_password_validation_and_submit(cx: &mut TestAppContext) {
+    let emitted: Rc<RefCell<Vec<ConfigureLock>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = emitted.clone();
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut v = SettingsView::new(cx);
+        v.page = SettingsPageId::Privacy;
+        v.state.app_lock_form_open = true;
+        v
+    });
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, ev: &ConfigureLock, _| {
+            sink.borrow_mut().push(ev.clone());
+        })
+        .detach();
+    });
+    cx.simulate_resize(gpui::size(px(1200.), px(2200.)));
+    cx.run_until_parked();
+
+    // 1. Short password (< 6 chars)
+    view.update(cx, |v, cx| {
+        v.lock_fields[0].set_content("12345");
+        v.lock_fields[1].set_content("12345");
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click_selector(cx, "app-lock-save");
+    let err = view.read_with(cx, |v, _| v.state.app_lock_error.clone());
+    assert_eq!(
+        err.as_deref(),
+        Some(t(Language::En, StringKey::AppLockPasswordShort))
+    );
+    assert!(emitted.borrow().is_empty());
+
+    // 2. Mismatched repeat password
+    view.update(cx, |v, cx| {
+        v.lock_fields[0].set_content("secret123");
+        v.lock_fields[1].set_content("secret124");
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click_selector(cx, "app-lock-save");
+    let err = view.read_with(cx, |v, _| v.state.app_lock_error.clone());
+    assert_eq!(
+        err.as_deref(),
+        Some(t(Language::En, StringKey::AppLockPasswordMismatch))
+    );
+    assert!(emitted.borrow().is_empty());
+
+    // 3. Matching valid password emits ConfigureLock
+    view.update(cx, |v, cx| {
+        v.lock_fields[0].set_content("secret123");
+        v.lock_fields[1].set_content("secret123");
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click_selector(cx, "app-lock-save");
+    let events = emitted.borrow();
+    assert_eq!(events.len(), 1);
+    assert!(events[0].enabled);
+    assert_eq!(
+        events[0].password.as_ref().map(|p| p.as_str()),
+        Some("secret123")
+    );
+}
+
+#[gpui::test]
+fn accounts_page_renders_signature_editor_and_style_controls(cx: &mut TestAppContext) {
+    let actions: Rc<RefCell<Vec<SettingsAction>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = actions.clone();
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut v = SettingsView::new(cx);
+        v.page = SettingsPageId::Accounts;
+        v.state.expert = true;
+        v.state.accounts.push(AccountEntry {
+            id: 7,
+            name: "Studio".into(),
+            email: "studio@example.com".into(),
+            color: 0xf5c6aa,
+            sync_state: SyncState::Synced,
+            message_count: 142,
+            signature: "Jane Doe".into(),
+            sync_days: Some(90),
+            oauth: false,
+        });
+        v.state.toggle_signature_editing(7);
+        v
+    });
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, ev: &SettingsAction, _| {
+            sink.borrow_mut().push(ev.clone());
+        })
+        .detach();
+    });
+    cx.simulate_resize(gpui::size(px(1200.), px(2200.)));
+    cx.run_until_parked();
+
+    assert!(cx.debug_bounds("sig-editor-7").is_some());
+    assert!(cx.debug_bounds("sig-preview-7").is_some());
+    assert!(cx.debug_bounds("style-learn-7").is_some());
+    assert!(cx.debug_bounds("setting-style").is_some());
+    assert!(cx.debug_bounds("setting-styleRules").is_some());
+
+    // Clicking style-learn emits SetStyleLearn
+    click_selector(cx, "style-learn-7");
+    assert!(actions.borrow().iter().any(|a| matches!(
+        a,
+        SettingsAction::SetStyleLearn {
+            account_id: 7,
+            enabled: false
+        }
+    )));
+}
+
+#[gpui::test]
+fn onboarding_local_detection_api_style_dictation_and_close_form(cx: &mut TestAppContext) {
+    let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
+    let seed = vec![OnboardingAccount {
+        id: 1,
+        name: "Personal".into(),
+        email: "me@example.com".into(),
+        provider: AccountProvider::Imap,
+        sync: SyncProgress::Ready,
+        message_count: 12,
+    }];
+    let (wizard, cx) = cx.add_window_view(|_, cx| OnboardingWizard::new(env, seed, cx));
+    cx.simulate_resize(gpui::size(px(1100.), px(900.)));
+    cx.run_until_parked();
+
+    // Advance Welcome -> Connect
+    wizard.update(cx, |w, cx| w.enter(cx));
+    cx.run_until_parked();
+    assert_eq!(wizard.read_with(cx, |w, _| w.step()), ObStep::Connect);
+
+    // Opening an unconnected provider form shows close button; clicking it closes the form.
+    wizard.update(cx, |w, cx| w.open_form(FormKind::Gmail, cx));
+    cx.run_until_parked();
+    assert!(wizard.read_with(cx, |w, _| w.has_open_form()));
+    assert!(cx.debug_bounds("ob-connect-close").is_some());
+    click_selector(cx, "ob-connect-close");
+    assert!(
+        !wizard.read_with(cx, |w, _| w.has_open_form()),
+        "clicking ob-connect-close should close the form"
+    );
+
+    // Advance Connect -> Ai
+    wizard.update(cx, |w, cx| w.enter(cx));
+    cx.run_until_parked();
+    assert_eq!(wizard.read_with(cx, |w, _| w.step()), ObStep::Ai);
+
+    // Step 3: Local auto-detection populates models + Ollama DecisionHint
+    wizard.update(cx, |w, cx| {
+        w.set_ai_choice(AiChoice::Local, cx);
+        w.set_detected_local_servers(
+            vec![DetectedServerOption {
+                label: "Ollama".into(),
+                base_url: "http://127.0.0.1:11434/v1".into(),
+                models: vec!["qwen2.5:7b".into(), "llama3.1:8b".into()],
+                decision_models: vec!["qwen2.5:3b".into()],
+            }],
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    assert!(cx.debug_bounds("ob-ai-detect-local").is_some());
+    assert!(cx.debug_bounds("ob-ai-decision-hint").is_some());
+    assert_eq!(
+        wizard.read_with(cx, |w, _| w.local_decision_model().to_owned()),
+        "qwen2.5:3b"
+    );
+
+    // Collapsible Dictation toggle expands options
+    assert!(cx.debug_bounds("ob-ai-dictation-toggle").is_some());
+    click_selector(cx, "ob-ai-dictation-toggle");
+    assert!(cx.debug_bounds("ob-ai-dictation").is_some());
+    assert_eq!(
+        wizard.read_with(cx, |w, _| w.dictation_choice()),
+        DictationChoice::None
+    );
+
+    // Custom cloud exposes apiStyle selector
+    wizard.update(cx, |w, cx| {
+        w.set_ai_choice(AiChoice::Cloud, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        wizard.read_with(cx, |w, _| w.custom_api_style()),
+        ApiStyle::Chat
+    );
+}
+
+fn click_selector(cx: &mut VisualTestContext, selector: &'static str) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("expected selector `{selector}` to be rendered"));
+    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+}

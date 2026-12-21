@@ -1,0 +1,45 @@
+//! The composition root of the native app: the live services
+//! ([`services`]), the boot/data-dir wiring ([`runtime`]), the startup
+//! background scheduler ([`startup`]), the native menu bar ([`menus`]) and
+//! the end-to-end integration tests ([`integration_tests`], test-only).
+//!
+//! `main` boots an [`runtime::AppRuntime`] first (after installing the
+//! hybrid post-quantum TLS provider), then opens the root window wrapped in
+//! `views::AppLockGate` with the interactive [`crate::shell::Shell`] as its
+//! workspace.
+
+mod accounts;
+mod ai_health;
+mod ai_setup;
+pub mod background;
+mod caldav;
+mod calendar;
+mod calendar_organizer;
+mod compose_assist;
+mod compose_wire;
+mod diagnostics;
+mod dictation;
+mod ferris_wire;
+pub(crate) mod mailbox;
+pub mod menus;
+mod oauth;
+mod preferences;
+pub(crate) mod rail_wire;
+pub mod runtime;
+mod search_wire;
+pub mod services;
+mod settings_hydrate;
+mod settings_wire;
+pub(crate) mod shell_panes;
+pub(crate) mod shell_wiring;
+pub mod startup;
+pub(crate) mod work_wire;
+
+#[cfg(test)]
+mod background_tests;
+#[cfg(test)]
+mod integration_tests;
+#[cfg(test)]
+mod wiring_tests;
+#[cfg(test)]
+mod work_wire_tests;

@@ -1,0 +1,403 @@
+//! Hydration of live Settings panels from SQLite, vault/keystores, AI
+//! registry, CalDAV/CardDAV repos, and diagnostics snapshot.
+
+use std::time::SystemTime;
+
+use ferripost_ai::providers::ProfilePreset;
+use ferripost_core::{
+    AiConnectionInput, CalendarConnectionInput, MailConnectionInput, NetworkConnectionsInput,
+    ORG_CONFIG, Updates, build_network_connections, parse_meeting_rooms, parse_signature_config,
+};
+use ferripost_dav::calendar::repo as cal_repo;
+use ferripost_dav::contacts as card_repo;
+use ferripost_db::repos;
+use ferripost_security::pgp::keystore::{PgpKeyStore, has_post_quantum_subkey};
+use ferripost_security::smime::certstore::CertStore;
+use gpui::Context;
+
+use crate::settings_ui::{
+    AddressBookView, AiProfileView, CalAccountCardView, CalItemView, OwnPgpKeyView, PeerPgpKeyView,
+    RuleItemView, SmimeCertView, TaskModelAssignments, VtodoCalendarChoice, WritingStyleView,
+};
+use crate::shell::Shell;
+
+use super::diagnostics;
+
+impl Shell {
+    /// Refreshes all live Settings panels (signatures, writing styles, AI
+    /// profiles & task models, mail rules, CalDAV/CardDAV cards, VTODO lists,
+    /// invitations prefs, PGP/S/MIME keys, AppLock capabilities, Network
+    /// connections, Diagnostics snapshot).
+    pub(crate) fn hydrate_settings_panels(&mut self, cx: &mut Context<Self>) {
+        let db = self.services.db().clone();
+        let accounts = self.accounts.clone();
+        let registry = self.settings.read(cx).registry.clone();
+        let lock_mgr = self.services.lock_manager().clone();
+        let biometrics = lock_mgr.biometrics_available();
+        let has_pw = lock_mgr.has_password();
+
+        let (
+            sigs,
+            styles,
+            task_models,
+            rules,
+            cal_cards,
+            vtodo_cals,
+            tasks_sync_cal,
+            guest_updates,
+            jitsi_server,
+            meeting_rooms,
+            diag_enabled,
+        ) = db
+            .read(|conn| {
+                let mut sigs = std::collections::HashMap::new();
+                let mut styles = std::collections::HashMap::new();
+                for a in &accounts {
+                    let uid = a.id.unsigned_abs();
+                    if let Some(raw) = repos::get_setting(conn, &format!("sig.{}", a.id))?
+                        && let Some(cfg) = parse_signature_config(&raw)
+                    {
+                        sigs.insert(uid, cfg);
+                    }
+                    let learn = repos::get_setting(conn, &format!("ai.style.learn.{}", a.id))?
+                        .is_none_or(|v| v != "0");
+                    let instr =
+                        repos::get_setting(conn, &format!("ai.styleInstructions.{}", a.id))?
+                            .unwrap_or_default();
+                    let traits: Vec<String> =
+                        repos::get_setting(conn, &format!("ai.styleProfile.{}", a.id))?
+                            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                            .and_then(|v| {
+                                v.get("traits").and_then(|t| t.as_array()).map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|x| x.as_str().map(str::to_owned))
+                                        .collect()
+                                })
+                            })
+                            .unwrap_or_default();
+                    let sample_count = repos::get_setting(conn, &format!("ai.styleMeta.{}", a.id))?
+                        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                        .and_then(|v| v.get("sampleCount").and_then(|n| n.as_u64()))
+                        .unwrap_or(0);
+                    styles.insert(
+                        uid,
+                        WritingStyleView {
+                            learn_enabled: learn,
+                            sample_count,
+                            updated_at: None,
+                            traits,
+                            instructions: instr,
+                            preview_reply: None,
+                            relearning: false,
+                            status_note: None,
+                        },
+                    );
+                }
+
+                let get = |k: &str| {
+                    repos::get_setting(conn, k)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default()
+                };
+                let task_models = TaskModelAssignments {
+                    triage_profile: get("ai.triageProfile"),
+                    triage_model: get("ai.triageModel"),
+                    draft_profile: get("ai.draftProfile"),
+                    draft_model: get("ai.draftModel"),
+                    decision_profile: get("ai.decisionProfile"),
+                    decision_model: get("ai.decisionModel"),
+                    stt_profile: get("ai.sttProfile"),
+                    stt_model: get("ai.sttModel"),
+                    embeddings_ready: false,
+                };
+
+                let rules: Vec<RuleItemView> = repos::list_rules(conn)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|r| RuleItemView {
+                        id: r.id,
+                        name: r.name,
+                        description: r.description.unwrap_or_default(),
+                        enabled: r.enabled,
+                        has_ai_condition: r.rule_json.contains("aiCondition"),
+                        hit_count: r.hits,
+                    })
+                    .collect();
+
+                let cal_accounts = cal_repo::list_cal_accounts(conn).unwrap_or_default();
+                let mut cal_cards = Vec::new();
+                for acc in cal_accounts {
+                    let cals: Vec<CalItemView> = cal_repo::list_calendars(conn, acc.id)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|c| CalItemView {
+                            id: c.id,
+                            display_name: c.display_name,
+                            color: c.color,
+                            visible: c.visible,
+                            read_only: c.read_only,
+                        })
+                        .collect();
+                    let (pending_ops, dead_ops) =
+                        cal_repo::count_account_ops(conn, acc.id).unwrap_or((0, 0));
+                    let card_acc = card_repo::get_contacts_account(conn, acc.id).ok().flatten();
+                    let books: Vec<AddressBookView> = card_repo::list_addressbooks(conn, acc.id)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|b| AddressBookView {
+                            id: b.id,
+                            display_name: b.display_name,
+                            enabled: b.enabled,
+                            contact_count: b.contact_count,
+                        })
+                        .collect();
+                    let host = url::Url::parse(&acc.server_url)
+                        .ok()
+                        .and_then(|u| u.host_str().map(str::to_owned))
+                        .unwrap_or_else(|| acc.server_url.clone());
+                    cal_cards.push(CalAccountCardView {
+                        id: acc.id,
+                        name: acc.name,
+                        username: acc.username,
+                        host,
+                        state: acc.state,
+                        last_error: acc.last_error,
+                        last_sync: acc.last_sync,
+                        pending_ops,
+                        dead_ops,
+                        auto_schedule: acc.auto_schedule,
+                        itip_sender: acc.itip_sender.unwrap_or_else(|| {
+                            if acc.auto_schedule {
+                                "server".into()
+                            } else {
+                                "ferripost".into()
+                            }
+                        }),
+                        calendars: cals,
+                        carddav_enabled: card_acc.as_ref().is_some_and(|c| c.enabled),
+                        carddav_error: card_acc.as_ref().and_then(|c| c.error.clone()),
+                        carddav_last_sync: card_acc.and_then(|c| c.last_sync),
+                        address_books: books,
+                        test_status: None,
+                    });
+                }
+
+                let vtodo_cals: Vec<VtodoCalendarChoice> = cal_repo::list_vtodo_calendars(conn)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(id, acc, name)| VtodoCalendarChoice {
+                        id,
+                        label: format!("{acc} / {name}"),
+                    })
+                    .collect();
+                let tasks_sync_cal = repos::get_setting(conn, "tasks.caldavCalendar")?
+                    .and_then(|v| v.parse::<i64>().ok());
+                let guest_updates = repos::get_setting(conn, "calendar.guestUpdates")?
+                    .filter(|v| v == "ask" || v == "auto")
+                    .unwrap_or_else(|| "ask".into());
+                let jitsi_server =
+                    repos::get_setting(conn, "meetings.jitsiServer")?.unwrap_or_default();
+                let meeting_rooms = repos::get_setting(conn, "meetings.rooms")?
+                    .and_then(|raw| parse_meeting_rooms(Some(&raw)))
+                    .unwrap_or_default();
+                let diag_enabled = repos::get_setting(conn, "diagnostics.enabled")?
+                    .is_some_and(|v| v == "1" || v == "true");
+
+                Ok((
+                    sigs,
+                    styles,
+                    task_models,
+                    rules,
+                    cal_cards,
+                    vtodo_cals,
+                    tasks_sync_cal,
+                    guest_updates,
+                    jitsi_server,
+                    meeting_rooms,
+                    diag_enabled,
+                ))
+            })
+            .unwrap_or_default();
+
+        // AI profiles
+        let ai_profiles: Vec<AiProfileView> = registry
+            .as_deref()
+            .and_then(|r| r.list_profiles().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| {
+                let has_key = registry
+                    .as_deref()
+                    .and_then(|r| r.api_key_for(&p.id).ok().flatten())
+                    .is_some();
+                AiProfileView {
+                    id: p.id,
+                    name: p.name,
+                    base_url: p.base_url,
+                    api_style: p.api_style,
+                    is_local: p.is_local,
+                    builtin: p.preset == ProfilePreset::Openrouter,
+                    managed: p.managed,
+                    has_key,
+                    test_status: None,
+                }
+            })
+            .collect();
+
+        // PGP & S/MIME keys
+        let own_pgp_keys: Vec<OwnPgpKeyView> = self
+            .services
+            .pgp_key_store()
+            .list_own()
+            .into_iter()
+            .map(|k| {
+                let expired = k.expires_at.is_some_and(|t| t <= SystemTime::now());
+                let has_pq = has_post_quantum_subkey(&k.armored_public);
+                OwnPgpKeyView {
+                    fingerprint: k.fingerprint,
+                    account_id: k.account_id.map(|id| id.0.get()),
+                    user_id: k.user_ids.first().cloned().unwrap_or_default(),
+                    backed_up: k.backed_up_at.is_some(),
+                    expired,
+                    expires_label: k.expires_at.map(|_| "Expires".into()),
+                    has_pq,
+                }
+            })
+            .collect();
+        let peer_pgp_keys: Vec<PeerPgpKeyView> = self
+            .services
+            .pgp_key_store()
+            .list_peers()
+            .into_iter()
+            .map(|k| PeerPgpKeyView {
+                address: k.address,
+                fingerprint: k.fingerprint,
+                source: format!("{:?}", k.source),
+            })
+            .collect();
+        let smime_certs: Vec<SmimeCertView> = self
+            .services
+            .cert_store()
+            .list_own()
+            .into_iter()
+            .map(|c| SmimeCertView {
+                fingerprint: c.fingerprint,
+                subject: c.subject,
+                issuer: c.issuer,
+                valid_until: format!("{:?}", c.not_after),
+            })
+            .collect();
+
+        // NetworkConnections + DiagnosticsSnapshot
+        let mut diag_snap = diagnostics::collect_snapshot(&db, diag_enabled);
+        let st = self.settings.read(cx);
+        let net_input = NetworkConnectionsInput {
+            local_only: st.state.local_only,
+            ai_enabled: st.state.ferris_mode != crate::settings_ui::FerrisMode::Off,
+            auto_update: st.state.auto_update,
+            update_url: match ORG_CONFIG.updates.as_ref() {
+                Some(Updates::Url { url }) => Some(url.clone()),
+                Some(Updates::Github { repo }) => Some(format!(
+                    "https://api.github.com/repos/{repo}/releases/latest"
+                )),
+                _ => None,
+            },
+            embeddings_cached: task_models.embeddings_ready,
+            pgp_key_lookup: match st.state.pgp_key_lookup {
+                0 => "off".into(),
+                1 => "wkd".into(),
+                _ => "wkd+keyserver".into(),
+            },
+            pgp_keyserver: "https://keys.openpgp.org".into(),
+            mail_accounts: accounts
+                .iter()
+                .map(|a| MailConnectionInput {
+                    label: a.account_name.clone(),
+                    imap_host: a.imap_host.clone(),
+                    smtp_host: a.smtp_host.clone(),
+                    provider: a.provider.as_str().to_owned(),
+                })
+                .collect(),
+            calendar_accounts: cal_cards
+                .iter()
+                .map(|c| CalendarConnectionInput {
+                    label: c.name.clone(),
+                    server_url: c.host.clone(),
+                })
+                .collect(),
+            ai_profiles: ai_profiles
+                .iter()
+                .map(|p| {
+                    let mut tasks = Vec::new();
+                    if task_models.triage_profile == p.id {
+                        tasks.push("sort".into());
+                    }
+                    if task_models.draft_profile == p.id {
+                        tasks.push("write".into());
+                    }
+                    if task_models.decision_profile == p.id {
+                        tasks.push("decision".into());
+                    }
+                    if task_models.stt_profile == p.id {
+                        tasks.push("dictation".into());
+                    }
+                    AiConnectionInput {
+                        label: p.name.clone(),
+                        base_url: p.base_url.clone(),
+                        is_local: p.is_local,
+                        tasks,
+                    }
+                })
+                .collect(),
+        };
+        diag_snap.network = build_network_connections(&net_input);
+
+        let apple_avail = ferripost_ai::apple_fm::AppleFmSidecar::default_binary_path().is_some();
+
+        let ai_enabled = db
+            .read(|conn| {
+                repos::get_setting(conn, "ai.enabled").map_err(ferripost_db::DbError::into_rusqlite)
+            })
+            .ok()
+            .flatten()
+            .is_none_or(|v| v != "0");
+        let draft_is_cloud = ai_profiles
+            .iter()
+            .find(|p| p.id == task_models.draft_profile)
+            .is_some_and(|p| !p.is_local);
+        let derived_ferris_mode = if !ai_enabled {
+            crate::settings_ui::FerrisMode::Off
+        } else if draft_is_cloud {
+            crate::settings_ui::FerrisMode::Cloud
+        } else {
+            crate::settings_ui::FerrisMode::Local
+        };
+
+        self.settings.update(cx, |v, cx| {
+            v.signature_configs = sigs;
+            v.writing_styles = styles;
+            v.ai_profiles = ai_profiles;
+            v.task_models = task_models;
+            v.apple_available = apple_avail;
+            v.rules = rules;
+            v.cal_account_cards = cal_cards;
+            v.vtodo_calendars = vtodo_cals;
+            v.tasks_sync_calendar = tasks_sync_cal;
+            v.own_pgp_keys = own_pgp_keys;
+            v.peer_pgp_keys = peer_pgp_keys;
+            v.smime_certs = smime_certs;
+            v.diagnostics = diag_snap;
+            v.state.guest_updates = guest_updates;
+            v.state.jitsi_server = jitsi_server;
+            v.state.meeting_rooms = meeting_rooms;
+            v.state.diagnostics_enabled = diag_enabled;
+            v.state.app_lock_biometrics = biometrics;
+            v.state.app_lock_has_password = has_pw;
+            v.state.ferris_mode = derived_ferris_mode;
+            v.state.dictation_apple =
+                v.task_models.stt_profile == "apple" || v.task_models.stt_profile.is_empty();
+            cx.notify();
+        });
+    }
+}

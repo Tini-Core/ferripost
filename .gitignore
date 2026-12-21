@@ -1,0 +1,37 @@
+target/
+crates/target/
+.DS_Store
+*.log*
+
+# Compiled Apple Foundation Models / Speech helper (built locally)
+native/fm-helper/bin/*
+!native/fm-helper/bin/.gitkeep
+
+# Local agent / editor artifacts
+.claude/
+.env
+.env.*
+
+# Optional organization config (template: build/org-config.example.json)
+build/org-config.json
+
+# Internal working notes stay local (not part of the repository)
+docs/AUDIT.md
+docs/VERIFICATION.md
+docs/ROADMAP.md
+docs/screenshots/
+
+# Local credentials, messages and data stores
+*.pem
+*.p12
+*.pfx
+*.p8
+*.key
+*.eml
+*.db
+*.db-*
+*.sqlite*
+auth.json
+account.json
+credentials*
+id_rsa*

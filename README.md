@@ -1,0 +1,59 @@
+<p align="center">
+  <img src="build/icon.png" width="128" height="128" alt="Ferris peeking out of an envelope">
+</p>
+
+<h1 align="center">Ferripost</h1>
+<p align="center">Local-first email and calendar for macOS, built with Rust and GPUI.</p>
+
+Ferripost puts your inbox, calendar and follow-ups in one window. Turn a request into a task, check your week alongside a reply, or ask Ferris to find an earlier conversation. You review drafts and decide what to send.
+
+![Ferripost inbox showing a print proof, a suggested task and today's agenda, all from synthetic data](docs/images/inbox.png)
+
+## Try it without an account
+
+Ferripost is under development. The preview uses a temporary profile, an in-memory vault and fictional accounts. You can try it before connecting a mailbox.
+
+On an Apple Silicon Mac, install the Xcode Command Line Tools and Rust 1.94.1. The app bundle targets macOS 14 or later. Building the optional speech and Foundation Models helper requires the macOS 26 SDK.
+
+```sh
+git clone https://github.com/Tini-Core/ferripost.git
+cd ferripost
+cargo run --locked -p ferripost-app --example visual-review -- inbox
+```
+
+Replace `inbox` with `calendar`, `compose`, `ferris`, `settings` or `onboarding` to open another scene. The sample servers use reserved domains, so a sync attempt can show an error.
+
+## Connect a mailbox
+
+Run `cargo run --locked -p ferripost-app` to open the regular app. Start with a test account. The regular app connects to real services and saves changes.
+
+- **Mail** uses IMAP and SMTP. Search combines full-text matches, sender names and optional local embeddings. The reader blocks remote images by default.
+- **Calendar** supports [CalDAV](docs/CALDAV.md), invitations and recurring events. [CardDAV contacts](docs/CARDDAV.md) provide recipient suggestions.
+- **Ferris** defaults to a local Ollama profile at `http://127.0.0.1:11434/v1`. Start Ollama with a model installed to try local assistance. You can turn AI off or configure a provider in Settings. Cloud providers receive the content used for their requests.
+- **Storage** uses SQLCipher for the local database and macOS Keychain for secrets. The app also supports OpenPGP, S/MIME and an optional app lock.
+
+Press `?` for shortcuts, `⌘K` for search and commands, or `⌘B` to toggle the sidebar. The interface is available in English and German.
+
+## Development
+
+The [workspace guide](crates/ARCHITECTURE.md) maps the ten crates and describes storage, runtime and UI responsibilities. The [macOS CI workflow](.github/ci.yml) is a template. To enable it, move it to `.github/workflows/ci.yml` in a commit with workflow permissions. S/MIME tests generate disposable fixtures using Homebrew OpenSSL with the legacy provider.
+
+```sh
+brew install openssl
+export PATH="$(brew --prefix openssl)/bin:$PATH"
+rustup toolchain install 1.94.1 --component rustfmt --component clippy
+cargo +1.94.1 fmt --all --check
+cargo +1.94.1 clippy --locked --workspace --all-targets -- -D warnings
+cargo +1.94.1 test --locked --workspace
+```
+
+Run `scripts/build-rust-mac.sh` to create `target/bundle/Ferripost.app`. Debug and release builds use separate profiles under `~/Library/Application Support/`, named `ferripost` and `ferripost-prod` respectively.
+
+## Guides
+
+- [Organization configuration](docs/ORG-CONFIG.md) and [example settings](build/org-config.example.json)
+- [On-device dictation](docs/DICTATION.md) and [decision models](docs/DECISIONS.md)
+- [Diagnostics and bug reports](docs/DIAGNOSTICS.md) and [UI writing guide](docs/GLOSSARY.md)
+- [Changelog](CHANGELOG.md) and [MIT license](LICENSE)
+
+Use [GitHub Issues](https://github.com/Tini-Core/ferripost/issues) for reproducible bugs. Share synthetic examples only. Keep real messages, identifying details and credentials out of reports.

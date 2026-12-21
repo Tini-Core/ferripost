@@ -1,0 +1,94 @@
+[package]
+name = "ferripost-macos"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ferripost-core.workspace = true
+ferripost-security = { path = "../ferripost-security" }
+serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = "=0.3.1"
+tokio.workspace = true
+raw-window-handle = "=0.6.2"
+block2 = "=0.6.2"
+objc2 = "=0.6.5"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "block2",
+  "NSArray",
+  "NSBundle",
+  "NSData",
+  "NSDate",
+  "NSDistributedNotificationCenter",
+  "NSError",
+  "NSNotification",
+  "NSObjCRuntime",
+  "NSObject",
+  "NSOperation",
+  "NSEnumerator",
+  "NSString",
+  "NSURL",
+  "NSURLRequest",
+  "NSRunLoop",
+] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "NSApplication",
+  "NSOpenPanel",
+  "NSPanel",
+  "NSResponder",
+  "NSSavePanel",
+  "NSView",
+  "NSWindow",
+  "NSWorkspace",
+] }
+objc2-local-authentication = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "block2",
+  "LAContext",
+] }
+objc2-user-notifications = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "block2",
+  "UNNotification",
+  "UNNotificationContent",
+  "UNNotificationRequest",
+  "UNNotificationTrigger",
+  "UNUserNotificationCenter",
+] }
+objc2-web-kit = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "block2",
+  "objc2-app-kit",
+  "objc2-core-foundation",
+  "WKContentRuleList",
+  "WKContentRuleListStore",
+  "WKNavigation",
+  "WKNavigationAction",
+  "WKNavigationDelegate",
+  "WKUserContentController",
+  "WKWebView",
+  "WKWebViewConfiguration",
+  "WKWebpagePreferences",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# WebKit's `WKContentRuleListStore` is main-thread only, and libtest never
+# runs tests on the main thread. This target uses a custom harness so its
+# `main` runs on the process main thread and can exercise the real WebKit
+# compile path. It exits non-zero when any check fails.
+[[test]]
+name = "webview_main_thread"
+path = "tests/webview_main_thread.rs"
+harness = false

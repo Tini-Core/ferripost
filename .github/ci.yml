@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # macOS: GPUI, the Keychain vault (security-framework) and SQLCipher all
+    # target macOS; the headless #[gpui::test] suite runs on the test platform.
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@1.94.1
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> crates/target"
+
+      - name: fmt
+        run: cargo fmt --all --check
+
+      - name: clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Select Homebrew OpenSSL for synthetic S/MIME fixtures
+        run: echo "$(brew --prefix openssl)/bin" >> "$GITHUB_PATH"
+
+      - name: test
+        run: cargo test --locked --workspace
+
+      - name: build
+        run: cargo build --locked -p ferripost-app
