@@ -57,12 +57,38 @@ fn is_embedding_model(name: &str) -> bool {
         || lower.contains("whisper")
 }
 
-/// Identifies models intended for System-One yes/no decisions (e.g. `clef-flash`).
+/// Whether the name belongs to a decision model. Those only score options
+/// that they are given and refuse to chat (<https://ollama.com/search?c=decision>).
 pub fn is_decision_model_name(name: &str) -> bool {
+    const FAMILIES: [&str; 6] = ["clef", "nimble", "tev1", "decision", "decider", "-jev"];
+    /// Too short to be looked for inside of other names.
+    const SHORT: [&str; 4] = ["d1", "d3", "kev", "laya"];
     let lower = name.to_ascii_lowercase();
-    ["clef", "nimble", "tev1"]
-        .iter()
-        .any(|family| lower.contains(family))
+    let own = lower.rsplit('/').next().unwrap_or_default();
+    let base = own.split([':', '-', '.']).next().unwrap_or_default();
+    SHORT.contains(&base) || FAMILIES.iter().any(|family| own.contains(family))
+}
+
+/// Asks Ollama whether a model only makes decisions. New ones have names that
+/// nobody knows yet. Other servers and old versions do not say: `false`.
+pub(crate) async fn only_decides(base_url: &str, model: &str, cancel: &CancellationToken) -> bool {
+    let ask = async {
+        let mut url = url::Url::parse(base_url).ok()?;
+        if !ferripost_core::is_loopback_host(url.host_str()?) {
+            return None;
+        }
+        url.set_path("/api/show");
+        let client = ai_http_client(base_url, LOCAL_PROBE_TIMEOUT).ok()?;
+        let body = serde_json::json!({ "model": model });
+        let response = client.post(url).json(&body).send().await.ok()?;
+        let details: Value = response.error_for_status().ok()?.json().await.ok()?;
+        let abilities = details.get("capabilities")?.as_array()?;
+        Some(abilities.iter().any(|ability| ability == "decision"))
+    };
+    tokio::select! {
+        answer = ask => answer.unwrap_or(false),
+        _ = cancel.cancelled() => false,
+    }
 }
 
 /// Parses an approximate parameter count in billions from a model tag (e.g. `qwen2.5:7b` -> `7.0`).
@@ -249,6 +275,35 @@ pub async fn detect_with_probes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decision_models_are_never_picked_for_chat() {
+        let decides = [
+            "d3:4b",
+            "d3.1-nano",
+            "d1-omni:3b",
+            "clef-2",
+            "pplx-decider",
+            "me/d3:2b",
+        ];
+        assert!(decides.iter().all(|name| is_decision_model_name(name)));
+        let chats = [
+            "bonsai-2:9b",
+            "qwen3:4b",
+            "gemma4:26b-mlx",
+            "deepseek-d3x:7b",
+            "d30:4b",
+        ];
+        assert!(chats.iter().all(|name| !is_decision_model_name(name)));
+        let models = [
+            "gemma4:26b-mlx",
+            "inkling-2-mini:26b-a5b-nvfp4",
+            "bonsai-2:9b",
+            "d3:4b",
+        ];
+        let picked = pick_local_models(&models.map(str::to_owned)).expect("models");
+        assert_eq!(picked.triage, "bonsai-2:9b");
+    }
 
     #[test]
     fn probes_are_loopback_only() {

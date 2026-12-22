@@ -53,7 +53,7 @@ Use one shared `DbHandle` per file. `read` borrows whichever of two read-only WA
 
 [Migrations](ferripost-db/src/migrate.rs) embed 001–060 SQL in index order from `crates/ferripost-db/migrations/`. Append only. Reject downgrades before WAL setup. Existing versioned databases get an encrypted, reopened and verified `.bak-vN` via `VACUUM INTO` before upgrades. Foreign key enforcement pauses for table rebuilds. Each transaction checks foreign keys before advancing `user_version`. Backups currently remain per source version.
 
-Search uses `message_words` (whole words and their beginnings), `messages_fts` (three-letter pieces, for parts of words) and `message_vectors` (meaning, one byte per number). Both text indexes are contentless. The meaning search keeps a one-bit outline of every vector in memory, picks about 1,000 mails with it and compares only their stored vectors. Searches carrying an operator, quotes or an exclusion use words only.
+Search uses `message_words` (whole words and their beginnings), `messages_fts` (three-letter pieces, for parts of words) and `message_vectors` (meaning, one byte per number). Both text indexes are contentless. The meaning search keeps an outline of every vector in memory, four bits per number, picks about 1,000 mails with it and compares only their stored vectors. Searches carrying an operator, quotes or an exclusion use words only.
 
 Background AI asks [`Pace`](ferripost-app/src/app/background/pace.rs) before and after each piece of work, so it stays out of the user's way. Jobs with `ai_jobs.requested = 1` come from "Scan for tasks", run without pauses, and never apply rules or the spam filter to mail older than 30 days.
 

@@ -56,7 +56,7 @@ impl QueryEmbedder for MockEmbedder {
 
 /// Bytes of one stored vector: one for each number.
 const STORED_BYTES: usize = EMBEDDING_DIMENSIONS;
-const WORDS: usize = EMBEDDING_DIMENSIONS / 64;
+const OUTLINE_BYTES: usize = EMBEDDING_DIMENSIONS / 2;
 /// Up to this many vectors are simply all compared.
 const FEW: usize = 1_000;
 /// The outlines pick so many mails, whose vectors are then compared exactly.
@@ -101,35 +101,107 @@ fn similarity(question: &[f32], stored: &[u8]) -> f32 {
     }
 }
 
-/// One bit for each number: whether it lies above the average.
-type Outline = [u64; WORDS];
+/// The numbers of a vector in sixteen steps each, two to a byte.
+type Outline = [u8; OUTLINE_BYTES];
 
-fn outline(values: impl Iterator<Item = f32>, average: &[f32]) -> Outline {
-    let mut bits = [0; WORDS];
-    for (place, (value, average)) in values.zip(average).enumerate() {
-        bits[place / 64] |= u64::from(value > *average) << (place % 64);
-    }
-    bits
+/// Where the steps of each number lie. The vectors of a language model all
+/// point in nearly the same direction, and some numbers vary much more than
+/// others, so every number has steps of its own around its average.
+#[derive(Debug)]
+struct Steps {
+    lowest: Vec<f32>,
+    size: Vec<f32>,
 }
 
-fn stored_outline(stored: &[u8], average: &[f32]) -> Outline {
+/// The steps reach so many standard deviations to both sides.
+const REACH: f32 = 2.8;
+const HIGHEST_STEP: f32 = 15.0;
+
+/// The numbers of a stored vector, brought to length 1.
+fn unit(stored: &[u8]) -> impl Iterator<Item = f32> + '_ {
     let values = stored.iter().map(|value| f32::from(value.cast_signed()));
-    // The average belongs to vectors of length 1.
-    let length = values
-        .clone()
-        .map(|value| value * value)
-        .sum::<f32>()
-        .sqrt();
-    let scale = if length > 0.0 { 1.0 / length } else { 0.0 };
-    outline(values.map(|value| value * scale), average)
+    let squares: f32 = values.clone().map(|value| value * value).sum();
+    let scale = if squares > 0.0 {
+        1.0 / squares.sqrt()
+    } else {
+        0.0
+    };
+    values.map(move |value| value * scale)
 }
 
-/// Outlines of all vectors in memory, about 100 bytes for each mail.
+impl Steps {
+    fn of<'a>(vectors: impl Iterator<Item = &'a [u8]>) -> Self {
+        let mut count = 0.0_f32;
+        let mut sums = vec![(0.0_f32, 0.0_f32); EMBEDDING_DIMENSIONS];
+        for stored in vectors {
+            count += 1.0;
+            for (sum, value) in sums.iter_mut().zip(unit(stored)) {
+                sum.0 += value;
+                sum.1 += value * value;
+            }
+        }
+        let count = count.max(1.0);
+        let (lowest, size) = sums
+            .into_iter()
+            .map(|(sum, squares)| {
+                let average = sum / count;
+                let spread = (squares / count - average * average).max(0.0).sqrt();
+                let reach = (REACH * spread).max(f32::EPSILON);
+                (average - reach, 2.0 * reach / HIGHEST_STEP)
+            })
+            .unzip();
+        Self { lowest, size }
+    }
+
+    fn outline(&self, stored: &[u8]) -> Outline {
+        let mut outline = [0; OUTLINE_BYTES];
+        let steps = self.lowest.iter().zip(&self.size);
+        for (place, (value, (lowest, size))) in unit(stored).zip(steps).enumerate() {
+            // Cutting off after adding a half rounds, and is faster than `round`.
+            let step = ((value - lowest) / size + 0.5).clamp(0.0, HIGHEST_STEP) as u8;
+            outline[place / 2] |= step << (4 * (place % 2));
+        }
+        outline
+    }
+
+    /// What one step of each number adds to the similarity with the question,
+    /// as whole numbers, which are faster to add up.
+    fn weights(&self, question: &[f32]) -> Vec<[i16; 2]> {
+        let weights: Vec<f32> = question
+            .iter()
+            .zip(&self.size)
+            .map(|(q, s)| q * s)
+            .collect();
+        let largest = weights.iter().fold(0.0_f32, |most, w| most.max(w.abs()));
+        // The product with the highest step still fits into 16 bits.
+        let scale = if largest > 0.0 {
+            2_000.0 / largest
+        } else {
+            0.0
+        };
+        weights
+            .chunks_exact(2)
+            .map(|pair| [pair[0], pair[1]].map(|weight| (weight * scale).round() as i16))
+            .collect()
+    }
+}
+
+/// How similar the outline is to the question. Only good for comparing mails.
+fn closeness(outline: &Outline, weights: &[[i16; 2]]) -> i32 {
+    outline
+        .iter()
+        .zip(weights)
+        .map(|(steps, [low, high])| {
+            i32::from(i16::from(steps & 15) * low) + i32::from(i16::from(steps >> 4) * high)
+        })
+        .sum()
+}
+
+/// Outlines of all vectors in memory, about 400 bytes for each mail.
 ///
-/// The vectors of a language model all point in nearly the same direction.
-/// Compared with their average, one bit for each number is enough to find the
-/// mails that come into question; their stored vectors then decide. That spares
-/// reading and decrypting every vector for every search.
+/// They are close enough to the vectors to find the mails that come into
+/// question; their stored vectors then decide. That spares reading and
+/// decrypting every vector for every search.
 #[derive(Default)]
 pub struct VectorIndex {
     loaded: Mutex<Outlines>,
@@ -138,7 +210,7 @@ pub struct VectorIndex {
 #[derive(Default)]
 struct Outlines {
     /// Missing while there are only a few vectors.
-    average: Option<Vec<f32>>,
+    steps: Option<Steps>,
     rows: Vec<i64>,
     outlines: Vec<Outline>,
 }
@@ -189,51 +261,35 @@ impl Outlines {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?
             .collect::<rusqlite::Result<_>>()?;
-        let average = match &self.average {
-            Some(average) => average,
-            None if rows.len() > FEW => self.average.insert(average_of(&rows)),
+        let steps = match &self.steps {
+            Some(steps) => steps,
+            None if rows.len() > FEW => {
+                let vectors = rows.iter().map(|(_, stored)| &stored[..]);
+                self.steps.insert(Steps::of(vectors))
+            }
             None => return Ok(false),
         };
         for (row, stored) in &rows {
             self.rows.push(*row);
-            self.outlines.push(stored_outline(stored, average));
+            self.outlines.push(steps.outline(stored));
         }
         Ok(rows.len() == LOAD_STEP)
     }
 
     /// The rows whose outline is closest to the question. `None` means all.
     fn pick(&self, question: &[f32]) -> Option<Vec<i64>> {
-        let average = self.average.as_ref()?;
-        let question = outline(question.iter().copied(), average);
-        let differences: Vec<u16> = self
+        let weights = self.steps.as_ref()?.weights(question);
+        let mut mails: Vec<(i32, i64)> = self
             .outlines
             .iter()
-            .map(|outline| {
-                let bits = outline
-                    .iter()
-                    .zip(&question)
-                    .map(|(a, b)| (a ^ b).count_ones());
-                bits.sum::<u32>() as u16
-            })
+            .zip(&self.rows)
+            .map(|(outline, row)| (closeness(outline, &weights), *row))
             .collect();
-        let mut counts = [0_usize; EMBEDDING_DIMENSIONS + 1];
-        for difference in &differences {
-            counts[usize::from(*difference)] += 1;
+        if mails.len() > PICKED {
+            mails.select_nth_unstable_by(PICKED, |a, b| b.cmp(a));
+            mails.truncate(PICKED);
         }
-        let mut total = 0;
-        let farthest = counts.iter().position(|count| {
-            total += count;
-            total >= PICKED
-        });
-        let farthest = farthest.unwrap_or(EMBEDDING_DIMENSIONS);
-        Some(
-            differences
-                .iter()
-                .zip(&self.rows)
-                .filter(|(difference, _)| usize::from(**difference) <= farthest)
-                .map(|(_, row)| *row)
-                .collect(),
-        )
+        Some(mails.into_iter().map(|(_, row)| row).collect())
     }
 }
 
@@ -241,40 +297,18 @@ impl Outlines {
 /// pick so that the `nearest` best ones are among them.
 #[cfg(any(test, feature = "test-util"))]
 pub fn outline_place(stored: &[Vec<u8>], question: &[f32], nearest: usize) -> usize {
-    let rows: Vec<(i64, Vec<u8>)> = (0..).zip(stored.iter().cloned()).collect();
-    let average = average_of(&rows);
-    let asked = outline(question.iter().copied(), &average);
-    let mut mails: Vec<(f32, u32)> = stored
+    let steps = Steps::of(stored.iter().map(|vector| &vector[..]));
+    let weights = steps.weights(question);
+    let mut mails: Vec<(f32, i32)> = stored
         .iter()
         .map(|vector| {
-            let bits = stored_outline(vector, &average);
-            let bits = bits.iter().zip(&asked).map(|(a, b)| (a ^ b).count_ones());
-            (similarity(question, vector), bits.sum())
+            let quick = closeness(&steps.outline(vector), &weights);
+            (similarity(question, vector), quick)
         })
         .collect();
     mails.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let farthest = mails.iter().take(nearest).map(|mail| mail.1).max();
-    mails.iter().filter(|mail| Some(mail.1) <= farthest).count()
-}
-
-fn average_of(rows: &[(i64, Vec<u8>)]) -> Vec<f32> {
-    let mut sum = vec![0.0_f32; EMBEDDING_DIMENSIONS];
-    for (_, stored) in rows {
-        let values = stored.iter().map(|value| f32::from(value.cast_signed()));
-        let length = values
-            .clone()
-            .map(|value| value * value)
-            .sum::<f32>()
-            .sqrt();
-        if length > 0.0 {
-            sum.iter_mut()
-                .zip(values)
-                .for_each(|(sum, value)| *sum += value / length);
-        }
-    }
-    let count = rows.len() as f32;
-    sum.iter_mut().for_each(|value| *value /= count);
-    sum
+    let farthest = mails.iter().take(nearest).map(|mail| mail.1).min();
+    mails.iter().filter(|mail| Some(mail.1) >= farthest).count()
 }
 
 /// Compares the stored vectors themselves. Only mail that may be found counts.
@@ -477,6 +511,29 @@ mod tests {
         let after = index.candidates(&db.conn, &question, None, 20)?;
         assert!(after.iter().all(|(id, _)| *id != late));
         Ok(())
+    }
+
+    /// Questions of a real model lie apart from the mails, and a few numbers
+    /// are far larger than the others. Both misled a simpler outline.
+    #[test]
+    fn outlines_are_exact_enough_for_questions_unlike_any_mail() {
+        let uneven = |mut vector: Vec<f32>| {
+            for place in [17, 203, 590] {
+                vector[place] *= 12.0;
+            }
+            vector
+        };
+        let mails: Vec<Vec<u8>> = (0..3_000)
+            .map(|seed| encode_vector(&uneven(crowded(seed))))
+            .collect();
+        let apart = synthetic_embedding(77);
+        for seed in 0..10 {
+            let question = crowded(70_000 + seed);
+            let question = question.iter().zip(apart.iter()).map(|(q, a)| q + 0.6 * a);
+            let place = outline_place(&mails, &uneven(question.collect()), 10);
+            // One in a hundred is what the app can afford with 100,000 mails.
+            assert!(place <= 30, "{place} of 3,000");
+        }
     }
 
     #[test]

@@ -30,6 +30,8 @@
 ### Changed
 
 - Search stays fast in very large mailboxes. Whole words come first, then parts of words and similar meanings. Word results show at once, and a search stops when you type on. The first start after the update rebuilds the search index once, which can take minutes with very many mails.
+- Search by meaning finds the best mails more reliably in mailboxes with more than 1,000 mails. It needs about 400 bytes of memory for each mail.
+- Decision models such as `d3`, which only score given options, are no longer chosen for sorting, summaries or drafts. Where that has happened, Ferripost picks another installed model by itself.
 - Background AI waits for a pause in your typing, rests between mails while you use the Mac, and slows down on battery or when the Mac is hot.
 - Every saved change is on the disk before Ferripost reports it as saved, also after a power cut (`synchronous=FULL` with `fullfsync`).
 - The windows, dialogs, settings and welcome steps follow Noctua in layout, wording and keyboard shortcuts, in all five themes.
