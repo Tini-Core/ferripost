@@ -25,9 +25,9 @@ fn check(code: i32) -> Result<()> {
     }
 }
 
-fn apply_key(db: &Connection, key: &DbKey) -> Result<()> {
-    // SQLCipher interprets unadorned bytes as a passphrase. Use its raw-key
-    // notation directly in a scrubbed buffer, never a formatted SQL statement.
+/// SQLCipher takes unadorned bytes as a passphrase. This is its raw-key
+/// notation, in a buffer that is scrubbed and never part of an SQL statement.
+fn raw_key(key: &DbKey) -> Zeroizing<[u8; 67]> {
     let mut raw = Zeroizing::new([0u8; 67]);
     raw[..2].copy_from_slice(b"x'");
     raw[66] = b'\'';
@@ -36,9 +36,24 @@ fn apply_key(db: &Connection, key: &DbKey) -> Result<()> {
         pair[0] = HEX[usize::from(byte >> 4)];
         pair[1] = HEX[usize::from(byte & 15)];
     }
+    raw
+}
+
+fn apply_key(db: &Connection, key: &DbKey) -> Result<()> {
+    let raw = raw_key(key);
     // SAFETY: the live, exclusively accessed connection owns the main handle.
     // SQLCipher copies the 67 bytes synchronously before raw is zeroized.
     check(unsafe { ffi::sqlite3_key_v2(db.handle(), c"main".as_ptr(), raw.as_ptr().cast(), 67) })
+}
+
+/// Attaches another database with the same key as `source`.
+pub(super) fn attach(db: &Connection, path: &Path, key: &DbKey) -> Result<()> {
+    let path = path.to_str().ok_or(DbError::Backup)?;
+    db.execute(
+        "ATTACH DATABASE ?1 AS source KEY ?2",
+        rusqlite::params![path, raw_key(key).as_slice()],
+    )?;
+    Ok(())
 }
 
 pub(super) fn open(path: &Path, key: &DbKey, access: OpenFlags) -> Result<Connection> {

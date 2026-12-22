@@ -6,6 +6,8 @@ mod cipher;
 mod migrate;
 pub use migrate::LATEST_VERSION;
 pub mod repos;
+mod safety_copy;
+pub use safety_copy::{Restored, has_safety_copy};
 pub mod vault;
 
 use rusqlite::{Connection, OpenFlags, Transaction};
@@ -32,6 +34,8 @@ pub enum DbError {
     Backup,
     #[error("could not initialize SQLCipher or sqlite-vec (SQLite code {0})")]
     Initialization(i32),
+    #[error("the database file is damaged")]
+    Damaged,
     #[error("WAL mode unavailable")]
     WalUnavailable,
     #[error("blocking database task cancelled or panicked")]
@@ -123,8 +127,10 @@ pub fn open_in_memory() -> Result<Connection> {
 
 enum DbPool {
     Wal {
-        writer: Mutex<Connection>,
         readers: Box<[Mutex<Connection>; 2]>,
+        /// After the readers, because fields are dropped in this order: only a
+        /// writer that closes last moves the log into the database file.
+        writer: Mutex<Connection>,
         next_reader: AtomicUsize,
         /// Path and key retained so background async stages can open their
         /// own dedicated connection (ferripost-mail's `sync_folder_list` /

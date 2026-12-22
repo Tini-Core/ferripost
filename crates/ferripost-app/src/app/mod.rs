@@ -50,6 +50,7 @@ pub(crate) mod shell_panes;
 pub(crate) mod shell_wiring;
 mod single_keys;
 pub mod startup;
+pub(crate) mod storage;
 pub(crate) mod work_wire;
 
 #[cfg(test)]

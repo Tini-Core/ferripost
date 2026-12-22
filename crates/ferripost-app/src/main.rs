@@ -32,6 +32,7 @@ pub mod reader;
 pub mod select;
 pub mod settings_ui;
 mod shell;
+mod start_failure;
 pub mod text_edit;
 mod theme;
 mod type_scale;
@@ -101,9 +102,10 @@ fn main() {
     let runtime = match boot(dev) {
         Ok(runtime) => runtime,
         Err(error) => {
-            // Fail closed: no vault key, no window. There is no plaintext
+            // Fail closed: no vault key, no mailbox. There is no plaintext
             // database fallback.
             eprintln!("Ferripost could not start: {error}");
+            start_failure::show(error);
             std::process::exit(1);
         }
     };
