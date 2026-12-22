@@ -7,8 +7,10 @@ use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, fmt, t};
 
 use crate::keyboard::{AccountHotkey, account_filter_for_hotkey, account_hotkey_for_index};
+use crate::lists::filter_controls::{filter_label, filter_popup, funnel_button};
 use crate::lists::inbox_list::InboxList;
-use crate::theme::{Palette, Theme};
+use crate::theme::Palette;
+use crate::ui_kit::Look;
 
 /// Events the account filter emits through the owning list. The filter itself is a plain field of the list, not
 /// an entity, so the list re-emits for the shell.
@@ -29,44 +31,42 @@ pub struct AccountFilterEntry {
     pub color: u32,
 }
 
-/// The color mark of the filter value: the active account's swatch, or a
-/// stack of up to three account colors for "all" (`AccountFilterMark`).
+/// The color of the active account, or up to three overlapping colors for all
+/// accounts.
 fn filter_mark(
     accounts: &[AccountFilterEntry],
     active: Option<&AccountFilterEntry>,
     palette: &Palette,
 ) -> AnyElement {
-    match active {
-        Some(account) => div()
-            .w(px(10.))
-            .h(px(10.))
+    if let Some(account) = active {
+        return div()
             .flex_none()
-            .rounded_full()
+            .size(px(12.))
             .bg(rgb(account.color))
-            .into_any_element(),
-        None => {
-            let colors: Vec<u32> = if accounts.is_empty() {
-                vec![palette.border]
-            } else {
-                accounts.iter().take(3).map(|a| a.color).collect()
-            };
-            div()
-                .flex()
-                .items_center()
-                .flex_none()
-                .children(colors.into_iter().enumerate().map(|(index, color)| {
-                    div()
-                        .w(px(8.))
-                        .h(px(8.))
-                        .rounded_full()
-                        .bg(rgb(color))
-                        .when(index > 0, |el| el.ml(px(-3.)))
-                        .border_1()
-                        .border_color(rgb(palette.pane))
-                }))
-                .into_any_element()
-        }
+            .into_any_element();
     }
+    let colors: Vec<u32> = if accounts.is_empty() {
+        vec![palette.border]
+    } else {
+        accounts.iter().take(3).map(|a| a.color).collect()
+    };
+    div()
+        .flex_none()
+        .relative()
+        .w(px(18.))
+        .h(px(12.))
+        .children(colors.into_iter().enumerate().map(|(index, color)| {
+            div()
+                .absolute()
+                .top(px(1.))
+                .left(px(index as f32 * 5.))
+                .w(px(7.))
+                .h(px(10.))
+                .bg(rgb(color))
+                .border_1()
+                .border_color(rgb(palette.content))
+        }))
+        .into_any_element()
 }
 
 /// The account filter control.
@@ -120,237 +120,180 @@ impl AccountFilter {
         account_filter_for_hotkey(key, self.accounts.len())
     }
 
-    pub fn render(
-        &self,
-        lang: Language,
-        theme: Theme,
-        palette: &Palette,
-        entity: &Entity<InboxList>,
-    ) -> AnyElement {
-        let radius = crate::chrome::control_radius(theme);
-        let label = self.active_label(lang);
+    pub fn render(&self, lang: Language, look: Look, entity: &Entity<InboxList>) -> AnyElement {
+        let palette = look.palette;
         let selectable = self.selectable();
-        let display = self.display_account().cloned();
-
-        let mut control = div()
+        let toggle = entity.clone();
+        div()
             .id("account-filter")
             .debug_selector(|| "account-filter".into())
+            .relative()
             .flex()
             .items_center()
-            .gap_2()
-            .w_full()
-            .px_3()
-            .py_1()
+            .gap(px(5.))
+            .min_h(px(24.))
+            .fs_xs()
+            .line_tight()
+            .font_weight(gpui::FontWeight::MEDIUM)
             // Clicks inside the control never reach the list's
             // outside-click dismiss.
             .on_click(|_, _, cx: &mut App| cx.stop_propagation())
-            .child(
-                div()
-                    .fs_xs()
-                    .text_color(rgb(palette.text3))
-                    .child(t(lang, StringKey::MailboxFilterLabel)),
-            )
+            .child(filter_label(t(lang, StringKey::MailboxFilterLabel), look))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .child(filter_mark(&self.accounts, display.as_ref(), palette))
-                    .child(
+                    .gap(px(6.))
+                    .min_w_0()
+                    .text_color(rgb(palette.text))
+                    .child(filter_mark(&self.accounts, self.display_account(), palette))
+                    .child(div().one_line().child(self.active_label(lang))),
+            )
+            .child(
+                funnel_button(
+                    "account-filter-trigger",
+                    self.open,
+                    self.filter.is_some(),
+                    look,
+                )
+                .when(selectable, |el| {
+                    el.on_click(move |_, _, cx: &mut App| {
+                        toggle.update(cx, |list, cx| {
+                            list.account_filter.open = !list.account_filter.open;
+                            cx.notify();
+                        });
+                    })
+                }),
+            )
+            .when(self.open && selectable, |el| {
+                el.child(
+                    gpui::deferred(
                         div()
-                            .fs_xs()
-                            .text_color(rgb(palette.text2))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(label.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .id("account-filter-trigger")
-                    .debug_selector(|| "account-filter-trigger".into())
-                    .w(px(20.))
-                    .h(px(20.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(radius))
-                    .when(selectable, |el| {
-                        el.cursor_pointer()
-                            .text_color(rgb(if self.filter.is_some() {
-                                palette.accent
-                            } else {
-                                palette.text3
-                            }))
-                            .hover(|el| el.bg(rgb(palette.hover)))
-                            .on_click({
-                                let entity = entity.clone();
-                                move |_, _, cx: &mut App| {
-                                    cx.update_entity(&entity, |list, cx| {
-                                        let open = !list.account_filter.open;
-                                        list.account_filter.open = open;
-                                        cx.notify();
-                                    });
-                                }
-                            })
-                    })
-                    .when(!selectable, |el| {
-                        el.opacity(0.45).text_color(rgb(palette.text3))
-                    })
-                    .child("▾"),
-            );
-
-        if self.open && selectable {
-            let mut menu = div()
-                .id("account-filter-menu")
-                .debug_selector(|| "account-filter-menu".into())
-                .flex()
-                .flex_col()
-                .w_full()
-                .mt_1()
-                .p_1()
-                .gap_1()
-                .rounded(px(radius))
-                .border_1()
-                .border_color(rgb(palette.border))
-                .bg(rgb(palette.raised))
-                .shadow_sm();
-            menu = menu.child(self.menu_row(
-                None,
-                SharedString::from("account-filter-option-all"),
-                t(lang, StringKey::MailboxFilterAll).to_owned(),
-                fmt(
-                    lang,
-                    StringKey::MailboxFilterCount,
-                    &[("n", &self.accounts.len().to_string())],
-                ),
-                Some("0"),
-                palette,
-                radius,
-                entity,
-            ));
-            for (index, account) in self.accounts.iter().enumerate() {
-                let hotkey = account_hotkey_for_index(index).map(|c| c.to_string());
-                menu = menu.child(self.menu_row(
-                    Some(account.id),
-                    SharedString::from(format!("account-filter-option-{}", account.id)),
-                    if account.account_name.is_empty() {
-                        account.email.clone()
-                    } else {
-                        account.account_name.clone()
-                    },
-                    account.email.clone(),
-                    hotkey.as_deref(),
-                    palette,
-                    radius,
-                    entity,
-                ));
-            }
-            control = control.child(menu);
-        }
-
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .child(control)
+                            .absolute()
+                            .top(px(28.))
+                            .left_0()
+                            .child(self.menu(lang, look, entity)),
+                    )
+                    .with_priority(1),
+                )
+            })
             .into_any_element()
     }
 
-    /// One menu row (`account-filter-option`): mark, name over email, hotkey
-    /// chip and check mark. Clicking selects the account, closes the menu and
-    /// emits [`AccountFilterEvent::Select`].
-    #[allow(clippy::too_many_arguments)]
-    fn menu_row(
-        &self,
-        account_id: Option<u64>,
-        id: SharedString,
-        title: String,
-        subtitle: String,
-        hotkey: Option<&str>,
-        palette: &Palette,
-        radius: f32,
-        entity: &Entity<InboxList>,
-    ) -> AnyElement {
+    fn menu(&self, lang: Language, look: Look, entity: &Entity<InboxList>) -> AnyElement {
+        let all = MenuRow {
+            account: None,
+            title: t(lang, StringKey::MailboxFilterAll).to_owned(),
+            subtitle: fmt(
+                lang,
+                StringKey::MailboxFilterCount,
+                &[("n", &self.accounts.len().to_string())],
+            ),
+            key: Some("0".to_owned()),
+        };
+        let accounts = self
+            .accounts
+            .iter()
+            .enumerate()
+            .map(|(index, account)| MenuRow {
+                account: Some(account),
+                title: if account.account_name.is_empty() {
+                    account.email.clone()
+                } else {
+                    account.account_name.clone()
+                },
+                subtitle: account.email.clone(),
+                key: account_hotkey_for_index(index).map(|key| key.to_string()),
+            });
+        filter_popup("account-filter-menu", 292., look)
+            .children(
+                std::iter::once(all)
+                    .chain(accounts)
+                    .map(|row| self.menu_row(row, look, entity)),
+            )
+            .into_any_element()
+    }
+
+    /// One choice: mark, name over address, key and check mark.
+    fn menu_row(&self, row: MenuRow, look: Look, entity: &Entity<InboxList>) -> AnyElement {
+        let palette = look.palette;
+        let account_id = row.account.map(|account| account.id);
         let checked = self.filter == account_id;
-        let account = account_id.and_then(|id| self.accounts.iter().find(|a| a.id == id));
-        let selector = id.to_string();
+        let id = match account_id {
+            Some(id) => format!("account-filter-option-{id}"),
+            None => "account-filter-option-all".to_owned(),
+        };
+        let selector = id.clone();
+        let entity = entity.clone();
         div()
-            .id(id)
+            .id(SharedString::from(id))
             .debug_selector(move || selector)
             .flex()
             .items_center()
-            .gap_2()
-            .w_full()
-            .px_2()
-            .py_1()
-            .rounded(px(radius))
+            .gap(px(8.))
+            .min_h(px(44.))
+            .px(px(9.))
+            .py(px(7.))
+            .border_b_1()
+            .border_color(rgb(palette.border))
             .cursor_pointer()
-            .when(checked, |el| el.bg(rgb(palette.selected)))
-            .hover(|el| el.bg(rgb(palette.hover)))
-            .on_click({
-                let entity = entity.clone();
-                move |_, _, cx: &mut App| {
-                    cx.update_entity(&entity, |list, cx| {
-                        list.account_filter.filter = account_id;
-                        list.account_filter.open = false;
-                        cx.emit(AccountFilterEvent::Select(account_id));
-                        cx.notify();
-                    });
-                }
+            .when(checked, |el| el.bg(rgb(palette.pane)))
+            .hover(|el| el.bg(rgb(palette.selected)))
+            .on_click(move |_, _, cx: &mut App| {
+                entity.update(cx, |list, cx| {
+                    list.account_filter.filter = account_id;
+                    list.account_filter.open = false;
+                    cx.emit(AccountFilterEvent::Select(account_id));
+                    cx.notify();
+                });
             })
-            .child(filter_mark(&self.accounts, account, palette))
+            .child(div().flex_none().w(px(18.)).child(filter_mark(
+                &self.accounts,
+                row.account,
+                palette,
+            )))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
-                    .flex_1()
-                    .min_w(px(0.))
+                    .gap(px(3.))
                     .child(
                         div()
-                            .fs_md()
+                            .one_line()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(rgb(palette.text))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(title),
+                            .child(row.title),
                     )
                     .child(
                         div()
-                            .fs_xs()
-                            .text_color(rgb(palette.text3))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(subtitle),
+                            .one_line()
+                            .font_weight(gpui::FontWeight::NORMAL)
+                            .text_color(rgb(palette.text2))
+                            .child(row.subtitle),
                     ),
             )
-            .when_some(hotkey, |el, hotkey| {
-                el.child(
-                    div()
-                        .border_1()
-                        .border_color(rgb(palette.border))
-                        .rounded(px(radius.min(4.)))
-                        .px_1()
-                        .fs_xs()
-                        .text_color(rgb(palette.text3))
-                        .child(hotkey.to_owned()),
-                )
-            })
+            .children(row.key.map(|key| look.kbd(key)))
             .child(
                 div()
+                    .flex_none()
                     .w(px(12.))
-                    .fs_xs()
+                    .fs_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(palette.accent))
-                    .child(if checked { "✓" } else { "" }),
+                    .when(checked, |el| el.child("✓")),
             )
             .into_any_element()
     }
+}
+
+/// One choice of the account menu; no account stands for all of them.
+struct MenuRow<'a> {
+    account: Option<&'a AccountFilterEntry>,
+    title: String,
+    subtitle: String,
+    key: Option<String>,
 }
 
 #[cfg(test)]

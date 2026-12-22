@@ -107,7 +107,7 @@ pub fn timed_block(
                     div()
                         .flex_1()
                         .min_w(px(0.))
-                        .truncate()
+                        .one_line()
                         .fs_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(p.text))
@@ -121,7 +121,7 @@ pub fn timed_block(
             div()
                 .fs_xs()
                 .text_color(rgb(p.text3))
-                .truncate()
+                .one_line()
                 .child(meta),
         );
     }
@@ -175,7 +175,7 @@ pub fn banner_bar(
             div()
                 .flex_1()
                 .min_w(px(0.))
-                .truncate()
+                .one_line()
                 .fs_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(0xffffff))
@@ -239,7 +239,7 @@ pub fn month_chip(
             div()
                 .flex_1()
                 .min_w(px(0.))
-                .truncate()
+                .one_line()
                 .fs_xs()
                 .text_color(rgb(fg))
                 .when(cancelled, |el| el.line_through())

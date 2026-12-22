@@ -9,7 +9,13 @@
 use crate::type_scale::TypeScale as _;
 use gpui::{AnyElement, ElementId, IntoElement, SharedString, div, prelude::*, px, rgb};
 
-use crate::theme::{Palette, Theme};
+use crate::icons::{IconKind, icon};
+use crate::theme::Palette;
+use crate::ui_kit::Look;
+
+/// The grip is wider than its line, so it is easy to catch.
+pub const HANDLE_WIDTH: f32 = 9.;
+pub const COLLAPSE_WIDTH: f32 = 16.;
 
 /// The collapsible side columns.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -247,19 +253,13 @@ pub fn key_step_width(side: PaneSide, arrow_right: bool, stored_width: f32) -> f
     stored_width + if grow { KEY_STEP } else { -KEY_STEP }
 }
 
-/// The collapsed column: a narrow vertical strip, one click expands it again
-/// (`PaneStrip`). The arrow points in the direction the column opens; the
-/// label stacks vertically, and an auto-collapsed strip dims it.
-pub fn pane_strip(
-    side: PaneSide,
-    label: &str,
-    auto_collapsed: bool,
-    theme: Theme,
-    palette: &Palette,
-) -> AnyElement {
-    let opens_right = side == PaneSide::Left;
-    let arrow = if opens_right { "›" } else { "‹" };
-    let radius = super::control_radius(theme);
+/// The collapsed column: a narrow strip, one click expands it again. The arrow
+/// points in the direction the column opens.
+pub fn pane_strip(side: PaneSide, label: &str, palette: &Palette) -> AnyElement {
+    let arrow = match side {
+        PaneSide::Left => IconKind::Right,
+        PaneSide::Right => IconKind::Left,
+    };
     div()
         .id("pane-strip")
         .w(px(STRIP_WIDTH))
@@ -267,83 +267,93 @@ pub fn pane_strip(
         .flex()
         .flex_col()
         .items_center()
-        .justify_center()
-        .gap_2()
+        .gap(px(10.))
+        .py(px(12.))
         .bg(rgb(palette.pane))
-        .border_1()
         .border_color(rgb(palette.border))
-        .rounded(px(radius))
+        .map(|el| match side {
+            PaneSide::Left => el.border_r_1(),
+            PaneSide::Right => el.border_l_1(),
+        })
         .cursor_pointer()
-        .hover(|el| el.bg(rgb(palette.hover)))
-        .child(div().text_color(rgb(palette.text2)).child(arrow))
-        .children(label.chars().map(|c| {
+        .fs_sm()
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(rgb(palette.text2))
+        .hover(|el| el.bg(rgb(palette.selected)).text_color(rgb(palette.text)))
+        .child(icon(arrow, 14., rgb(palette.text2)))
+        // GPUI cannot turn text, so the letters stand on top of each other.
+        .child(
             div()
-                .fs_xs()
-                .text_color(rgb(if auto_collapsed {
-                    palette.text3
-                } else {
-                    palette.text2
-                }))
-                .child(c.to_string())
-        }))
+                .flex()
+                .flex_col()
+                .items_center()
+                .line_height(px(15.))
+                .children(label.chars().map(|letter| letter.to_string())),
+        )
         .into_any_element()
 }
 
-/// The visible collapse button on the column's inner edge (`pane-collapse`):
-/// the counterpart to the rail header's collapse button. One click collapses
-/// the column; the chevron points in the direction the column folds to.
-/// `name` is the pane's debug name ("list" / "rail") and keeps the element
-/// id unique; `on_click` is wired by the owning view (it owns the state).
+/// The small tab in the middle of a column's inner edge that folds it away.
+/// The caller places it; it is centered on the edge.
 pub fn pane_collapse_button(
     side: PaneSide,
     name: &'static str,
-    theme: Theme,
-    palette: &Palette,
+    tip: String,
+    look: Look,
+    language: ferripost_core::Language,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    let radius = super::control_radius(theme);
-    let chevron = if side == PaneSide::Left { "‹" } else { "›" };
+    let palette = look.palette;
+    let arrow = match side {
+        PaneSide::Left => IconKind::Left,
+        PaneSide::Right => IconKind::Right,
+    };
     div()
         .id(ElementId::Name(SharedString::from(format!(
             "pane-collapse-{name}"
         ))))
         .debug_selector(move || format!("pane-collapse-{name}"))
-        .absolute()
-        .top(px(6.))
-        .when(side == PaneSide::Left, |el| el.right(px(7.)))
-        .when(side == PaneSide::Right, |el| el.left(px(7.)))
         .flex()
         .items_center()
         .justify_center()
-        .w(px(18.))
-        .h(px(18.))
-        .rounded(px(radius.min(6.)))
+        .w(px(COLLAPSE_WIDTH))
+        .h(px(40.))
+        .rounded(look.small())
         .border_1()
         .border_color(rgb(palette.border))
-        .bg(rgb(palette.raised))
-        .fs_xs()
-        .text_color(rgb(palette.text3))
+        .bg(rgb(palette.content))
+        .shadow(vec![gpui::BoxShadow {
+            color: gpui::hsla(0.58, 0.13, 0.14, 0.12),
+            offset: gpui::point(px(0.), px(1.)),
+            blur_radius: px(2.),
+            spread_radius: px(0.),
+        }])
         .cursor_pointer()
-        .hover(|el| el.bg(rgb(palette.hover)).text_color(rgb(palette.text)))
+        .occlude()
+        .hover(|el| el.bg(rgb(palette.selected)))
+        .tooltip(super::sidebar::tooltip_for(tip, None, language))
         .on_click(on_click)
-        .child(chevron)
+        .child(icon(arrow, 12., rgb(palette.text2)))
         .into_any_element()
 }
 
-/// The drag handle on the inner edge of a column (`pane-handle`): a thin
-/// vertical grip that highlights on hover. Drag wiring lives in the owning
-/// view via [`PaneDrag`]; double-click, Enter and the arrow keys are wired
-/// by the owning view as well.
-pub fn pane_resize_handle(side: PaneSide, palette: &Palette) -> AnyElement {
+/// The grip over a column's inner edge. It shows a line while the pointer is
+/// on it; the owning view wires dragging and the keys.
+pub fn pane_resize_handle(palette: &Palette) -> AnyElement {
     div()
         .id("pane-handle")
-        .w(px(5.))
+        .group("pane-handle")
+        .w(px(HANDLE_WIDTH))
         .h_full()
-        .flex_none()
+        .flex()
+        .justify_center()
         .cursor_col_resize()
-        .bg(rgb(palette.border))
-        .hover(|el| el.bg(rgb(palette.accent)))
-        .when(side == PaneSide::Right, |el| el.ml(px(-5.)))
+        .child(
+            div()
+                .w(px(3.))
+                .h_full()
+                .group_hover("pane-handle", |el| el.bg(rgb(palette.accent))),
+        )
         .into_any_element()
 }
 

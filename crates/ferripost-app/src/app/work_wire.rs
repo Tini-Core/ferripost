@@ -246,76 +246,42 @@ impl Shell {
         .detach();
     }
 
+    /// Reads the folders and counts in the background and shows them.
     pub(crate) fn refresh_sidebar_folders(&mut self, cx: &mut Context<Self>) {
         let db = self.services.db().clone();
-        let read = db.read(|conn| {
-            let mut folders_out: Vec<FolderEntry> = Vec::new();
-            let mut stmt = conn.prepare(
-                "SELECT f.id, f.account_id, f.path, f.delimiter, f.special_use,
-                        (SELECT count(DISTINCT m.thread_key) FROM messages m WHERE m.folder_id = f.id AND m.seen = 0),
-                        (SELECT count(DISTINCT m.thread_key) FROM messages m WHERE m.folder_id = f.id)
-                 FROM folders f
-                 ORDER BY f.account_id, f.path COLLATE NOCASE",
-            )?;
-            let rows = stmt.query_map([], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, i64>(5)?,
-                    row.get::<_, i64>(6)?,
-                ))
-            })?;
-            for row in rows {
-                let (id, account_id, path, delimiter, special_use, unread, threads) = row?;
-                let name = match delimiter.as_deref() {
-                    Some(d) if !d.is_empty() => path.rsplit(d).next().unwrap_or(&path).to_owned(),
-                    _ => path.clone(),
+        let read = cx
+            .background_executor()
+            .spawn(async move { db.read_err(repos::sidebar_counts) });
+        self.sidebar_task = Some(cx.spawn(async move |shell, cx| {
+            let counts = read.await;
+            let _ = shell.update(cx, |shell, cx| match counts {
+                Ok(counts) => shell.show_sidebar_counts(counts, cx),
+                Err(error) => eprintln!("sidebar counts unavailable: {error}"),
+            });
+        }));
+    }
+
+    fn show_sidebar_counts(&mut self, counts: repos::SidebarCounts, cx: &mut Context<Self>) {
+        let folders: Vec<FolderEntry> = counts
+            .folders
+            .into_iter()
+            .map(|folder| {
+                let name = match folder.delimiter.as_deref() {
+                    Some(d) if !d.is_empty() => folder.path.rsplit(d).next(),
+                    _ => None,
                 };
-                folders_out.push(FolderEntry {
-                    id: id.unsigned_abs(),
-                    account_id: account_id.unsigned_abs(),
-                    name,
-                    path,
-                    delimiter,
-                    role: folder_role_of(special_use.as_deref()),
-                    unread_count: unread.max(0) as usize,
-                    thread_count: threads.max(0) as usize,
-                });
-            }
-            let open_tasks = repos::list_tasks(conn, repos::TaskStatus::Open, 500)
-                .map_err(DbError::into_rusqlite)?
-                .len();
-            let waiting_count = repos::list_open_followups(conn)
-                .map_err(DbError::into_rusqlite)?
-                .len();
-            let needs_you: i64 = conn.query_row(
-                "SELECT count(DISTINCT m.thread_key) FROM messages m
-                 JOIN folders f ON f.id = m.folder_id
-                 WHERE f.special_use = '\\Inbox' AND m.needs_reply = 1",
-                [],
-                |row| row.get(0),
-            )?;
-            let inbox_unread: i64 = conn.query_row(
-                "SELECT count(DISTINCT m.thread_key) FROM messages m
-                 JOIN folders f ON f.id = m.folder_id
-                 WHERE f.special_use = '\\Inbox' AND m.seen = 0",
-                [],
-                |row| row.get(0),
-            )?;
-            Ok((
-                folders_out,
-                open_tasks,
-                waiting_count,
-                needs_you.max(0) as usize,
-                inbox_unread.max(0) as usize,
-            ))
-        });
-        let Ok((folders, tasks_count, waiting_count, needs_you_count, inbox_unread)) = read else {
-            return;
-        };
+                FolderEntry {
+                    id: folder.id.unsigned_abs(),
+                    account_id: folder.account_id.unsigned_abs(),
+                    name: name.unwrap_or(&folder.path).to_owned(),
+                    role: folder_role_of(folder.special_use.as_deref()),
+                    path: folder.path,
+                    delimiter: folder.delimiter,
+                    unread_count: folder.unread as usize,
+                    thread_count: folder.threads as usize,
+                }
+            })
+            .collect();
         let tree_accounts: Vec<TreeAccount> = self
             .accounts
             .iter()
@@ -338,10 +304,10 @@ impl Shell {
             sidebar.folder_tree.spam_count = Some(spam_count);
             for item in &mut sidebar.items {
                 item.count = match item.id {
-                    crate::chrome::NavId::Inbox => Some(inbox_unread),
-                    crate::chrome::NavId::NeedsYou => Some(needs_you_count),
-                    crate::chrome::NavId::Waiting => Some(waiting_count),
-                    crate::chrome::NavId::Tasks => Some(tasks_count),
+                    crate::chrome::NavId::Inbox => Some(counts.inbox as usize),
+                    crate::chrome::NavId::NeedsYou => Some(counts.needs_you as usize),
+                    crate::chrome::NavId::Waiting => Some(counts.waiting as usize),
+                    crate::chrome::NavId::Tasks => Some(counts.open_tasks as usize),
                     _ => None,
                 };
             }

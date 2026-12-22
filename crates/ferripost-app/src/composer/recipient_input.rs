@@ -516,7 +516,7 @@ impl RecipientInput {
                 .when(chip.doubtful, |el| {
                     el.tooltip(tooltip_for(label, None, self.env.language))
                 })
-                .child(div().min_w_0().truncate().child(address))
+                .child(div().min_w_0().one_line().child(address))
                 .child(
                     div()
                         .debug_selector(|| "recipient-chip-remove".into())
@@ -595,7 +595,7 @@ impl RecipientInput {
                         .child(
                             div()
                                 .min_w_0()
-                                .truncate()
+                                .one_line()
                                 .fs_md()
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .child(name),
@@ -603,12 +603,12 @@ impl RecipientInput {
                         .child(
                             div()
                                 .min_w_0()
-                                .truncate()
+                                .one_line()
                                 .fs_sm()
                                 .text_color(rgb(p.text2))
                                 .child(address),
                         ),
-                    None => el.child(div().min_w_0().truncate().fs_md().child(address)),
+                    None => el.child(div().min_w_0().one_line().fs_md().child(address)),
                 })
         });
         div()

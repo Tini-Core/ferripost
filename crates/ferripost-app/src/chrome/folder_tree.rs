@@ -9,7 +9,7 @@ use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, t};
 
 use crate::chrome::sidebar::{Sidebar, SidebarEvent, tooltip_for};
-use crate::theme::{Palette, Theme};
+use crate::ui_kit::Look;
 
 /// The role of a folder (`FolderListItem['role']`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -161,39 +161,39 @@ fn folder_button(
     junk: bool,
     active: bool,
     lang: Language,
-    palette: &Palette,
-    radius: f32,
+    look: Look,
     on_press: impl Fn(&mut App) + 'static,
 ) -> AnyElement {
+    let palette = look.palette;
     let selector = id.to_string();
     div()
         .id(id)
         .debug_selector(move || selector)
         .flex()
         .items_center()
-        .gap_2()
+        .gap(px(8.))
         .w_full()
-        .py_1()
-        .pr_2()
+        .min_h(px(32.))
+        .pr(px(10.))
         .pl(px(10. + depth as f32 * 14.))
-        .rounded(px(radius))
+        .rounded(look.control())
         .cursor_pointer()
         .tooltip(tooltip_for(label.to_owned(), None, lang))
         .on_click(move |_, _, cx: &mut App| on_press(cx))
         .when(active, |el| {
-            el.bg(rgb(palette.selected)).text_color(rgb(palette.accent))
+            el.bg(rgb(palette.selected))
+                .text_color(rgb(palette.text))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
         })
         .when(!active, |el| {
             el.text_color(rgb(if junk { palette.text3 } else { palette.text2 }))
-                .hover(|el| el.bg(rgb(palette.hover)))
+                .hover(|el| el.bg(rgb(palette.hover)).text_color(rgb(palette.text)))
         })
         .child(
             div()
                 .flex_1()
                 .min_w(px(0.))
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
+                .one_line()
                 .fs_md()
                 .child(label.to_owned()),
         )
@@ -201,7 +201,8 @@ fn folder_button(
             el.child(
                 div()
                     .fs_xs()
-                    .text_color(rgb(palette.text3))
+                    .font_weight(gpui::FontWeight::NORMAL)
+                    .text_color(rgb(palette.text2))
                     .child(count.to_string()),
             )
         })
@@ -239,15 +240,9 @@ impl FolderTree {
             .sum()
     }
 
-    pub fn render(
-        &self,
-        lang: Language,
-        theme: Theme,
-        palette: &Palette,
-        entity: &Entity<Sidebar>,
-    ) -> AnyElement {
+    pub fn render(&self, lang: Language, look: Look, entity: &Entity<Sidebar>) -> AnyElement {
         let multi = self.accounts.len() > 1;
-        let radius = crate::chrome::control_radius(theme);
+        let palette = look.palette;
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
 
         // Emit one folder selection through the owning sidebar.
@@ -300,8 +295,7 @@ impl FolderTree {
                     junk,
                     self.active_folder.is_none() && self.active_unified == Some(target),
                     lang,
-                    palette,
-                    radius,
+                    look,
                     select(None, None, Some(role), entity),
                 ));
             }
@@ -319,26 +313,18 @@ impl FolderTree {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .px_2()
-                    .pt_2()
-                    .pb_1()
-                    .child(
-                        div()
-                            .w(px(8.))
-                            .h(px(8.))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(rgb(account.color)),
-                    )
+                    .gap(px(7.))
+                    .px(px(10.))
+                    .min_h(px(26.))
+                    .border_t_1()
+                    .border_color(rgb(palette.border))
+                    .child(div().w(px(8.)).h(px(8.)).flex_none().bg(rgb(account.color)))
                     .child(
                         div()
                             .fs_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(rgb(palette.text2))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
+                            .one_line()
                             .child(if account.account_name.is_empty() {
                                 account.email.clone()
                             } else {
@@ -371,8 +357,7 @@ impl FolderTree {
                     junk,
                     self.active_folder == Some(folder.id),
                     lang,
-                    palette,
-                    radius,
+                    look,
                     select(Some(account.id), folder_id, special_use, entity),
                 ));
             }

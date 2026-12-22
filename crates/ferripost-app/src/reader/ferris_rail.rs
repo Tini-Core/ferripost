@@ -242,7 +242,7 @@ impl Render for FerrisRail {
                                     div()
                                         .flex_1()
                                         .min_w(px(0.))
-                                        .truncate()
+                                        .one_line()
                                         .fs_md()
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(p.text))
@@ -362,7 +362,7 @@ impl Render for FerrisRail {
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .truncate()
+                            .one_line()
                             .fs_md()
                             .text_color(rgb(p.text))
                             .child(task.title.clone()),
@@ -393,7 +393,7 @@ impl Render for FerrisRail {
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .truncate()
+                            .one_line()
                             .fs_md()
                             .text_color(rgb(p.text))
                             .child(waiting.to_addr.clone()),
@@ -481,7 +481,7 @@ impl Render for FerrisRail {
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .truncate()
+                            .one_line()
                             .fs_xs()
                             .text_color(rgb(p.text3))
                             .child(status_label),

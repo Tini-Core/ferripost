@@ -8,9 +8,9 @@ use gpui::{
 use ferripost_core::Language;
 use ferripost_core::i18n::t;
 
-use crate::chrome::top_bar::kbd_hint;
 use crate::keyboard::{EscapeCascade, SHORTCUTS, ShortcutGroup, format_chord, visible_chords};
 use crate::theme::{Mode, Palette, Theme};
+use crate::ui_kit::Look;
 
 /// One visible row of the help sheet: the formatted chords and the label.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -98,7 +98,6 @@ impl Render for HelpOverlay {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette();
         let radius = crate::chrome::card_radius(self.theme);
-        let control = crate::chrome::control_radius(self.theme);
         let groups = help_groups(self.lang, self.single_keys);
 
         let mut card = div()
@@ -171,7 +170,7 @@ impl Render for HelpOverlay {
                         .child(
                             div()
                                 .flex_none()
-                                .child(kbd_hint(&row.keys, palette, control)),
+                                .child(Look::new(self.theme, palette).kbd(&row.keys)),
                         )
                         .child(
                             div()

@@ -283,7 +283,7 @@ impl CalendarSidebar {
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .truncate()
+                            .one_line()
                             .fs_md()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.text))
@@ -445,7 +445,7 @@ impl CalendarSidebar {
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .truncate()
+                            .one_line()
                             .fs_md()
                             .text_color(rgb(if visible { p.text } else { p.text3 }))
                             .child(cal.display_name.clone()),

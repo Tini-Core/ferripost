@@ -288,7 +288,7 @@ fn manual_override_upserts_without_existing_annotation_and_deletes_on_reset() {
 #[test]
 fn thread_task_suggestion_accept_and_dismiss_roundtrip() {
     let db = open_in_memory().expect("open db");
-    let acc = make_account(&db, "alice@example.com", "Personal");
+    let acc = make_account(&db, "bob@example.com", "Personal");
     let folder = make_folder(&db, acc, "INBOX", Some("\\Inbox"));
     let mid = insert_envelope(
         &db,
@@ -324,6 +324,23 @@ fn thread_task_suggestion_accept_and_dismiss_roundtrip() {
     assert_eq!(s1.due.as_deref(), Some("2026-12-31"));
     assert!(!s1.accepted);
 
+    // The same mail to somebody else suggests nothing.
+    db.execute(
+        "UPDATE messages SET to_json = replace(to_json, 'bob@', 'team@') WHERE id = ?1",
+        params![mid2],
+    )
+    .expect("readdress");
+    assert!(
+        get_thread_task_suggestion(&db, "thread-task-2")
+            .expect("get suggestion")
+            .is_none()
+    );
+    db.execute(
+        "UPDATE messages SET to_json = replace(to_json, 'team@', 'bob@') WHERE id = ?1",
+        params![mid2],
+    )
+    .expect("readdress back");
+
     // Accept creates open task and flips accepted = true
     let tid = decide_task_suggestion(&db, "thread-task-1", true, now())
         .expect("accept")
@@ -335,6 +352,11 @@ fn thread_task_suggestion_accept_and_dismiss_roundtrip() {
         .expect("get suggestion")
         .expect("some");
     assert!(s1_after.accepted);
+    let keys = ["thread-task-1", "thread-task-2", "elsewhere"].map(str::to_owned);
+    let all = thread_task_suggestions(&db, &keys).expect("suggestions");
+    assert_eq!(all.len(), 2);
+    assert!(all["thread-task-1"].accepted);
+    assert_eq!(all["thread-task-2"].label, "Review draft");
 
     // Dismiss creates dismissed marker and hides suggestion
     decide_task_suggestion(&db, "thread-task-2", false, now()).expect("dismiss");

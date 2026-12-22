@@ -263,7 +263,7 @@ pub fn attachment_list(
                 .child(
                     div()
                         .min_w_0()
-                        .truncate()
+                        .one_line()
                         .child(attachment.filename.clone()),
                 )
                 .child(

@@ -269,7 +269,15 @@ fn thread_list_flagged_and_needs_you_filters_before_paging() {
 
     let mut ann = annotation_input(mid2, "work");
     ann.needs_reply = true;
+    ann.priority = 4;
     save_ai_annotation(&db, &ann).expect("annotate t2");
+    let counts = sidebar_counts(&db).expect("sidebar counts");
+    assert_eq!((counts.inbox, counts.needs_you), (3, 1));
+    assert_eq!(counts.folders.len(), 1);
+    assert_eq!(
+        (counts.folders[0].threads, counts.folders[0].unread),
+        (3, 3)
+    );
 
     // flagged_only
     let flagged = list_threads(

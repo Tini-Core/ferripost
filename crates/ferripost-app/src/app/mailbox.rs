@@ -1,9 +1,9 @@
 //! Read bounded mailbox pages and selected threads off the UI thread.
 //! Replacing the task cancels delivery of stale results on rapid selection.
 use crate::chrome::command_bar::ThreadState;
-use crate::lists::{MailRowData, MailboxCounts, Mbox, inbox_list::InboxEvent};
+use crate::lists::{InboxList, MailRowData, MailboxCounts, Mbox, inbox_list::InboxEvent};
 use crate::shell::Shell;
-use ferripost_core::i18n::{StringKey, t};
+use ferripost_core::i18n::{StringKey, due_label, fmt, t};
 use ferripost_db::repos;
 use gpui::Context;
 use std::collections::HashSet;
@@ -36,10 +36,10 @@ impl Shell {
     pub(crate) fn load_mailbox(&mut self, cx: &mut Context<Self>) {
         let db = self.services.db().clone();
         let list = self.inbox_list.read(cx);
-        let (mailbox, label) = match list.mbox {
-            Mbox::Inbox => (repos::Mailbox::Inbox, StringKey::MboxInbox),
-            Mbox::Sent => (repos::Mailbox::Sent, StringKey::MboxSent),
-            Mbox::Spam => (repos::Mailbox::Spam, StringKey::MboxSpam),
+        let mailbox = match list.mbox {
+            Mbox::Inbox => repos::Mailbox::Inbox,
+            Mbox::Sent => repos::Mailbox::Sent,
+            Mbox::Spam => repos::Mailbox::Spam,
         };
         let account_id = list
             .account_filter
@@ -79,48 +79,54 @@ impl Shell {
                     .into_iter()
                     .map(|d| d.thread_key)
                     .collect();
-                let open_task_threads: HashSet<String> = {
-                    let mut stmt = conn.prepare(
-                        "SELECT DISTINCT m.thread_key FROM tasks t
-                         JOIN messages m ON m.id = t.source_id
-                         WHERE t.status = 'open'",
-                    )?;
-                    stmt.query_map([], |r| r.get::<_, String>(0))?
-                        .collect::<rusqlite::Result<HashSet<_>>>()?
-                };
+                let keys: Vec<String> = threads.iter().map(|row| row.thread_key.clone()).collect();
+                let tasks = repos::thread_task_suggestions(conn, &keys)?;
                 Ok((
                     threads,
                     counts,
                     unfiltered_total,
                     unfiltered_unread,
                     draft_keys,
-                    open_task_threads,
+                    tasks,
                 ))
             })
         });
         self.mailbox_task = Some(cx.spawn(async move |shell, cx| {
             let result = read.await;
             let _ = shell.update(cx, |shell, cx| {
-                let Ok((
-                    threads,
-                    counts,
-                    unfiltered_total,
-                    unfiltered_unread,
-                    draft_keys,
-                    open_task_threads,
-                )) = result
+                let Ok((threads, counts, unfiltered_total, unfiltered_unread, draft_keys, tasks)) =
+                    result
                 else {
                     shell.read_failed(cx);
                     return;
                 };
                 let hidden = shell.pending_removal.as_ref().map(|r| &r.thread_key);
+                let language = shell.state.read(cx).language;
+                let now = chrono::Local::now();
+                let sent = shell.inbox_list.read(cx).mbox == Mbox::Sent;
                 let rows: Vec<_> = threads
                     .into_iter()
                     .filter(|row| Some(&row.thread_key) != hidden)
                     .map(|row| {
                         let account = shell.accounts.iter().find(|a| a.id == row.account_id);
                         let has_draft = draft_keys.contains(&row.thread_key);
-                        let has_task = open_task_threads.contains(&row.thread_key);
+                        let task_chip = tasks.get(&row.thread_key).map(|task| {
+                            let name = t(language, StringKey::ChipTask);
+                            match &task.due {
+                                Some(due) => {
+                                    format!("{name} · {}", due_label(language, due, now).text)
+                                }
+                                None => name.to_owned(),
+                            }
+                        });
+                        let who = if sent { &row.to_names } else { &row.from_names };
+                        let who = who.first().or(row.subject.as_ref());
+                        let who = who.map_or("—", String::as_str);
+                        let sender = if sent {
+                            fmt(language, StringKey::ToName, &[("name", who)])
+                        } else {
+                            who.to_owned()
+                        };
                         MailRowData {
                             thread_key: row.thread_key,
                             account_id: row.account_id.unsigned_abs(),
@@ -131,7 +137,7 @@ impl Shell {
                                 row.account_color.as_deref(),
                                 row.account_id.unsigned_abs() as usize,
                             ),
-                            sender: row.from_names.join(", "),
+                            sender,
                             subject: row.subject.unwrap_or_default(),
                             date_ms: Some(row.date),
                             unread: row.unread,
@@ -139,9 +145,7 @@ impl Shell {
                             has_attachments: row.has_attachments,
                             ai_priority: row.ai_priority.and_then(|v| v.try_into().ok()),
                             ai_summary: row.ai_summary,
-                            task_chip: has_task.then(|| {
-                                t(shell.state.read(cx).language, StringKey::Task).to_owned()
-                            }),
+                            task_chip,
                             draft_chip: has_draft,
                         }
                     })
@@ -161,7 +165,7 @@ impl Shell {
                                 ),
                             })
                             .collect();
-                        list.location_label = t(list.lang, label).to_owned();
+                        list.location_label = location_label(list);
                         list.counts = MailboxCounts {
                             inbox: counts.inbox as usize,
                             sent: counts.sent as usize,
@@ -225,5 +229,24 @@ impl Shell {
         self.toasts
             .push(crate::chrome::Toast::info(1, text, now), now);
         cx.notify();
+    }
+}
+
+/// What the list shows: the mailbox, with the account when one is chosen.
+fn location_label(list: &InboxList) -> String {
+    let filter = list.account_filter.filter;
+    let place = match (list.mbox, filter) {
+        (Mbox::Inbox, None) if list.show_folders => StringKey::FolderUnified,
+        (Mbox::Inbox, None) => StringKey::FrameAllAccounts,
+        (Mbox::Inbox, Some(_)) => StringKey::FolderInbox,
+        (Mbox::Sent, _) => StringKey::FolderSent,
+        (Mbox::Spam, _) => StringKey::FolderJunk,
+    };
+    let place = t(list.lang, place);
+    let accounts = &list.account_filter.accounts;
+    match accounts.iter().find(|account| Some(account.id) == filter) {
+        Some(account) if account.account_name.is_empty() => format!("{} › {place}", account.email),
+        Some(account) => format!("{} › {place}", account.account_name),
+        None => place.to_owned(),
     }
 }

@@ -200,10 +200,9 @@ pub fn ai_status(
                 .flex()
                 .items_center()
                 .justify_center()
-                .gap_1()
                 .min_w(px(28.))
                 .h(px(28.))
-                .px_2()
+                .px(px(8.))
                 .rounded_full()
                 .border_1()
                 .border_color(gpui::transparent_black())
@@ -223,13 +222,19 @@ pub fn ai_status(
                         .h(px(10.))
                         .flex_none()
                         .rounded_full()
-                        .bg(dot_color),
+                        .bg(dot_color)
+                        .shadow(vec![gpui::BoxShadow {
+                            color: gpui::Hsla::from(dot_color).opacity(0.18),
+                            offset: gpui::point(px(0.), px(0.)),
+                            blur_radius: px(0.),
+                            spread_radius: px(3.),
+                        }]),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap_1()
+                        .gap(px(6.))
                         .max_w(px(0.))
                         .overflow_hidden()
                         .opacity(0.)
@@ -239,7 +244,7 @@ pub fn ai_status(
                         })
                         .child(
                             div()
-                                .fs_xs()
+                                .fs_sm()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .whitespace_nowrap()
                                 .text_color(rgb(palette.text))
@@ -247,7 +252,7 @@ pub fn ai_status(
                         )
                         .child(
                             div()
-                                .fs_xs()
+                                .fs_sm()
                                 .whitespace_nowrap()
                                 .text_color(rgb(palette.text2))
                                 .child(status),

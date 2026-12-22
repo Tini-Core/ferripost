@@ -208,7 +208,7 @@ impl RailAgenda {
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .truncate()
+                            .one_line()
                             .fs_md()
                             .text_color(rgb(p.text))
                             .child(title.clone()),

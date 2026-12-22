@@ -11,9 +11,11 @@ pub mod mail_actions;
 pub mod messages;
 pub mod rules_followups;
 pub mod settings_ai;
+pub mod sidebar;
 pub mod tasks;
 pub mod thread_detail;
 pub mod thread_merge;
+pub mod thread_tasks;
 pub mod threads;
 
 pub use accounts::*;
@@ -25,9 +27,11 @@ pub use mail_actions::*;
 pub use messages::*;
 pub use rules_followups::*;
 pub use settings_ai::*;
+pub use sidebar::*;
 pub use tasks::*;
 pub use thread_detail::*;
 pub use thread_merge::*;
+pub use thread_tasks::*;
 pub use threads::*;
 
 #[cfg(test)]

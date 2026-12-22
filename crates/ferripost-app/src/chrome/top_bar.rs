@@ -15,16 +15,19 @@ use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, t};
 
 use crate::chrome::ai_status::AiStatus;
-use crate::icons::{IconKind, icon};
+use crate::chrome::sidebar::tooltip_for;
+use crate::icons::{IconKind, icon, icon_with_stroke};
 use crate::keyboard::OpenPalette;
 use crate::shell::ToggleSidebar;
 use crate::theme::{Mode, Palette, Theme};
+use crate::ui_kit::Look;
 
 actions!(ferripost, [OpenAiSettings]);
 
 /// The titlebar height; the traffic lights reserve 84 px on the left.
 pub const TOP_BAR_HEIGHT: f32 = 52.;
 pub const TRAFFIC_LIGHTS_WIDTH: f32 = 84.;
+const SEARCH_WIDTH: f32 = 600.;
 
 /// The top bar view. State is local for now; the shell integrates it in a
 /// later wave.
@@ -65,63 +68,50 @@ impl TopBar {
         self.theme.palette(self.mode)
     }
 
-    /// The centered Spotlight search trigger (`topbar__search`): responsive
-    /// — it fills the slot up to 560 px and never pushes the AI status.
-    fn search_trigger(&self, palette: &Palette) -> AnyElement {
-        let radius = super::control_radius(self.theme);
+    /// The search field in the middle opens the palette. It gives way on a
+    /// narrow window and never pushes the AI status.
+    fn search_trigger(&self, look: Look) -> AnyElement {
+        let palette = look.palette;
         div()
             .id("topbar-search")
+            .debug_selector(|| "topbar-search".into())
             .flex_1()
-            .max_w(px(560.))
+            .max_w(px(SEARCH_WIDTH))
             .min_w_0()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(10.))
             .h(px(36.))
-            .px_3()
-            .rounded(px(radius))
+            .px(px(12.))
+            .rounded(look.control())
             .border_1()
             .border_color(rgb(palette.border_strong))
             .bg(rgb(palette.content))
-            .text_color(rgb(palette.text3))
-            .cursor_pointer()
-            .hover(|el| el.bg(rgb(palette.hover)))
+            .text_color(rgb(palette.text2))
+            .cursor_text()
+            .hover(|el| el.border_color(rgb(palette.text3)))
             .on_click(|_, window, cx| {
                 window.dispatch_action(Box::new(OpenPalette), cx);
             })
-            .child(icon(IconKind::Search, 18., rgb(palette.text3)))
+            .child(icon(IconKind::Search, 18., rgb(palette.text2)))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .one_line()
                     .fs_md()
                     .child(t(self.lang, StringKey::FrameSearch)),
             )
-            .child(kbd_hint("/", palette, radius))
-            .child(kbd_hint("⌘K", palette, radius))
+            .child(look.kbd("/"))
+            .child(look.kbd("⌘K"))
             .into_any_element()
     }
-}
-
-/// A small key cap (`kbd`).
-pub fn kbd_hint(label: &str, palette: &Palette, radius: f32) -> AnyElement {
-    div()
-        .flex_none()
-        .border_1()
-        .border_color(rgb(palette.border))
-        .rounded(px(radius.min(4.)))
-        .px_1()
-        .fs_xs()
-        .text_color(rgb(palette.text3))
-        .child(label.to_owned())
-        .into_any_element()
 }
 
 impl Render for TopBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette();
-        let radius = super::control_radius(self.theme);
+        let look = Look::new(self.theme, palette);
         div()
             .debug_selector(|| "top-bar".into())
             .when_some(self.focus.clone(), |el, focus| el.track_focus(&focus))
@@ -132,8 +122,6 @@ impl Render for TopBar {
             .gap_3()
             .pl(px(TRAFFIC_LIGHTS_WIDTH))
             .pr_3()
-            .border_b_1()
-            .border_color(rgb(palette.border))
             .bg(rgb(palette.app))
             .window_control_area(WindowControlArea::Drag)
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
@@ -145,32 +133,37 @@ impl Render for TopBar {
                 cx.notify();
             }))
             .child(
-                div()
-                    .id("toggle-sidebar")
-                    .p_1()
-                    .rounded(px(radius))
-                    .cursor_pointer()
-                    .hover(|el| el.bg(rgb(palette.hover)))
+                look.icon_button("toggle-sidebar", IconKind::Sidebar, 20., 36., false)
+                    .when(self.sidebar_open, |el| el.bg(rgb(palette.hover)))
+                    .tooltip(tooltip_for(
+                        t(self.lang, StringKey::FrameSidebarToggle).to_owned(),
+                        None,
+                        self.lang,
+                    ))
                     .on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(ToggleSidebar), cx);
-                    })
-                    .child(icon(
-                        IconKind::Sidebar,
-                        20.,
-                        rgb(if self.sidebar_open {
-                            palette.text2
-                        } else {
-                            palette.text3
-                        }),
-                    )),
+                    }),
             )
             .child(
-                div().flex().items_center().gap_2().child(
-                    div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(palette.text))
-                        .child("Ferripost"),
-                ),
+                div()
+                    .debug_selector(|| "brand".into())
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon_with_stroke(
+                        IconKind::Ferris,
+                        22.,
+                        1.9,
+                        rgb(palette.accent),
+                    ))
+                    .child(
+                        div()
+                            .fs_lg()
+                            .font_weight(gpui::FontWeight(650.))
+                            .text_color(rgb(palette.text))
+                            .child("Ferripost"),
+                    ),
             )
             .child(
                 div()
@@ -178,8 +171,7 @@ impl Render for TopBar {
                     .min_w_0()
                     .flex()
                     .justify_center()
-                    .px_2()
-                    .child(self.search_trigger(palette)),
+                    .child(self.search_trigger(look)),
             )
             // The status pill opens Ferris settings.
             .child(div().flex_none().child(self.ai.render(

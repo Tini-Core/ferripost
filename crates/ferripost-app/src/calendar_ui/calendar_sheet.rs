@@ -667,7 +667,7 @@ impl CalendarSheet {
                 div()
                     .debug_selector(|| "cal-title".into())
                     .min_w(px(0.))
-                    .truncate()
+                    .one_line()
                     .fs_lg()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(p.text))

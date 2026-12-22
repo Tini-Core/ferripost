@@ -298,6 +298,7 @@ pub struct Shell {
     pub(crate) command_bar: Entity<CommandBar>,
     // Left pane.
     pub(crate) mailbox_task: Option<gpui::Task<()>>,
+    pub(crate) sidebar_task: Option<gpui::Task<()>>,
     pub(crate) thread_task: Option<gpui::Task<()>>,
     /// The active search task; replacing it cancels stale result delivery.
     /// Read by the wiring tests; the drop-on-replace is the cancel mechanism.
@@ -463,6 +464,7 @@ impl Shell {
             sidebar: cx.new(|cx| Sidebar::new(theme, mode, language).with_focus(cx)),
             command_bar: cx.new(|cx| CommandBar::new(theme, mode, language).with_focus(cx)),
             mailbox_task: None,
+            sidebar_task: None,
             thread_task: None,
             search_task: None,
             dictation_task: None,
@@ -1106,6 +1108,7 @@ impl gpui::Render for Shell {
             .flex_col()
             .font_family(crate::type_scale::UI_FONT)
             .fs_md()
+            .line_height(gpui::relative(1.5))
             .bg(rgb(palette.app))
             .text_color(rgb(palette.text))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {

@@ -859,7 +859,7 @@ impl ReplyComposerCard {
                                     |card, text, cx| card.edit_subject(text, cx),
                                 ))
                         } else {
-                            el.truncate()
+                            el.one_line()
                                 .on_click(cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
                                     this.toggle_subject_editing(cx);
                                     window.focus(&this.subject_focus);

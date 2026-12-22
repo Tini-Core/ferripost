@@ -71,6 +71,20 @@ fn sidebar_folder_select_filters_inbox_and_clear_resets(cx: &mut TestAppContext)
     cx.run_until_parked();
 
     let sidebar = shell.read_with(cx, |s, _| s.sidebar.clone());
+    sidebar.read_with(cx, |sidebar, _| {
+        let names: Vec<_> = sidebar
+            .folder_tree
+            .folders
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(names, ["Archive", "INBOX"]);
+        let inbox = sidebar
+            .items
+            .iter()
+            .find(|item| item.id == crate::chrome::NavId::Inbox);
+        assert_eq!(inbox.and_then(|item| item.count), Some(1));
+    });
     sidebar.update(cx, |_, cx| {
         cx.emit(SidebarEvent::SelectFolder {
             account_id: Some(account.unsigned_abs()),

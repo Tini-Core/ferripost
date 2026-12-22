@@ -10,11 +10,12 @@ use gpui::{AnyElement, App, Entity, IntoElement, SharedString, div, prelude::*, 
 use ferripost_core::i18n::{StringKey, fmt, format_row_time, t};
 
 use crate::chrome::command_bar::Mbox;
-use crate::icons::{IconKind, icon};
-use crate::lists::account_badge;
+use crate::chrome::sidebar::tooltip_for;
+use crate::icons::{IconKind, icon_with_stroke};
 use crate::lists::inbox_list::{InboxList, RowAction};
-use crate::lists::priority_tick;
-use crate::theme::Palette;
+use crate::lists::{account_badge, priority_tick, selection_bar};
+use crate::theme::{Palette, Theme};
+use crate::ui_kit::Look;
 
 /// The row density (`data-density`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -24,11 +25,11 @@ pub enum Density {
 }
 
 impl Density {
-    /// The fixed row height `uniform_list` lays out with.
-    pub fn row_height(self) -> f32 {
+    /// The space above and below the lines of a row.
+    fn padding(self) -> (f32, f32) {
         match self {
-            Self::Comfortable => 76.,
-            Self::Compact => 48.,
+            Self::Comfortable => (10., 11.),
+            Self::Compact => (6., 7.),
         }
     }
 }
@@ -84,15 +85,15 @@ pub struct MailboxCounts {
 }
 
 impl InboxList {
-    /// The optimistic sent echo row: badge, recipient, send state and subject.
+    /// A mail that was just sent, until the server's copy arrives.
     pub(crate) fn render_echo(&self, echo: &SentEcho, palette: &Palette) -> AnyElement {
         let status = match echo.state {
-            EchoState::Sending => t(self.lang, StringKey::EchoSending).to_owned(),
-            EchoState::Failed => t(self.lang, StringKey::EchoSendFailed).to_owned(),
-            EchoState::Unknown => t(self.lang, StringKey::EchoSendUnknown).to_owned(),
+            EchoState::Sending => StringKey::EchoSending,
+            EchoState::Failed => StringKey::EchoSendFailed,
+            EchoState::Unknown => StringKey::EchoSendUnknown,
         };
         let status_color = if echo.state == EchoState::Sending {
-            palette.text3
+            palette.text2
         } else {
             palette.accent
         };
@@ -100,46 +101,44 @@ impl InboxList {
         div()
             .flex()
             .flex_col()
-            .justify_center()
-            .gap_1()
+            .gap(px(2.))
             .w_full()
-            .h(px(self.density.row_height()))
-            .px_4()
+            .px(px(18.))
+            .py(px(10.))
             .border_b_1()
             .border_color(rgb(palette.border))
+            .line_tight()
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(6.))
                     .child(account_badge(&initial, echo.account_color, palette))
                     .child(
                         div()
-                            .min_w(px(0.))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
+                            .flex_1()
+                            .min_w_0()
+                            .one_line()
                             .fs_md()
                             .text_color(rgb(palette.text2))
                             .child(fmt(
                                 self.lang,
-                                StringKey::MailHeadTo,
+                                StringKey::ToName,
                                 &[("name", &echo.to_name)],
                             )),
                     )
                     .child(
                         div()
-                            .ml_auto()
                             .flex_none()
-                            .fs_xs()
+                            .fs_sm()
                             .text_color(rgb(status_color))
-                            .child(status),
+                            .child(t(self.lang, status)),
                     ),
             )
             .when(echo.state == EchoState::Unknown, |el| {
                 el.child(
                     div()
-                        .fs_xs()
+                        .fs_sm()
                         .text_color(rgb(palette.accent))
                         .child(t(self.lang, StringKey::EchoSendUnknownHint)),
                 )
@@ -147,237 +146,191 @@ impl InboxList {
             .when(!echo.subject.trim().is_empty(), |el| {
                 el.child(
                     div()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .fs_xs()
+                        .one_line()
+                        .fs_sm()
                         .text_color(rgb(palette.text3))
                         .child(echo.subject.clone()),
                 )
             })
             .into_any_element()
     }
-}
 
-/// One hover quick-action icon button.
-pub(crate) fn quick_action(
-    kind: IconKind,
-    name: &str,
-    palette: &Palette,
-    radius: f32,
-    on_press: impl Fn(&mut App) + 'static,
-) -> AnyElement {
-    div()
-        .id(SharedString::from(format!("quick-{name}")))
-        .w(px(24.))
-        .h(px(24.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(radius))
-        .cursor_pointer()
-        .hover(|el| el.bg(rgb(palette.raised)))
-        .on_click(move |_, _, cx: &mut App| on_press(cx))
-        .child(icon(kind, 16., rgb(palette.text3)))
-        .into_any_element()
-}
-
-/// A small chip (`mail-chip`): task chips in accent subtle, the draft chip
-/// quieter.
-pub(crate) fn chip_view(text: &str, palette: &Palette, radius: f32, draft: bool) -> AnyElement {
-    div()
-        .flex_none()
-        .px_1()
-        .py_0()
-        .rounded(px(radius.min(4.)))
-        .border_1()
-        .border_color(rgb(if draft {
-            palette.border
+    /// The buttons that appear over a row under the pointer.
+    fn row_actions(&self, row: &MailRowData, look: Look, entity: &Entity<Self>) -> AnyElement {
+        let palette = look.palette;
+        let flag = if row.flagged {
+            StringKey::BarUnflag
         } else {
-            palette.accent
-        }))
-        .bg(rgb(if draft {
-            palette.raised
-        } else {
-            palette.accent_subtle
-        }))
-        .fs_xs()
-        .text_color(rgb(if draft { palette.text3 } else { palette.accent }))
-        .whitespace_nowrap()
-        .child(text.to_owned())
-        .into_any_element()
-}
+            StringKey::BarFlag
+        };
+        let actions = [
+            (
+                RowAction::File,
+                IconKind::Archive,
+                StringKey::BarArchive,
+                "E",
+            ),
+            (
+                RowAction::Delete,
+                IconKind::Trash,
+                StringKey::BarDelete,
+                "⌫",
+            ),
+            (RowAction::ToggleFlag, IconKind::Flag, flag, "S"),
+        ];
+        div()
+            .id("mail-row-actions")
+            .absolute()
+            .top(px(8.))
+            .right(px(10.))
+            .invisible()
+            .group_hover("mail-row", |el| el.visible())
+            .flex()
+            .gap(px(2.))
+            .p(px(2.))
+            .border_1()
+            .border_color(rgb(palette.border))
+            .rounded(look.control())
+            .bg(rgb(palette.raised))
+            // A button never opens the mail under it.
+            .on_click(|_, _, cx: &mut App| cx.stop_propagation())
+            .children(
+                actions
+                    .into_iter()
+                    .filter(|(action, ..)| *action != RowAction::File || self.mbox == Mbox::Inbox)
+                    .map(|(action, kind, label, key)| {
+                        let key = (self.single_keys || key == "⌫").then_some(key);
+                        let entity = entity.clone();
+                        let thread = row.thread_key.clone();
+                        look.icon_button(
+                            SharedString::from(format!("row-{action:?}")),
+                            kind,
+                            16.,
+                            28.,
+                            false,
+                        )
+                        .tooltip(tooltip_for(t(self.lang, label).to_owned(), key, self.lang))
+                        .on_click(move |_, _, cx: &mut App| {
+                            cx.stop_propagation();
+                            entity.update(cx, |list, cx| {
+                                list.emit_row_action(thread.clone(), action, cx);
+                            });
+                        })
+                    }),
+            )
+            .into_any_element()
+    }
 
-impl InboxList {
     pub(crate) fn render_row(
         &self,
         row: &MailRowData,
         entity: &Entity<Self>,
-        palette: &Palette,
+        look: Look,
     ) -> AnyElement {
+        let palette = look.palette;
         let selected = self.selected_key.as_deref() == Some(row.thread_key.as_str());
-        let radius = crate::chrome::control_radius(self.theme);
         let initial: String = row.account_label.chars().take(1).collect();
         let time = format_row_time(self.lang, row.date_ms, self.now);
-        let compact = self.density == Density::Compact;
-        let thread_key = row.thread_key.clone();
+        let (above, below) = self.density.padding();
+        let summary = row
+            .ai_summary
+            .clone()
+            .filter(|_| self.density == Density::Comfortable);
+        let weight =
+            |unread: f32, seen: f32| gpui::FontWeight(if row.unread { unread } else { seen });
+        let list = entity.clone();
+        let key = row.thread_key.clone();
 
-        // Hover quick actions (Archive/Delete/Flag); the archive action only
-        // exists in the inbox mailbox. They emit the row action for the shell
-        // and stop propagation so the row itself is not selected.
-        let mut quick_actions = div()
-            .id("mail-row-actions")
-            .flex()
-            .items_center()
-            .gap_1()
-            .flex_none()
-            .opacity(0.)
-            .group_hover("mail-row", |el| el.opacity(1.))
-            .on_click(|_, _, cx: &mut App| cx.stop_propagation());
-        if self.mbox == Mbox::Inbox {
-            quick_actions = quick_actions.child(quick_action(
-                IconKind::Archive,
-                "archive",
-                palette,
-                radius,
-                {
-                    let entity = entity.clone();
-                    let thread_key = thread_key.clone();
-                    move |cx: &mut App| {
-                        cx.update_entity(&entity, |this, cx| {
-                            this.emit_row_action(thread_key.clone(), RowAction::File, cx);
-                        });
-                    }
-                },
-            ));
-        }
-        quick_actions = quick_actions
-            .child(quick_action(IconKind::Trash, "delete", palette, radius, {
-                let entity = entity.clone();
-                let thread_key = thread_key.clone();
-                move |cx: &mut App| {
-                    cx.update_entity(&entity, |this, cx| {
-                        this.emit_row_action(thread_key.clone(), RowAction::Delete, cx);
-                    });
-                }
-            }))
-            .child(quick_action(IconKind::Flag, "flag", palette, radius, {
-                let entity = entity.clone();
-                let thread_key = thread_key.clone();
-                move |cx: &mut App| {
-                    cx.update_entity(&entity, |this, cx| {
-                        this.emit_row_action(thread_key.clone(), RowAction::ToggleFlag, cx);
-                    });
-                }
-            }));
-
-        let entity_click = entity.clone();
-        let key_click = thread_key.clone();
         div()
-            .id("mail-row")
+            .id(SharedString::from(row.thread_key.clone()))
+            .debug_selector({
+                let key = row.thread_key.clone();
+                move || format!("mail-row-{key}")
+            })
             .group("mail-row")
             .relative()
             .flex()
-            .items_center()
-            .gap_2()
+            .gap(px(10.))
             .w_full()
-            .h(px(self.density.row_height()))
-            .pl_3()
-            .pr_2()
+            .pt(px(above))
+            .pr(px(16.))
+            .pb(px(below))
+            .pl(px(12.))
             .border_b_1()
             .border_color(rgb(palette.border))
             .cursor_pointer()
-            .when(selected, |el| el.bg(rgb(palette.selected)))
-            .when(!selected, |el| el.hover(|el| el.bg(rgb(palette.hover))))
+            .map(|el| {
+                if selected {
+                    el.bg(rgb(palette.selected))
+                } else {
+                    el.hover(|el| el.bg(rgb(palette.hover)))
+                }
+            })
             .on_click(move |_, _, cx: &mut App| {
-                cx.update_entity(&entity_click, |this, cx| {
-                    this.select(key_click.clone(), cx);
-                });
+                list.update(cx, |list, cx| list.select(key.clone(), cx));
             })
-            // The 3 px left accent bar when selected.
-            .when(selected, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .left(px(0.))
-                        .top(px(0.))
-                        .bottom(px(0.))
-                        .w(px(3.))
-                        .bg(rgb(palette.accent)),
-                )
-            })
-            // Unread dot slot.
+            .when(selected, |el| el.child(selection_bar(palette)))
             .child(
                 div()
-                    .w(px(8.))
                     .flex_none()
-                    .flex()
-                    .justify_center()
+                    .w(px(8.))
+                    .pt(px(7.))
                     .when(row.unread, |el| {
-                        el.child(
-                            div()
-                                .w(px(6.))
-                                .h(px(6.))
-                                .rounded_full()
-                                .bg(rgb(palette.unread)),
-                        )
+                        el.child(div().size(px(8.)).rounded_full().bg(rgb(palette.unread)))
                     }),
             )
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
-                    .justify_center()
-                    .gap_1()
-                    .flex_1()
-                    .min_w(px(0.))
-                    // Line 1: tick, badge, sender, time.
+                    .gap(px(1.))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .child(priority_tick(row.ai_priority, palette))
+                            .gap(px(6.))
+                            .children(priority_tick(row.ai_priority, self.lang, palette))
                             .child(account_badge(&initial, row.account_color, palette))
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w(px(0.))
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
+                                    .min_w_0()
+                                    .one_line()
                                     .fs_md()
-                                    .when(row.unread, |el| {
-                                        el.font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(rgb(palette.text))
-                                    })
-                                    .when(!row.unread, |el| el.text_color(rgb(palette.text2)))
+                                    .line_tight()
+                                    .font_weight(weight(650., 500.))
+                                    .text_color(rgb(palette.text))
                                     .child(row.sender.clone()),
                             )
                             .child(
                                 div()
                                     .flex_none()
                                     .fs_xs()
-                                    .text_color(rgb(palette.text3))
+                                    .font_weight(weight(600., 400.))
+                                    .text_color(rgb(if row.unread {
+                                        palette.accent
+                                    } else {
+                                        palette.text2
+                                    }))
                                     .child(time),
                             ),
                     )
-                    // Line 2: subject, flag, clip.
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap(px(6.))
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w(px(0.))
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .fs_md()
-                                    .text_color(rgb(palette.text2))
+                                    .min_w_0()
+                                    .one_line()
+                                    .fs_sm()
+                                    .line_tight()
+                                    .font_weight(weight(600., 400.))
+                                    .text_color(rgb(palette.text))
                                     .child(if row.subject.is_empty() {
                                         "—".to_owned()
                                     } else {
@@ -385,56 +338,71 @@ impl InboxList {
                                     }),
                             )
                             .when(row.flagged, |el| {
-                                el.child(icon(IconKind::Flag, 14., rgb(palette.flag)))
+                                el.child(icon_with_stroke(
+                                    IconKind::Flag,
+                                    14.,
+                                    2.,
+                                    rgb(palette.flag),
+                                ))
                             })
                             .when(row.has_attachments, |el| {
-                                el.child(icon(IconKind::Clip, 14., rgb(palette.text3)))
+                                el.child(icon_with_stroke(
+                                    IconKind::Clip,
+                                    14.,
+                                    2.,
+                                    rgb(palette.text3),
+                                ))
                             }),
                     )
-                    // Line 3 (Comfortable only): the AI sparkle summary.
-                    .when(!compact, |el| {
-                        el.when_some(row.ai_summary.clone(), |el, summary| {
-                            el.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(icon(IconKind::Sparkle, 12., rgb(palette.ferris)))
-                                    .child(
-                                        div()
-                                            .min_w(px(0.))
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .whitespace_nowrap()
-                                            .fs_xs()
-                                            .text_color(rgb(palette.text3))
-                                            .child(summary),
-                                    ),
-                            )
-                        })
-                    })
-                    // Chips: task and draft.
+                    .children(summary.map(|summary| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .fs_sm()
+                            .text_color(rgb(palette.text2))
+                            .child(icon_with_stroke(
+                                IconKind::Sparkle,
+                                12.,
+                                2.,
+                                rgb(palette.accent),
+                            ))
+                            .child(div().flex_1().min_w_0().one_line().child(summary))
+                    }))
                     .when(row.task_chip.is_some() || row.draft_chip, |el| {
                         el.child(
                             div()
                                 .flex()
-                                .items_center()
-                                .gap_1()
-                                .when_some(row.task_chip.clone(), |el, chip| {
-                                    el.child(chip_view(&chip, palette, radius, false))
-                                })
+                                .gap(px(6.))
+                                .mt(px(4.))
+                                .children(row.task_chip.clone().map(|text| {
+                                    chip(text, palette.text, palette.accent_subtle, look)
+                                }))
                                 .when(row.draft_chip, |el| {
-                                    el.child(chip_view(
-                                        t(self.lang, StringKey::ChipDraftReady),
-                                        palette,
-                                        radius,
-                                        true,
-                                    ))
+                                    let text = t(self.lang, StringKey::ChipDraftReady).to_owned();
+                                    el.child(chip(text, palette.ferris, palette.ferris_bg, look))
                                 }),
                         )
                     }),
             )
-            .child(quick_actions)
+            .child(self.row_actions(row, look, entity))
             .into_any_element()
     }
+}
+
+/// A small label under a mail.
+fn chip(text: String, color: u32, fill: u32, look: Look) -> AnyElement {
+    div()
+        .flex_none()
+        .px(px(8.))
+        .py(px(1.))
+        .when(look.theme != Theme::Paper, |el| el.rounded(px(10.)))
+        .bg(rgb(fill))
+        .fs_xs()
+        .line_tight()
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(rgb(color))
+        .whitespace_nowrap()
+        .child(text)
+        .into_any_element()
 }

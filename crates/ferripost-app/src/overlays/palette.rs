@@ -14,7 +14,6 @@ use gpui::{
 use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, fmt, format_row_time, t};
 
-use crate::chrome::top_bar::kbd_hint;
 use crate::icons::{IconKind, icon};
 use crate::keyboard::EscapeCascade;
 use crate::overlays::palette_router::{
@@ -23,6 +22,7 @@ use crate::overlays::palette_router::{
 };
 use crate::text_edit::TextField;
 use crate::theme::{Mode, Palette, Theme};
+use crate::ui_kit::Look;
 
 /// One mail search hit (`SemanticSearchHit`, as far as the palette reads it).
 #[derive(Clone, Debug, PartialEq)]
@@ -325,7 +325,12 @@ impl PaperPalette {
         Some(question)
     }
 
-    fn render_entry(&self, entry: &PaletteEntry, active: bool, palette: &Palette) -> AnyElement {
+    fn render_entry(
+        &self,
+        entry: &PaletteEntry,
+        active: bool,
+        palette: &'static Palette,
+    ) -> AnyElement {
         let radius = crate::chrome::control_radius(self.theme);
         let mut row = div()
             .flex()
@@ -355,16 +360,14 @@ impl PaperPalette {
                             div()
                                 .flex_1()
                                 .min_w(px(0.))
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
+                                .one_line()
                                 .fs_xs()
                                 .text_color(rgb(palette.text3))
                                 .child(command.note.clone()),
                         )
                     })
                     .when_some(command.key.clone(), |el, key| {
-                        el.child(kbd_hint(&key, palette, radius))
+                        el.child(Look::new(self.theme, palette).kbd(&key))
                     });
             }
             PaletteEntry::Hit(index) => {
@@ -392,9 +395,7 @@ impl PaperPalette {
                                 div()
                                     .fs_md()
                                     .text_color(rgb(palette.text))
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
+                                    .one_line()
                                     .child(if hit.subject.is_empty() {
                                         "—".to_owned()
                                     } else {
@@ -405,9 +406,7 @@ impl PaperPalette {
                                 div()
                                     .fs_xs()
                                     .text_color(rgb(palette.text3))
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
+                                    .one_line()
                                     .child(meta),
                             ),
                     );
@@ -421,16 +420,14 @@ impl PaperPalette {
                             .min_w(px(0.))
                             .fs_md()
                             .text_color(rgb(palette.text))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
+                            .one_line()
                             .child(fmt(
                                 self.lang,
                                 StringKey::SearchAskRow,
                                 &[("q", self.question())],
                             )),
                     )
-                    .child(kbd_hint("⌘↵", palette, radius));
+                    .child(Look::new(self.theme, palette).kbd("⌘↵"));
             }
         }
         row.into_any_element()
@@ -518,7 +515,7 @@ impl Render for PaperPalette {
                             }),
                         )),
                 )
-                .child(kbd_hint("Esc", palette, control)),
+                .child(Look::new(self.theme, palette).kbd("Esc")),
         );
 
         // The dictation strip under the input row (`DictationStrip`).
@@ -548,7 +545,7 @@ impl Render for PaperPalette {
                             .child(t(self.lang, StringKey::VoiceQueryStart)),
                     )
                     .child(div().flex_1())
-                    .child(kbd_hint("⌘D", palette, control)),
+                    .child(Look::new(self.theme, palette).kbd("⌘D")),
             );
         }
 
@@ -636,7 +633,7 @@ impl Render for PaperPalette {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .child(kbd_hint("↑↓", palette, control))
+                        .child(Look::new(self.theme, palette).kbd("↑↓"))
                         .child(t(self.lang, StringKey::SearchFooterMove)),
                 )
                 .child(
@@ -644,7 +641,7 @@ impl Render for PaperPalette {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .child(kbd_hint("↵", palette, control))
+                        .child(Look::new(self.theme, palette).kbd("↵"))
                         .child(t(self.lang, StringKey::SearchFooterOpen)),
                 )
                 .child(
@@ -652,7 +649,7 @@ impl Render for PaperPalette {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .child(kbd_hint("⌘↵", palette, control))
+                        .child(Look::new(self.theme, palette).kbd("⌘↵"))
                         .child(t(self.lang, StringKey::SearchFooterAsk)),
                 )
                 .child(
@@ -660,7 +657,7 @@ impl Render for PaperPalette {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .child(kbd_hint("⌘D", palette, control))
+                        .child(Look::new(self.theme, palette).kbd("⌘D"))
                         .child(t(self.lang, StringKey::SearchFooterDictate)),
                 ),
         );

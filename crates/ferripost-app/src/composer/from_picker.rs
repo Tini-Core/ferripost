@@ -347,7 +347,7 @@ impl gpui::Render for FromAccountPicker {
                     .child(
                         div()
                             .min_w_0()
-                            .truncate()
+                            .one_line()
                             .fs_xs()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .child(label),
@@ -413,13 +413,13 @@ impl FromAccountPicker {
                         .fs_xs()
                         .child(
                             div()
-                                .truncate()
+                                .one_line()
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .child(account.name.clone()),
                         )
                         .child(
                             div()
-                                .truncate()
+                                .one_line()
                                 .text_color(rgb(p.text2))
                                 .child(account.email.clone()),
                         ),

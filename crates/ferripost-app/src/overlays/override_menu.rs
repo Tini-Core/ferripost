@@ -8,9 +8,9 @@ use gpui::{
 use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, t};
 
-use crate::chrome::top_bar::kbd_hint;
 use crate::keyboard::EscapeCascade;
 use crate::theme::{Mode, Palette, Theme};
+use crate::ui_kit::Look;
 
 /// The AI categories of the override menu (`AiCategory`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -222,9 +222,7 @@ impl Render for OverrideMenu {
                         .fs_md()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(rgb(palette.text))
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
+                        .one_line()
                         .child(if self.subject.is_empty() {
                             t(self.lang, StringKey::NoSubject).to_owned()
                         } else {
@@ -274,7 +272,7 @@ impl Render for OverrideMenu {
                             })
                             .child(t(self.lang, option.label)),
                     )
-                    .child(kbd_hint(option.key, palette, control))
+                    .child(Look::new(self.theme, palette).kbd(option.key))
                     .into_any_element()
             })
             .collect();

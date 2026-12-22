@@ -325,9 +325,7 @@ pub fn toast_host(
         .child(
             div()
                 .min_w(px(0.))
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
+                .one_line()
                 .fs_md()
                 .text_color(colors.on_ink)
                 .child(text),

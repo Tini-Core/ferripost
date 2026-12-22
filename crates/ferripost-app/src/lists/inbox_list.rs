@@ -1,33 +1,28 @@
 //! The virtualized inbox list.
 //!
-//! GPUI's [`uniform_list`] renders only the visible slice of a large mailbox
-//! (the renderer measured ~44 ms for 300 mounted rows vs ~14 ms windowed).
-//! Rows have a uniform height per density — the renderer measured every row;
-//! the native port fixes the height per density instead, which is what
-//! `uniform_list` requires. Everything else ports faithfully: unread dot,
-//! priority tick, account badge, relative time, flag/clip icons, AI sparkle
-//! summary (hidden in Compact), task/draft chips, the 3 px accent bar when
-//! selected, hover quick actions, optimistic sent echoes and the mailbox tabs.
+//! Only the rows in view are built, so a mailbox can be as long as it likes.
+//! Rows are as high as their content: some have a summary, some have chips.
 //!
 //! Row actions, pagination and the inbox filters emit [`InboxActionEvent`];
 //! reload and thread selection stay on the original [`InboxEvent`] so existing
 //! subscribers keep compiling unchanged.
 
 use crate::type_scale::TypeScale as _;
-use std::ops::Range;
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::{DateTime, Local};
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, IntoElement, Render, SharedString, Window, div,
-    prelude::*, px, rgb, uniform_list,
+    Animation, AnimationExt as _, AnyElement, App, Context, Entity, FocusHandle, IntoElement,
+    ListAlignment, ListState, Render, SharedString, Window, div, list, prelude::*, px, rgb,
 };
 
 use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, fmt, t};
 
 use crate::chrome::command_bar::Mbox;
-use crate::icons::{IconKind, icon};
+use crate::chrome::sidebar::tooltip_for;
+use crate::icons::{IconKind, icon_with_stroke, turned_icon};
 use crate::keyboard::{
     AccountHotkey, AccountHotkey0, AccountHotkey1, AccountHotkey2, AccountHotkey3, AccountHotkey4,
     AccountHotkey5, AccountHotkey6, AccountHotkey7, AccountHotkey8, AccountHotkey9, ArchiveMail,
@@ -37,6 +32,10 @@ use crate::lists::account_filter::{AccountFilter, AccountFilterEvent};
 use crate::lists::empty_state;
 use crate::lists::mail_row::{Density, MailRowData, MailboxCounts, SentEcho};
 use crate::theme::{Mode, Palette, Theme};
+use crate::ui_kit::Look;
+
+/// How long the refresh arrows turn after a click.
+const REFRESH_SPIN: Duration = Duration::from_millis(2500);
 
 /// A row action (`RowAction` in the renderer): archive, delete or flag one
 /// thread, from the hover quick actions or the mail keys.
@@ -97,12 +96,15 @@ pub struct InboxList {
     pub now: DateTime<Local>,
     /// Whether the inbox filter popover is open.
     pub(crate) filter_menu_open: bool,
-    /// Edge trigger for [`InboxActionEvent::LoadMore`]: true while a page
-    /// request may fire (disarmed after firing, re-armed on a real
-    /// scroll-away from the bottom).
-    load_more_near_bottom: bool,
+    /// Whether reaching the last row asks for more mail.
+    load_more_armed: bool,
+    /// Keeps the arrows turning for a moment after a click.
+    refreshing: Option<gpui::Task<()>>,
+    /// The rows the row list knows, and what else their height depends on.
+    drawn: Arc<Vec<MailRowData>>,
+    drawn_with: Option<(Density, usize)>,
     focus: Option<FocusHandle>,
-    scroll: gpui::UniformListScrollHandle,
+    scroll: ListState,
 }
 
 pub(crate) enum InboxEvent {
@@ -127,8 +129,7 @@ impl InboxList {
             .map_or(0, |i| {
                 i.saturating_add_signed(step).min(self.rows.len() - 1)
             });
-        self.scroll
-            .scroll_to_item(index + self.echoes.len(), gpui::ScrollStrategy::Center);
+        self.scroll.scroll_to_reveal_item(index + self.echoes.len());
         self.select(self.rows[index].thread_key.clone(), cx);
     }
 
@@ -159,9 +160,13 @@ impl InboxList {
             total_rows: None,
             now: Local::now(),
             filter_menu_open: false,
-            load_more_near_bottom: true,
+            load_more_armed: true,
+            refreshing: None,
+            drawn: Arc::new(Vec::new()),
+            drawn_with: None,
             focus: None,
-            scroll: gpui::UniformListScrollHandle::new(),
+            // Rows a screen further down are ready before they are seen.
+            scroll: ListState::new(0, ListAlignment::Top, px(600.)),
         }
     }
 
@@ -274,208 +279,256 @@ impl InboxList {
         }
     }
 
-    /// The controls above the list: header, account filter, mailbox tabs and
-    /// the inbox filter menu. The account filter and the tabs hide in the
-    /// folder view (`show_folders` or an open `folder_label`).
-    fn controls(&self, palette: &Palette, entity: &Entity<Self>) -> AnyElement {
-        let radius = crate::chrome::control_radius(self.theme);
+    /// Tells the row list which rows changed, so it keeps its place and
+    /// measures only what is new.
+    fn sync_rows(&mut self) {
+        let key = (self.density, Arc::as_ptr(&self.echoes) as usize);
+        if self.drawn_with != Some(key) {
+            self.drawn_with = Some(key);
+            let place = self.scroll.logical_scroll_top();
+            self.scroll.reset(self.item_count());
+            self.scroll.scroll_to(place);
+            self.load_more_armed = true;
+        } else if !Arc::ptr_eq(&self.drawn, &self.rows) {
+            let same = |(old, new): (&MailRowData, &MailRowData)| old == new;
+            let above = self
+                .drawn
+                .iter()
+                .zip(self.rows.iter())
+                .take_while(|p| same(*p));
+            let above = above.count();
+            let rest = (&self.drawn[above..], &self.rows[above..]);
+            let below = rest.0.iter().rev().zip(rest.1.iter().rev());
+            let below = below.take_while(|p| same(*p)).count();
+            let offset = self.echoes.len() + above;
+            self.scroll
+                .splice(offset..offset + rest.0.len() - below, rest.1.len() - below);
+            if self.drawn.len() != self.rows.len() {
+                self.load_more_armed = true;
+            }
+        }
+        self.drawn = self.rows.clone();
+    }
+
+    /// The last row came into view: ask for more, once per visit.
+    fn reached_the_end(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.load_more_armed) {
+            cx.emit(InboxActionEvent::LoadMore);
+        }
+    }
+
+    /// Where the mail comes from, the filters and the mailbox tabs. An open
+    /// folder and the folder view replace the account filter and the tabs.
+    fn controls(&self, look: Look, entity: &Entity<Self>) -> AnyElement {
+        let palette = look.palette;
         let unread = self.unread_count();
         let folder_view = self.show_folders || self.folder_label.is_some();
-        let header_label = self
+        let title = self
             .folder_label
             .clone()
             .unwrap_or_else(|| self.location_label.clone());
-        let mut col = div().flex().flex_col().w_full().flex_none();
+        let refresh = entity.clone();
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .pt(px(14.))
+            .px(px(16.))
+            .pb(px(10.))
+            .border_b_1()
+            .border_color(rgb(palette.border))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .one_line()
+                            .fs_lg()
+                            .line_tight()
+                            .font_weight(gpui::FontWeight(650.))
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .fs_sm()
+                            .whitespace_nowrap()
+                            .text_color(rgb(palette.text2))
+                            .when(unread > 0, |el| {
+                                el.child(fmt(
+                                    self.lang,
+                                    StringKey::FrameUnread,
+                                    &[("n", &unread.to_string())],
+                                ))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("refresh")
+                            .debug_selector(|| "refresh".into())
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(33.))
+                            .border_1()
+                            .border_color(rgb(palette.border))
+                            .rounded(look.small())
+                            .bg(rgb(palette.content))
+                            .cursor_pointer()
+                            .hover(|el| el.bg(rgb(palette.hover)))
+                            .tooltip(tooltip_for(
+                                t(self.lang, StringKey::RefreshTitle).to_owned(),
+                                None,
+                                self.lang,
+                            ))
+                            .on_click(move |_, _, cx| {
+                                refresh.update(cx, |list, cx| list.refresh(cx));
+                            })
+                            .child(self.refresh_icon(palette)),
+                    ),
+            )
+            .when(!folder_view, |el| {
+                el.child(self.account_filter.render(self.lang, look, entity))
+                    .child(self.mailbox_tabs(palette, entity))
+            })
+            .when(self.mbox == Mbox::Inbox, |el| {
+                el.child(self.filter_menu(look, entity))
+            })
+            .into_any_element()
+    }
 
-        // Header: location, unread meta, refresh.
-        col = col.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .w_full()
-                .px_4()
-                .pt_2()
-                .pb_1()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .fs_md()
-                        .text_color(rgb(palette.text))
-                        .child(header_label),
-                )
-                .when(unread > 0, |el| {
-                    el.child(div().fs_xs().text_color(rgb(palette.text3)).child(fmt(
-                        self.lang,
-                        StringKey::FrameUnread,
-                        &[("n", &unread.to_string())],
-                    )))
-                })
-                .child(
-                    div()
-                        .id("refresh")
-                        .debug_selector(|| "refresh".into())
-                        .on_click({
-                            let entity = entity.clone();
-                            move |_, _, cx| entity.update(cx, |_, cx| cx.emit(InboxEvent::Refresh))
-                        })
-                        .p_1()
-                        .rounded(px(radius))
-                        .cursor_pointer()
-                        .hover(|el| el.bg(rgb(palette.hover)))
-                        .child(icon(IconKind::Refresh, 16., rgb(palette.text3))),
-                ),
-        );
-
-        if !folder_view {
-            // Account filter.
-            col = col.child(
-                self.account_filter
-                    .render(self.lang, self.theme, palette, entity),
-            );
-
-            // Mailbox tabs.
-            let tabs = [
-                (Mbox::Inbox, StringKey::MboxInbox, self.counts.inbox),
-                (Mbox::Sent, StringKey::MboxSent, self.counts.sent),
-                (Mbox::Spam, StringKey::MboxSpam, self.counts.spam),
-            ];
-            let mut tab_row = div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .w_full()
-                .px_3()
-                .pt_1()
-                .border_b_1()
-                .border_color(rgb(palette.border));
-            for (mbox, label, count) in tabs {
+    fn mailbox_tabs(&self, palette: &Palette, entity: &Entity<Self>) -> AnyElement {
+        let tabs = [
+            (Mbox::Inbox, StringKey::MboxInbox, self.counts.inbox),
+            (Mbox::Sent, StringKey::MboxSent, self.counts.sent),
+            (Mbox::Spam, StringKey::MboxSpam, self.counts.spam),
+        ];
+        div()
+            .relative()
+            .flex()
+            .gap(px(18.))
+            // The line under all tabs; the active tab draws over it.
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(1.))
+                    .bg(rgb(palette.border)),
+            )
+            .children(tabs.map(|(mbox, label, count)| {
                 let active = self.mbox == mbox;
                 let entity = entity.clone();
-                tab_row = tab_row.child(
-                    div()
-                        .id(SharedString::from(format!("tab-{label:?}").to_lowercase()))
-                        .debug_selector(move || format!("tab-{label:?}").to_lowercase())
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .px_2()
-                        .py_1()
-                        .cursor_pointer()
-                        .border_b(px(2.))
-                        .border_color(rgb(if active {
-                            palette.accent
-                        } else {
-                            palette.border
-                        }))
-                        .fs_xs()
-                        .text_color(rgb(if active {
-                            palette.accent
-                        } else {
-                            palette.text3
-                        }))
-                        .on_click(move |_, _, cx: &mut App| {
-                            cx.update_entity(&entity, |this, cx| {
-                                this.mbox = mbox;
-                                this.needs_you_only = false;
-                                cx.emit(InboxEvent::Reload);
-                                cx.notify();
-                            });
-                        })
-                        .child(t(self.lang, label))
-                        .child(
-                            div()
-                                .text_color(rgb(palette.text3))
-                                .child(count.to_string()),
-                        ),
-                );
-            }
-            col = col.child(tab_row);
-        }
+                let id = format!("tab-{label:?}").to_lowercase();
+                let selector = id.clone();
+                div()
+                    .id(SharedString::from(id))
+                    .debug_selector(move || selector)
+                    .flex()
+                    .items_baseline()
+                    .gap(px(4.))
+                    .pt(px(4.))
+                    .pb(px(8.))
+                    .border_b_2()
+                    .border_color(if active {
+                        gpui::Hsla::from(rgb(palette.accent))
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .cursor_pointer()
+                    .fs_md()
+                    .line_tight()
+                    .font_weight(gpui::FontWeight(if active { 650. } else { 500. }))
+                    .text_color(rgb(if active { palette.text } else { palette.text2 }))
+                    .hover(|el| el.text_color(rgb(palette.text)))
+                    .on_click(move |_, _, cx: &mut App| {
+                        entity.update(cx, |this, cx| {
+                            this.mbox = mbox;
+                            this.needs_you_only = false;
+                            cx.emit(InboxEvent::Reload);
+                            cx.notify();
+                        });
+                    })
+                    .child(t(self.lang, label))
+                    .child(
+                        div()
+                            .fs_xs()
+                            .font_weight(gpui::FontWeight::NORMAL)
+                            .text_color(rgb(palette.text2))
+                            .child(count.to_string()),
+                    )
+            }))
+            .into_any_element()
+    }
 
-        // The inbox filter menu (only in the inbox mailbox).
-        if self.mbox == Mbox::Inbox {
-            col = col.child(self.filter_menu(palette, entity));
-        }
+    /// Looks for new mail. The turning arrows only answer the click: new mail
+    /// arrives on its own.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        cx.emit(InboxEvent::Refresh);
+        self.refreshing = Some(cx.spawn(async move |list, cx| {
+            cx.background_executor().timer(REFRESH_SPIN).await;
+            let _ = list.update(cx, |list, cx| {
+                list.refreshing = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
 
-        col.into_any_element()
+    fn refresh_icon(&self, palette: &Palette) -> AnyElement {
+        let color = rgb(palette.text2);
+        if self.refreshing.is_none() {
+            return icon_with_stroke(IconKind::Refresh, 13., 1.5, color).into_any_element();
+        }
+        div()
+            .size(px(13.))
+            .with_animation(
+                "refresh-spin",
+                Animation::new(Duration::from_millis(900)).repeat(),
+                move |el, turn| el.child(turned_icon(IconKind::Refresh, 13., 1.5, color, turn)),
+            )
+            .into_any_element()
     }
 }
 
 impl Render for InboxList {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette();
+        let look = Look::new(self.theme, palette);
         let entity = cx.entity();
-        let item_count = self.item_count();
+        self.sync_rows();
 
-        let list: AnyElement = if item_count == 0 {
-            let (line, sub) = match (self.mbox, self.needs_you_only) {
-                (Mbox::Inbox, true) => (
-                    t(self.lang, StringKey::NeedsYouZero),
-                    t(self.lang, StringKey::NeedsYouZeroSub),
-                ),
-                (Mbox::Inbox, false) => (
-                    t(self.lang, StringKey::InboxZero),
-                    t(self.lang, StringKey::InboxZeroSub),
-                ),
-                _ => (
-                    t(self.lang, StringKey::InboxZero),
-                    t(self.lang, StringKey::InboxZeroSub),
-                ),
+        let rows: AnyElement = if self.item_count() == 0 {
+            let (line, sub) = if self.mbox == Mbox::Inbox && self.needs_you_only {
+                (StringKey::NeedsYouZero, StringKey::NeedsYouZeroSub)
+            } else {
+                (StringKey::InboxZero, StringKey::InboxZeroSub)
             };
-            empty_state(line, sub, palette).into_any_element()
+            empty_state(t(self.lang, line), t(self.lang, sub), palette)
         } else {
-            uniform_list(
-                "inbox-rows",
-                item_count,
-                cx.processor(
-                    move |this: &mut Self, range: Range<usize>, _window, cx: &mut Context<Self>| {
-                        let palette = this.palette();
-                        let entity = cx.entity();
-                        // Edge-triggered page request: arriving near the
-                        // bottom emits LoadMore once per approach, deferred
-                        // out of the layout pass.
-                        // Page request: fire once when the bottom of the
-                        // list becomes visible, deferred out of the layout
-                        // pass. Layout runs several measure passes with
-                        // degenerate ranges (0..1), so re-arming ignores
-                        // those and only triggers on a real scroll-away.
-                        let bottom_visible = range.end >= item_count;
-                        if bottom_visible && this.load_more_near_bottom {
-                            this.load_more_near_bottom = false;
-                            let entity = entity.clone();
-                            cx.defer(move |cx: &mut App| {
-                                cx.update_entity(&entity, |_, cx| {
-                                    cx.emit(InboxActionEvent::LoadMore)
-                                });
-                            });
-                        } else if !bottom_visible && range.end > 1 {
-                            this.load_more_near_bottom = true;
-                        }
-                        range
-                            .map(|index| {
-                                if index < this.echoes.len() {
-                                    this.render_echo(&this.echoes[index], palette)
-                                } else {
-                                    this.render_row(
-                                        &this.rows[index - this.echoes.len()],
-                                        &entity,
-                                        palette,
-                                    )
-                                }
-                            })
-                            .collect::<Vec<AnyElement>>()
-                    },
-                ),
+            list(
+                self.scroll.clone(),
+                cx.processor(move |this: &mut Self, index: usize, _window, cx| {
+                    if index + 1 == this.item_count() {
+                        this.reached_the_end(cx);
+                    }
+                    let echoes = this.echoes.len();
+                    if let Some(echo) = this.echoes.get(index) {
+                        this.render_echo(echo, palette)
+                    } else if let Some(row) = this.rows.get(index - echoes) {
+                        this.render_row(row, &cx.entity(), look)
+                    } else {
+                        div().into_any_element()
+                    }
+                }),
             )
-            .track_scroll(self.scroll.clone())
-            .h_full()
-            .w_full()
+            .size_full()
             .into_any_element()
         };
 
@@ -552,8 +605,8 @@ impl Render for InboxList {
             .on_action(cx.listener(|this, _: &AccountHotkey9, _, cx| {
                 this.apply_account_hotkey(9, cx);
             }))
-            .child(self.controls(palette, &entity))
-            .child(list)
+            .child(self.controls(look, &entity))
+            .child(div().flex_1().min_h_0().child(rows))
     }
 }
 
@@ -929,11 +982,5 @@ mod tests {
         list.total_rows = Some(1000);
         assert_eq!(list.unread_count(), 42);
         assert_eq!(list.total_row_count(), 1000);
-    }
-
-    #[test]
-    fn density_sets_the_row_height() {
-        assert_eq!(Density::Comfortable.row_height(), 76.);
-        assert_eq!(Density::Compact.row_height(), 48.);
     }
 }

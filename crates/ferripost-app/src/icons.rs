@@ -99,6 +99,7 @@ fn build_svg_path(
     scale: f32,
     origin: Point<Pixels>,
     stroke: Option<f32>,
+    turn: Option<(f32, Point<Pixels>)>,
 ) -> Option<Path<Pixels>> {
     let mut builder = match stroke {
         Some(width) => PathBuilder::stroke(px(width * scale)).with_style(PathStyle::Stroke(
@@ -256,10 +257,15 @@ fn build_svg_path(
             _ => return None,
         }
     }
+    if let Some((degrees, center)) = turn {
+        builder.translate(point(-center.x, -center.y));
+        builder.rotate(degrees);
+        builder.translate(center);
+    }
     builder.build().ok()
 }
 
-/// The 38 line icons of the app frame (24 px grid, 16 px for the refresh
+/// The 41 line icons of the app frame (24 px grid, 16 px for the refresh
 /// arrows), drawn with the current text color. Decorative: the surrounding
 /// button carries the accessible name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -286,6 +292,8 @@ pub enum IconKind {
     Sparkle,
     Alert,
     Down,
+    Left,
+    Right,
     Palette,
     Sidebar,
     Send,
@@ -302,10 +310,11 @@ pub enum IconKind {
     Back,
     Command,
     Refresh,
+    Funnel,
 }
 
 impl IconKind {
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 41] = [
         Self::Search,
         Self::Inbox,
         Self::Clock,
@@ -328,6 +337,8 @@ impl IconKind {
         Self::Sparkle,
         Self::Alert,
         Self::Down,
+        Self::Left,
+        Self::Right,
         Self::Palette,
         Self::Sidebar,
         Self::Send,
@@ -344,6 +355,7 @@ impl IconKind {
         Self::Back,
         Self::Command,
         Self::Refresh,
+        Self::Funnel,
     ];
 
     /// SVG paths for the shared icon set.
@@ -375,6 +387,8 @@ impl IconKind {
             Self::Sparkle => "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z",
             Self::Alert => "M12 4l9 16H3zM12 10v4M12 17h.01",
             Self::Down => "M6 9l6 6 6-6",
+            Self::Left => "M15 6l-6 6 6 6",
+            Self::Right => "M9 6l6 6-6 6",
             Self::Palette => {
                 "M12 3a9 9 0 1 0 0 18c1 0 1.5-.7 1.5-1.5 0-1-.8-1.2-.8-2.2 0-.8.7-1.3 1.5-1.3H17a4 4 0 0 0 4-4c0-5-4-9-9-9zM7.5 11.5h.01M10 7.5h.01M15 7.5h.01"
             }
@@ -398,13 +412,14 @@ impl IconKind {
             }
             // Refresh uses a 16×16 viewBox.
             Self::Refresh => "M13.65 8a5.65 5.65 0 1 1-1.66-4M13.99 1.35v2.9h-2.9",
+            Self::Funnel => "M2 3h12L9.5 8.1v3.6l-3 1.3V8.1L2 3Z",
         }
     }
 
     /// The viewBox edge length of the icon's grid.
     pub fn viewbox(self) -> f32 {
         match self {
-            Self::Refresh => 16.,
+            Self::Refresh | Self::Funnel => 16.,
             _ => 24.,
         }
     }
@@ -424,6 +439,17 @@ pub fn icon_with_stroke(
     stroke_width: f32,
     color: impl Into<Hsla>,
 ) -> impl IntoElement {
+    turned_icon(kind, size, stroke_width, color, 0.)
+}
+
+/// One icon turned clockwise around its centre by `turn` full turns.
+pub fn turned_icon(
+    kind: IconKind,
+    size: f32,
+    stroke_width: f32,
+    color: impl Into<Hsla>,
+    turn: f32,
+) -> impl IntoElement {
     let color = color.into();
     let data = kind.path_data();
     let viewbox = kind.viewbox();
@@ -431,7 +457,8 @@ pub fn icon_with_stroke(
         canvas(
             move |bounds: Bounds<Pixels>, _: &mut Window, _: &mut App| {
                 let scale = f32::from(bounds.size.width) / viewbox;
-                build_svg_path(data, scale, bounds.origin, Some(stroke_width))
+                let turned = (turn != 0.).then(|| (turn * 360., bounds.center()));
+                build_svg_path(data, scale, bounds.origin, Some(stroke_width), turned)
             },
             move |_: Bounds<Pixels>,
                   path: Option<Path<Pixels>>,
@@ -460,8 +487,13 @@ mod tests {
         for kind in IconKind::ALL {
             for size in [16., 20., 22., 64.] {
                 let scale = size / kind.viewbox();
-                let path =
-                    build_svg_path(kind.path_data(), scale, point(px(3.), px(7.)), Some(1.75));
+                let path = build_svg_path(
+                    kind.path_data(),
+                    scale,
+                    point(px(3.), px(7.)),
+                    Some(1.75),
+                    None,
+                );
                 assert!(path.is_some(), "{kind:?} at {size}px must parse");
             }
         }
@@ -469,8 +501,9 @@ mod tests {
 
     #[test]
     fn relative_arcs_match_absolute_arcs_away_from_the_window_origin() {
-        let path =
-            |data| build_svg_path(data, 0.75, point(px(950.), px(316.)), Some(1.75)).expect("arc");
+        let path = |data| {
+            build_svg_path(data, 0.75, point(px(950.), px(316.)), Some(1.75), None).expect("arc")
+        };
         assert_eq!(
             format!("{:?}", path("M11 18a7 7 0 1 0 0-14")),
             format!("{:?}", path("M11 18A7 7 0 1 0 11 4"))
@@ -480,15 +513,15 @@ mod tests {
     #[test]
     fn malformed_path_data_is_rejected() {
         let origin = point(px(0.), px(0.));
-        assert!(build_svg_path("M10 10 L", 1., origin, Some(1.)).is_none());
-        assert!(build_svg_path("M10 10 F5 5", 1., origin, Some(1.)).is_none());
-        assert!(build_svg_path("", 1., origin, Some(1.)).is_some());
+        assert!(build_svg_path("M10 10 L", 1., origin, Some(1.), None).is_none());
+        assert!(build_svg_path("M10 10 F5 5", 1., origin, Some(1.), None).is_none());
+        assert!(build_svg_path("", 1., origin, Some(1.), None).is_some());
     }
 
     #[test]
     fn smooth_cubic_mirrors_the_previous_control_point() {
         let origin = point(px(0.), px(0.));
-        let path = build_svg_path("M2 2 c1 2 3 4 5 5 s2 3 4 4", 2., origin, Some(1.2));
+        let path = build_svg_path("M2 2 c1 2 3 4 5 5 s2 3 4 4", 2., origin, Some(1.2), None);
         assert!(path.is_some());
     }
 }

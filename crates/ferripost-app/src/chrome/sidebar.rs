@@ -13,12 +13,12 @@ use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, fmt, t};
 
 use crate::chrome::folder_tree::{FolderRole, FolderTree};
-use crate::chrome::top_bar::kbd_hint;
-use crate::icons::{IconKind, icon};
+use crate::icons::{IconKind, icon, icon_with_stroke};
 use crate::keyboard::{
     GoCalendar, GoFerris, GoInbox, GoTasks, GoWaiting, NewCompose, OpenSettings, ToggleNeedsYou,
 };
 use crate::theme::{Mode, Palette, Theme};
+use crate::ui_kit::Look;
 
 /// A one-line hover tooltip (`title` in the renderer). Shared by the chrome
 /// and the lists; `chrome/mod.rs` is owned by another worker, so it lives
@@ -235,239 +235,206 @@ impl Sidebar {
         self.theme.palette(self.mode)
     }
 
-    /// One nav button (`navButton`): icon, label and count when open, icon
-    /// with a `99+` pill when collapsed.
-    fn nav_button(&self, item: &SidebarItem, palette: &Palette) -> AnyElement {
+    /// One view: icon, label, count and key when open; the icon with a small
+    /// count when collapsed.
+    fn nav_button(&self, item: &SidebarItem, look: Look) -> AnyElement {
+        let palette = look.palette;
         let active = self.active == item.id;
-        let open = self.open;
-        let radius = super::control_radius(self.theme);
         let label = t(self.lang, item.label).to_owned();
         let kbd = item.visible_kbd(self.single_keys);
         let count = item.count.filter(|&c| c > 0);
+        let id = item.id;
+        let color = if active { palette.text } else { palette.text2 };
+        let name = SharedString::from(format!("nav-{id:?}").to_lowercase());
+        let selector = name.to_string();
 
-        let mut row = div()
-            .debug_selector(|| format!("nav-{:?}", item.id).to_lowercase())
-            .id(SharedString::from(
-                format!("nav-{:?}", item.id).to_lowercase(),
-            ))
+        div()
+            .debug_selector(move || selector)
+            .id(name)
+            .relative()
+            .flex_none()
             .flex()
             .items_center()
-            .gap_2()
-            .w_full()
-            .h(px(32.))
-            .px_2()
-            .rounded(px(radius))
+            .h(px(36.))
+            .rounded(look.control())
             .cursor_pointer()
+            .fs_md()
+            .text_color(rgb(color))
             .tooltip(tooltip_for(label.clone(), kbd, self.lang))
-            .when(active, |el| {
-                el.bg(rgb(palette.selected)).text_color(rgb(palette.accent))
-            })
-            .when(!active, |el| {
-                el.text_color(rgb(palette.text2))
-                    .hover(|el| el.bg(rgb(palette.hover)))
-            })
-            .child(icon(
-                item.icon,
-                20.,
-                rgb(if active {
-                    palette.accent
+            .on_click(move |_, window, cx| dispatch_nav(id, window, cx))
+            .map(|el| {
+                if active {
+                    el.bg(rgb(palette.selected))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                 } else {
-                    palette.text2
-                }),
-            ));
-
-        if open {
-            row = row
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .fs_md()
-                        .child(label),
-                )
-                .when_some(count, |el, count| {
-                    el.child(
-                        div()
-                            .fs_xs()
-                            .text_color(rgb(palette.text3))
-                            .child(count.to_string()),
-                    )
-                })
-                .when_some(kbd, |el, kbd| el.child(kbd_hint(kbd, palette, radius)));
-        } else {
-            row = row.justify_center().when_some(count, |el, count| {
-                let pill = if count > 99 {
-                    "99+".to_owned()
-                } else {
-                    count.to_string()
-                };
-                el.child(
-                    div()
-                        .absolute()
-                        .top(px(0.))
-                        .right(px(2.))
-                        .min_w(px(14.))
-                        .h(px(14.))
-                        .px_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .bg(rgb(palette.accent))
-                        .text_color(rgb(palette.on_accent))
-                        .fs_xs()
-                        .child(pill),
-                )
-            });
-        }
-
-        row.relative().into_any_element()
+                    el.hover(|el| el.bg(rgb(palette.hover)).text_color(rgb(palette.text)))
+                }
+            })
+            .child(icon(item.icon, 20., rgb(color)))
+            .map(|el| {
+                if self.open {
+                    return el
+                        .gap(px(12.))
+                        .px(px(10.))
+                        .child(div().flex_1().min_w_0().one_line().child(label))
+                        .when_some(count, |el, count| {
+                            el.child(
+                                div()
+                                    .flex_none()
+                                    .fs_sm()
+                                    .font_weight(gpui::FontWeight::NORMAL)
+                                    .text_color(rgb(palette.text2))
+                                    .child(count.to_string()),
+                            )
+                        })
+                        .when_some(kbd, |el, kbd| el.child(look.kbd(kbd)));
+                }
+                el.w(px(44.))
+                    .justify_center()
+                    .when_some(count, |el, count| {
+                        let shown = if count > 99 {
+                            "99+".to_owned()
+                        } else {
+                            count.to_string()
+                        };
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(px(2.))
+                                .right_0()
+                                .min_w(px(16.))
+                                .px(px(4.))
+                                .flex()
+                                .justify_center()
+                                .when(self.theme != Theme::Paper, |el| el.rounded(px(8.)))
+                                .bg(rgb(palette.accent))
+                                .text_color(rgb(palette.on_accent))
+                                .text_size(gpui::rems(11. / 16.))
+                                .line_height(px(16.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(shown),
+                        )
+                    })
+            })
+            .into_any_element()
     }
 }
 
 impl Render for Sidebar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette();
-        let radius = super::control_radius(self.theme);
+        let look = Look::new(self.theme, palette);
         let open = self.open;
         let entity = cx.entity();
-        let width = if open {
-            SIDEBAR_WIDTH_OPEN
-        } else {
-            SIDEBAR_WIDTH_COLLAPSED
-        };
+        let new_email = t(self.lang, StringKey::FrameNewEmail);
 
-        let mut col = div()
+        div()
             .debug_selector(|| "sidebar".into())
             .id("sidebar")
             .when_some(self.focus.clone(), |el, focus| el.track_focus(&focus))
-            .w(px(width))
+            .w(px(if open {
+                SIDEBAR_WIDTH_OPEN
+            } else {
+                SIDEBAR_WIDTH_COLLAPSED
+            }))
             .h_full()
             .flex_none()
             .flex()
             .flex_col()
-            .gap_1()
-            .p_2()
-            .bg(rgb(palette.sidebar()))
-            .border_r_1()
-            .border_color(rgb(palette.border));
-
-        // The primary-accent Compose CTA.
-        let compose = div()
-            .id("sidebar-compose")
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .w_full()
-            .h(px(COMPOSE_HEIGHT))
-            .px_3()
-            .rounded(px(radius))
-            .bg(rgb(palette.accent))
-            .text_color(rgb(palette.on_accent))
-            .cursor_pointer()
-            .tooltip(tooltip_for(
-                t(self.lang, StringKey::FrameNewEmail).to_owned(),
-                Some("⌘N"),
-                self.lang,
-            ))
-            .hover(|el| el.bg(rgb(palette.accent_hover)))
-            .on_click(|_, window, cx| {
-                window.dispatch_action(Box::new(NewCompose), cx);
-            })
-            .child(icon(IconKind::Pen, 18., rgb(palette.on_accent)))
-            .when(open, |el| {
-                el.child(
-                    div()
-                        .fs_md()
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .child(t(self.lang, StringKey::FrameNewEmail)),
-                )
-            });
-        col = col.child(compose);
-
-        for item in &self.items {
-            let button = self.nav_button(item, palette);
-            col = col.child(
+            .when(!open, |el| el.items_center())
+            .gap(px(2.))
+            .pt(px(4.))
+            .px(px(10.))
+            .pb(px(12.))
+            .bg(rgb(palette.app))
+            .child(
                 div()
-                    .id(SharedString::from(
-                        format!("nav-click-{:?}", item.id).to_lowercase(),
-                    ))
-                    .on_click({
-                        let id = item.id;
-                        move |_, window, cx| {
-                            dispatch_nav(id, window, cx);
-                        }
-                    })
-                    .child(button),
-            );
-        }
-
-        if open {
-            col = col.child(
-                div()
-                    .id("sidebar-folders-toggle")
-                    .debug_selector(|| "sidebar-folders-toggle".into())
+                    .id("sidebar-compose")
+                    .debug_selector(|| "sidebar-compose".into())
+                    .flex_none()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .w_full()
-                    .h(px(28.))
-                    .px_2()
-                    .rounded(px(radius))
+                    .justify_center()
+                    .gap(px(8.))
+                    .h(px(COMPOSE_HEIGHT))
+                    .mb(px(10.))
+                    .when(!open, |el| el.w(px(COMPOSE_HEIGHT)))
+                    .rounded(look.control())
+                    .bg(rgb(palette.accent))
+                    .text_color(rgb(palette.on_accent))
+                    .fs_md()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .cursor_pointer()
-                    .text_color(rgb(palette.text3))
-                    .hover(|el| el.bg(rgb(palette.hover)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_folders = !this.show_folders;
-                        cx.emit(SidebarEvent::ToggleShowFolders(this.show_folders));
-                        cx.notify();
-                    }))
-                    .child(icon(IconKind::Down, 16., rgb(palette.text3)))
-                    .child(div().fs_xs().child(t(
-                        self.lang,
-                        if self.show_folders {
-                            StringKey::FrameHideFolders
-                        } else {
-                            StringKey::FrameShowFolders
-                        },
-                    ))),
-            );
-            if self.show_folders {
-                // The folder tree scrolls inside the rail so a long tree
-                // never pushes Settings out of the sidebar.
-                col = col.child(
-                    div()
-                        .id("sidebar-folders")
-                        .flex()
-                        .flex_col()
-                        .min_h(px(0.))
-                        .flex_shrink()
-                        .overflow_y_scroll()
-                        .child(
-                            self.folder_tree
-                                .render(self.lang, self.theme, palette, &entity),
-                        ),
-                );
-            }
-        }
+                    .tooltip(tooltip_for(new_email.to_owned(), Some("⌘N"), self.lang))
+                    .hover(|el| el.bg(rgb(palette.accent_hover)))
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(NewCompose), cx);
+                    })
+                    .child(icon_with_stroke(
+                        IconKind::Pen,
+                        18.,
+                        1.9,
+                        rgb(palette.on_accent),
+                    ))
+                    .when(open, |el| el.child(new_email)),
+            )
+            .children(self.items.iter().map(|item| self.nav_button(item, look)))
+            .when(open, |el| {
+                el.child(self.folders_toggle(look, cx))
+                    .when(self.show_folders, |el| {
+                        // A long tree scrolls and never pushes Settings out.
+                        el.child(
+                            div()
+                                .id("sidebar-folders")
+                                .flex()
+                                .flex_col()
+                                .min_h_0()
+                                .flex_shrink()
+                                .overflow_y_scroll()
+                                .mt(px(2.))
+                                .mx(px(-4.))
+                                .child(self.folder_tree.render(self.lang, look, &entity)),
+                        )
+                    })
+            })
+            .child(div().flex_1().min_h(px(8.)))
+            .child(self.nav_button(&SidebarItem::settings(), look))
+    }
+}
 
-        col = col.child(div().flex_1());
-
-        let settings = self.nav_button(&SidebarItem::settings(), palette);
-        col = col.child(
-            div()
-                .id("nav-click-settings")
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(OpenSettings), cx);
-                })
-                .child(settings),
-        );
-
-        col
+impl Sidebar {
+    /// Shows or hides the folders of every account.
+    fn folders_toggle(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let palette = look.palette;
+        let (kind, label) = if self.show_folders {
+            (IconKind::Down, StringKey::FrameHideFolders)
+        } else {
+            (IconKind::Right, StringKey::FrameShowFolders)
+        };
+        div()
+            .id("sidebar-folders-toggle")
+            .debug_selector(|| "sidebar-folders-toggle".into())
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .h(px(32.))
+            .mt(px(14.))
+            .px(px(10.))
+            .rounded(look.control())
+            .cursor_pointer()
+            .fs_sm()
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(rgb(palette.text2))
+            .hover(|el| el.bg(rgb(palette.hover)).text_color(rgb(palette.text)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_folders = !this.show_folders;
+                cx.emit(SidebarEvent::ToggleShowFolders(this.show_folders));
+                cx.notify();
+            }))
+            .child(icon_with_stroke(kind, 16., 2., rgb(palette.text2)))
+            .child(t(self.lang, label))
+            .into_any_element()
     }
 }
 

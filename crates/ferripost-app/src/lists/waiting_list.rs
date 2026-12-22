@@ -2,14 +2,14 @@
 
 use crate::type_scale::TypeScale as _;
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, IntoElement, Render, SharedString, Window, div,
-    prelude::*, px, rgb,
+    AnyElement, App, Context, Entity, FocusHandle, IntoElement, Render, Window, div, prelude::*,
+    px, rgb,
 };
 
 use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, fmt, t};
 
-use crate::lists::{empty_state, list_header};
+use crate::lists::{empty_state, list_header, plain_row};
 use crate::theme::{Mode, Palette, Theme};
 
 /// Events the waiting list emits to its host.
@@ -80,23 +80,8 @@ impl WaitingList {
 
     fn render_row(&self, row: &WaitingRow, palette: &Palette, entity: &Entity<Self>) -> AnyElement {
         let selected = self.selected_id.as_deref() == Some(row.message_id.as_str());
-        let radius = crate::chrome::control_radius(self.theme);
         let message_id = row.message_id.clone();
-        let selector = format!("waiting-row-{message_id}");
-        div()
-            .id(SharedString::from(format!("waiting-row-{message_id}")))
-            .debug_selector(move || selector)
-            .flex()
-            .flex_col()
-            .gap_1()
-            .w_full()
-            .px_4()
-            .py_2()
-            .border_b_1()
-            .border_color(rgb(palette.border))
-            .cursor_pointer()
-            .when(selected, |el| el.bg(rgb(palette.selected)))
-            .when(!selected, |el| el.hover(|el| el.bg(rgb(palette.hover))))
+        plain_row(format!("waiting-row-{message_id}"), selected, palette)
             .on_click({
                 let entity = entity.clone();
                 move |_, _, cx: &mut App| {
@@ -110,15 +95,13 @@ impl WaitingList {
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap_2()
+                    .items_baseline()
+                    .gap(px(6.))
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
+                            .one_line()
                             .fs_md()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(palette.text))
@@ -139,26 +122,26 @@ impl WaitingList {
             )
             .child(
                 div()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
+                    .mt(px(2.))
+                    .one_line()
                     .italic()
-                    .fs_md()
+                    .fs_sm()
+                    .line_tight()
                     .text_color(rgb(palette.text2))
                     .child(format!("↳ {}", row.subject.as_deref().unwrap_or("—"))),
             )
             .when(row.nudged_today, |el| {
                 el.child(
-                    div().flex().child(
+                    div().mt(px(4.)).flex().child(
                         div()
                             .flex_none()
                             .border_1()
                             .border_color(rgb(palette.border))
-                            .rounded(px(radius.min(4.)))
-                            .px_1()
+                            .px(px(6.))
+                            .py(px(1.))
                             .fs_xs()
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(rgb(palette.text3))
+                            .text_color(rgb(palette.text2))
                             .child(t(self.lang, StringKey::NudgedToday)),
                     ),
                 )
@@ -180,9 +163,13 @@ impl Render for WaitingList {
             .into_any_element()
         } else {
             div()
+                .id("waiting-rows")
                 .flex()
                 .flex_col()
+                .flex_1()
+                .min_h_0()
                 .w_full()
+                .overflow_y_scroll()
                 .children(
                     self.rows
                         .iter()
@@ -205,7 +192,7 @@ impl Render for WaitingList {
                 t(self.lang, StringKey::WaitingHead),
                 Some(
                     div()
-                        .fs_xs()
+                        .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(rgb(palette.text3))
                         .child(t(self.lang, StringKey::WaitingSub))
                         .into_any_element(),

@@ -8,17 +8,22 @@
 //! override menu, add-account and report-problem dialogs, update banner, the
 //! bottom-center toast host).
 
-use gpui::{AnyElement, Context, FocusHandle, Window, div, prelude::*, px, rgb};
+use ferripost_core::Language;
+use ferripost_core::i18n::{StringKey, fmt, t};
+use gpui::{AnyElement, Context, FocusHandle, SharedString, Window, div, prelude::*, px, rgb};
 
-use crate::chrome::pane_frame::pane_collapse_button;
+use crate::chrome::pane_frame::{COLLAPSE_WIDTH, HANDLE_WIDTH, pane_collapse_button};
+use crate::chrome::sidebar::tooltip_for;
 use crate::chrome::{
     PaneId, PaneInput, PaneSide, SIDEBAR_COLLAPSED, SIDEBAR_OPEN, layout_panes, pane_resize_handle,
     pane_strip,
 };
 use crate::composer::ComposerEnv;
+use crate::lists::{ListPaneKind, key_hints_footer};
 use crate::reader::ReaderEnv;
 use crate::shell::{CENTER, Shell, ShellView};
-use crate::theme::{Palette, Theme};
+use crate::theme::Palette;
+use crate::ui_kit::Look;
 
 impl Shell {
     /// Keep view identity, focus, selection and unsaved content during repaints.
@@ -161,31 +166,33 @@ pub(crate) fn render_panes(
         });
     }
 
-    let sidebar = div()
-        .debug_selector(|| "sidebar".into())
-        .flex_none()
-        .w(px(sidebar_width))
-        .h_full()
-        .bg(rgb(palette.sidebar()))
-        .border_r_1()
-        .border_color(rgb(palette.border))
-        .child(shell.sidebar.clone());
+    let look = Look::new(theme, palette);
+    let language = shell.state.read(cx).language;
+    let strip_label = |key| t(language, key);
 
-    let list_column = pane_column(
-        cx,
-        palette,
-        theme,
-        PaneId::List,
-        &list_focus,
-        "list",
-        layout.list.visible,
-        layout.list.width,
-        layout.list.auto_collapsed,
-        "List",
-        left_pane(shell, view, palette),
-        PaneSide::Left,
-    );
-
+    let list = if layout.list.visible {
+        div()
+            .flex_none()
+            .w(px(layout.list.width))
+            .h_full()
+            .child(left_pane(
+                shell,
+                view,
+                look,
+                language,
+                shell.inbox_list.read(cx).single_keys,
+            ))
+            .into_any_element()
+    } else {
+        collapsed_pane(
+            cx,
+            look,
+            language,
+            PaneId::List,
+            strip_label(pane_name(PaneId::List)),
+            layout.list.auto_collapsed,
+        )
+    };
     let center = div()
         .debug_selector(|| "center".into())
         .flex_1()
@@ -195,56 +202,107 @@ pub(crate) fn render_panes(
         .flex_col()
         .bg(rgb(palette.content))
         .child(center_pane(shell, view));
-
-    // The rail column holds ONLY FerrisRail — the agenda renders inside the
-    // rail (between Tasks and Waiting), so it can no longer be pushed off
-    // the bottom by the rail's full height.
-    let rail = div()
-        .flex_1()
-        .min_w_0()
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .h_full()
-        .child(shell.ferris_rail.clone())
-        .into_any_element();
-    let rail_column = pane_column(
-        cx,
-        palette,
-        theme,
-        PaneId::Rail,
-        &rail_focus,
-        "rail",
-        layout.rail.visible,
-        layout.rail.width,
-        layout.rail.auto_collapsed,
-        "Ferris",
-        rail,
-        PaneSide::Right,
-    );
+    let rail = if layout.rail.visible {
+        div()
+            .flex_none()
+            .w(px(layout.rail.width))
+            .h_full()
+            .overflow_hidden()
+            .border_l_1()
+            .border_color(rgb(palette.border))
+            .bg(rgb(palette.pane))
+            .child(shell.ferris_rail.clone())
+            .into_any_element()
+    } else {
+        collapsed_pane(
+            cx,
+            look,
+            language,
+            PaneId::Rail,
+            strip_label(pane_name(PaneId::Rail)),
+            layout.rail.auto_collapsed,
+        )
+    };
 
     div()
         .flex()
         .flex_1()
         .min_h_0()
-        .child(sidebar)
-        .child(list_column)
-        .child(center)
-        .child(rail_column)
+        .child(shell.sidebar.clone())
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .overflow_hidden()
+                .rounded_tl(look.card())
+                .border_t_1()
+                .border_l_1()
+                .border_color(rgb(palette.border))
+                .bg(rgb(palette.content))
+                .child(list)
+                .child(center)
+                .child(rail)
+                // The grips lie over both neighbours, so they come last.
+                .when(layout.list.visible, |el| {
+                    el.children(pane_edge(
+                        cx,
+                        look,
+                        language,
+                        PaneId::List,
+                        PaneSide::Left,
+                        &list_focus,
+                        layout.list.width,
+                    ))
+                })
+                .when(layout.rail.visible, |el| {
+                    el.children(pane_edge(
+                        cx,
+                        look,
+                        language,
+                        PaneId::Rail,
+                        PaneSide::Right,
+                        &rail_focus,
+                        layout.rail.width,
+                    ))
+                }),
+        )
         .into_any_element()
 }
 
 /// The left pane switches by view: the mail lists, the calendar sidebar or
 /// Ferris conversations.
-fn left_pane(shell: &Shell, view: ShellView, palette: &Palette) -> AnyElement {
-    let content: AnyElement = match view {
-        ShellView::Inbox | ShellView::Compose | ShellView::Settings => {
-            shell.inbox_list.clone().into_any_element()
-        }
-        ShellView::Waiting => shell.waiting_list.clone().into_any_element(),
-        ShellView::Tasks => shell.tasks_list.clone().into_any_element(),
-        ShellView::Calendar => shell.calendar_sidebar.clone().into_any_element(),
-        ShellView::Ferris => shell.ferris_conversations.clone().into_any_element(),
+fn left_pane(
+    shell: &Shell,
+    view: ShellView,
+    look: Look,
+    language: Language,
+    single_keys: bool,
+) -> AnyElement {
+    let palette = look.palette;
+    let (content, kind): (AnyElement, _) = match view {
+        ShellView::Inbox | ShellView::Compose | ShellView::Settings => (
+            shell.inbox_list.clone().into_any_element(),
+            ListPaneKind::Inbox,
+        ),
+        ShellView::Waiting => (
+            shell.waiting_list.clone().into_any_element(),
+            ListPaneKind::Waiting,
+        ),
+        ShellView::Tasks => (
+            shell.tasks_list.clone().into_any_element(),
+            ListPaneKind::Tasks,
+        ),
+        ShellView::Calendar => (
+            shell.calendar_sidebar.clone().into_any_element(),
+            ListPaneKind::Calendar,
+        ),
+        ShellView::Ferris => (
+            shell.ferris_conversations.clone().into_any_element(),
+            ListPaneKind::Chat,
+        ),
     };
     div()
         .debug_selector(|| "list".into())
@@ -253,10 +311,12 @@ fn left_pane(shell: &Shell, view: ShellView, palette: &Palette) -> AnyElement {
         .flex_col()
         .min_h_0()
         .min_w_0()
+        .rounded_tl(look.card())
         .bg(rgb(palette.pane))
         .border_r_1()
         .border_color(rgb(palette.border))
-        .child(content)
+        .child(div().flex().flex_col().flex_1().min_h_0().child(content))
+        .child(key_hints_footer(kind, single_keys, language, palette))
         .into_any_element()
 }
 
@@ -280,86 +340,107 @@ fn center_pane(shell: &Shell, view: ShellView) -> AnyElement {
     }
 }
 
-/// One responsive column: the full pane while visible, the collapsed strip
-/// otherwise, with the drag resize handle on its inner edge. The handle
-/// takes focus on click: double-click or Enter collapses, the arrow keys
-/// step the width. A visible collapse button sits on the
-/// column's inner edge.
-#[allow(clippy::too_many_arguments)]
-fn pane_column(
-    cx: &mut Context<Shell>,
-    palette: &'static Palette,
-    theme: Theme,
-    id: PaneId,
-    focus: &FocusHandle,
-    name: &'static str,
-    visible: bool,
-    width: f32,
-    auto_collapsed: bool,
-    label: &str,
-    content: AnyElement,
-    side: PaneSide,
-) -> AnyElement {
-    if !visible {
-        let strip = div()
-            .id(if id == PaneId::List {
-                "pane-strip-list"
-            } else {
-                "pane-strip-rail"
-            })
-            .debug_selector(move || {
-                if id == PaneId::List {
-                    "pane-strip-list".into()
-                } else {
-                    "pane-strip-rail".into()
-                }
-            })
-            .on_click(cx.listener(move |this, _, _, cx| this.expand_pane(id, cx)))
-            .child(pane_strip(side, label, auto_collapsed, theme, palette));
-        return div().flex_none().h_full().child(strip).into_any_element();
+/// What a column is called in tooltips and on its strip.
+fn pane_name(id: PaneId) -> StringKey {
+    match id {
+        PaneId::List => StringKey::PaneList,
+        PaneId::Rail => StringKey::ClassicFerris,
     }
-    let focus = focus.clone();
-    let handle = div()
-        .id(if id == PaneId::List {
-            "pane-handle-list"
-        } else {
-            "pane-handle-rail"
-        })
-        .track_focus(&focus)
-        .on_mouse_down(
-            gpui::MouseButton::Left,
-            cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                if event.click_count >= 2 {
-                    // Double-click collapses the column (`onDoubleClick`).
-                    this.collapse_pane(id, cx);
-                    return;
-                }
-                window.focus(&focus);
-                this.begin_drag(id, side, event.position.x.into(), cx);
-            }),
-        )
-        .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
-            this.pane_handle_key(id, side, event, cx);
-        }))
-        .child(pane_resize_handle(side, palette));
-    let collapse = pane_collapse_button(
+}
+
+/// A folded column. One click opens it again.
+fn collapsed_pane(
+    cx: &mut Context<Shell>,
+    look: Look,
+    language: Language,
+    id: PaneId,
+    label: &str,
+    squeezed: bool,
+) -> AnyElement {
+    let (name, side) = match id {
+        PaneId::List => ("pane-strip-list", PaneSide::Left),
+        PaneId::Rail => ("pane-strip-rail", PaneSide::Right),
+    };
+    let tip = if squeezed {
+        t(language, StringKey::PaneAutoCollapsedTip).to_owned()
+    } else {
+        fmt(language, StringKey::PaneExpandAria, &[("name", label)])
+    };
+    div()
+        .id(name)
+        .debug_selector(move || name.into())
+        .flex_none()
+        .h_full()
+        .tooltip(tooltip_for(tip, None, language))
+        .on_click(cx.listener(move |this, _, _, cx| this.expand_pane(id, cx)))
+        .child(pane_strip(side, label, look.palette))
+        .into_any_element()
+}
+
+/// The grip and the fold tab on the inner edge of an open column. The grip
+/// takes focus on click: double-click or Enter folds the column, the arrow
+/// keys change its width.
+fn pane_edge(
+    cx: &mut Context<Shell>,
+    look: Look,
+    language: Language,
+    id: PaneId,
+    side: PaneSide,
+    focus: &FocusHandle,
+    width: f32,
+) -> [AnyElement; 2] {
+    let name = match id {
+        PaneId::List => "list",
+        PaneId::Rail => "rail",
+    };
+    let at_edge = |el: gpui::Div, size: f32| match side {
+        PaneSide::Left => el.left(px(width - size / 2.)),
+        PaneSide::Right => el.right(px(width - size / 2.)),
+    };
+    let clicked = focus.clone();
+    let handle = at_edge(div().absolute().top_0().bottom_0(), HANDLE_WIDTH).child(
+        div()
+            .id(SharedString::from(format!("pane-handle-{name}")))
+            .h_full()
+            .track_focus(focus)
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    if event.click_count >= 2 {
+                        this.collapse_pane(id, cx);
+                        return;
+                    }
+                    window.focus(&clicked);
+                    this.begin_drag(id, side, event.position.x.into(), cx);
+                }),
+            )
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                this.pane_handle_key(id, side, event, cx);
+            }))
+            .tooltip(tooltip_for(
+                t(language, StringKey::PaneResizeTip).to_owned(),
+                None,
+                language,
+            ))
+            .child(pane_resize_handle(look.palette)),
+    );
+    let collapse = at_edge(
+        div().absolute().top(gpui::relative(0.5)).mt(px(-20.)),
+        COLLAPSE_WIDTH,
+    )
+    .child(pane_collapse_button(
         side,
         name,
-        theme,
-        palette,
+        fmt(
+            language,
+            StringKey::PaneCollapseAria,
+            &[("name", t(language, pane_name(id)))],
+        ),
+        look,
+        language,
         cx.listener(move |this, _, _, cx| this.collapse_pane(id, cx)),
-    );
-    div()
-        .relative()
-        .flex_none()
-        .w(px(width))
-        .h_full()
-        .flex()
-        .when(side == PaneSide::Right, |el| el.flex_row_reverse())
-        .child(content)
-        .child(handle)
-        .child(collapse)
-        .into_any_element()
+    ));
+    [handle.into_any_element(), collapse.into_any_element()]
 }
 
 /// The global overlays, topmost last: palette, help, override menu, the
