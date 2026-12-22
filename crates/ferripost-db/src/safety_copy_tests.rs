@@ -170,6 +170,8 @@ fn damage_deep_in_the_file_is_found_and_newer_drafts_survive() {
 
     let (db, restored) = open(&path);
     assert_eq!(restored, None, "opening doesn't notice it");
+    let age = db.safety_copy_time().expect("a copy").elapsed();
+    assert!(age.is_ok_and(|age| age.as_secs() < 60));
     let error = db.save_safety_copy().expect_err("the check notices it");
     assert!(error.is_damage(), "{error}");
     drop(db);

@@ -110,6 +110,28 @@ fn a_draft_keeps_its_files_wherever_it_goes() {
     assert_eq!(left, 0);
 }
 
+#[test]
+fn a_draft_keeps_its_recipients_and_its_label() {
+    let db = open_in_memory().expect("open db");
+    upsert_draft(&db, NEW_MAIL_KEY, "text", "", 1).expect("save");
+    upsert_draft(&db, "thread-a", "answer", "", 1).expect("save");
+    set_draft_mail(&db, NEW_MAIL_KEY, "{\"to\":1}", Some(("Anna", "Plan"))).expect("mail");
+    set_draft_mail(&db, "thread-a", "{\"to\":2}", None).expect("mail");
+    let get = |key| get_draft(&db, key).expect("get").expect("exists");
+    // Saving the text again leaves them alone.
+    upsert_draft(&db, NEW_MAIL_KEY, "more text", "", 2).expect("save");
+    let new = get(NEW_MAIL_KEY);
+    assert_eq!(new.mail_json.as_deref(), Some("{\"to\":1}"));
+    assert_eq!(new.display_name.as_deref(), Some("Anna"));
+    assert_eq!(new.subject.as_deref(), Some("Plan"));
+    assert!(new.is_new_mail());
+    let answer = get("thread-a");
+    assert_eq!(answer.mail_json.as_deref(), Some("{\"to\":2}"));
+    assert_eq!(answer.display_name, None);
+    assert!(!answer.is_new_mail());
+    assert_eq!(DISCARDED_RETENTION_MS, 2_592_000_000, "30 days");
+}
+
 // ---------------------------------------------------------------------------
 // Outbox
 // ---------------------------------------------------------------------------
