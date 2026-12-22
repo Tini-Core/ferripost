@@ -236,6 +236,7 @@ impl FerrisView {
         let now_ms = self.now_ms;
         if let Some(history) = self.store.begin_ask(&question, hits, now_ms) {
             self.active_entry = 0;
+            self.scroll.set_offset(Default::default());
             cx.emit(FerrisViewEvent::Ask { question, history });
             cx.notify();
         }

@@ -13,11 +13,12 @@ use ferripost_core::{AppError, EventBus};
 use ferripost_db::DbHandle;
 use ferripost_db::vault::{MemoryVault, SecretVault};
 use ferripost_security::AppLockManager;
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext, VisualTestContext};
 use rusqlite::params;
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
+use crate::app::accounts::AddedFrom;
 use crate::app::mail_actions::REMOVAL_UNDO;
 use crate::app::runtime::{AppDataDirs, DB_KEY_LABEL, app_lock_manager};
 use crate::app::services::{LiveAppServices, load_or_create_db_key};
@@ -129,6 +130,28 @@ pub(super) fn test_shell<'a>(
 // 1. Onboarding IMAP submit persists account + vault password; disconnect removes both
 // ---------------------------------------------------------------------------
 
+/// What the shell does after the mail server accepted the password.
+fn accept_login(
+    shell: &Entity<Shell>,
+    name: &str,
+    user: &str,
+    from: AddedFrom,
+    cx: &mut VisualTestContext,
+) {
+    let form = crate::views::ImapConnectForm {
+        account_name: name.to_owned(),
+        email: format!("{user}@example.invalid"),
+        password: zeroize::Zeroizing::new("secret-password".to_owned()),
+        imap_host: "imap.example.invalid".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.example.invalid".to_owned(),
+        smtp_port: 587,
+        sync_days: None,
+    };
+    shell.update(cx, |shell, cx| shell.save_imap_account(&form, from, cx));
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 fn onboarding_imap_submit_persists_account_and_vault_password(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -153,6 +176,10 @@ fn onboarding_imap_submit_persists_account_and_vault_password(cx: &mut TestAppCo
         wizard.submit_form(cx);
     });
     cx.run_until_parked();
+    // Without an answer from the server there is no account.
+    assert!(services.account_records().expect("accounts").is_empty());
+    assert_eq!(onboarding.read_with(cx, |wizard, _| wizard.busy()), None);
+    accept_login(&shell, "Arbeit", "user", AddedFrom::Onboarding, cx);
 
     // The account row exists.
     let accounts = services.account_records().expect("accounts");
@@ -210,6 +237,10 @@ fn add_account_dialog_submit_imap_creates_account(cx: &mut TestAppContext) {
         dialog.submit(cx);
     });
     cx.run_until_parked();
+    dialog.read_with(cx, |dialog, _| {
+        assert!(dialog.is_open() && dialog.error().is_some(), "no server");
+    });
+    accept_login(&shell, "Zweit", "zweit", AddedFrom::Dialog, cx);
 
     let accounts = services.account_records().expect("accounts");
     assert_eq!(accounts.len(), 2, "second account created");

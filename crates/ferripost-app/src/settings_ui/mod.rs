@@ -15,7 +15,7 @@ pub mod events;
 pub mod general_page;
 mod helpers;
 mod invitations;
-pub(crate) use accounts_page::short_time;
+pub(crate) use accounts_page::{grouped, short_time};
 pub(crate) use caldav::{CalDavInput, CalDavRequest};
 pub use events::{
     AddressBookView, AiProfileView, BenchmarkRowView, CalAccountCardView, CalItemView,

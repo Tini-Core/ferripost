@@ -49,7 +49,7 @@ fn sync_range_label(days: Option<u32>, lang: ferripost_core::Language) -> String
 }
 
 /// A count with the thousands separator of the language.
-fn grouped(lang: ferripost_core::Language, n: u64) -> String {
+pub(crate) fn grouped(lang: ferripost_core::Language, n: u64) -> String {
     let digits = n.to_string();
     let mark = match lang {
         ferripost_core::Language::En => ',',

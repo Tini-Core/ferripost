@@ -22,6 +22,8 @@ pub struct Select {
     open: bool,
     enabled: bool,
     plain: bool,
+    square: bool,
+    outlined: bool,
     on_toggle: Option<Toggle>,
     on_pick: Option<Pick>,
 }
@@ -36,6 +38,8 @@ impl Select {
             open: false,
             enabled: true,
             plain: false,
+            square: false,
+            outlined: false,
             on_toggle: None,
             on_pick: None,
         }
@@ -59,6 +63,18 @@ impl Select {
     /// Only the text and the arrow, for the right side of a settings row.
     pub fn plain(mut self) -> Self {
         self.plain = true;
+        self
+    }
+
+    /// Sharp corners, as in the onboarding.
+    pub fn square(mut self) -> Self {
+        self.square = true;
+        self
+    }
+
+    /// A stronger line and larger text, as in dialogs.
+    pub fn outlined(mut self) -> Self {
+        self.outlined = true;
         self
     }
 
@@ -149,7 +165,7 @@ impl RenderOnce for Select {
             .flex()
             .items_center()
             .gap(px(6.))
-            .rounded(self.look.control())
+            .when(!self.square, |el| el.rounded(self.look.control()))
             .line_tight()
             .map(|el| {
                 if self.plain {
@@ -166,10 +182,14 @@ impl RenderOnce for Select {
                     .min_w_0()
                     .px(px(10.))
                     .py(px(7.))
+                    .when(self.square, |el| el.px(px(13.)).py(px(8.)))
                     .border_1()
                     .border_color(rgb(if self.open { p.border_strong } else { p.border }))
                     .bg(rgb(if self.enabled { p.content } else { p.pane }))
                     .fs_xs()
+                    .when(self.outlined, |el| {
+                        el.fs_sm().border_color(rgb(p.border_strong))
+                    })
             })
             .text_color(rgb(if self.enabled { p.text } else { p.text2 }))
             // While it is open, the press beside the list closes it already.

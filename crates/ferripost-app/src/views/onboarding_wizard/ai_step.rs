@@ -1,879 +1,612 @@
-//! Step 3 of the onboarding wizard („Where should the AI run?"), split from
-//! `onboarding_wizard.rs` to keep every file well under the 800-line limit.
-//! A child module: it sees the wizard's private fields.
-//!
-//! : four option cards — local server
-//! (recommended), Apple Intelligence, cloud (OpenRouter or custom), skip —
-//! plus the „Local only" switch; in org mode the organization's managed
-//! profiles replace the choice.
+//! Step 3 of the onboarding wizard: where the AI runs, or the AI profiles of
+//! the organization.
 
-use crate::type_scale::TypeScale as _;
-use std::cell::Cell;
-
+use ferripost_ai::providers::ApiStyle;
 use ferripost_core::i18n::StringKey;
-use gpui::{ClickEvent, Context, ElementId, div, prelude::*, rgb};
+use gpui::{Context, Div, FontWeight, SharedString, div, prelude::*, px, relative, rgb};
 
-use super::super::input_box;
 use super::super::onboarding::{AiChoice, CloudKind};
-use super::{EndpointKind, OnboardingWizard};
+use super::{EndpointKind, Field, OnboardingWizard, OrgAiProfile};
+use crate::one_line::one_line;
+use crate::select::Select;
+use crate::type_scale::TypeScale as _;
 
-/// Renders step 3. Returns the card content (the root div).
-pub(super) fn render(
-    wiz: &OnboardingWizard,
-    cx: &Context<OnboardingWizard>,
-    ids: &Cell<u64>,
-) -> gpui::Div {
-    let p = wiz.env.palette();
-    let org_mode = wiz.org_mode();
-    let mut card = div()
-        .debug_selector(|| "ob-ai".into())
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .fs_xs()
-                .text_color(rgb(p.accent))
-                .child(wiz.env.t(StringKey::ObStep3)),
-        )
-        .child(
-            div()
-                .mt_2()
-                .fs_2xl()
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .child(wiz.env.t(if org_mode {
-                    StringKey::ObOrgHead
-                } else {
-                    StringKey::ObAiHead
-                })),
-        )
-        .child(
-            div()
-                .mt_1()
-                .fs_md()
-                .italic()
-                .text_color(rgb(p.text2))
-                .child(wiz.env.t(if org_mode {
-                    StringKey::ObOrgSub
-                } else {
-                    StringKey::ObAiSub
-                })),
-        );
-    if org_mode {
-        card = card.child(render_org_profiles(wiz, cx, ids));
-    } else {
-        card = card.child(render_choices(wiz, cx, ids));
-    }
-    card.child(render_actions(wiz, cx, ids))
-}
-
-fn render_actions(
-    wiz: &OnboardingWizard,
-    cx: &Context<OnboardingWizard>,
-    ids: &Cell<u64>,
-) -> gpui::Div {
-    let p = wiz.env.palette();
-    let cta_id = ids.get();
-    ids.set(cta_id + 1);
-    let skip_id = ids.get();
-    ids.set(skip_id + 1);
-    let ready = wiz.ai_ready();
-    let label = if wiz.committing {
-        "···".to_owned()
-    } else if wiz.org_mode() {
-        wiz.env.t(StringKey::ObTrainCta).to_owned()
-    } else if wiz.ai_choice == AiChoice::Skip {
-        wiz.env.t(StringKey::ObAiContinueSkip).to_owned()
-    } else if wiz.ai_trains() {
-        wiz.env.t(StringKey::ObTrainCta).to_owned()
-    } else {
-        wiz.env.t(StringKey::ObContinue).to_owned()
-    };
-    let mut row = div()
-        .debug_selector(|| "ob-actions".into())
-        .mt_4()
-        .flex()
-        .items_center()
-        .gap_3()
-        .child(
-            div()
-                .debug_selector(|| "ob-ai-cta".into())
-                .id(ElementId::Integer(cta_id))
-                .cursor_pointer()
-                .px_3()
-                .py_2()
-                .rounded_md()
-                .fs_xs()
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .when(ready, |el| {
-                    el.bg(rgb(p.accent)).text_color(rgb(p.on_accent))
-                })
-                .when(!ready, |el| {
-                    el.border_1()
-                        .border_color(rgb(p.border))
-                        .text_color(rgb(p.text3))
-                })
-                .on_click(cx.listener(|this, _, _, cx| this.continue_from_ai(cx)))
-                .child(label),
-        );
-    if wiz.org_mode() {
-        row = row.child(
-            div()
-                .debug_selector(|| "ob-key-skip".into())
-                .id(ElementId::Integer(skip_id))
-                .cursor_pointer()
-                .fs_xs()
-                .text_color(rgb(p.text3))
-                .hover(|el| el.underline())
-                .on_click(cx.listener(|this, _, _, cx| this.skip_to_paused_training(cx)))
-                .child(wiz.env.t(StringKey::ObKeySkip)),
-        );
-    }
-    row.when_some(wiz.ai_error.clone(), |el, error| {
-        el.child(
-            div()
-                .debug_selector(|| "ob-ai-error".into())
-                .mt_2()
-                .fs_xs()
-                .text_color(rgb(p.danger))
-                .child(error),
-        )
-    })
-}
-
-fn render_org_profiles(
-    wiz: &OnboardingWizard,
-    cx: &Context<OnboardingWizard>,
-    ids: &Cell<u64>,
-) -> gpui::Div {
-    let p = wiz.env.palette();
-    let profiles = wiz.org_profiles();
-    let mut list = div()
-        .debug_selector(|| "ob-org-profiles".into())
-        .mt_4()
-        .flex()
-        .flex_col()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(p.border))
-        .bg(rgb(p.pane))
-        .p_3()
-        .child(
-            div()
-                .fs_xs()
-                .text_color(rgb(p.text3))
-                .child(wiz.env.t(StringKey::ObOrgProfilesLabel)),
-        );
-    if profiles.is_empty() {
-        list = list.child(
-            div()
-                .mt_2()
-                .fs_xs()
-                .text_color(rgb(p.text3))
-                .child(wiz.env.t(StringKey::ObOrgNoProfiles)),
-        );
-    }
-    for profile in profiles {
-        let save_id = ids.get();
-        ids.set(save_id + 1);
-        let ready = profile.is_local || profile.has_key;
-        let status = if profile.has_key {
-            wiz.env.t(StringKey::ObOrgKeySaved)
-        } else if profile.is_local {
-            wiz.env.t(StringKey::ObOrgNoKeyNeeded)
+impl OnboardingWizard {
+    pub(super) fn render_ai(&self, cx: &Context<Self>) -> (Div, Div) {
+        let org = self.org_mode();
+        let (title, sub) = if org {
+            (StringKey::ObOrgHead, StringKey::ObOrgSub)
         } else {
-            "—"
+            (StringKey::ObAiHead, StringKey::ObAiSub)
         };
-        let host = profile
-            .base_url
-            .strip_prefix("https://")
-            .or_else(|| profile.base_url.strip_prefix("http://"))
-            .unwrap_or(&profile.base_url);
-        let mut row = div()
-            .debug_selector(move || format!("ob-org-profile-{}", profile.id))
-            .mt_2()
+        let body = div()
+            .debug_selector(|| "ob-ai".into())
             .flex()
             .flex_col()
-            .gap_2()
-            .border_t_1()
-            .border_color(rgb(p.border))
-            .pt_2()
+            .flex_none()
+            .child(self.heading(StringKey::ObStep3, title, sub))
+            .child(if org {
+                self.render_org_profiles(cx)
+            } else {
+                self.render_choices(cx)
+            });
+        let label = if self.committing {
+            "···"
+        } else if !org && self.ai_choice == AiChoice::Skip {
+            self.env.t(StringKey::ObAiContinueSkip)
+        } else if org || self.ai_trains() {
+            self.env.t(StringKey::ObTrainCta)
+        } else {
+            self.env.t(StringKey::ObContinue)
+        };
+        let next = self
+            .next_button("ob-ai-cta", label, self.ai_ready())
+            .on_click(cx.listener(|this, _, window, cx| {
+                if this.ai_ready() {
+                    this.continue_from_ai(cx);
+                } else if this.ai_choice == AiChoice::Cloud {
+                    window.focus(this.field(Field::OpenRouterKey));
+                }
+            }));
+        let skip = org.then(|| {
+            let color = self.env.palette().text3;
+            self.link("ob-key-skip", self.env.t(StringKey::ObKeySkip), color)
+                .on_click(cx.listener(|this, _, _, cx| this.skip_to_paused_training(cx)))
+        });
+        (body, div().pt(px(26.)).child(next).children(skip))
+    }
+
+    // ----- the choice ------------------------------------------------------
+
+    fn render_choices(&self, cx: &Context<Self>) -> Div {
+        let p = self.env.palette();
+        let cloud = self.ai_choice == AiChoice::Cloud;
+        let local_only_note = if self.local_only && cloud {
+            StringKey::ObAiLocalOnlyCloud
+        } else {
+            StringKey::ObAiLocalOnlyNote
+        };
+        div()
+            .debug_selector(|| "ob-ai-choices".into())
+            .mt(px(6.))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .child(self.option(AiChoice::Local, cx, |this| this.render_local(cx)))
+            .when(self.apple_available, |el| {
+                el.child(self.option(AiChoice::Apple, cx, |this| {
+                    this.note(this.env.t(StringKey::ObAiAppleNote))
+                }))
+            })
+            .child(self.option(AiChoice::Cloud, cx, |this| this.render_cloud(cx)))
+            .child(self.option(AiChoice::Skip, cx, |_| div()))
+            .child(
+                div().mt(px(14.)).flex().child(
+                    div()
+                        .id("ob-local-only")
+                        .debug_selector(|| "ob-local-only".into())
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .min_h(px(24.))
+                        .cursor_pointer()
+                        .fs_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(if self.local_only { p.text } else { p.text2 }))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_local_only(!this.local_only, cx);
+                        }))
+                        .child(self.env.t(StringKey::ObAiLocalOnly))
+                        .child(self.switch(self.local_only)),
+                ),
+            )
+            .child(self.note(self.env.t(local_only_note)).mt(px(6.)))
+            .children(self.ai_error.as_ref().map(|error| {
+                self.note(format!("✗ {error}"))
+                    .debug_selector(|| "ob-ai-error".into())
+                    .mt(px(10.))
+                    .text_color(rgb(p.accent))
+            }))
+    }
+
+    fn switch(&self, on: bool) -> Div {
+        let p = self.env.palette();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .w(px(26.))
+            .h(px(14.))
+            .pl(px(if on { 15. } else { 2. }))
+            .border_1()
+            .border_color(rgb(p.border_strong))
+            .bg(rgb(if on { p.accent } else { p.content }))
+            .child(div().size(px(8.)).bg(rgb(if on { p.app } else { p.text })))
+    }
+
+    /// One place where the AI can run. The chosen one shows its settings.
+    fn option(
+        &self,
+        choice: AiChoice,
+        cx: &Context<Self>,
+        settings: impl FnOnce(&Self) -> Div,
+    ) -> Div {
+        let p = self.env.palette();
+        let chosen = self.ai_choice == choice;
+        let (title, sub) = match choice {
+            AiChoice::Local => (StringKey::ObAiLocalTitle, StringKey::ObAiLocalSub),
+            AiChoice::Apple => (StringKey::ObAiAppleTitle, StringKey::ObAiAppleSub),
+            AiChoice::Cloud => (StringKey::ObAiCloudTitle, StringKey::ObAiCloudSub),
+            AiChoice::Skip => (StringKey::ObAiSkipTitle, StringKey::ObAiSkipSub),
+        };
+        let badge = (choice == AiChoice::Local).then(|| {
+            div()
+                .flex_none()
+                .px(px(5.))
+                .py(px(1.))
+                .border_1()
+                .border_color(rgb(p.accent))
+                .fs_xs()
+                .text_color(rgb(p.accent))
+                .child(self.env.t(StringKey::ObAiRecommended))
+        });
+        let radio = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .mt(px(3.))
+            .size(px(12.))
+            .rounded_full()
+            .border_1()
+            .border_color(rgb(p.border_strong))
+            .when(chosen, |el| {
+                el.child(div().size(px(6.)).rounded_full().bg(rgb(p.accent)))
+            });
+        let head = div()
+            .id(SharedString::from(format!("ob-ai-option-{choice:?}")))
+            .debug_selector(move || format!("ob-ai-option-{choice:?}"))
+            .flex()
+            .w_full()
+            .items_start()
+            .gap(px(12.))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.set_ai_choice(choice, cx)))
+            .child(radio)
             .child(
                 div()
                     .flex()
-                    .items_baseline()
-                    .gap_2()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
                     .child(
                         div()
-                            .fs_md()
-                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .line_tight()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(div().fs_md().child(self.env.t(title)))
+                            .children(badge),
+                    )
+                    .child(
+                        div()
+                            .mt(px(1.))
+                            .w_full()
+                            .fs_sm()
+                            .line_height(relative(1.5))
+                            .italic()
+                            .text_color(rgb(p.text2))
+                            .child(self.env.t(sub)),
+                    ),
+            );
+        self.frame(chosen)
+            .mt(px(8.))
+            .px(px(14.))
+            .py(px(10.))
+            .child(head)
+            .when(chosen && choice != AiChoice::Skip, |el| {
+                el.child(
+                    settings(self)
+                        .mt(px(10.))
+                        .pl(px(24.))
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .w_full(),
+                )
+            })
+    }
+
+    /// One of several short choices in a row.
+    pub(super) fn chip(&self, id: &'static str, label: &str, on: bool) -> gpui::Stateful<Div> {
+        let chip = self.button(id, label, on);
+        if on {
+            let ink = self.env.palette().text;
+            return chip
+                .px(px(13.))
+                .py(px(7.))
+                .border_1()
+                .border_color(rgb(ink));
+        }
+        chip
+    }
+
+    // ----- cloud -----------------------------------------------------------
+
+    fn render_cloud(&self, cx: &Context<Self>) -> Div {
+        let p = self.env.palette();
+        let openrouter = self.cloud_kind == CloudKind::OpenRouter;
+        let other = self.env.t(StringKey::ObAiCloudOther);
+        let kinds = div()
+            .flex()
+            .gap(px(8.))
+            .child(
+                self.chip("ob-cloud-openrouter", "OpenRouter", openrouter)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_cloud_kind(CloudKind::OpenRouter, cx);
+                    })),
+            )
+            .child(
+                self.chip("ob-cloud-custom", other, !openrouter)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_cloud_kind(CloudKind::Custom, cx);
+                    })),
+            );
+        div()
+            .debug_selector(|| "ob-ai-cloud-body".into())
+            .gap(px(12.))
+            .child(kinds)
+            .child(if openrouter {
+                self.render_openrouter(cx)
+            } else {
+                self.render_endpoint(EndpointKind::Custom, cx)
+            })
+            .child(
+                self.note(self.env.t(StringKey::ObAiCloudPrivacy))
+                    .text_color(rgb(p.text)),
+            )
+    }
+
+    fn render_openrouter(&self, cx: &Context<Self>) -> Div {
+        let p = self.env.palette();
+        let key = self.secret_box(
+            Field::OpenRouterKey,
+            &self.key_input,
+            "sk-or-v1-…",
+            cx,
+            |this| {
+                this.key_error = None;
+                &mut this.key_input
+            },
+        );
+        let (status, color) = match (&self.key_error, self.openrouter_key) {
+            (Some(error), _) => (error.clone(), p.accent),
+            (None, true) => (self.env.t(StringKey::OrSaved).to_owned(), p.text),
+            (None, false) => (self.env.t(StringKey::OrNoKey).to_owned(), p.text2),
+        };
+        let foot = |key| {
+            div()
+                .fs_xs()
+                .text_color(rgb(p.text3))
+                .child(self.env.t(key).trim().to_owned())
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .child(self.label(StringKey::ObKeyLabel).mb(px(5.)))
+            .child(
+                div()
+                    .flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w_0().child(key))
+                    .child(
+                        self.button("ob-key-save", self.env.t(StringKey::ObKeySave), true)
+                            .on_click(cx.listener(|this, _, _, cx| this.save_key(cx))),
+                    ),
+            )
+            .child(
+                self.note(status)
+                    .debug_selector(|| "ob-key-status".into())
+                    .mt(px(8.))
+                    .line_tight()
+                    .text_color(rgb(color)),
+            )
+            .child(
+                div()
+                    .mt(px(4.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(foot(StringKey::ObKeyFootnotePre))
+                    .child(
+                        self.link("ob-key-links", "openrouter.ai/keys", p.text3)
+                            .on_click(|_, _, cx| cx.open_url("https://openrouter.ai/keys")),
+                    )
+                    .child(foot(StringKey::ObKeyFootnotePost)),
+            )
+    }
+
+    // ----- any server ------------------------------------------------------
+
+    /// Address, key and test of a server. The models follow once it answered.
+    pub(super) fn render_endpoint(&self, kind: EndpointKind, cx: &Context<Self>) -> Div {
+        let p = self.env.palette();
+        let endpoint = self.endpoint(kind);
+        let local = kind == EndpointKind::Local;
+        let (url, key, address, key_label, test) = if local {
+            (
+                Field::LocalUrl,
+                Field::LocalKey,
+                "http://127.0.0.1:11434/v1",
+                StringKey::ObAiKeyOptional,
+                "ob-ai-test",
+            )
+        } else {
+            (
+                Field::CustomUrl,
+                Field::CustomKey,
+                "https://api.example.com/v1",
+                StringKey::ProfileKey,
+                "ob-ai-test-custom",
+            )
+        };
+        let url = self.text_box(url, &endpoint.url, address, cx, move |this, text| {
+            // The field reports its text also when the value did not change.
+            if this.endpoint(kind).url != text {
+                this.type_url(kind, text);
+            }
+        });
+        let key = self.secret_box(key, &endpoint.key, "", cx, move |this| {
+            let endpoint = this.endpoint_mut(kind);
+            endpoint.changed();
+            &mut endpoint.key
+        });
+        let field = |label, input: gpui::AnyElement| {
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w_full()
+                .child(self.label(label).mb(px(5.)))
+                .child(input)
+        };
+        let ready = !endpoint.url.trim().is_empty();
+        let test_label = if endpoint.testing {
+            "···"
+        } else {
+            self.env.t(StringKey::ObAiTest)
+        };
+        let result = if endpoint.verified {
+            let n = endpoint.models.len().to_string();
+            let text =
+                ferripost_core::i18n::fmt(self.env.language, StringKey::ObAiTestOk, &[("n", &n)]);
+            Some(self.note(text).text_color(rgb(p.text)))
+        } else {
+            endpoint.error.as_ref().map(|error| {
+                self.note(format!("✗ {error}"))
+                    .debug_selector(|| "ob-ai-endpoint-error".into())
+                    .text_color(rgb(p.accent))
+            })
+        };
+        let test_row = div()
+            .flex()
+            .w_full()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                self.button(test, test_label, ready)
+                    .when(!ready, |el| el.cursor_default().text_color(rgb(p.text3)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.test_endpoint(kind, cx))),
+            )
+            .children(result.map(|note| note.flex_1().min_w_0()));
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .gap(px(10.))
+            .child(field(StringKey::ObAiUrlLabel, url.into_any_element()))
+            .child(field(key_label, key.into_any_element()))
+            .when(!local, |el| {
+                let style = self.render_api_style(cx).into_any_element();
+                el.child(field(StringKey::ProfileStyle, style))
+            })
+            .child(test_row)
+            .when(endpoint.verified, |el| {
+                el.child(self.render_models(kind, cx))
+                    .children(local.then(|| self.render_decision(cx)).flatten())
+            })
+    }
+
+    fn render_api_style(&self, cx: &Context<Self>) -> Div {
+        let options = vec![
+            self.env.t(StringKey::ProfileStyleChat).into(),
+            self.env.t(StringKey::ProfileStyleResponses).into(),
+        ];
+        let chosen = usize::from(self.custom.style == ApiStyle::Responses);
+        let select = self.select("ob-api-style", options, Some(chosen), cx, |this, i, _| {
+            this.custom.changed();
+            this.custom.style = if i == 0 {
+                ApiStyle::Chat
+            } else {
+                ApiStyle::Responses
+            };
+        });
+        div().flex().child(div().w(px(240.)).child(select))
+    }
+
+    pub(super) fn select(
+        &self,
+        id: &'static str,
+        options: Vec<SharedString>,
+        chosen: Option<usize>,
+        cx: &Context<Self>,
+        pick: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static,
+    ) -> Select {
+        let id = SharedString::from(id);
+        let (toggle, picked) = (cx.weak_entity(), cx.weak_entity());
+        Select::new(id.clone(), self.look(), options)
+            .square()
+            .chosen(chosen)
+            .open(self.open_select.as_ref() == Some(&id))
+            .on_toggle(move |open, _, cx| {
+                let id = id.clone();
+                let _ = toggle.update(cx, |this, cx| {
+                    this.open_select = open.then_some(id);
+                    cx.notify();
+                });
+            })
+            .on_pick(move |i, _, cx| {
+                let _ = picked.update(cx, |this, cx| {
+                    this.open_select = None;
+                    pick(this, i, cx);
+                    cx.notify();
+                });
+            })
+    }
+
+    // ----- the organization's profiles -------------------------------------
+
+    fn render_org_profiles(&self, cx: &Context<Self>) -> Div {
+        let p = self.env.palette();
+        let profiles = self.org_profiles();
+        div()
+            .debug_selector(|| "ob-org-profiles".into())
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .child(
+                self.frame(false)
+                    .mt(px(22.))
+                    .p(px(14.))
+                    .child(self.label(StringKey::ObOrgProfilesLabel).mb(px(4.)))
+                    .when(profiles.is_empty(), |el| {
+                        el.child(self.note(self.env.t(StringKey::ObOrgNoProfiles)).mt(px(6.)))
+                    })
+                    .children(
+                        profiles
+                            .iter()
+                            .enumerate()
+                            .map(|(i, profile)| self.render_org_profile(i, profile, cx)),
+                    ),
+            )
+            .child(
+                self.note(self.env.t(StringKey::ObKeyModelsNote))
+                    .mt(px(12.))
+                    .text_color(rgb(p.text3)),
+            )
+    }
+
+    fn render_org_profile(&self, i: usize, profile: &OrgAiProfile, cx: &Context<Self>) -> Div {
+        let p = self.env.palette();
+        let ready = profile.is_local || profile.has_key;
+        let state = if profile.has_key {
+            self.env.t(StringKey::ObOrgKeySaved)
+        } else if profile.is_local {
+            self.env.t(StringKey::ObOrgNoKeyNeeded)
+        } else {
+            "—"
+        };
+        let address = profile.base_url.split("://").last().unwrap_or_default();
+        let key = (!profile.is_local).then(|| {
+            let editing = self.org_key_profile.as_deref() == Some(&profile.id);
+            let placeholder = self.env.t(if profile.has_key {
+                StringKey::ProfileKeySaved
+            } else {
+                StringKey::ProfileKeyPh
+            });
+            let (select, save) = (profile.id.clone(), profile.id.clone());
+            let field = if editing {
+                self.secret_box(
+                    Field::OrgKey,
+                    &self.org_key_input,
+                    placeholder,
+                    cx,
+                    |this| &mut this.org_key_input,
+                )
+                .into_any_element()
+            } else {
+                // One field serves all profiles. It moves to the one that the
+                // user clicks.
+                div()
+                    .id(("ob-org-key", i))
+                    .debug_selector(move || format!("ob-org-key-{i}"))
+                    .px(px(10.))
+                    .py(px(7.))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .bg(rgb(p.content))
+                    .fs_xs()
+                    .line_tight()
+                    .text_color(rgb(p.text2))
+                    .cursor_text()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_org_key_input(&select, cx);
+                        window.focus(this.field(Field::OrgKey));
+                    }))
+                    .child(placeholder)
+                    .into_any_element()
+            };
+            div()
+                .mt(px(8.))
+                .flex()
+                .w_full()
+                .gap(px(8.))
+                .child(div().flex_1().min_w_0().child(field))
+                .child(
+                    self.button("ob-org-key-save", self.env.t(StringKey::ObKeySave), true)
+                        .id(("ob-org-key-save", i))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.org_key_profile.as_deref() == Some(&save) {
+                                this.save_org_key_current(cx);
+                            }
+                        })),
+                )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .py(px(10.))
+            .border_t_1()
+            .border_color(rgb(p.border))
+            .child(
+                div()
+                    .flex()
+                    .w_full()
+                    .items_baseline()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .fs_sm()
+                            .font_weight(FontWeight::MEDIUM)
                             .child(profile.name.clone()),
                     )
                     .child(
                         div()
-                            .fs_xs()
-                            .text_color(rgb(p.text3))
-                            .child(host.to_owned()),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .fs_xs()
-                            .text_color(rgb(if ready { p.text } else { p.text3 }))
-                            .child(status.to_owned()),
-                    ),
-            );
-        if !profile.is_local {
-            let profile_id = profile.id.clone();
-            let editing = wiz.org_key_profile.as_deref() == Some(profile.id.as_str());
-            let key_value = if editing {
-                wiz.org_key_input.to_string()
-            } else {
-                String::new()
-            };
-            let box_id = ids.get();
-            ids.set(box_id + 1);
-            row = row.child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id(ElementId::Integer(box_id))
                             .flex_1()
-                            .cursor_text()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if !editing {
-                                    this.select_org_key_input(&profile_id, cx);
-                                }
-                                window.focus(&this.inputs[10]);
-                            }))
-                            .child({
-                                let input = input_box(
-                                    &wiz.env,
-                                    wiz.env.t(StringKey::ProfileKeyPh),
-                                    &key_value,
-                                    true,
-                                    ids,
-                                );
-                                if editing {
-                                    super::super::editable(input, &wiz.inputs[10], cx, |v| {
-                                        &mut v.org_key_input
-                                    })
-                                } else {
-                                    input.show()
-                                }
-                            }),
+                            .min_w_0()
+                            .fs_xs()
+                            .text_color(rgb(p.text2))
+                            .child(one_line(address.to_owned())),
                     )
                     .child(
                         div()
-                            .id(ElementId::Integer(save_id))
-                            .cursor_pointer()
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(p.accent))
+                            .flex_none()
                             .fs_xs()
-                            .text_color(rgb(p.on_accent))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.save_org_key_current(cx);
-                            }))
-                            .child(wiz.env.t(StringKey::ObKeySave)),
-                    ),
-            );
-        }
-        list = list.child(row);
-    }
-    list.child(
-        div()
-            .mt_2()
-            .fs_xs()
-            .text_color(rgb(p.text3))
-            .child(wiz.env.t(StringKey::ObKeyModelsNote)),
-    )
-}
-
-fn render_choices(
-    wiz: &OnboardingWizard,
-    cx: &Context<OnboardingWizard>,
-    ids: &Cell<u64>,
-) -> gpui::Div {
-    let p = wiz.env.palette();
-    let mut list = div()
-        .debug_selector(|| "ob-ai-choices".into())
-        .mt_4()
-        .flex()
-        .flex_col()
-        .gap_2();
-    // Local server (recommended).
-    list = list.child(option_card(
-        wiz,
-        cx,
-        ids,
-        AiChoice::Local,
-        CardText {
-            title: wiz.env.t(StringKey::ObAiLocalTitle),
-            badge: Some(wiz.env.t(StringKey::ObAiRecommended)),
-            sub: wiz.env.t(StringKey::ObAiLocalSub),
-        },
-        Some(render_local_body(wiz, cx, ids).into_any_element()),
-    ));
-    // Apple Intelligence — only when the device supports it.
-    if wiz.ai_state.apple_available {
-        list = list.child(option_card(
-            wiz,
-            cx,
-            ids,
-            AiChoice::Apple,
-            CardText {
-                title: wiz.env.t(StringKey::ObAiAppleTitle),
-                badge: None,
-                sub: wiz.env.t(StringKey::ObAiAppleSub),
-            },
-            Some(
-                div()
-                    .fs_xs()
-                    .text_color(rgb(p.text3))
-                    .child(wiz.env.t(StringKey::ObAiAppleNote))
-                    .into_any_element(),
-            ),
-        ));
-    }
-    // Cloud provider.
-    list = list.child(option_card(
-        wiz,
-        cx,
-        ids,
-        AiChoice::Cloud,
-        CardText {
-            title: wiz.env.t(StringKey::ObAiCloudTitle),
-            badge: None,
-            sub: wiz.env.t(StringKey::ObAiCloudSub),
-        },
-        Some(render_cloud_body(wiz, cx, ids).into_any_element()),
-    ));
-    // Skip.
-    list = list.child(option_card(
-        wiz,
-        cx,
-        ids,
-        AiChoice::Skip,
-        CardText {
-            title: wiz.env.t(StringKey::ObAiSkipTitle),
-            badge: None,
-            sub: wiz.env.t(StringKey::ObAiSkipSub),
-        },
-        None,
-    ));
-    // „Local only" switch.
-    let toggle_id = ids.get();
-    ids.set(toggle_id + 1);
-    let local_only = wiz.local_only;
-    list.child(
-        div()
-            .debug_selector(|| "ob-local-only".into())
-            .mt_2()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .id(ElementId::Integer(toggle_id))
-                    .cursor_pointer()
-                    .fs_md()
-                    .text_color(rgb(if local_only { p.accent } else { p.text3 }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_local_only(!local_only, cx);
-                    }))
-                    .child(if local_only { "●" } else { "○" }),
-            )
-            .child(div().fs_md().child(wiz.env.t(StringKey::ObAiLocalOnly))),
-    )
-    .child(
-        div()
-            .mt_1()
-            .fs_xs()
-            .text_color(rgb(p.text3))
-            .child(
-                wiz.env
-                    .t(if local_only && wiz.ai_choice == AiChoice::Cloud {
-                        StringKey::ObAiLocalOnlyCloud
-                    } else {
-                        StringKey::ObAiLocalOnlyNote
-                    }),
-            ),
-    )
-}
-
-/// The texts of one option card.
-struct CardText<'a> {
-    title: &'a str,
-    badge: Option<&'a str>,
-    sub: &'a str,
-}
-
-/// One option card: radio glyph, title, optional badge, sub line, and the
-/// body when selected.
-fn option_card(
-    wiz: &OnboardingWizard,
-    cx: &Context<OnboardingWizard>,
-    ids: &Cell<u64>,
-    choice: AiChoice,
-    text: CardText<'_>,
-    body: Option<gpui::AnyElement>,
-) -> gpui::Div {
-    let p = wiz.env.palette();
-    let selected = wiz.ai_choice == choice;
-    let card_id = ids.get();
-    ids.set(card_id + 1);
-    let mut card = div()
-        .debug_selector(move || format!("ob-ai-option-{choice:?}"))
-        .mt_2()
-        .flex()
-        .flex_col()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(if selected { p.border_strong } else { p.border }))
-        .bg(rgb(if selected { p.raised } else { p.pane }))
-        .p_3()
-        .child(
-            div()
-                .id(ElementId::Integer(card_id))
-                .cursor_pointer()
-                .flex()
-                .items_start()
-                .gap_3()
-                .on_click(cx.listener(move |this, _, _, cx| this.set_ai_choice(choice, cx)))
-                .child(
-                    div()
-                        .fs_md()
-                        .text_color(rgb(if selected { p.accent } else { p.text3 }))
-                        .child(if selected { "●" } else { "○" }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .fs_md()
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .child(text.title.to_owned()),
-                                )
-                                .when_some(text.badge.map(str::to_owned), |el, badge| {
-                                    el.child(
-                                        div()
-                                            .px_2()
-                                            .py_1()
-                                            .rounded_md()
-                                            .border_1()
-                                            .border_color(rgb(p.accent))
-                                            .fs_xs()
-                                            .text_color(rgb(p.accent))
-                                            .child(badge),
-                                    )
-                                }),
-                        )
-                        .child(
-                            div()
-                                .mt_1()
-                                .fs_xs()
-                                .italic()
-                                .text_color(rgb(p.text2))
-                                .child(text.sub.to_owned()),
-                        ),
-                ),
-        );
-    if selected && let Some(body) = body {
-        card = card.child(div().mt_2().pl_4().child(body));
-    }
-    card
-}
-
-fn render_local_body(
-    wiz: &OnboardingWizard,
-    cx: &Context<OnboardingWizard>,
-    ids: &Cell<u64>,
-) -> gpui::Div {
-    let p = wiz.env.palette();
-    let test_id = ids.get();
-    ids.set(test_id + 1);
-    let verified = wiz.ai_state.local_profile;
-    let mut body = div()
-        .debug_selector(|| "ob-ai-local-body".into())
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(super::ai_extras::render_detected_local_servers(
-            wiz, cx, ids,
-        ))
-        .child(
-            div()
-                .fs_xs()
-                .text_color(rgb(p.text3))
-                .child(wiz.env.t(StringKey::ObAiUrlLabel)),
-        )
-        .child(super::super::editable(
-            input_box(
-                &wiz.env,
-                "http://127.0.0.1:11434/v1",
-                &wiz.local_url,
-                false,
-                ids,
-            ),
-            &wiz.inputs[5],
-            cx,
-            |v| {
-                v.reset_endpoint(EndpointKind::Local);
-                &mut v.local_url
-            },
-        ))
-        .child(super::super::editable(
-            input_box(
-                &wiz.env,
-                wiz.env.t(StringKey::ObAiKeyOptional),
-                &wiz.local_key,
-                true,
-                ids,
-            ),
-            &wiz.inputs[6],
-            cx,
-            |v| {
-                v.reset_endpoint(EndpointKind::Local);
-                &mut v.local_key
-            },
-        ))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .debug_selector(|| "ob-ai-test".into())
-                        .id(ElementId::Integer(test_id))
-                        .cursor_pointer()
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
-                        .bg(rgb(p.accent))
-                        .fs_xs()
-                        .text_color(rgb(p.on_accent))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.test_endpoint(EndpointKind::Local, cx);
-                        }))
-                        .child(wiz.env.t(StringKey::ObAiTest)),
-                )
-                .when(verified, |el| {
-                    el.child(div().fs_xs().text_color(rgb(p.success)).child(format!(
-                        "✓ {} / {}",
-                        wiz.ai_state.local_triage_model, wiz.ai_state.local_draft_model
-                    )))
-                }),
-        );
-    if verified {
-        if let Some(pair) = super::ai_extras::render_model_pair(wiz, EndpointKind::Local, cx, ids) {
-            body = body.child(pair);
-        }
-        body = body.child(
-            div()
-                .fs_xs()
-                .text_color(rgb(p.text3))
-                .child(wiz.env.t(StringKey::ObAiModelsAuto)),
-        );
-        if let Some(hint) = super::ai_extras::render_decision_hint(wiz, cx, ids) {
-            body = body.child(hint);
-        }
-    }
-    body = body.child(super::ai_extras::render_collapsible_dictation(wiz, cx, ids));
-    body.when_some(wiz.endpoint_error.clone(), |el, error| {
-        el.child(
-            div()
-                .debug_selector(|| "ob-ai-endpoint-error".into())
-                .fs_xs()
-                .text_color(rgb(p.danger))
-                .child(error),
-        )
-    })
-}
-
-fn render_cloud_body(
-    wiz: &OnboardingWizard,
-    cx: &Context<OnboardingWizard>,
-    ids: &Cell<u64>,
-) -> gpui::Div {
-    let p = wiz.env.palette();
-    let or_id = ids.get();
-    ids.set(or_id + 1);
-    let custom_id = ids.get();
-    ids.set(custom_id + 1);
-    let kind = wiz.ai_state.cloud_kind;
-    let mut body = div()
-        .debug_selector(|| "ob-ai-cloud-body".into())
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(
-            div()
-                .flex()
-                .gap_2()
-                .child(kind_chip(
-                    wiz,
-                    cx,
-                    or_id,
-                    "OpenRouter",
-                    kind == CloudKind::OpenRouter,
-                    move |this, cx| this.set_cloud_kind(CloudKind::OpenRouter, cx),
-                ))
-                .child(kind_chip(
-                    wiz,
-                    cx,
-                    custom_id,
-                    wiz.env.t(StringKey::ObAiCloudOther),
-                    kind == CloudKind::Custom,
-                    move |this, cx| this.set_cloud_kind(CloudKind::Custom, cx),
-                )),
-        );
-    if kind == CloudKind::OpenRouter {
-        let save_id = ids.get();
-        ids.set(save_id + 1);
-        body = body
-            .child(
-                div()
-                    .fs_xs()
-                    .text_color(rgb(p.text3))
-                    .child(wiz.env.t(StringKey::ObKeyLabel)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        div().flex_1().child(
-                            super::super::editable(
-                                input_box(&wiz.env, "sk-or-v1-…", &wiz.key_input, true, ids),
-                                &wiz.inputs[9],
-                                cx,
-                                |v| &mut v.key_input,
-                            )
-                            .on_key_down(cx.listener(
-                                |this, event: &gpui::KeyDownEvent, _, cx| {
-                                    // Enter in the key field saves the key — it must not
-                                    // advance the wizard step.
-                                    if event.keystroke.key == "enter"
-                                        && !event.keystroke.modifiers.modified()
-                                    {
-                                        this.save_key(cx);
-                                        cx.stop_propagation();
-                                    }
-                                },
-                            )),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "ob-key-save".into())
-                            .id(ElementId::Integer(save_id))
-                            .cursor_pointer()
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(p.accent))
-                            .fs_xs()
-                            .text_color(rgb(p.on_accent))
-                            .on_click(cx.listener(|this, _, _, cx| this.save_key(cx)))
-                            .child(wiz.env.t(StringKey::ObKeySave)),
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if ready { p.text } else { p.text2 }))
+                            .child(state),
                     ),
             )
-            .when_some(wiz.key_error.clone(), |el, error| {
-                el.child(
-                    div()
-                        .debug_selector(|| "ob-key-error".into())
-                        .fs_xs()
-                        .text_color(rgb(p.danger))
-                        .child(error),
-                )
-            })
-            .child(
-                div()
-                    .fs_xs()
-                    .text_color(rgb(if wiz.ai_state.openrouter_key {
-                        p.text
-                    } else {
-                        p.text3
-                    }))
-                    .child(wiz.env.t(if wiz.ai_state.openrouter_key {
-                        StringKey::OrSaved
-                    } else {
-                        StringKey::OrNoKey
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_baseline()
-                    .gap_1()
-                    .fs_xs()
-                    .text_color(rgb(p.text3))
-                    .child(wiz.env.t(StringKey::ObKeyFootnotePre))
-                    .child(
-                        div()
-                            .debug_selector(|| "ob-key-links".into())
-                            .id("ob-key-links")
-                            .cursor_pointer()
-                            .text_color(rgb(p.accent))
-                            .hover(|el| el.underline())
-                            .on_click(|_, _, cx| {
-                                cx.open_url("https://openrouter.ai/keys");
-                            })
-                            .child("openrouter.ai/keys"),
-                    )
-                    .child(wiz.env.t(StringKey::ObKeyFootnotePost)),
-            );
-    } else {
-        let test_id = ids.get();
-        ids.set(test_id + 1);
-        let style_id = ids.get();
-        ids.set(style_id + 1);
-        let style_label = match wiz.custom_api_style() {
-            ferripost_ai::providers::ApiStyle::Chat => wiz.env.t(StringKey::ProfileStyleChat),
-            ferripost_ai::providers::ApiStyle::Responses => {
-                wiz.env.t(StringKey::ProfileStyleResponses)
-            }
-        };
-        body = body
-            .child(super::super::editable(
-                input_box(
-                    &wiz.env,
-                    "https://api.example.com/v1",
-                    &wiz.custom_url,
-                    false,
-                    ids,
-                ),
-                &wiz.inputs[7],
-                cx,
-                |v| {
-                    v.reset_endpoint(EndpointKind::Custom);
-                    &mut v.custom_url
-                },
-            ))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .fs_xs()
-                            .text_color(rgb(p.text3))
-                            .child(wiz.env.t(StringKey::ProfileStyle)),
-                    )
-                    .child(
-                        div()
-                            .id(ElementId::Integer(style_id))
-                            .debug_selector(|| "ob-custom-api-style".into())
-                            .cursor_pointer()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(rgb(p.border))
-                            .bg(rgb(p.raised))
-                            .fs_xs()
-                            .text_color(rgb(p.text))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_custom_api_style(cx);
-                            }))
-                            .child(style_label),
-                    ),
-            )
-            .child(super::super::editable(
-                input_box(
-                    &wiz.env,
-                    wiz.env.t(StringKey::ProfileKey),
-                    &wiz.custom_key,
-                    true,
-                    ids,
-                ),
-                &wiz.inputs[8],
-                cx,
-                |v| {
-                    v.reset_endpoint(EndpointKind::Custom);
-                    &mut v.custom_key
-                },
-            ))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .id(ElementId::Integer(test_id))
-                            .cursor_pointer()
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(p.accent))
-                            .fs_xs()
-                            .text_color(rgb(p.on_accent))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.test_endpoint(EndpointKind::Custom, cx);
-                            }))
-                            .child(wiz.env.t(StringKey::ObAiTest)),
-                    )
-                    .when(wiz.ai_state.custom_profile, |el| {
-                        el.child(div().fs_xs().text_color(rgb(p.success)).child(format!(
-                            "✓ {} / {}",
-                            wiz.ai_state.custom_triage_model, wiz.ai_state.custom_draft_model
-                        )))
-                    }),
-            )
-            .when_some(
-                super::ai_extras::render_model_pair(wiz, EndpointKind::Custom, cx, ids),
-                |el, pair| el.child(pair),
-            )
-            .when_some(wiz.endpoint_error.clone(), |el, error| {
-                el.child(div().fs_xs().text_color(rgb(p.danger)).child(error))
-            });
+            .children(key)
     }
-    body.child(
-        div()
-            .fs_xs()
-            .text_color(rgb(p.text))
-            .child(wiz.env.t(StringKey::ObAiCloudPrivacy)),
-    )
-}
-
-fn kind_chip(
-    wiz: &OnboardingWizard,
-    cx: &Context<OnboardingWizard>,
-    id: u64,
-    label: &str,
-    active: bool,
-    on_press: impl Fn(&mut OnboardingWizard, &mut Context<OnboardingWizard>) + 'static,
-) -> gpui::Stateful<gpui::Div> {
-    let p = wiz.env.palette();
-    div()
-        .id(ElementId::Integer(id))
-        .cursor_pointer()
-        .px_3()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(p.border))
-        .fs_xs()
-        .when(active, |el| {
-            el.bg(rgb(p.accent)).text_color(rgb(p.on_accent))
-        })
-        .when(!active, |el| el.text_color(rgb(p.text2)))
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_press(this, cx)))
-        .child(label.to_owned())
 }

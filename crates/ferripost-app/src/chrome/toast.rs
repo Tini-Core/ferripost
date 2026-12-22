@@ -16,7 +16,7 @@ use gpui::{
     rgb,
 };
 
-use crate::theme::{Palette, Theme};
+use crate::theme::Palette;
 
 /// The four toast variants (`ToastKind`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -269,17 +269,15 @@ pub struct ToastHandlers {
 pub fn toast_host(
     queue: &ToastQueue,
     now: i64,
-    theme: Theme,
     palette: &Palette,
     lang: ferripost_core::Language,
     handlers: &ToastHandlers,
 ) -> Option<AnyElement> {
     let current = queue.current.as_ref()?;
-    let radius = super::control_radius(theme);
     let colors = ToastColors {
         ink: rgb(palette.text).into(),
         on_ink: rgb(palette.content).into(),
-        on_ink_muted: rgb(palette.text3).into(),
+        on_ink_muted: rgb(mix(palette.content, palette.text, 0.72)).into(),
         accent: rgb(palette.accent).into(),
     };
     let is_countdown = current.countdown.is_some();
@@ -295,7 +293,8 @@ pub fn toast_host(
         // Ferris origin: two accent eyes instead of a square.
         div()
             .flex()
-            .gap_1()
+            .flex_none()
+            .gap(px(3.))
             .children((0..2).map(|_| {
                 div()
                     .w(px(3.))
@@ -318,15 +317,17 @@ pub fn toast_host(
     let mut row = div()
         .flex()
         .items_center()
-        .gap_2()
-        .min_w(px(0.))
-        .when(has_buttons, |el| el.pl_4().pr_2().py_2())
-        .when(!has_buttons, |el| el.px_4().py_2())
+        .gap(px(10.))
+        .min_w_0()
+        .px(px(16.))
+        .py(px(10.))
+        .when(has_buttons, |el| el.pr(px(10.)).py(px(8.)))
         .child(dot)
         .child(
             div()
                 .min_w_0()
-                .fs_md()
+                .fs_sm()
+                .line_tight()
                 .text_color(colors.on_ink)
                 .child(one_line(text)),
         );
@@ -339,7 +340,6 @@ pub fn toast_host(
             true,
             colors,
             is_error,
-            radius,
             handlers.on_secondary.clone(),
         ));
     }
@@ -351,7 +351,6 @@ pub fn toast_host(
             false,
             colors,
             is_error,
-            radius,
             handlers.on_primary.clone(),
         ));
     }
@@ -363,7 +362,6 @@ pub fn toast_host(
             true,
             colors,
             is_error,
-            radius,
             handlers.on_dismiss.clone(),
         ));
     }
@@ -380,8 +378,7 @@ pub fn toast_host(
         } else {
             palette.border
         }))
-        .rounded(px(radius))
-        .shadow_sm()
+        .shadow(crate::ui_kit::drop_shadow(1., 3., 0.08))
         .child(row);
 
     if current.countdown.is_some() {
@@ -391,8 +388,7 @@ pub fn toast_host(
             div()
                 .h(px(2.))
                 .w_full()
-                .bg(colors.on_ink)
-                .opacity(0.18)
+                .bg(colors.on_ink.opacity(0.18))
                 .child(div().h(px(2.)).w(relative(fraction)).bg(colors.accent)),
         );
     }
@@ -407,9 +403,18 @@ pub fn toast_host(
             .right(px(0.))
             .flex()
             .justify_center()
-            .child(div().max_w(px(560.)).child(bar))
+            .child(div().max_w(relative(0.7)).child(bar))
             .into_any_element(),
     )
+}
+
+/// `share` of the first color and the rest of the second.
+fn mix(a: u32, b: u32, share: f32) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |color, shift| {
+        let channel = |c: u32| (c >> shift & 0xff) as f32;
+        let mixed = channel(a) * share + channel(b) * (1. - share);
+        color | (mixed.round() as u32) << shift
+    })
 }
 
 /// One toast button; `ghost` is the quieter variant (secondary/dismiss).
@@ -423,7 +428,6 @@ fn toast_button(
     ghost: bool,
     colors: ToastColors,
     is_error: bool,
-    radius: f32,
     on_click: Option<ToastButtonHandler>,
 ) -> AnyElement {
     let border = if ghost {
@@ -441,10 +445,11 @@ fn toast_button(
         .flex_none()
         .border_1()
         .border_color(border)
-        .rounded(px(radius))
-        .px_2()
-        .py_1()
+        .px(px(10.))
+        .py(px(5.))
+        .when(ghost, |el| el.px(px(4.)))
         .fs_xs()
+        .line_tight()
         .font_weight(gpui::FontWeight::MEDIUM)
         .whitespace_nowrap()
         .cursor_pointer()
@@ -472,8 +477,7 @@ fn toast_button(
                     .ml_1()
                     .border_1()
                     .border_color(colors.on_ink_muted)
-                    .rounded(px(radius))
-                    .px_1()
+                    .px(px(4.))
                     .fs_xs()
                     .child(kbd.to_owned()),
             )
@@ -675,7 +679,7 @@ mod tests {
                 _window: &mut Window,
                 _cx: &mut Context<Self>,
             ) -> impl IntoElement {
-                let palette = Theme::Ferripost.palette(Mode::Light);
+                let palette = crate::theme::Theme::Ferripost.palette(Mode::Light);
                 let clicks = self.clicks.clone();
                 let handlers = ToastHandlers {
                     on_primary: Some(Rc::new({
@@ -688,15 +692,8 @@ mod tests {
                     })),
                     on_dismiss: None,
                 };
-                let host = toast_host(
-                    &self.queue,
-                    1_000,
-                    Theme::Ferripost,
-                    palette,
-                    Language::En,
-                    &handlers,
-                )
-                .unwrap_or_else(|| div().into_any_element());
+                let host = toast_host(&self.queue, 1_000, palette, Language::En, &handlers)
+                    .unwrap_or_else(|| div().into_any_element());
                 // The host is absolutely positioned — it needs a sized parent
                 // (the shell root is size_full in the app).
                 div().size_full().child(host)

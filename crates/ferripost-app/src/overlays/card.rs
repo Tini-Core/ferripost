@@ -3,13 +3,18 @@
 use crate::keyboard::EscapeCascade;
 use crate::type_scale::TypeScale as _;
 use crate::ui_kit::Look;
-use gpui::{
-    BoxShadow, Div, FontWeight, Stateful, StyleRefinement, div, hsla, point, prelude::*, px, rgb,
-};
+use gpui::{Div, FontWeight, Stateful, StyleRefinement, div, prelude::*, px, rgb};
 
 /// The dimmed window behind a card. A click on it closes the overlay, through
 /// the shell's escape cascade.
 pub fn scrim(id: &'static str, top: f32) -> Stateful<Div> {
+    backdrop(id, 0.28)
+        .pt(px(top))
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(EscapeCascade), cx))
+}
+
+/// The dimmed window behind a dialog, which closes itself.
+pub fn backdrop(id: &'static str, opacity: f32) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || id.into())
@@ -18,29 +23,18 @@ pub fn scrim(id: &'static str, top: f32) -> Stateful<Div> {
         .flex()
         .justify_center()
         .items_start()
-        .pt(px(top))
-        .bg(gpui::black().opacity(0.28))
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(EscapeCascade), cx))
+        .bg(gpui::black().opacity(opacity))
 }
 
 pub fn card(id: &'static str, width: f32, look: Look) -> Stateful<Div> {
     let p = look.palette;
-    div()
+    look.overlay()
         .id(id)
         .debug_selector(move || id.into())
         .flex()
         .flex_col()
         .w(px(width))
-        .rounded(look.card())
-        .border_1()
-        .border_color(rgb(p.border))
         .bg(rgb(p.raised))
-        .shadow(vec![BoxShadow {
-            color: hsla(0., 0., 0., 0.18),
-            offset: point(px(0.), px(12.)),
-            blur_radius: px(32.),
-            spread_radius: px(0.),
-        }])
         // Clicks inside never reach the scrim.
         .on_click(|_, _, cx| cx.stop_propagation())
 }

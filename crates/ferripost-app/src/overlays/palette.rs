@@ -569,6 +569,7 @@ impl Render for PaperPalette {
             .on_key_down(cx.listener(|view, event, _, cx| view.key_down(event, cx)))
             .child(
                 card("palette-card", 680., look)
+                    .rounded(look.card())
                     .max_w(gpui::relative(0.96))
                     .max_h(window_height - px(110.))
                     .overflow_hidden()

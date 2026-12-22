@@ -6,15 +6,15 @@
 //! the host. The keyboard marker follows the opened conversation.
 
 use crate::type_scale::TypeScale as _;
-use std::cell::Cell;
 
 use ferripost_core::i18n::{self, StringKey};
 use gpui::{
-    ClickEvent, Context, ElementId, FocusHandle, ScrollHandle, Window, actions, div, prelude::*,
-    rgb,
+    ClickEvent, Context, Div, FocusHandle, ScrollHandle, Stateful, Window, actions, div,
+    prelude::*, px, relative, rgb,
 };
 
 use crate::composer::ComposerEnv;
+use crate::one_line::one_line;
 
 actions!(
     ferripost,
@@ -202,13 +202,124 @@ impl FerrisConversationsPane {
     }
 }
 
+impl FerrisConversationsPane {
+    fn render_row(&self, row: &FerrisConversationRow, cx: &Context<Self>) -> Stateful<Div> {
+        let p = self.env.palette();
+        let id = row.id;
+        let selected = self.selected_id == Some(id);
+        let confirming = self.pending_delete == Some(id);
+        let small = |name: &'static str, label: &'static str| {
+            div()
+                .id(name)
+                .debug_selector(move || name.into())
+                .flex_none()
+                .px(px(2.))
+                .cursor_pointer()
+                .hover(|el| el.text_color(rgb(p.accent)))
+                .child(label)
+        };
+        div()
+            .id(("ferris-conv-row", id as u64))
+            .debug_selector(move || format!("ferris-conv-row-{id}"))
+            .relative()
+            .cursor_pointer()
+            .flex()
+            .flex_col()
+            .px(px(18.))
+            .py(px(10.))
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(if selected { p.selected } else { p.content }))
+            .when(selected, |el| {
+                let bar = div().absolute().left_0().top_0().bottom_0().w(px(3.));
+                el.child(bar.bg(rgb(p.accent)))
+            })
+            .when(!selected, |el| el.hover(|el| el.bg(rgb(p.hover))))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_row(id, cx)))
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(6.))
+                    .text_color(rgb(p.text2))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .fs_md()
+                            .line_tight()
+                            .child(one_line(row.title.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .fs_sm()
+                            .child(self.row_time(row.updated_at_ms)),
+                    )
+                    .when(!confirming, |el| {
+                        el.child(
+                            small("ferris-conv-delete", "×")
+                                .fs_sm()
+                                .text_color(rgb(p.text3))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.ask_delete(id, cx);
+                                })),
+                        )
+                    }),
+            )
+            .children(row.answer_gist.as_ref().map(|gist| {
+                div()
+                    .mt(px(2.))
+                    .fs_sm()
+                    .line_tight()
+                    .italic()
+                    .text_color(rgb(p.text2))
+                    .child(one_line(format!("↳ {gist}")))
+            }))
+            .when(confirming, |el| {
+                el.child(
+                    div()
+                        .debug_selector(|| "ferris-conv-delete-confirm".into())
+                        .mt(px(4.))
+                        .flex()
+                        .gap(px(12.))
+                        .fs_xs()
+                        .text_color(rgb(p.text2))
+                        .child(
+                            small(
+                                "ferris-conv-delete-yes",
+                                self.env.t(StringKey::FerrisDeleteConv),
+                            )
+                            .text_color(rgb(p.danger))
+                            .on_click(cx.listener(
+                                |this, _: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.confirm_delete(cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            small("ferris-conv-delete-no", self.env.t(StringKey::Cancel)).on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.cancel_delete(cx);
+                                }),
+                            ),
+                        ),
+                )
+            })
+    }
+}
+
 impl gpui::Render for FerrisConversationsPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.env.palette();
-        let ids = Cell::new(0u64);
-        let rows = self.rows.clone();
-        let selected_id = self.selected_id;
-        let pending_delete = self.pending_delete;
+        let rows: Vec<_> = self
+            .rows
+            .iter()
+            .map(|row| self.render_row(row, cx))
+            .collect();
         div()
             .debug_selector(|| "ferris-conv-pane".into())
             .track_focus(&self.focus)
@@ -230,42 +341,48 @@ impl gpui::Render for FerrisConversationsPane {
                 div()
                     .debug_selector(|| "ferris-conv-head".into())
                     .flex()
+                    .flex_none()
                     .items_center()
-                    .gap_2()
-                    .pl_3()
-                    .pr_8()
-                    .py_2()
+                    .px(px(18.))
+                    .pt(px(9.))
+                    .pb(px(7.))
                     .border_b_1()
                     .border_color(rgb(p.border))
+                    .fs_xs()
+                    .line_tight()
                     .child(
                         div()
-                            .flex_1()
-                            .fs_xs()
+                            .fs_sm()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.text3))
+                            .text_color(rgb(p.text2))
                             .child(self.env.t(StringKey::FerrisConvHead)),
                     )
-                    .child({
-                        let new_id = ids.get();
-                        ids.set(new_id + 1);
+                    .child(
                         div()
+                            .id("ferris-conv-new")
                             .debug_selector(|| "ferris-conv-new".into())
-                            .id(ElementId::Integer(new_id))
+                            .ml(px(8.))
+                            .px(px(2.))
                             .cursor_pointer()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .fs_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(rgb(p.accent))
-                            .hover(|el| el.bg(rgb(p.accent_subtle)))
+                            .hover(|el| el.text_color(rgb(p.text)))
+                            .tooltip(crate::chrome::sidebar::tooltip_for(
+                                self.env.t(StringKey::FerrisNewChatHint).to_owned(),
+                                None,
+                                self.env.language,
+                            ))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.request_new(cx);
                             }))
-                            .child(format!("+ {}", self.env.t(StringKey::FerrisNewChat)))
-                    })
+                            .child(format!("+ {}", self.env.t(StringKey::FerrisNewChat))),
+                    )
+                    .child(div().flex_1())
                     .child(
                         div()
-                            .fs_xs()
+                            .flex_none()
+                            .fs_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text3))
                             .child(self.env.t(StringKey::FerrisConvSub)),
                     ),
@@ -279,137 +396,29 @@ impl gpui::Render for FerrisConversationsPane {
                     .flex_col()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .children(rows.iter().map(|row| {
-                        let row_id = ids.get();
-                        ids.set(row_id + 1);
-                        let delete_id = ids.get();
-                        ids.set(delete_id + 1);
-                        let confirm_id = ids.get();
-                        ids.set(confirm_id + 1);
-                        let cancel_id = ids.get();
-                        ids.set(cancel_id + 1);
-                        let id = row.id;
-                        let selected = selected_id == Some(id);
-                        let confirming = pending_delete == Some(id);
-                        let gist = row.answer_gist.clone();
-                        let title = row.title.clone();
-                        let time = self.row_time(row.updated_at_ms);
-                        div()
-                            .debug_selector(move || format!("ferris-conv-row-{id}"))
-                            .id(ElementId::Integer(row_id))
-                            .cursor_pointer()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .px_3()
-                            .py_2()
-                            .when(selected, |el| el.bg(rgb(p.selected)))
-                            .hover(|el| el.bg(rgb(p.hover)))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.open_row(id, cx);
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_baseline()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .fs_md()
-                                            .text_color(rgb(p.text2))
-                                            .child(title),
-                                    )
-                                    .child(div().fs_xs().text_color(rgb(p.text3)).child(time))
-                                    .when(!confirming, |el| {
-                                        el.child(
-                                            div()
-                                                .debug_selector(|| "ferris-conv-delete".into())
-                                                .id(ElementId::Integer(delete_id))
-                                                .cursor_pointer()
-                                                .px_1()
-                                                .text_color(rgb(p.text3))
-                                                .hover(|el| el.text_color(rgb(p.danger)))
-                                                .on_click(cx.listener(
-                                                    move |this, _: &ClickEvent, _, cx| {
-                                                        this.ask_delete(id, cx);
-                                                    },
-                                                ))
-                                                .child("×"),
-                                        )
-                                    }),
-                            )
-                            .when_some(gist, |el, gist| {
-                                el.child(
-                                    div()
-                                        .fs_xs()
-                                        .italic()
-                                        .text_color(rgb(p.text3))
-                                        .child(format!("↳ {gist}")),
-                                )
-                            })
-                            .when(confirming, |el| {
-                                el.child(
-                                    div()
-                                        .debug_selector(|| "ferris-conv-delete-confirm".into())
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .fs_xs()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .text_color(rgb(p.danger))
-                                                .child(self.env.t(StringKey::FerrisDeleteConv)),
-                                        )
-                                        .child(
-                                            div()
-                                                .id(ElementId::Integer(confirm_id))
-                                                .cursor_pointer()
-                                                .text_color(rgb(p.danger))
-                                                .hover(|el| el.underline())
-                                                .on_click(cx.listener(
-                                                    |this, _: &ClickEvent, _, cx| {
-                                                        this.confirm_delete(cx);
-                                                    },
-                                                ))
-                                                .child("✓"),
-                                        )
-                                        .child(
-                                            div()
-                                                .id(ElementId::Integer(cancel_id))
-                                                .cursor_pointer()
-                                                .text_color(rgb(p.text3))
-                                                .hover(|el| el.underline())
-                                                .on_click(cx.listener(
-                                                    |this, _: &ClickEvent, _, cx| {
-                                                        this.cancel_delete(cx);
-                                                    },
-                                                ))
-                                                .child("✗"),
-                                        ),
-                                )
-                            })
-                    }))
-                    .when(rows.is_empty(), |el| {
+                    .children(rows)
+                    .when(self.rows.is_empty(), |el| {
                         el.child(
                             div()
                                 .debug_selector(|| "ferris-conv-empty".into())
-                                .p_5()
+                                .px(px(24.))
+                                .py(px(48.))
                                 .flex()
                                 .flex_col()
                                 .items_center()
-                                .gap_2()
                                 .child(
                                     div()
                                         .fs_lg()
+                                        .line_tight()
                                         .italic()
                                         .text_color(rgb(p.text2))
                                         .child(self.env.t(StringKey::FerrisConvEmpty)),
                                 )
                                 .child(
                                     div()
-                                        .fs_xs()
+                                        .mt(px(8.))
+                                        .fs_sm()
+                                        .line_height(relative(1.45))
                                         .text_color(rgb(p.text3))
                                         .child(self.env.t(StringKey::FerrisConvEmptySub)),
                                 ),

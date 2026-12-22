@@ -354,8 +354,6 @@ impl Shell {
         };
         diag_snap.network = build_network_connections(&net_input);
 
-        let apple_avail = ferripost_ai::apple_fm::AppleFmSidecar::default_binary_path().is_some();
-
         let ai_enabled = db
             .read(|conn| {
                 repos::get_setting(conn, "ai.enabled").map_err(ferripost_db::DbError::into_rusqlite)
@@ -383,7 +381,6 @@ impl Shell {
             v.writing_styles = styles;
             v.ai_profiles = ai_profiles;
             v.task_models = task_models;
-            v.apple_available = apple_avail;
             v.rules = rules;
             v.cal_account_cards = cal_cards;
             v.vtodo_calendars = vtodo_cals;
@@ -423,7 +420,7 @@ fn common_name(name: &str) -> &str {
 }
 
 /// What the settings page tells about a learned style.
-fn style_traits(profile: ferripost_ai::drafts::StyleProfile) -> Vec<String> {
+pub(super) fn style_traits(profile: ferripost_ai::drafts::StyleProfile) -> Vec<String> {
     let mut traits: Vec<String> = profile
         .style_notes
         .into_iter()

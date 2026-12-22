@@ -17,6 +17,7 @@ use super::search::SETTINGS_INDEX;
 use super::{AccountEntry, ConfigureLock, SettingsView, SyncState};
 use crate::composer::ComposerEnv;
 use crate::theme::{Mode, Theme};
+use crate::views::EndpointKind;
 use crate::views::onboarding::{AiChoice, ObStep};
 use crate::views::onboarding_wizard::{
     AccountProvider, DetectedServerOption, DictationChoice, FormKind, OnboardingAccount,
@@ -223,10 +224,10 @@ fn onboarding_local_detection_api_style_dictation_and_close_form(cx: &mut TestAp
     });
     cx.run_until_parked();
 
-    assert!(cx.debug_bounds("ob-ai-detect-local").is_some());
-    assert!(cx.debug_bounds("ob-ai-decision-hint").is_some());
+    assert!(cx.debug_bounds("ob-local-server-0").is_some());
+    assert!(cx.debug_bounds("ob-ai-decision").is_some());
     assert_eq!(
-        wizard.read_with(cx, |w, _| w.local_decision_model().to_owned()),
+        wizard.read_with(cx, |w, _| w.endpoint(EndpointKind::Local).decision.clone()),
         "qwen2.5:3b"
     );
 
@@ -245,7 +246,7 @@ fn onboarding_local_detection_api_style_dictation_and_close_form(cx: &mut TestAp
     });
     cx.run_until_parked();
     assert_eq!(
-        wizard.read_with(cx, |w, _| w.custom_api_style()),
+        wizard.read_with(cx, |w, _| w.endpoint(EndpointKind::Custom).style),
         ApiStyle::Chat
     );
 }

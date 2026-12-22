@@ -1,14 +1,12 @@
 //! Interactive browser sign-in. Only commit the account after IMAP accepts
 //! the provider's token for the suggested mailbox. Access tokens stay in RAM.
 use super::{
-    accounts::{publish_account_changed, reload_accounts},
+    accounts::{AddedFrom, both, publish_account_changed, reload_accounts},
     services::LiveAppServices,
 };
-use crate::{
-    shell::Shell,
-    views::{AccountProvider, OAuthProvider, OnboardingAccount, SyncProgress},
-};
-use ferripost_core::{AppError, ORG_CONFIG, SecurityService};
+use crate::{shell::Shell, views::OAuthProvider};
+use ferripost_core::i18n::StringKey;
+use ferripost_core::{AppError, ORG_CONFIG, SecurityService, UserFacingError};
 use ferripost_db::{
     repos::{self, CredentialType, NewAccount},
     vault::SecretVault,
@@ -195,9 +193,13 @@ impl Shell {
         provider: OAuthProvider,
         name: String,
         days: Option<u32>,
-        wizard: bool,
+        from: AddedFrom,
         cx: &mut Context<Self>,
     ) {
+        if self.account_name_taken(&name) {
+            self.account_failed(from, &both(StringKey::AccountNameTaken), cx);
+            return;
+        }
         let mut record = account(provider, name, days);
         let Some((client, runtime)) = self
             .services
@@ -206,7 +208,7 @@ impl Shell {
             .cloned()
             .zip(self.services.tokio())
         else {
-            self.login_failed(wizard, true, cx);
+            self.login_failed(from, true, cx);
             return;
         };
         let (ready, url) = tokio::sync::oneshot::channel();
@@ -230,33 +232,10 @@ impl Shell {
                     record.email = email;
                     save(&shell.services, &record, &refresh).ok()
                 }) else {
-                    shell.login_failed(wizard, false, cx);
+                    shell.login_failed(from, false, cx);
                     return;
                 };
-                if wizard {
-                    shell.onboarding.update(cx, |w, cx| {
-                        w.mark_connected(
-                            OnboardingAccount {
-                                id,
-                                name: record.account_name,
-                                email: record.email,
-                                provider: match provider {
-                                    OAuthProvider::Gmail => AccountProvider::Gmail,
-                                    OAuthProvider::Microsoft => AccountProvider::Microsoft,
-                                },
-                                sync: SyncProgress::Ready,
-                                message_count: 0,
-                            },
-                            cx,
-                        )
-                    });
-                } else {
-                    shell.add_account.update(cx, |d, cx| d.mark_connected(cx));
-                }
-                reload_accounts(shell, cx);
-                publish_account_changed(shell, id);
-                shell.load_mailbox(cx);
-                shell.sync_overlay_active(cx);
+                shell.account_added(id, from, cx);
             });
         }));
     }
@@ -325,27 +304,18 @@ impl Shell {
         }));
     }
 
-    fn login_failed(&self, wizard: bool, missing: bool, cx: &mut Context<Self>) {
-        let env = self.onboarding.read(cx).env();
-        let msg = if missing {
-            env.label(
-                "OAuth ist in diesem Build nicht eingerichtet. IMAP verwenden.",
-                "OAuth isn’t configured in this build. Use IMAP.",
-            )
+    fn login_failed(&self, from: AddedFrom, missing: bool, cx: &mut Context<Self>) {
+        let error = if missing {
+            UserFacingError {
+                de: "OAuth ist in diesem Build nicht eingerichtet. IMAP verwenden.".into(),
+                en: "OAuth isn’t configured in this build. Use IMAP.".into(),
+            }
         } else {
-            env.label(
-                "Anmeldung fehlgeschlagen. Berechtigungen und IMAP-Zugriff prüfen.",
-                "Sign-in failed. Check permissions and IMAP access.",
-            )
+            UserFacingError {
+                de: "Anmeldung fehlgeschlagen. Berechtigungen und IMAP-Zugriff prüfen.".into(),
+                en: "Sign-in failed. Check permissions and IMAP access.".into(),
+            }
         };
-        if wizard {
-            self.onboarding
-                .update(cx, |w, cx| w.mark_connect_failed(msg, cx));
-        } else {
-            self.add_account.update(cx, |d, cx| {
-                d.set_busy(false, cx);
-                d.set_error(Some(msg.into()), cx);
-            });
-        }
+        self.account_failed(from, &error, cx);
     }
 }

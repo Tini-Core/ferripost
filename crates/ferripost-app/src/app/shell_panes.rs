@@ -517,10 +517,7 @@ pub(crate) fn render_overlays(
     // "Send now" / "Undo" and live seconds — the old standalone bottom-right
     // pill is gone. The ticker (rail_wire) expires toasts and keeps the
     // countdown seconds fresh; the buttons run through the shell.
-    let (theme, lang) = {
-        let state = shell.state.read(cx);
-        (state.theme, state.language)
-    };
+    let lang = shell.state.read(cx).language;
     let now = chrono::Local::now().timestamp_millis();
     let weak = cx.weak_entity();
     let handlers = crate::chrome::toast::ToastHandlers {
@@ -541,7 +538,7 @@ pub(crate) fn render_overlays(
         })),
     };
     if let Some(host) =
-        crate::chrome::toast::toast_host(&shell.toasts, now, theme, palette, lang, &handlers)
+        crate::chrome::toast::toast_host(&shell.toasts, now, palette, lang, &handlers)
     {
         overlays.push(host);
     }

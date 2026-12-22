@@ -9,8 +9,9 @@ use gpui::{TestAppContext, VisualTestContext};
 
 use super::onboarding::{AiChoice, ObStep, TrainRowState};
 use super::onboarding_wizard::{
-    AccountProvider, FormKind, OAuthProvider, OnboardingAccount, OnboardingEvent, OnboardingWizard,
-    OrgAiProfile, SyncProgress, org_mode_from_config,
+    AccountProvider, DetectedServerOption, EndpointKind, FormKind, OAuthProvider,
+    OnboardingAccount, OnboardingEvent, OnboardingWizard, OrgAiProfile, SyncProgress,
+    org_mode_from_config,
 };
 use crate::composer::ComposerEnv;
 use crate::theme::{Mode, Theme};
@@ -61,7 +62,11 @@ fn wizard_walks_the_four_steps_in_both_themes(cx: &mut TestAppContext) {
         view.update(cx, |w, cx| w.enter(cx));
         cx.run_until_parked();
         assert_eq!(view.read_with(cx, |w, _| w.step()), ObStep::Connect);
-        assert!(view.read_with(cx, |w, _| w.notice().is_some()));
+        assert!(matches!(
+            events.borrow().as_slice(),
+            [OnboardingEvent::Notice(_)]
+        ));
+        events.borrow_mut().clear();
 
         // Gmail OAuth flow.
         view.update(cx, |w, cx| {
@@ -79,7 +84,8 @@ fn wizard_walks_the_four_steps_in_both_themes(cx: &mut TestAppContext) {
         );
         assert_eq!(view.read_with(cx, |w, _| w.busy()), Some(FormKind::Gmail));
         view.update(cx, |w, cx| {
-            w.mark_connected(account(1, AccountProvider::Gmail), cx);
+            w.set_accounts(vec![account(1, AccountProvider::Gmail)], cx);
+            w.mark_connected(1, cx);
         });
         cx.run_until_parked();
         assert_eq!(view.read_with(cx, |w, _| w.accounts().len()), 1);
@@ -93,18 +99,20 @@ fn wizard_walks_the_four_steps_in_both_themes(cx: &mut TestAppContext) {
 
         // Step 3: local option not ready until the profile is set.
         assert!(!view.read_with(cx, |w, _| w.ai_ready()));
-        view.update(cx, |w, cx| w.set_local_profile("qwen", "llama", cx));
+        // Entering the step asks for local AI only and looks for servers.
+        assert!(events.borrow().ends_with(&[
+            OnboardingEvent::LocalOnly(true),
+            OnboardingEvent::DetectLocal
+        ]));
+        view.update(cx, |w, cx| {
+            let models = vec!["qwen3:30b".to_owned(), "llama3.2:3b".to_owned()];
+            w.set_models(EndpointKind::Local, models, Vec::new(), cx);
+        });
         assert!(view.read_with(cx, |w, _| w.ai_ready()));
         view.update(cx, |w, cx| w.continue_from_ai(cx));
         cx.run_until_parked();
-        assert_eq!(
-            events.borrow().last(),
-            Some(&OnboardingEvent::CommitAi {
-                choice: AiChoice::Local,
-                local_only: true,
-            })
-        );
-        view.update(cx, |w, cx| w.mark_ai_committed(true, None, cx));
+        assert_eq!(events.borrow().last(), Some(&OnboardingEvent::CommitAi));
+        view.update(cx, |w, cx| w.mark_ai_committed(Ok(()), cx));
         cx.run_until_parked();
         assert_eq!(view.read_with(cx, |w, _| w.step()), ObStep::Training);
         assert!(!view.read_with(cx, |w, _| w.paused()));
@@ -150,8 +158,10 @@ fn imap_form_validates_and_defaults_loopback_ports(cx: &mut TestAppContext) {
         w.submit_form(cx);
     });
     cx.run_until_parked();
-    assert!(events.borrow().is_empty());
-    assert!(view.read_with(cx, |w, _| w.notice().is_some()));
+    assert!(matches!(
+        events.borrow().as_slice(),
+        [OnboardingEvent::Notice(_)]
+    ));
 
     // Valid provider host: 993/587 and imap. → smtp.
     view.update(cx, |w, cx| {
@@ -211,7 +221,8 @@ fn imap_form_validates_and_defaults_loopback_ports(cx: &mut TestAppContext) {
 
     // mark_connected clears the password field (zeroized on replace).
     view.update(cx, |w, cx| {
-        w.mark_connected(account(7, AccountProvider::Imap), cx);
+        w.set_accounts(vec![account(7, AccountProvider::Imap)], cx);
+        w.mark_connected(7, cx);
     });
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |w, _| w.accounts().len()), 1);
@@ -318,21 +329,97 @@ fn skip_choice_never_advances_on_enter(cx: &mut TestAppContext) {
     view.update(cx, |w, cx| w.enter(cx));
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |w, _| w.step()), ObStep::Ai);
-    assert!(events.borrow().is_empty());
+    assert!(!events.borrow().contains(&OnboardingEvent::CommitAi));
 
     // The deliberate click commits and continues to paused training.
     view.update(cx, |w, cx| w.continue_from_ai(cx));
     cx.run_until_parked();
     assert!(matches!(
         events.borrow().last(),
-        Some(OnboardingEvent::CommitAi {
-            choice: AiChoice::Skip,
-            ..
-        })
+        Some(OnboardingEvent::CommitAi)
     ));
-    view.update(cx, |w, cx| w.mark_ai_committed(true, None, cx));
+    view.update(cx, |w, cx| w.mark_ai_committed(Ok(()), cx));
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |w, _| w.step()), ObStep::Training);
     assert!(view.read_with(cx, |w, _| w.paused()));
     assert!(cx.debug_bounds("ob-paused-callout").is_some());
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let area = cx.debug_bounds(selector).expect(selector);
+    cx.simulate_click(area.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_ai_step_is_filled_in_by_clicks_and_keys(cx: &mut TestAppContext) {
+    let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
+    let accounts = vec![account(1, AccountProvider::Gmail)];
+    let (view, cx) = cx.add_window_view(|_, cx| OnboardingWizard::new(env, accounts, cx));
+    let (events, _subscription) = collect(&view, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(1600.)));
+    view.update(cx, |w, cx| {
+        w.go_step(ObStep::Ai, cx);
+        let server = DetectedServerOption {
+            label: "Ollama".into(),
+            base_url: "http://127.0.0.1:11434/v1".into(),
+            models: vec!["qwen3:30b".into(), "llama3.2:3b".into()],
+            decision_models: vec!["clef-flash:latest".into()],
+        };
+        w.set_detected_local_servers(vec![server], cx);
+    });
+    cx.run_until_parked();
+
+    // The small model sorts, the large one writes.
+    let local = |w: &OnboardingWizard| {
+        let endpoint = w.endpoint(EndpointKind::Local);
+        (endpoint.triage.clone(), endpoint.decision.clone())
+    };
+    let picked = ("llama3.2:3b".to_owned(), "clef-flash:latest".to_owned());
+    assert_eq!(view.read_with(cx, |w, _| local(w)), picked);
+    assert!(view.read_with(cx, |w, _| w.ai_ready()));
+    click(cx, "ob-model-triage");
+    click(cx, "ob-model-triage-0");
+    click(cx, "ob-decision");
+    click(cx, "ob-decision-0");
+    let picked = ("qwen3:30b".to_owned(), String::new());
+    assert_eq!(view.read_with(cx, |w, _| local(w)), picked);
+
+    // Another address has to answer first.
+    click(cx, "ob-ai-other-address");
+    assert!(!view.read_with(cx, |w, _| w.ai_ready()));
+    click(cx, "ob-field-LocalUrl");
+    cx.simulate_input("http://127.0.0.1:1234/v1");
+    cx.simulate_keystrokes("enter");
+    assert!(matches!(
+        events.borrow().last(),
+        Some(OnboardingEvent::TestEndpoint { kind: EndpointKind::Local, url, .. })
+            if url == "http://127.0.0.1:1234/v1"
+    ));
+    view.update(cx, |w, cx| {
+        w.set_endpoint_error(EndpointKind::Local, "nothing there", cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ob-ai-endpoint-error").is_some());
+
+    // The cloud turns "Local only" off, and a bad key never leaves the field.
+    click(cx, "ob-ai-option-Cloud");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&OnboardingEvent::LocalOnly(false))
+    );
+    click(cx, "ob-field-OpenRouterKey");
+    cx.simulate_input("nonsense");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |w, _| w.key_error().is_some()));
+    assert_eq!(
+        events.borrow().last(),
+        Some(&OnboardingEvent::LocalOnly(false))
+    );
+    click(cx, "ob-local-only");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&OnboardingEvent::LocalOnly(true))
+    );
 }

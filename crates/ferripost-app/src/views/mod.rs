@@ -30,8 +30,7 @@ mod ferris_view_tests;
 mod onboarding_wizard_tests;
 
 pub use add_account_dialog::{
-    AccountKind, AddAccountDialog, AddAccountError, AddAccountEvent, ImapAccountForm, SyncRange,
-    validate_imap_form,
+    AccountKind, AddAccountDialog, AddAccountError, AddAccountEvent, SyncRange, validate_imap_form,
 };
 pub use app_lock_gate::{AppLockEvent, AppLockGate, LockScreenState, UnlockFailure};
 pub use ferris_conversations::{
@@ -63,112 +62,59 @@ pub use update_notices::{
 };
 
 pub use crate::composer::ComposerEnv;
-use crate::text_edit::TextField;
 use crate::type_scale::TypeScale as _;
 
-use std::cell::Cell;
+use gpui::{div, prelude::*, rgb};
 
-use gpui::{ElementId, div, prelude::*, rgb};
-
-/// A bordered text field, shared by the views. Give it to [`editable`], or
-/// show it as it is.
-pub(crate) struct InputBox {
+/// A field for a password or a key. The value stays in the zeroizing buffer
+/// of its owner and only bullets reach the layout, so it has no selection.
+struct SecretInput<'a> {
+    focus: &'a gpui::FocusHandle,
+    chars: usize,
+    placeholder: gpui::SharedString,
     palette: &'static crate::theme::Palette,
-    placeholder: String,
-    value: zeroize::Zeroizing<String>,
-    masked: bool,
-    id: ElementId,
 }
 
-/// Each box takes a unique integer id from the render pass.
-pub(crate) fn input_box(
-    env: &ComposerEnv,
-    placeholder: &str,
-    value: &str,
-    masked: bool,
-    ids: &Cell<u64>,
-) -> InputBox {
-    let id = ids.get();
-    ids.set(id + 1);
-    InputBox {
-        palette: env.palette(),
-        placeholder: placeholder.to_owned(),
-        value: value.to_owned().into(),
-        masked,
-        id: ElementId::Integer(id),
-    }
-}
-
-impl InputBox {
-    fn frame(&self) -> gpui::Stateful<gpui::Div> {
+impl SecretInput<'_> {
+    fn render<V: 'static>(
+        self,
+        cx: &gpui::Context<V>,
+        value: impl Fn(&mut V) -> &mut String + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
         let p = self.palette;
+        let handle = self.focus.clone();
         div()
-            .id(self.id.clone())
-            .px_3()
-            .py_2()
-            .rounded_md()
+            .id(self.focus)
+            .track_focus(self.focus)
+            .w_full()
+            .px(gpui::px(10.))
+            .py(gpui::px(7.))
             .border_1()
             .border_color(rgb(p.border))
-            .bg(rgb(p.raised))
-            .fs_md()
-            .text_color(rgb(p.text))
+            .bg(rgb(p.content))
+            .fs_xs()
+            .line_tight()
+            .text_color(rgb(if self.chars == 0 { p.text2 } else { p.text }))
+            .cursor_text()
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .focus(move |el| el.border_color(rgb(p.accent)))
+            .on_click(move |_, window, _| window.focus(&handle))
+            .on_key_down(cx.listener(move |view, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "backspace"
+                    || crate::keyboard::typed_text(event).is_some()
+                    || (event.keystroke.modifiers.platform && event.keystroke.key == "v")
+                {
+                    crate::keyboard::edit_form_field(value(view), event, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            // An empty line keeps its height.
+            .child(match self.chars {
+                0 if self.placeholder.is_empty() => " ".into(),
+                0 => self.placeholder,
+                n => "•".repeat(n).into(),
+            })
     }
-
-    /// Only displays the value.
-    pub(crate) fn show(self) -> gpui::Stateful<gpui::Div> {
-        let frame = self.frame();
-        if self.value.is_empty() {
-            let color = rgb(self.palette.text3);
-            frame.text_color(color).child(self.placeholder)
-        } else if self.masked {
-            frame.child("•".repeat(self.value.chars().count()))
-        } else {
-            frame.child(self.value.to_string())
-        }
-    }
-}
-
-/// Makes the box editable. Secret values stay in their owner's zeroizing
-/// buffer and only bullets reach layout.
-fn editable<V: 'static>(
-    input: InputBox,
-    focus: &gpui::FocusHandle,
-    cx: &gpui::Context<V>,
-    field: fn(&mut V) -> &mut String,
-) -> gpui::Stateful<gpui::Div> {
-    if !input.masked {
-        let text = TextField::bound(
-            focus,
-            &input.value,
-            input.palette,
-            cx,
-            move |view, text, _| {
-                *field(view) = text.to_owned();
-            },
-        );
-        return div()
-            .id(input.id)
-            .child(text.placeholder(input.placeholder).boxed());
-    }
-    let handle = focus.clone();
-    let accent = rgb(input.palette.accent);
-    input
-        .show()
-        .track_focus(focus)
-        .cursor_text()
-        .whitespace_nowrap()
-        .overflow_hidden()
-        .focus(move |el| el.border_color(accent))
-        .on_click(move |_, window, _| window.focus(&handle))
-        .on_key_down(cx.listener(move |view, event: &gpui::KeyDownEvent, _, cx| {
-            if event.keystroke.key == "backspace"
-                || crate::keyboard::typed_text(event).is_some()
-                || (event.keystroke.modifiers.platform && event.keystroke.key == "v")
-            {
-                let value = field(view);
-                crate::keyboard::edit_form_field(value, event, cx);
-                cx.stop_propagation();
-                cx.notify();
-            }
-        }))
 }

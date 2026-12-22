@@ -322,12 +322,7 @@ pub fn pane_collapse_button(
         .border_1()
         .border_color(rgb(palette.border))
         .bg(rgb(palette.content))
-        .shadow(vec![gpui::BoxShadow {
-            color: gpui::hsla(0.58, 0.13, 0.14, 0.12),
-            offset: gpui::point(px(0.), px(1.)),
-            blur_radius: px(2.),
-            spread_radius: px(0.),
-        }])
+        .shadow(crate::ui_kit::drop_shadow(1., 2., 0.12))
         .cursor_pointer()
         .occlude()
         .hover(|el| el.bg(rgb(palette.selected)))

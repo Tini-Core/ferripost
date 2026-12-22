@@ -32,6 +32,17 @@ impl Look {
         px(card_radius(self.theme))
     }
 
+    /// The frame of a card that floats above a dimmed window.
+    pub fn overlay(self) -> Div {
+        let p = self.palette;
+        let dark = p.content & 0xff < 0x80;
+        div()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(p.border))
+            .when(!dark, |el| el.shadow(drop_shadow(8., 28., 0.18)))
+    }
+
     /// A 4 px corner for chips and key hints, square in the Paper theme.
     pub fn small(self) -> gpui::Pixels {
         px(if self.theme == Theme::Paper { 0. } else { 4. })
@@ -61,12 +72,7 @@ impl Look {
             .border_1()
             .border_color(rgb(self.palette.border))
             .bg(rgb(self.palette.content))
-            .shadow(vec![BoxShadow {
-                color: hsla(0., 0., 0., 0.12),
-                offset: point(px(0.), px(2.)),
-                blur_radius: px(8.),
-                spread_radius: px(0.),
-            }])
+            .shadow(drop_shadow(2., 8., 0.12))
             .overflow_hidden()
             .occlude()
     }
@@ -99,6 +105,18 @@ impl Look {
                 rgb(if active { p.accent } else { p.text2 }),
             ))
     }
+}
+
+/// A soft black shadow below something, with the numbers of a CSS
+/// `box-shadow`. GPUI takes the standard deviation, which is half of what CSS
+/// calls the blur.
+pub fn drop_shadow(y: f32, blur: f32, opacity: f32) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: hsla(0., 0., 0., opacity),
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur / 2.),
+        spread_radius: px(0.),
+    }]
 }
 
 /// The small buttons inside panels. The caller adds the click handler.
@@ -207,6 +225,7 @@ pub struct Button {
     accent_icon: bool,
     kbd: Option<SharedString>,
     enabled: bool,
+    dialog: bool,
 }
 
 type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -227,6 +246,7 @@ impl Button {
             accent_icon: false,
             kbd: None,
             enabled: true,
+            dialog: false,
         }
     }
 
@@ -251,6 +271,12 @@ impl Button {
         self
     }
 
+    /// The slightly smaller size of the buttons in dialogs.
+    pub fn dialog(mut self) -> Self {
+        self.dialog = true;
+        self
+    }
+
     pub fn on_click(self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
         let handler: ClickHandler = Rc::new(handler);
         let (p, look) = (self.look.palette, self.look);
@@ -269,9 +295,14 @@ impl Button {
             .flex()
             .items_center()
             .gap(px(7.))
-            .h(px(if quiet { 30. } else { 34. }))
+            .h(px(match (self.dialog, quiet) {
+                (true, _) => 32.,
+                (_, true) => 30.,
+                _ => 34.,
+            }))
             .px(px(match self.kind {
-                ButtonKind::Primary => 14.,
+                ButtonKind::Primary if !self.dialog => 14.,
+                ButtonKind::Primary => 12.,
                 ButtonKind::Outline => 12.,
                 ButtonKind::Quiet => 7.,
             }))

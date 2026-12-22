@@ -57,6 +57,10 @@ impl Shell {
                         shell.load_tasks(cx);
                     }
                     AppEvent::FolderChanged(_) | AppEvent::MessageChanged(_) => {
+                        if shell.shows_onboarding() {
+                            // Step 2 counts the mails while they arrive.
+                            super::accounts::reload_accounts(shell, cx);
+                        }
                         shell.load_mailbox(cx);
                         shell.refresh_sidebar_folders(cx);
                         shell.load_waiting(cx);
@@ -83,6 +87,10 @@ impl Shell {
     }
 
     fn show_sync_states(&mut self, cx: &mut Context<Self>) {
+        if self.shows_onboarding() {
+            super::accounts::reload_accounts(self, cx);
+            return;
+        }
         let language = self.state.read(cx).language;
         let services = self.services.clone();
         self.settings.update(cx, |settings, cx| {

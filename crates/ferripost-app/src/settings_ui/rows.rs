@@ -282,7 +282,7 @@ pub fn switch_track(p: &'static Palette, checked: bool, disabled: bool) -> Div {
                 .size(px(19.))
                 .rounded_full()
                 .bg(gpui::white())
-                .shadow(knob_shadow(0.25)),
+                .shadow(crate::ui_kit::drop_shadow(1., 2., 0.25)),
         )
 }
 
@@ -375,15 +375,6 @@ pub fn example(p: &'static Palette, text: &str) -> Div {
         .child(text.to_owned())
 }
 
-fn knob_shadow(strength: f32) -> Vec<gpui::BoxShadow> {
-    vec![gpui::BoxShadow {
-        color: gpui::black().opacity(strength),
-        offset: gpui::point(px(0.), px(1.)),
-        blur_radius: px(2.),
-        spread_radius: px(0.),
-    }]
-}
-
 /// One segment of a `Segmented` control. Pure visual; the caller wraps each
 /// segment in a clickable div.
 pub fn segment(
@@ -410,7 +401,8 @@ pub fn segment(
         .whitespace_nowrap()
         .text_color(rgb(color))
         .when(selected, |el| {
-            el.bg(rgb(p.raised)).shadow(knob_shadow(0.15))
+            el.bg(rgb(p.raised))
+                .shadow(crate::ui_kit::drop_shadow(1., 2., 0.15))
         })
         .child(label.to_owned())
 }

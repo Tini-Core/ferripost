@@ -224,6 +224,8 @@ pub struct LiveAppServices {
     /// privacy switch applies to both at once.
     ai_registry: Arc<ProfileRegistry>,
     ai_queue: Arc<AiQueue>,
+    /// The Mac's own model, if the app comes with the helper for it.
+    pub(super) apple: Option<Arc<AppleFmSidecar>>,
     notification_sink: Arc<dyn NotificationSink>,
     file_picker: Arc<dyn FilePicker>,
     mail_sessions: super::intake::MailSessions,
@@ -280,11 +282,12 @@ impl LiveAppServices {
         let ai_queue = Arc::new(AiQueue::new(
             Arc::clone(&db),
             Arc::clone(&ai_registry),
-            apple,
+            apple.clone(),
         ));
         Ok(Self {
             ai_registry,
             ai_queue,
+            apple,
             oauth: super::oauth::Clients::new(&vault),
             outbox: ferripost_mail::outbox::EventDrivenOutboxWorker::new(
                 ferripost_mail::outbox::DEFAULT_UNDO_SECONDS,

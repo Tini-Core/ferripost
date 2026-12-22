@@ -1,6 +1,7 @@
 //! A plain text input for forms.
 
 use crate::type_scale::TypeScale as _;
+use crate::ui_kit::Look;
 use std::rc::Rc;
 
 use gpui::{
@@ -29,6 +30,8 @@ pub struct TextField {
     boxed: bool,
     compact: bool,
     filled: bool,
+    square: bool,
+    outlined: Option<Look>,
     max_chars: usize,
     on_change: Option<OnChange>,
 }
@@ -46,6 +49,8 @@ impl TextField {
             boxed: false,
             compact: false,
             filled: false,
+            square: false,
+            outlined: None,
             max_chars: 4096,
             on_change: None,
         }
@@ -112,6 +117,19 @@ impl TextField {
         self
     }
 
+    /// The small box with sharp corners, as in the onboarding.
+    pub fn square(mut self) -> Self {
+        self.square = true;
+        self.compact()
+    }
+
+    /// The box with a stronger line, as in dialogs.
+    pub fn outlined(mut self, look: Look) -> Self {
+        self.boxed = true;
+        self.outlined = Some(look);
+        self
+    }
+
     pub fn max_chars(mut self, max: usize) -> Self {
         self.max_chars = max;
         self
@@ -166,7 +184,8 @@ impl RenderOnce for TextField {
             .when(self.multiline, |el| {
                 el.min_h(px(if self.filled { 84. } else { 64. }))
             })
-            .rounded_md()
+            .when(!self.square, |el| el.rounded_md())
+            .when(self.square, |el| el.py(px(7.)).line_height(px(15.)))
             .border_1()
             .border_color(rgb(match (focused, self.filled) {
                 (true, _) => p.accent,
@@ -175,6 +194,15 @@ impl RenderOnce for TextField {
             }))
             .bg(rgb(if self.filled { p.hover } else { p.raised }))
             .map(|el| if self.compact { el.fs_xs() } else { el.fs_md() })
+            .when_some(self.outlined, |el, look| {
+                el.py(px(7.))
+                    .rounded(look.control())
+                    .when(!focused, |el| el.border_color(rgb(p.border_strong)))
+                    .bg(rgb(p.content))
+                    .fs_sm()
+                    .line_tight()
+                    .when(self.multiline, |el| el.py(px(8.)).min_h(px(74.)).fs_base())
+            })
             .cursor_text()
             // The rest of the box is part of the field.
             .on_click(move |_, window, _| window.focus(&focus))
