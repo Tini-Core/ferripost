@@ -9,8 +9,9 @@ use gpui::TestAppContext;
 
 use super::ComposerEnv;
 use super::attachments::{AddRejection, OutgoingAttachment};
-use super::compose_sheet::{ComposeSheet, ComposeSheetEvent, RecipientField, ToggleBcc, ToggleCc};
+use super::compose_sheet::{ComposeSheet, RecipientField, ToggleBcc, ToggleCc};
 use super::from_picker::AccountSummary;
+use super::mail_core::{Composer as _, ComposerEvent};
 use super::outgoing::SendBlocker;
 use super::send_guard::CONFIRM_DELAY;
 use super::send_state::{ComposerPhase, RestoredDraft};
@@ -46,7 +47,7 @@ fn sheet_renders_and_guards_send_in_both_themes(cx: &mut TestAppContext) {
         let events = Rc::new(RefCell::new(Vec::new()));
         let captured = events.clone();
         let _subscription = view.update(cx, |_, cx| {
-            cx.subscribe_self(move |_, event: &ComposeSheetEvent, _| {
+            cx.subscribe_self(move |_, event: &ComposerEvent, _| {
                 captured.borrow_mut().push(event.clone());
             })
         });
@@ -110,7 +111,7 @@ fn sheet_renders_and_guards_send_in_both_themes(cx: &mut TestAppContext) {
         {
             let captured = events.borrow();
             assert_eq!(captured.len(), 1);
-            let ComposeSheetEvent::Send(draft) = &captured[0] else {
+            let ComposerEvent::Send(draft) = &captured[0] else {
                 panic!("expected Send");
             };
             assert_eq!(draft.to, ["lena@ferripost.example"]);

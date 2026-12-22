@@ -3,8 +3,6 @@
 //! - Forward attachment byte resolution (`attachments.local_path` fast path +
 //!   async IMAP `fetch_raw` + `RichMimeParser::extract_attachment`)
 
-use ferripost_core::AppError;
-use ferripost_core::i18n::StringKey;
 use ferripost_db::repos;
 use gpui::{AppContext, Context};
 
@@ -12,14 +10,12 @@ use crate::composer::attachments::{
     AttachmentSource, MAX_OUTGOING_ATTACHMENT_BYTES, OutgoingAttachment,
 };
 use crate::composer::{
-    ComposerEnv, FerrisBarEvent, ReplyCardEvent, ReplyComposerCard, ReplyMessage, ReplyMode,
-    RichDocument, SendBlocker,
+    Composer as _, ComposerEnv, ReplyComposerCard, ReplyMessage, ReplyMode, SendBlocker,
 };
 use crate::shell::Shell;
 
 use super::draft_store;
 use super::ferris_writes::Desk;
-use super::sending::SendDesk;
 use super::services::LiveAppServices;
 
 // ---------------------------------------------------------------------------
@@ -149,56 +145,19 @@ impl Shell {
             let mut card = ReplyComposerCard::new(env, &tk, messages, own_emails, mode, cx);
             card.set_signature(sig, cx);
             if let Some(stored) = &stored {
-                let draft = &stored.draft;
-                card.editor().update(cx, |editor, cx| {
-                    let text = RichDocument::from_draft(&draft.text_body, &draft.html_body);
-                    editor.set_document(text, cx);
-                });
-                if stored.addressed {
-                    card.restore(draft, cx);
-                }
+                card.restore(&stored.draft, stored.addressed, cx);
             }
             card
         });
 
-        let tk_sub = thread_key.to_owned();
-        let sub = cx.subscribe(
-            &card,
-            move |shell, card_ent, event: &ReplyCardEvent, cx| match event {
-                ReplyCardEvent::Send(draft) => {
-                    let mut filled = (**draft).clone();
-                    if filled.account_id.is_none() {
-                        filled.account_id = shell.inline_reply_account;
-                    }
-                    shell.send_draft(SendDesk::Card(card_ent), filled, cx);
-                }
-                ReplyCardEvent::Discard => shell.discard_draft(&tk_sub, cx),
-                ReplyCardEvent::DictateRequested => shell.dictate_mail(cx),
-                ReplyCardEvent::PickAttachments => {
-                    match shell.pick_attachments(card_ent.read(cx).attachments()) {
-                        Ok(offered) => {
-                            card_ent.update(cx, |card, cx| card.add_attachments(offered, cx));
-                        }
-                        Err(AppError::Cancelled) => {}
-                        Err(_) => shell.toast_key(StringKey::ComposeAttachFailed, cx),
-                    }
-                }
-                ReplyCardEvent::AttachFiles(files) => {
-                    let existing = card_ent.read(cx).attachments().to_vec();
-                    let files = shell.read_files(&existing, files.clone(), cx);
-                    card_ent.update(cx, |card, cx| card.add_attachments(files, cx));
-                }
-                ReplyCardEvent::ScopeChanged(_) => {}
-            },
-        );
+        let key = thread_key.to_owned();
+        let events = cx.subscribe(&card, move |shell, card, event, cx| {
+            shell.handle_composer(card, Desk::Reply, &key, event, cx);
+        });
 
         self.inline_reply_thread = Some(thread_key.to_owned());
         self.inline_reply_account = Some(account_id);
         self.inline_reply_stored = stored.is_some();
-        let bar = card.read(cx).ferris_bar();
-        let ferris = cx.subscribe(&bar, |shell, _, event: &FerrisBarEvent, cx| {
-            shell.handle_ferris_bar(Desk::Reply, event, cx);
-        });
         let editor = card.read(cx).editor();
         let autosave = cx.observe(&editor, |shell, _, cx| shell.schedule_draft_save(cx));
         let fields_autosave = cx.observe(&card, |shell, _, cx| shell.schedule_draft_save(cx));
@@ -208,7 +167,7 @@ impl Shell {
         };
         self.email_sheet
             .update(cx, |sheet, cx| sheet.set_reply_card(Some(card), cx));
-        let mut subscriptions = vec![sub, ferris, autosave, fields_autosave];
+        let mut subscriptions = vec![events, autosave, fields_autosave];
         subscriptions.extend(
             fields
                 .iter()

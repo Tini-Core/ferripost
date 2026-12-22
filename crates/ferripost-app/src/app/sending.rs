@@ -20,8 +20,8 @@ use super::draft_store;
 use crate::chrome::{Countdown, Toast, ToastAction, ToastCommand, ToastKind};
 use crate::composer::attachments::AttachmentSource;
 use crate::composer::{
-    ComposeSheet, ComposerPhase, NEW_MESSAGE_SLOT, OutgoingAttachment, OutgoingDraft,
-    ReplyComposerCard, SendBlocker,
+    ComposeSheet, Composer as _, ComposerPhase, NEW_MESSAGE_SLOT, OutgoingAttachment,
+    OutgoingDraft, ReplyComposerCard, SendBlocker,
 };
 use crate::lists::{EchoState, Mbox, SentEcho};
 use crate::shell::{Shell, ShellView};
@@ -47,6 +47,18 @@ pub(crate) struct OutgoingMail {
 pub(crate) enum SendDesk {
     Sheet(Entity<ComposeSheet>),
     Card(Entity<ReplyComposerCard>),
+}
+
+impl From<Entity<ComposeSheet>> for SendDesk {
+    fn from(sheet: Entity<ComposeSheet>) -> Self {
+        Self::Sheet(sheet)
+    }
+}
+
+impl From<Entity<ReplyComposerCard>> for SendDesk {
+    fn from(card: Entity<ReplyComposerCard>) -> Self {
+        Self::Card(card)
+    }
 }
 
 impl SendDesk {
@@ -208,9 +220,12 @@ impl Shell {
         draft: OutgoingDraft,
         cx: &mut Context<Self>,
     ) {
-        let account_id = draft
-            .account_id
-            .filter(|id| self.accounts.iter().any(|account| account.id == *id));
+        let account_id = match &desk {
+            SendDesk::Sheet(_) => draft.account_id,
+            SendDesk::Card(_) => self.inline_reply_account,
+        };
+        let account_id =
+            account_id.filter(|id| self.accounts.iter().any(|account| account.id == *id));
         let Some(account_id) = account_id else {
             // A disconnected account cannot send.
             desk.block(SendBlocker::DeliveryUnavailable, cx);

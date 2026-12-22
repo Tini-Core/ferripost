@@ -27,6 +27,7 @@ use crate::app::background;
 use crate::app::runtime::{AppDataDirs, AppRuntime, DB_KEY_LABEL, app_lock_manager};
 use crate::app::services::{LiveAppServices, NotificationKind, load_or_create_db_key};
 use crate::app::startup::{BackgroundStageId, StartupBackgroundScheduler};
+use crate::composer::{Composer as _, ComposerEvent};
 use crate::reader::{
     HtmlMailHost, LinkClickDecision, MailFrameConfig, NativeMailHost, NavigationPolicy,
     prepare_mail_frame,
@@ -604,10 +605,9 @@ fn stub_file_picker_enforces_bounds_through_live_services(cx: &mut TestAppContex
     cx.run_until_parked();
 
     // A valid pick flows through the shell into the compose sheet.
-    let added = shell
-        .update(cx, |shell, cx| shell.pick_compose_attachments(cx))
-        .expect("valid pick");
-    assert_eq!(added, 1);
+    let sheet = shell.read_with(cx, |shell, _| shell.compose_sheet.clone());
+    sheet.update(cx, |_, cx| cx.emit(ComposerEvent::PickAttachments));
+    cx.run_until_parked();
     shell.read_with(cx, |shell, cx| {
         let attachments = shell.compose_sheet.read(cx).attachments();
         assert_eq!(attachments.len(), 1);

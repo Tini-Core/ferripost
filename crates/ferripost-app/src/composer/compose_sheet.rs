@@ -1,14 +1,8 @@
 //! The full new-message sheet.
 //!
-//! Combines To/CC/BCC (⌘⇧C/⌘⇧B expandable), Subject, [`FromAccountPicker`],
-//! [`FerrisBar`], [`DictationStrip`], [`RichEditorView`], the attachments bar
-//! (20 files / 18 MiB cap, metadata only), [`EncryptionToggle`],
-//! [`SignatureContent`] and Send ⌘↵ / Discard. The send guards port the
-//! renderer: no recipient, the attachment-mention reminder ("you mentioned an
-//! attachment — send anyway?"), the unused-ferris-note warning and the
-//! encryption block. Outgoing HTML is the safe subset from
-//! [`RichDocument::to_safe_html`], passed fail-closed through
-//! `ferripost_security::MailHtmlSanitizer` (never hand-rolled sanitization).
+//! The head with the sender, To/CC/BCC (⌘⇧C/⌘⇧B) and the subject. The text,
+//! its tools and the way to a finished mail are shared with the reply card
+//! and live in [`super::mail_core`].
 
 use crate::type_scale::TypeScale as _;
 
@@ -16,41 +10,14 @@ use ferripost_core::i18n::{StringKey, fmt};
 use gpui::{App, Context, Entity, FocusHandle, Window, actions, div, prelude::*, px, rgb};
 
 use super::ComposerEnv;
-use super::attachments::{
-    AddRejection, AttachmentSlots, NEW_MESSAGE_SLOT, OfferedFiles, OutgoingAttachment,
-};
-use super::dictation_strip::{DictationState, DictationStrip};
-use super::encryption_toggle::EncryptionToggle;
-use super::ferris_bar::{FerrisBar, FerrisBarEvent, FerrisNoteStore, FerrisVariant, NEW_NOTE_SLOT};
+use super::ferris_bar::{FerrisVariant, NEW_NOTE_SLOT};
 use super::from_picker::{AccountSummary, FROM_AUTOPILOT_NOTE_MS, FromAccountPicker};
-use super::outgoing::{
-    OutgoingDraft, SendBlocker, build_bodies, sanitize_outgoing_html, warning_text,
-};
-use super::parts;
+use super::mail_core::{self, Actions, Composer, ComposerEvent, Envelope, MailCore};
 use super::recipient_input::RecipientInput;
-use super::rich_document::RichDocument;
-use super::rich_editor::RichEditorView;
-use super::send_guard::{MailCheck, SendGuard};
 use super::send_state::{ComposerPhase, RestoredDraft};
-use super::signature_view::SignatureConfig;
 use crate::text_edit::TextField;
-use crate::ui_kit::ListenerAction as _;
 
-/// Events the sheet emits to its parent.
-#[derive(Clone, Debug)]
-pub enum ComposeSheetEvent {
-    PickAttachments,
-    /// Files were dropped or pasted.
-    AttachFiles(OfferedFiles),
-    /// Guards passed: enqueue this draft (the mail crate assigns the outbox ID).
-    Send(Box<OutgoingDraft>),
-    Discard,
-    Ferris(FerrisBarEvent),
-    /// ⌘D or the Dictate button: start/stop dictating.
-    DictateRequested,
-}
-
-impl gpui::EventEmitter<ComposeSheetEvent> for ComposeSheet {}
+impl gpui::EventEmitter<ComposerEvent> for ComposeSheet {}
 
 actions!(
     ferripost,
@@ -59,7 +26,7 @@ actions!(
 
 /// The full new-message composer sheet.
 pub struct ComposeSheet {
-    pub(crate) env: ComposerEnv,
+    core: MailCore,
     focus: FocusHandle,
     subject_focus: FocusHandle,
     from_picker: Entity<FromAccountPicker>,
@@ -68,25 +35,45 @@ pub struct ComposeSheet {
     bcc: Entity<RecipientInput>,
     show_cc: bool,
     show_bcc: bool,
-    subject: String,
-    ferris_notes: Entity<FerrisNoteStore>,
-    ferris_bar: Entity<FerrisBar>,
-    dictation: Entity<DictationStrip>,
-    editor: Entity<RichEditorView>,
-    attachments: AttachmentSlots,
-    attachment_rejection: Option<AddRejection>,
-    encryption: Entity<EncryptionToggle>,
-    signature: Option<SignatureConfig>,
-    phase: ComposerPhase,
-    guard: SendGuard,
-    last_send_blocked: Option<SendBlocker>,
     /// Why the sender changed by itself, for a few seconds.
     auto_note: Option<String>,
     _auto_note_task: Option<gpui::Task<()>>,
     /// Width of the sheet after the last layout.
     width: f32,
-    /// Keeps FerrisBar → ComposeSheet event forwarding alive.
-    _ferris_subscription: Option<gpui::Subscription>,
+}
+
+impl Composer for ComposeSheet {
+    fn core(&self) -> &MailCore {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut MailCore {
+        &mut self.core
+    }
+
+    fn envelope(&self, cx: &App) -> Envelope {
+        let picker = self.from_picker.read(cx);
+        let addresses = |field: &Entity<RecipientInput>| field.read(cx).all_addresses();
+        Envelope {
+            account_id: picker.selected_id(),
+            from_addr: picker
+                .selected_account()
+                .map(|account| account.email.clone())
+                .unwrap_or_default(),
+            to: addresses(&self.to),
+            cc: addresses(&self.cc),
+            bcc: addresses(&self.bcc),
+            half_typed: [&self.to, &self.cc, &self.bcc]
+                .iter()
+                .any(|field| field.read(cx).is_half_typed()),
+            thread_key: None,
+            reply_to_message_id: None,
+        }
+    }
+
+    fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
 }
 
 impl ComposeSheet {
@@ -102,27 +89,14 @@ impl ComposeSheet {
         let to = cx.new(|cx| RecipientInput::new(env, cx).placeholder(StringKey::ComposeToPh));
         let cc = cx.new(|cx| RecipientInput::new(env, cx));
         let bcc = cx.new(|cx| RecipientInput::new(env, cx));
-        let ferris_notes = FerrisNoteStore::shared(cx);
-        let editor = cx.new(|cx| {
-            let mut editor = RichEditorView::new(env, cx);
-            editor.set_placeholder(env.t(StringKey::ComposerNewPlaceholder));
-            editor
-        });
-        let ferris_bar = cx.new(|cx| {
-            FerrisBar::new(
+        Self {
+            core: MailCore::new(
                 env,
-                ferris_notes.clone(),
-                NEW_NOTE_SLOT,
+                NEW_NOTE_SLOT.to_owned(),
                 FerrisVariant::New,
-                editor.clone(),
+                StringKey::ComposerNewPlaceholder,
                 cx,
-            )
-        });
-        let dictation = cx.new(|cx| DictationStrip::new(env, cx));
-        let encryption =
-            cx.new(|cx| EncryptionToggle::new(env, EncryptionToggle::organizational_default(), cx));
-        let mut sheet = Self {
-            env,
+            ),
             focus: cx.focus_handle(),
             subject_focus: cx.focus_handle(),
             from_picker,
@@ -131,48 +105,14 @@ impl ComposeSheet {
             bcc,
             show_cc: false,
             show_bcc: false,
-            subject: String::new(),
-            ferris_notes,
-            ferris_bar,
-            dictation,
-            editor,
-            attachments: AttachmentSlots::new(),
-            attachment_rejection: None,
-            encryption,
-            signature: None,
-            phase: ComposerPhase::Idle,
-            guard: SendGuard::default(),
-            last_send_blocked: None,
             auto_note: None,
             _auto_note_task: None,
             width: 600.,
-            _ferris_subscription: None,
-        };
-        sheet.wire_ferris_bar(cx);
-        sheet
-    }
-
-    /// Forwards the embedded FerrisBar's events as [`ComposeSheetEvent::Ferris`] so the
-    /// shell can drive the AI draft/dictation flows.
-    fn wire_ferris_bar(&mut self, cx: &mut Context<Self>) {
-        self._ferris_subscription = Some(cx.subscribe(&self.ferris_bar, |_, _, event, cx| {
-            cx.emit(ComposeSheetEvent::Ferris(event.clone()));
-        }));
-    }
-
-    /// Toggles the editor's formatting toolbar (the footer `Aa` button).
-    pub fn toggle_format_bar(&mut self, cx: &mut Context<Self>) {
-        self.editor
-            .update(cx, |editor, cx| editor.toggle_format_bar(cx));
-    }
-
-    /// Whether the editor's formatting toolbar is visible.
-    pub fn is_format_bar_visible(&self, cx: &App) -> bool {
-        self.editor.read(cx).is_format_bar_visible()
+        }
     }
 
     pub(crate) fn apply_env(&mut self, env: ComposerEnv, cx: &mut Context<Self>) {
-        self.env = env;
+        self.core.apply_env(env, cx);
         for input in [&self.to, &self.cc, &self.bcc] {
             input.update(cx, |v, cx| {
                 v.env = env;
@@ -183,32 +123,7 @@ impl ComposeSheet {
             v.env = env;
             cx.notify();
         });
-        self.editor.update(cx, |v, cx| {
-            v.set_placeholder(env.t(StringKey::ComposerNewPlaceholder));
-            v.env = env;
-            cx.notify();
-        });
-        self.ferris_bar.update(cx, |v, cx| {
-            v.env = env;
-            cx.notify();
-        });
-        self.dictation.update(cx, |v, cx| {
-            v.env = env;
-            cx.notify();
-        });
-        self.encryption.update(cx, |v, cx| {
-            v.env = env;
-            cx.notify();
-        });
         cx.notify();
-    }
-
-    pub fn focus_handle(&self) -> FocusHandle {
-        self.focus.clone()
-    }
-
-    pub fn phase(&self) -> ComposerPhase {
-        self.phase
     }
 
     /// The addresses in the To field.
@@ -216,51 +131,13 @@ impl ComposeSheet {
         self.to.read(cx).all_addresses()
     }
 
-    /// Everyone the mail goes to.
-    pub(crate) fn recipient_addresses(&self, cx: &App) -> Vec<String> {
-        [&self.to, &self.cc, &self.bcc]
-            .iter()
-            .flat_map(|input| input.read(cx).all_addresses())
-            .collect()
-    }
-
-    pub fn subject(&self) -> &str {
-        &self.subject
-    }
-
     pub fn set_subject(&mut self, subject: &str, cx: &mut Context<Self>) {
-        self.subject = subject.to_owned();
+        self.core.subject = subject.to_owned();
         cx.notify();
-    }
-
-    pub fn set_phase(&mut self, phase: ComposerPhase, cx: &mut Context<Self>) {
-        self.phase = phase;
-        cx.notify();
-    }
-
-    pub fn set_signature(&mut self, signature: Option<SignatureConfig>, cx: &mut Context<Self>) {
-        self.signature = signature;
-        cx.notify();
-    }
-
-    pub fn editor(&self) -> Entity<RichEditorView> {
-        self.editor.clone()
-    }
-
-    pub fn ferris_bar(&self) -> Entity<FerrisBar> {
-        self.ferris_bar.clone()
-    }
-
-    pub fn dictation(&self) -> Entity<DictationStrip> {
-        self.dictation.clone()
     }
 
     pub fn from_picker(&self) -> Entity<FromAccountPicker> {
         self.from_picker.clone()
-    }
-
-    pub fn encryption(&self) -> Entity<EncryptionToggle> {
-        self.encryption.clone()
     }
 
     pub fn recipient_input(&self, field: RecipientField) -> Entity<RecipientInput> {
@@ -269,10 +146,6 @@ impl ComposeSheet {
             RecipientField::Cc => self.cc.clone(),
             RecipientField::Bcc => self.bcc.clone(),
         }
-    }
-
-    pub fn last_send_blocked(&self) -> Option<SendBlocker> {
-        self.last_send_blocked
     }
 
     pub fn toggle_cc(&mut self, cx: &mut Context<Self>) {
@@ -285,205 +158,40 @@ impl ComposeSheet {
         cx.notify();
     }
 
-    pub fn attachments(&self) -> &[OutgoingAttachment] {
-        self.attachments.get(NEW_MESSAGE_SLOT)
-    }
-
-    /// Adds offered files under the 20-files/18-MiB caps; returns the
-    /// rejection reason when some did not fit (never silently dropped).
-    pub fn add_attachments(
-        &mut self,
-        offered: Vec<OutgoingAttachment>,
-        cx: &mut Context<Self>,
-    ) -> Option<AddRejection> {
-        let rejected = self.attachments.add(NEW_MESSAGE_SLOT, offered);
-        self.attachment_rejection = rejected;
-        cx.notify();
-        rejected
-    }
-
-    pub fn remove_attachment(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.attachments.remove(NEW_MESSAGE_SLOT, key);
-        self.attachment_rejection = None;
-        cx.notify();
-    }
-
-    /// Puts a restored draft back into the compose view (undo / error recovery).
-    pub fn restore_draft(&mut self, draft: &RestoredDraft, cx: &mut Context<Self>) {
+    /// Replaces what is in the compose view.
+    pub(crate) fn start_draft(&mut self, draft: &RestoredDraft, cx: &mut Context<Self>) {
+        self.clear_fields(cx);
         if let Some(account) = draft.account_id {
             self.from_picker
                 .update(cx, |picker, cx| picker.select(account, cx));
         }
-        self.subject = draft.subject.clone();
-        self.editor.update(cx, |editor, cx| {
-            editor.set_document(
-                RichDocument::from_draft(&draft.text_body, &draft.html_body),
-                cx,
-            );
-        });
-        self.to.update(cx, |input, cx| {
-            input.clear_chips(cx);
-            for address in &draft.to {
-                input.add_chip(address, cx);
-            }
-        });
-        self.cc.update(cx, |input, cx| {
-            input.clear_chips(cx);
-            for address in &draft.cc {
-                input.add_chip(address, cx);
-            }
-        });
-        self.bcc.update(cx, |input, cx| {
-            input.clear_chips(cx);
-            for address in &draft.bcc {
-                input.add_chip(address, cx);
-            }
-        });
+        self.core.subject = draft.subject.clone();
+        self.core.restore(draft, cx);
+        for (field, addresses) in [
+            (&self.to, &draft.to),
+            (&self.cc, &draft.cc),
+            (&self.bcc, &draft.bcc),
+        ] {
+            field.update(cx, |field, cx| field.set_chips(addresses, cx));
+        }
         self.show_cc = !draft.cc.is_empty();
         self.show_bcc = !draft.bcc.is_empty();
-        let _ = self
-            .encryption
-            .update(cx, |toggle, cx| toggle.set_encrypt(draft.encrypt, cx));
-        self.attachments
-            .set(NEW_MESSAGE_SLOT, draft.attachments.clone());
-        self.phase = ComposerPhase::Ready;
-        self.guard.reset();
-        self.last_send_blocked = None;
+        self.core.phase = ComposerPhase::Ready;
         cx.notify();
-    }
-
-    /// Checks the mail and hands it over as [`ComposeSheetEvent::Send`], or
-    /// shows why it stays here.
-    pub fn send(&mut self, cx: &mut Context<Self>) {
-        if self.phase == ComposerPhase::Sending {
-            return;
-        }
-        let to = self.to.read(cx).all_addresses();
-        let cc = self.cc.read(cx).all_addresses();
-        let bcc = self.bcc.read(cx).all_addresses();
-        let text = self.editor.read(cx).document().to_plain_text().to_owned();
-        let half_typed = [&self.to, &self.cc, &self.bcc]
-            .iter()
-            .any(|field| field.read(cx).is_half_typed());
-        let check = MailCheck {
-            addressed: !(to.is_empty() && cc.is_empty() && bcc.is_empty()),
-            half_typed,
-            busy: self.dictation.read(cx).state() != DictationState::Idle
-                || self.ferris_bar.read(cx).is_busy(),
-            encryption_blocks: self.encryption.read(cx).blocks_send(),
-            subject: &self.subject,
-            text: &text,
-            has_files: !self.attachments().is_empty(),
-            note_unused: self.ferris_bar.read(cx).is_note_unused(cx),
-        };
-        let now = cx.background_executor().now();
-        if let Some(blocker) = self.guard.check(&check, now) {
-            self.block(blocker, cx);
-            return;
-        }
-
-        let (from_addr, account_id) = self
-            .from_picker
-            .read(cx)
-            .selected_account()
-            .map(|account| (account.email.clone(), Some(account.id)))
-            .unwrap_or_default();
-        let typed_html = self.editor.read(cx).document().to_safe_html();
-        let (text_body, html_raw) = build_bodies(&text, &typed_html, self.signature.as_ref());
-        // Fail-closed sanitization of the outgoing HTML alternative.
-        let html_body = match sanitize_outgoing_html(&html_raw) {
-            Ok(html) => html,
-            Err(_) => {
-                self.block(SendBlocker::SendFailed, cx);
-                return;
-            }
-        };
-        let draft = OutgoingDraft {
-            account_id,
-            from_addr,
-            to,
-            cc,
-            bcc,
-            subject: self.subject.clone(),
-            text_body,
-            html_body,
-            typed_text: text,
-            typed_html,
-            attachments: self.attachments().to_vec(),
-            planned_security: self.encryption.read(cx).planned_security(),
-            encrypt: self.encryption.read(cx).encrypt(),
-            thread_key: None,
-            reply_to_message_id: None,
-        };
-        self.guard.reset();
-        self.last_send_blocked = None;
-        self.phase = ComposerPhase::Sending;
-        cx.emit(ComposeSheetEvent::Send(Box::new(draft)));
-        cx.notify();
-    }
-
-    /// The shell stores the text once more before it empties the sheet, so
-    /// that it can be brought back.
-    pub fn discard(&mut self, cx: &mut Context<Self>) {
-        cx.emit(ComposeSheetEvent::Discard);
-    }
-
-    /// Replaces what is in the compose view.
-    pub(crate) fn start_draft(&mut self, draft: &RestoredDraft, cx: &mut Context<Self>) {
-        self.clear_fields(cx);
-        self.restore_draft(draft, cx);
-    }
-
-    /// What is in the compose view now.
-    pub(crate) fn snapshot(&self, cx: &gpui::App) -> RestoredDraft {
-        let document = self.editor.read(cx).document();
-        RestoredDraft {
-            account_id: self.from_picker.read(cx).selected_id(),
-            to: self.to.read(cx).all_addresses(),
-            cc: self.cc.read(cx).all_addresses(),
-            bcc: self.bcc.read(cx).all_addresses(),
-            subject: self.subject.clone(),
-            text_body: document.to_plain_text().to_owned(),
-            html_body: document.to_safe_html(),
-            encrypt: self.encryption.read(cx).encrypt(),
-            attachments: self.attachments().to_vec(),
-        }
     }
 
     pub(crate) fn clear_fields(&mut self, cx: &mut Context<Self>) {
+        self.core.clear(cx);
         self.from_picker
             .update(cx, |picker, _| picker.forget_manual_choice());
         self.show_cc = false;
         self.show_bcc = false;
-        self.attachment_rejection = None;
-        self.subject.clear();
-        self.editor.update(cx, |editor, cx| {
-            editor.set_document(RichDocument::new(), cx)
-        });
         for recipients in [&self.to, &self.cc, &self.bcc] {
             recipients.update(cx, |field, cx| {
                 field.clear_chips(cx);
                 field.set_text("", cx);
             });
         }
-        self.encryption.update(cx, |toggle, cx| {
-            toggle.set_plan(None, cx);
-            let _ = toggle.set_encrypt(None, cx);
-        });
-        self.ferris_notes
-            .update(cx, |store, _| store.clear(NEW_NOTE_SLOT));
-        self.attachments.clear(NEW_MESSAGE_SLOT);
-        self.phase = ComposerPhase::Idle;
-        self.guard.reset();
-        self.last_send_blocked = None;
-        cx.notify();
-    }
-
-    pub(crate) fn block(&mut self, blocker: SendBlocker, cx: &mut Context<Self>) {
-        if self.phase == ComposerPhase::Sending {
-            self.phase = ComposerPhase::Ready;
-        }
-        self.last_send_blocked = Some(blocker);
         cx.notify();
     }
 }
@@ -498,114 +206,79 @@ pub enum RecipientField {
 
 impl gpui::Render for ComposeSheet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = self.env.look();
-        let p = look.palette;
-        let env = self.env;
-        let has_recipients = !self.recipient_addresses(cx).is_empty();
+        let p = self.core.env.palette();
         let editor_height = (f32::from(window.viewport_size().height) * 0.38).clamp(280., 560.);
-        self.editor
+        self.core
+            .editor
             .update(cx, |editor, _| editor.set_min_height(editor_height));
         let sheet = cx.entity().downgrade();
-        let focused = self.editor.read(cx).focus_handle().is_focused(window);
-        let files = cx.entity().downgrade();
-        parts::takes_files(div(), move |offered, _, cx| {
-            let _ = files.update(cx, |_, cx| cx.emit(ComposeSheetEvent::AttachFiles(offered)));
-        })
-        .debug_selector(|| "compose-sheet".into())
-        .id("compose-sheet")
-        .track_focus(&self.focus)
-        .key_context("Compose")
-        .size_full()
-        .flex()
-        .flex_col()
-        .overflow_y_scroll()
-        .bg(rgb(p.content))
-        .text_color(rgb(p.text))
-        .on_action(cx.listener(|this, _: &ComposeSend, _, cx| this.send(cx)))
-        .on_action(cx.listener(|this, _: &ComposeDiscard, _, cx| this.discard(cx)))
-        .on_action(cx.listener(|this, _: &ToggleCc, window, cx| {
-            this.show_cc = true;
-            window.focus(&this.cc.read(cx).focus_handle());
-            cx.notify();
-        }))
-        .on_action(cx.listener(|this, _: &ToggleBcc, window, cx| {
-            this.show_bcc = true;
-            window.focus(&this.bcc.read(cx).focus_handle());
-            cx.notify();
-        }))
-        .child(
-            div()
-                .relative()
-                // Fills the sheet, and grows past it with a long mail.
-                .flex_grow()
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .px(px(if self.width < 480. { 28. } else { 48. }))
-                .pt(px(40.))
-                .pb(px(40.))
-                .child(crate::ui_kit::measure_width(move |width, cx| {
-                    let _ = sheet.update(cx, |sheet, cx| {
-                        if (sheet.width - width).abs() > 0.5 {
-                            sheet.width = width;
-                            cx.notify();
-                        }
-                    });
-                }))
-                .child(self.render_head())
-                .when_some(self.auto_note.clone(), |el, note| {
-                    el.child(
-                        div()
-                            .debug_selector(|| "from-autopilot-note".into())
-                            .mt(px(10.))
-                            .fs_xs()
-                            .text_color(rgb(p.accent))
-                            .child(note),
-                    )
-                })
-                .child(self.render_fields(cx))
-                .child(
-                    div()
-                        .flex_grow()
-                        .flex_shrink_0()
-                        .flex()
-                        .flex_col()
-                        .border_b_1()
-                        .border_color(rgb(if focused { p.accent } else { p.border }))
-                        .when(has_recipients, |el| el.child(self.encryption.clone()))
-                        .child(self.ferris_bar.clone())
-                        .child(self.editor.clone())
-                        .child(self.dictation.clone())
-                        .children(self.render_notices(cx))
-                        .when_some(self.signature.as_ref(), |el, signature| {
-                            el.child(parts::signature_block(env, signature))
-                        })
-                        .when(!self.attachments().is_empty(), |el| {
-                            let sheet = cx.entity();
-                            el.child(parts::attachment_list(
-                                env,
-                                self.attachments(),
-                                move |key, _, cx| {
-                                    sheet.update(cx, |sheet, cx| {
-                                        sheet.remove_attachment(key, cx);
-                                    });
-                                },
-                            ))
-                        })
-                        .child(
+        let actions = self.actions(cx);
+        mail_core::frame(cx)
+            .debug_selector(|| "compose-sheet".into())
+            .id("compose-sheet")
+            .track_focus(&self.focus)
+            .key_context("Compose")
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .bg(rgb(p.content))
+            .text_color(rgb(p.text))
+            .on_action(cx.listener(|this, _: &ComposeSend, _, cx| this.send(cx)))
+            .on_action(cx.listener(|this, _: &ComposeDiscard, _, cx| this.discard(cx)))
+            .on_action(cx.listener(|this, _: &ToggleCc, window, cx| {
+                this.show_cc = true;
+                window.focus(&this.cc.read(cx).focus_handle());
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleBcc, window, cx| {
+                this.show_bcc = true;
+                window.focus(&this.bcc.read(cx).focus_handle());
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .relative()
+                    // Fills the sheet, and grows past it with a long mail.
+                    .flex_grow()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .px(px(if self.width < 480. { 28. } else { 48. }))
+                    .pt(px(40.))
+                    .pb(px(40.))
+                    .child(crate::ui_kit::measure_width(move |width, cx| {
+                        let _ = sheet.update(cx, |sheet, cx| {
+                            if (sheet.width - width).abs() > 0.5 {
+                                sheet.width = width;
+                                cx.notify();
+                            }
+                        });
+                    }))
+                    .child(self.render_head())
+                    .when_some(self.auto_note.clone(), |el, note| {
+                        el.child(
                             div()
-                                .relative()
-                                .child(self.render_actions(cx))
-                                .child(parts::drop_area(env)),
-                        ),
-                ),
-        )
+                                .debug_selector(|| "from-autopilot-note".into())
+                                .mt(px(10.))
+                                .fs_xs()
+                                .text_color(rgb(p.accent))
+                                .child(note),
+                        )
+                    })
+                    .child(self.render_fields(cx))
+                    .child(
+                        mail_core::body(self, actions, window, cx)
+                            .flex_grow()
+                            .flex_shrink_0(),
+                    ),
+            )
     }
 }
 
 impl ComposeSheet {
     fn render_head(&self) -> impl IntoElement {
-        let p = self.env.palette();
+        let p = self.core.env.palette();
         div()
             .debug_selector(|| "compose-head".into())
             .flex()
@@ -618,7 +291,7 @@ impl ComposeSheet {
                     .flex_none()
                     .fs_xl()
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(self.env.t(StringKey::ComposeHead)),
+                    .child(self.core.env.t(StringKey::ComposeHead)),
             )
             .child(
                 div()
@@ -626,7 +299,7 @@ impl ComposeSheet {
                     .min_w(px(140.))
                     .fs_sm()
                     .text_color(rgb(p.text2))
-                    .child(self.env.t(StringKey::ComposeSub)),
+                    .child(self.core.env.t(StringKey::ComposeSub)),
             )
             .child(
                 div()
@@ -638,7 +311,7 @@ impl ComposeSheet {
                         div()
                             .fs_xs()
                             .text_color(rgb(p.text3))
-                            .child(self.env.t(StringKey::ComposeFrom)),
+                            .child(self.core.env.t(StringKey::ComposeFrom)),
                     )
                     .child(self.from_picker.clone()),
             )
@@ -646,7 +319,7 @@ impl ComposeSheet {
 
     /// To, CC, BCC and subject, each on its own ruled line.
     fn render_fields(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.env.palette();
+        let p = self.core.env.palette();
         let label = |key: StringKey| {
             div()
                 .flex_none()
@@ -655,7 +328,7 @@ impl ComposeSheet {
                 .fs_xs()
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(rgb(p.text2))
-                .child(self.env.t(key))
+                .child(self.core.env.t(key))
         };
         let row = || {
             div()
@@ -753,125 +426,41 @@ impl ComposeSheet {
                             .child(
                                 TextField::bound(
                                     &self.subject_focus,
-                                    &self.subject,
+                                    &self.core.subject,
                                     p,
                                     cx,
                                     |sheet, text, cx| {
-                                        sheet.subject = text.to_owned();
+                                        sheet.core.subject = text.to_owned();
                                         cx.notify();
                                     },
                                 )
-                                .placeholder(self.env.t(StringKey::ComposeSubjectPh)),
+                                .placeholder(self.core.env.t(StringKey::ComposeSubjectPh)),
                             ),
                     ),
             )
     }
 
-    /// Rejected files and send warnings, with a way out of each.
-    fn render_notices(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let env = self.env;
-        let rejected = self.attachment_rejection.map(|rejection| match rejection {
-            AddRejection::TooMany => SendBlocker::AttachmentTooMany,
-            AddRejection::TooLarge => SendBlocker::AttachmentTooLarge,
-        });
-        let mut rows = Vec::new();
-        if let Some(blocker) = rejected {
-            rows.push(
-                parts::notice_row(env, true)
-                    .debug_selector(|| "attachment-warning".into())
-                    .child(div().flex_1().child(warning_text(&env, blocker)))
-                    .child(parts::notice_action(
-                        env,
-                        "attachment-warning-dismiss",
-                        env.t(StringKey::ComposerDismiss),
-                        cx.listener_action(|sheet, _| sheet.attachment_rejection = None),
-                    ))
-                    .into_any_element(),
-            );
-        }
-        if let Some(blocker) = self.last_send_blocked {
-            rows.push(
-                parts::notice_row(env, true)
-                    .debug_selector(|| "send-warning".into())
-                    .child(div().flex_1().child(warning_text(&env, blocker)))
-                    .when(blocker.is_question(), |el| {
-                        el.child(parts::notice_action(
-                            env,
-                            "send-anyway",
-                            env.t(StringKey::ComposeSendAnyway),
-                            cx.listener_action(|sheet, cx| {
-                                sheet.guard.confirm();
-                                sheet.send(cx);
-                            }),
-                        ))
-                    })
-                    .child(parts::notice_action(
-                        env,
-                        "send-warning-dismiss",
-                        env.t(StringKey::ComposerDismiss),
-                        cx.listener_action(|sheet, _| {
-                            sheet.last_send_blocked = None;
-                            sheet.guard.reset();
-                        }),
-                    ))
-                    .into_any_element(),
-            );
-        }
-        rows
-    }
-
-    fn render_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let env = self.env;
+    fn actions(&self, cx: &App) -> Actions {
         let to = self.to.read(cx);
         let addressed = !to.all_addresses().is_empty();
         let half_typed = !addressed && !to.text().trim().is_empty();
-        let written = !self
-            .editor
-            .read(cx)
-            .document()
-            .to_plain_text()
-            .trim()
-            .is_empty();
-        let sending = self.phase == ComposerPhase::Sending;
-        let dictation = self.dictation.read(cx).state();
-        let sheet = cx.entity();
-        parts::ActionRow {
-            env,
+        Actions {
             prefix: "compose",
-            send_label: env
-                .t(if sending {
-                    StringKey::ComposerSending
-                } else {
-                    StringKey::ComposerSendMessage
-                })
-                .into(),
-            can_send: addressed && (written || !self.attachments().is_empty()),
-            listening: dictation == DictationState::Listening,
-            busy: sending
-                || dictation == DictationState::Transcribing
-                || self.ferris_bar.read(cx).is_busy(),
-            attach: true,
-            format_open: self.is_format_bar_visible(cx),
+            send_label: self.core.env.t(StringKey::ComposerSendMessage).into(),
+            addressed,
             note: if half_typed {
-                Some(env.t(StringKey::ComposeCheckAddress))
-            } else if self.subject.trim().is_empty() {
-                Some(env.t(StringKey::ComposeNoSubject))
+                Some(StringKey::ComposeCheckAddress)
+            } else if self.core.subject.trim().is_empty() {
+                Some(StringKey::ComposeNoSubject)
             } else {
                 None
             },
-            leave: (written || !self.attachments().is_empty())
-                .then(|| env.t(StringKey::ComposerDiscard)),
+            leave: self
+                .core
+                .has_content(cx)
+                .then_some(StringKey::ComposerDiscard),
             width: self.width - 96.,
         }
-        .render(move |action, _, cx| {
-            sheet.update(cx, |sheet, cx| match action {
-                parts::ComposerAction::Send => sheet.send(cx),
-                parts::ComposerAction::Dictate => cx.emit(ComposeSheetEvent::DictateRequested),
-                parts::ComposerAction::Attach => cx.emit(ComposeSheetEvent::PickAttachments),
-                parts::ComposerAction::Format => sheet.toggle_format_bar(cx),
-                parts::ComposerAction::Leave => sheet.discard(cx),
-            });
-        })
     }
 
     /// Switches the sender to the account that last wrote to `address`,
@@ -889,7 +478,7 @@ impl ComposeSheet {
             let picker = self.from_picker.read(cx);
             let name = picker.selected_account().map(|a| a.name.clone());
             self.auto_note = Some(fmt(
-                self.env.language,
+                self.core.env.language,
                 StringKey::ComposeAutoSwitched,
                 &[
                     ("name", name.unwrap_or_default().as_str()),
@@ -910,6 +499,3 @@ impl ComposeSheet {
         switched
     }
 }
-
-// Tests live in the sibling `compose_sheet_tests` module (see mod.rs) so this
-// file stays well under the crate's 800-line limit.

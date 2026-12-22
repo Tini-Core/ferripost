@@ -14,7 +14,7 @@ use tempfile::TempDir;
 use super::background;
 use super::ferris_writes::Desk;
 use super::wiring_tests::{seed_mail, test_services, test_shell};
-use crate::composer::{FerrisBar, ReplyMode, RichDocument, RichEditorView};
+use crate::composer::{Composer as _, FerrisBar, ReplyMode, RichDocument, RichEditorView};
 use crate::shell::{Shell, ShellView};
 
 /// Answers every request with the next prepared text.

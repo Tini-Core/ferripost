@@ -24,7 +24,7 @@ use crate::app::runtime::{AppDataDirs, DB_KEY_LABEL, app_lock_manager};
 use crate::app::services::{LiveAppServices, load_or_create_db_key};
 use crate::app::startup::StartupBackgroundScheduler;
 use crate::calendar_ui::{DeleteEventRequest, EventForm, SaveEventRequest};
-use crate::composer::{RecipientField, SendBlocker};
+use crate::composer::{Composer as _, RecipientField, SendBlocker};
 use crate::shell::{Shell, ShellView};
 
 // ---------------------------------------------------------------------------
@@ -731,7 +731,7 @@ fn load_more_threads_expands_page_window(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn files_and_pictures_are_attached_to_a_new_mail(cx: &mut TestAppContext) {
-    use crate::composer::{ComposeSheetEvent, OfferedFiles};
+    use crate::composer::{ComposerEvent, OfferedFiles};
     let dir = tempfile::tempdir().expect("temp dir");
     let (services, _lock, _db) = test_services(&dir).expect("services");
     seed_mail(services.db()).expect("seed");
@@ -746,7 +746,7 @@ fn files_and_pictures_are_attached_to_a_new_mail(cx: &mut TestAppContext) {
     let missing = dir.path().join("missing.pdf");
     sheet.update(cx, |_, cx| {
         let files = OfferedFiles::Paths(vec![plan, missing]);
-        cx.emit(ComposeSheetEvent::AttachFiles(files));
+        cx.emit(ComposerEvent::AttachFiles(files));
     });
     cx.run_until_parked();
     let picture = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1, 2, 3]);

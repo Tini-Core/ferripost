@@ -12,7 +12,9 @@ use gpui::{App, AppContext as _, Context, Entity, Subscription};
 use super::ferris_writes::Desk;
 use crate::composer::encryption_toggle::EncryptionEvent;
 use crate::composer::recipient_input::{RecipientEvent, Suggestion};
-use crate::composer::{EncryptionToggle, RecipientField, RecipientInput, RecipientKeyPlan};
+use crate::composer::{
+    Composer as _, EncryptionToggle, RecipientField, RecipientInput, RecipientKeyPlan,
+};
 use crate::shell::Shell;
 
 /// How many contacts the list under an address field shows.

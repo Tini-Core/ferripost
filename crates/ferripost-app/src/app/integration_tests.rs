@@ -36,7 +36,7 @@ use crate::app::startup::{
     BackgroundStage, BackgroundStageId, SchedulerSnapshot, StartupBackgroundScheduler,
     StartupTrigger,
 };
-use crate::composer::ComposerEnv;
+use crate::composer::{Composer as _, ComposerEnv};
 use crate::keyboard::{
     EscapeCascade, GoCalendar, GoFerris, GoInbox, GoTasks, GoWaiting, NewCompose, OpenSettings,
 };

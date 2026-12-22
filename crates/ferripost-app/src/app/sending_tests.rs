@@ -10,7 +10,7 @@ use super::bare_subject;
 use crate::app::background::outbox::book_outcome;
 use crate::app::draft_store;
 use crate::app::wiring_tests::{seed_mail, test_services, test_shell};
-use crate::composer::{OutgoingAttachment, ReplyMode, RestoredDraft, RichDocument};
+use crate::composer::{Composer as _, OutgoingAttachment, ReplyMode, RestoredDraft};
 use crate::lists::{EchoState, Mbox};
 use crate::shell::{Shell, ShellView};
 
@@ -43,14 +43,12 @@ fn send_reply(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
         shell.open_inline_reply_for_thread("thread-1", ReplyMode::Reply, cx);
         let card = shell.email_sheet.read(cx).reply_card().expect("card");
         card.update(cx, |card, cx| {
-            card.editor().update(cx, |editor, cx| {
-                editor.set_document(RichDocument::from_plain_text("A synthetic reply"), cx);
-            });
             card.restore(
                 &RestoredDraft {
                     to: vec!["friend@example.invalid".to_owned()],
                     bcc: vec!["quiet@example.invalid".to_owned()],
                     subject: "Another subject".to_owned(),
+                    text_body: "A synthetic reply".to_owned(),
                     attachments: vec![OutgoingAttachment::in_memory(
                         "k".to_owned(),
                         "plan.txt".to_owned(),
@@ -59,6 +57,7 @@ fn send_reply(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
                     )],
                     ..RestoredDraft::default()
                 },
+                true,
                 cx,
             );
             card.send(cx);

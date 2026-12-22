@@ -33,7 +33,7 @@ use crate::calendar_ui::{
     CalendarSheet, CalendarSidebar, CalendarState as CalendarViewState, CalendarSummary, RailAgenda,
 };
 use crate::chrome::{CommandBar, DragEnd, PaneDrag, PaneId, Sidebar, ToastQueue, TopBar};
-use crate::composer::{AccountSummary, ComposeSheet, ComposerEnv};
+use crate::composer::{AccountSummary, ComposeSheet, Composer as _, ComposerEnv};
 use crate::keyboard::{
     ArchiveMail, CalendarState as EscapeCalendarState, ComposerState, DeleteMail, Dictate,
     EscapeCascade, EscapeState, EscapeTarget, ForwardMail, GoCalendar, GoFerris, GoInbox, GoTasks,

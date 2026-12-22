@@ -12,7 +12,9 @@ use super::draft_store;
 use super::services::LiveAppServices;
 use super::wiring_tests::{seed_mail, test_services, test_shell};
 use crate::chrome::ToastCommand;
-use crate::composer::{OutgoingAttachment, ReplyMode, RestoredDraft, RichDocument, SendBlocker};
+use crate::composer::{
+    Composer as _, OutgoingAttachment, ReplyMode, RestoredDraft, RichDocument, SendBlocker,
+};
 use crate::shell::{Shell, ShellView};
 
 struct Desk {
@@ -142,7 +144,7 @@ fn a_reply_keeps_recipients_subject_and_files(cx: &mut TestAppContext) {
     let wanted = mail("Another subject");
     shell.update(cx, |shell, cx| {
         let card = reply(shell, cx);
-        card.update(cx, |card, cx| card.restore(&wanted, cx));
+        card.update(cx, |card, cx| card.restore(&wanted, true, cx));
         shell.close_inline_reply(true, cx);
         let card = reply(shell, cx);
         let kept = card.read(cx).snapshot(cx);

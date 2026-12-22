@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::composer::{
-    DictationStrip, FerrisBar, FerrisBarEvent, FerrisNoteStore, ReplyMode, RichEditorView,
+    Composer, DictationStrip, FerrisBar, FerrisBarEvent, FerrisNoteStore, ReplyMode, RichEditorView,
 };
 use crate::shell::{Shell, ShellView};
 
@@ -36,6 +36,16 @@ struct DeskParts {
     dictation: Entity<DictationStrip>,
 }
 
+impl DeskParts {
+    fn of(composer: &impl Composer) -> Self {
+        Self {
+            bar: composer.ferris_bar(),
+            editor: composer.editor(),
+            dictation: composer.dictation(),
+        }
+    }
+}
+
 /// The text that is being written. Dropping it stops the model.
 pub(crate) struct FerrisWriting {
     bar: WeakEntity<FerrisBar>,
@@ -45,22 +55,10 @@ pub(crate) struct FerrisWriting {
 impl Shell {
     fn desk_parts(&self, desk: Desk, cx: &App) -> Option<DeskParts> {
         Some(match desk {
-            Desk::NewMail => {
-                let sheet = self.compose_sheet.read(cx);
-                DeskParts {
-                    bar: sheet.ferris_bar(),
-                    editor: sheet.editor(),
-                    dictation: sheet.dictation(),
-                }
-            }
+            Desk::NewMail => DeskParts::of(self.compose_sheet.read(cx)),
             Desk::Reply => {
                 let card = self.email_sheet.read(cx).reply_card()?;
-                let card = card.read(cx);
-                DeskParts {
-                    bar: card.ferris_bar(),
-                    editor: card.editor(),
-                    dictation: card.dictation(),
-                }
+                DeskParts::of(card.read(cx))
             }
             Desk::FollowUp => {
                 let sheet = self.waiting_sheet.read(cx);
