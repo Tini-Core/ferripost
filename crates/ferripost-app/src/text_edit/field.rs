@@ -27,6 +27,7 @@ pub struct TextField {
     focus: Option<FocusHandle>,
     multiline: bool,
     boxed: bool,
+    compact: bool,
     max_chars: usize,
     on_change: Option<OnChange>,
 }
@@ -42,6 +43,7 @@ impl TextField {
             focus: None,
             multiline: false,
             boxed: false,
+            compact: false,
             max_chars: 4096,
             on_change: None,
         }
@@ -91,6 +93,13 @@ impl TextField {
     /// Draws the box that inputs in forms have.
     pub fn boxed(mut self) -> Self {
         self.boxed = true;
+        self
+    }
+
+    /// The box in the size of the selects beside it.
+    pub fn compact(mut self) -> Self {
+        self.boxed = true;
+        self.compact = true;
         self
     }
 
@@ -148,7 +157,7 @@ impl RenderOnce for TextField {
             .border_1()
             .border_color(rgb(if focused { p.accent } else { p.border }))
             .bg(rgb(p.raised))
-            .fs_md()
+            .map(|el| if self.compact { el.fs_xs() } else { el.fs_md() })
             .cursor_text()
             // The rest of the box is part of the field.
             .on_click(move |_, window, _| window.focus(&focus))

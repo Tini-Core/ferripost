@@ -22,7 +22,7 @@ use crate::app::mail_actions::REMOVAL_UNDO;
 use crate::app::runtime::{AppDataDirs, DB_KEY_LABEL, app_lock_manager};
 use crate::app::services::{LiveAppServices, load_or_create_db_key};
 use crate::app::startup::StartupBackgroundScheduler;
-use crate::calendar_ui::EventForm;
+use crate::calendar_ui::{DeleteEventRequest, EventForm, SaveEventRequest};
 use crate::composer::{RecipientField, SendBlocker};
 use crate::shell::{Shell, ShellView};
 
@@ -33,6 +33,11 @@ use crate::shell::{Shell, ShellView};
 fn event_bus() -> Arc<EventBus> {
     Arc::new(EventBus::new(NonZeroUsize::new(64).expect("nonzero")))
 }
+
+const DELETE: DeleteEventRequest = DeleteEventRequest {
+    scope: None,
+    notify_attendees: false,
+};
 
 type TestServices = (Arc<LiveAppServices>, Arc<AppLockManager>, Arc<DbHandle>);
 
@@ -823,7 +828,9 @@ fn editing_and_deleting_one_occurrence_preserves_siblings(cx: &mut TestAppContex
     let mut form = sample_event(calendar_id);
     let today = form.start_date;
     form.rec_custom = Some("FREQ=DAILY;COUNT=3".into());
-    shell.update(cx, |shell, cx| shell.save_calendar_event(&form, None, cx));
+    shell.update(cx, |shell, cx| {
+        shell.save_calendar_event_request(&SaveEventRequest::new(form.clone()), None, cx)
+    });
     cx.run_until_parked();
 
     let (id,rid):(i64,String)=db.read(|conn|conn.query_row("SELECT object_id,recurrence_id FROM cal_instances ORDER BY start_utc LIMIT 1 OFFSET 1",[],|row|Ok((row.get(0)?,row.get(1)?)))).expect("second occurrence");
@@ -841,16 +848,64 @@ fn editing_and_deleting_one_occurrence_preserves_siblings(cx: &mut TestAppContex
     form.rec_custom = None;
     shell.update(cx, |shell, cx| {
         shell.calendar_state.open_existing(id, Some(rid.clone()));
-        shell.save_calendar_event(&form, Some(id), cx);
+        shell.save_calendar_event_request(&SaveEventRequest::new(form.clone()), Some(id), cx);
     });
     cx.run_until_parked();
     assert_eq!(titles(), ["Dentist", "Changed", "Dentist"]);
     shell.update(cx, |shell, cx| {
         shell.calendar_state.open_existing(id, Some(rid));
-        shell.delete_calendar_event(id, cx);
+        shell.delete_calendar_event_request(id, DELETE, cx);
     });
     cx.run_until_parked();
     assert_eq!(titles(), ["Dentist", "Dentist"]);
+}
+
+#[gpui::test]
+fn moving_a_whole_series_from_a_later_occurrence_keeps_its_first_day(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (services, _lock, db) = test_services(&dir).expect("services");
+    seed_mail(services.db()).expect("seed");
+    let calendar_id = seed_calendar(services.db()).expect("calendar");
+    let (shell, cx) = test_shell(cx, services.clone());
+    cx.run_until_parked();
+
+    let mut form = sample_event(calendar_id);
+    form.rec_custom = Some("FREQ=DAILY;COUNT=3".into());
+    shell.update(cx, |shell, cx| {
+        shell.save_calendar_event_request(&SaveEventRequest::new(form.clone()), None, cx);
+    });
+    cx.run_until_parked();
+    let starts = || {
+        db.read(|conn| {
+            let sql = "SELECT object_id, recurrence_id, start_utc FROM cal_instances \
+                       ORDER BY start_utc";
+            let mut stmt = conn.prepare(sql)?;
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<(i64, String, i64)>>>()
+        })
+        .expect("instances")
+    };
+    let before = starts();
+    let (id, rid, _) = before[1].clone();
+
+    // The second day opens and moves by a quarter of an hour, for all events.
+    let day = form.start_date.succ_opt().expect("next day");
+    let later = |time: &str| format!("{}:15", &time[..2]);
+    (form.start_date, form.end_date) = (day, day);
+    form.start_time = later(&form.start_time);
+    form.end_time = later(&form.end_time);
+    let request = SaveEventRequest {
+        scope: Some(crate::calendar_ui::CalendarEditScope::All),
+        ..SaveEventRequest::new(form)
+    };
+    shell.update(cx, |shell, cx| {
+        shell.calendar_state.open_existing(id, Some(rid));
+        shell.save_calendar_event_request(&request, Some(id), cx);
+    });
+    cx.run_until_parked();
+    let moved: Vec<i64> = starts().iter().map(|row| row.2).collect();
+    let expected: Vec<i64> = before.iter().map(|row| row.2 + 15 * 60_000).collect();
+    assert_eq!(moved, expected);
 }
 
 #[gpui::test]
@@ -863,7 +918,9 @@ fn calendar_event_save_creates_object_and_instances(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     let form = sample_event(calendar_id);
-    shell.update(cx, |shell, cx| shell.save_calendar_event(&form, None, cx));
+    shell.update(cx, |shell, cx| {
+        shell.save_calendar_event_request(&SaveEventRequest::new(form.clone()), None, cx)
+    });
     cx.run_until_parked();
 
     // cal_objects row exists.
@@ -916,7 +973,9 @@ fn calendar_event_save_creates_object_and_instances(cx: &mut TestAppContext) {
     let object_id: i64 = db
         .read(|conn| conn.query_row("SELECT id FROM cal_objects LIMIT 1", [], |row| row.get(0)))
         .expect("object id");
-    shell.update(cx, |shell, cx| shell.delete_calendar_event(object_id, cx));
+    shell.update(cx, |shell, cx| {
+        shell.delete_calendar_event_request(object_id, DELETE, cx)
+    });
     cx.run_until_parked();
 
     let object_count: i64 = db

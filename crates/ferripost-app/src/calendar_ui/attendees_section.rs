@@ -389,7 +389,7 @@ fn attendee_input(
         .focus_handle(editor.attendee_focus())
         .placeholder(editor.env.t(StringKey::CvAttendeeAddPh))
         .max_chars(200)
-        .boxed()
+        .compact()
         .on_change(move |text, window, cx| {
             let _ = view.update(cx, |editor, cx| {
                 editor.set_attendee_text(text, window, cx);

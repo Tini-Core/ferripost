@@ -27,6 +27,7 @@ pub mod lists;
 mod one_line;
 pub mod overlays;
 pub mod reader;
+pub mod select;
 pub mod settings_ui;
 mod shell;
 pub mod text_edit;

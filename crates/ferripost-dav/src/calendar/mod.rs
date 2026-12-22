@@ -26,4 +26,4 @@ pub use recurrence::{
 };
 pub use reminders::{CATCH_UP_MS, LOOKAHEAD_MS, ReminderNotice, ReminderScheduler};
 pub use repo::{CalAccountRow, CalObjectRow, CalendarRow, PendingOpRow, RepoError};
-pub use tz::{DAY_MS, Wall, Zone};
+pub use tz::{DAY_MS, Wall, Zone, time_zone_names};

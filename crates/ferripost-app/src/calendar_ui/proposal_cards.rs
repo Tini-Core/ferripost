@@ -358,7 +358,7 @@ impl gpui::Render for ProposalCard {
                                     )
                                     .placeholder(env.t(StringKey::IvOptional))
                                     .multiline()
-                                    .boxed(),
+                                    .compact(),
                                 ),
                         )
                         .child(

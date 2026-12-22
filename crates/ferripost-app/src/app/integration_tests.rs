@@ -965,7 +965,7 @@ fn live_shell_keyboard_and_data_in_both_themes(cx: &mut TestAppContext) {
             ("m", "month-grid"),
             ("d", "time-grid"),
             ("w", "time-grid"),
-            ("n", "editor-slot"),
+            ("n", "event-editor"),
         ] {
             cx.simulate_keystrokes(key);
             cx.run_until_parked();

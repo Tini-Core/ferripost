@@ -508,7 +508,7 @@ pub fn render_prompt(
                             )
                             .placeholder(env.t(StringKey::OtInfoToPh))
                             .max_chars(200)
-                            .boxed(),
+                            .compact(),
                         ),
                 )
                 .child(
@@ -579,5 +579,5 @@ fn message_input(
     .placeholder(placeholder)
     .multiline()
     .max_chars(2000)
-    .boxed()
+    .compact()
 }

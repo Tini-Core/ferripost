@@ -294,7 +294,7 @@ pub fn render_video_call_field(
                         })
                         .placeholder("https://…")
                         .max_chars(2000)
-                        .boxed(),
+                        .compact(),
                     ),
             )
             .when_some(recognized, |el, prov| {

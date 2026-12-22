@@ -5,7 +5,7 @@
 use crate::calendar_ui::{self as cal, CalendarAction, CalendarInstance, CalendarViewMode};
 use crate::shell::Shell;
 use chrono::{Local, NaiveDate};
-use ferripost_core::{AppError, AppEvent, CalendarId};
+use ferripost_core::AppError;
 use ferripost_dav::calendar::{self as dav, EditScope};
 use gpui::{App, Context};
 use rusqlite::params;
@@ -111,7 +111,11 @@ pub(super) fn existing_form(
     };
     let end = zone.utc_to_wall(times.end_utc);
     let end_date: NaiveDate = end.to_date_string().parse().ok()?;
-    let (rec, rec_custom) = match cal::parse_rrule(event.prop_value("RRULE")) {
+    // An occurrence shows the rule of its series.
+    let rule = dav::split_components(&root, "VEVENT")
+        .0
+        .and_then(|master| master.prop_value("RRULE"));
+    let (rec, rec_custom) = match cal::parse_rrule(rule) {
         cal::ParsedRrule::Spec(spec) => (spec, None),
         cal::ParsedRrule::Custom(rule) => (cal::NO_RECURRENCE, Some(rule)),
     };
@@ -138,17 +142,64 @@ pub(super) fn existing_form(
         calendar_id: Some(object.calendar_id),
         rec,
         rec_custom,
-        alarm: if object.has_alarm {
-            cal::AlarmChoice::Custom
-        } else {
-            cal::AlarmChoice::None
-        },
+        alarm: cal::alarm_choice_of(&dav::ics::read_alarms(event)),
         transparency: if event.prop_value("TRANSP") == Some("TRANSPARENT") {
             cal::Transparency::Transparent
         } else {
             cal::Transparency::Opaque
         },
     })
+}
+
+/// What the save of an existing event changes. `rid` is the occurrence that
+/// was open.
+pub(super) fn edit_patch(
+    object: &dav::CalObjectRow,
+    rid: Option<&str>,
+    scope: EditScope,
+    form: &cal::EventForm,
+) -> rusqlite::Result<dav::EventPatch> {
+    let original = existing_form(object, rid).ok_or(rusqlite::Error::InvalidQuery)?;
+    let mut form = form.clone();
+    let times = |form: &cal::EventForm| {
+        (
+            form.all_day,
+            form.start_date,
+            form.end_date,
+            form.start_time.clone(),
+            form.end_time.clone(),
+            form.tzid.clone(),
+        )
+    };
+    let moved = times(&original) != times(&form);
+    // The whole series moves as far as the open occurrence did. It must not
+    // start at that occurrence.
+    if moved
+        && scope == EditScope::All
+        && rid.is_some()
+        && let Some(series) = existing_form(object, None)
+    {
+        form = cal::moved_series(&series, &original, form);
+    }
+    let mut patch = form_patch(&form)?;
+    // Rewriting unchanged times or rules would discard overrides and second
+    // precision.
+    if !moved {
+        patch.time = None;
+    }
+    let same_rule = original.rec == form.rec && original.rec_custom == form.rec_custom;
+    if same_rule || scope == EditScope::This {
+        patch.rrule = None;
+    }
+    if original.alarm == form.alarm {
+        patch.alarm_minutes = None;
+    }
+    if let Some(time) = &mut patch.time
+        && form.tzid == original.tzid
+    {
+        time.tzid.clone_from(&object.tzid);
+    }
+    Ok(patch)
 }
 
 /// Parse the existing `ATTENDEE` and `ORGANIZER` properties of an event from
@@ -404,11 +455,9 @@ impl Shell {
                 cal::EditorEvent::Create(day, start, end, all_day) => {
                     shell.open_quick_at(*day, *start, *end, *all_day, cx)
                 }
-                cal::EditorEvent::Save(form, id) => shell.save_calendar_event(form, *id, cx),
                 cal::EditorEvent::SaveRequest(req, id) => {
                     shell.save_calendar_event_request(req, *id, cx)
                 }
-                cal::EditorEvent::Delete(id) => shell.delete_calendar_event(*id, cx),
                 cal::EditorEvent::DeleteRequest(id, req) => {
                     shell.delete_calendar_event_request(*id, *req, cx)
                 }
@@ -653,11 +702,7 @@ impl Shell {
         self.sync_calendar_state(cx);
     }
 
-    pub(super) fn edit_rid_for(&self, id: i64) -> Option<&str> {
-        self.edit_rid(id)
-    }
-
-    fn edit_rid(&self, id: i64) -> Option<&str> {
+    pub(super) fn edit_rid(&self, id: i64) -> Option<&str> {
         match &self.calendar_state.editor_state {
             Some(cal::EditorTarget::Existing {
                 object_id,
@@ -857,186 +902,6 @@ impl Shell {
             sheet.update(cx, |sheet, cx| sheet.open_quick(form, cx));
         });
         self.sync_calendar_state(cx);
-    }
-
-    /// Persists a calendar event from the editor form: a new event enqueues a
-    /// `create` op, an existing one an `update` op. Occurrences are
-    /// re-materialized so the event appears immediately.
-    ///
-    /// Called from the event editor's save action (wired in Wave 5D) and
-    /// exercised by the wiring tests.
-    pub(crate) fn save_calendar_event(
-        &mut self,
-        form: &cal::EventForm,
-        existing_object_id: Option<i64>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(calendar_id) = form.calendar_id else {
-            self.read_failed(cx);
-            return;
-        };
-        let now_ms = chrono::Local::now().timestamp_millis();
-
-        let db = self.services.db().clone();
-        let result = db.write(|tx| {
-            let calendar = ferripost_dav::calendar::repo::get_calendar(tx, calendar_id)
-                .map_err(dav_sq)?
-                .ok_or(rusqlite::Error::InvalidQuery)?;
-            if calendar.read_only {
-                return Err(rusqlite::Error::InvalidQuery);
-            }
-            let mut patch = form_patch(form)?;
-            match existing_object_id {
-                None => {
-                    let uid = new_uid().map_err(|_| rusqlite::Error::InvalidQuery)?;
-                    let ics =
-                        ferripost_dav::calendar::edit::create_patched_event(&patch, &uid, now_ms)
-                            .map_err(|_| rusqlite::Error::InvalidQuery)?;
-                    let ics = if form.guests.trim().is_empty() {
-                        ics
-                    } else {
-                        let account = dav::repo::get_cal_account(tx, calendar.account_id)
-                            .map_err(dav_sq)?
-                            .ok_or(rusqlite::Error::InvalidQuery)?;
-                        // Server scheduling (auto_schedule) sends the invites
-                        // itself; otherwise Ferripost sends iMIP mail as the
-                        // account's own address. Attendees are stored either
-                        // way, so guest invites work on any account.
-                        let organizer = super::caldav::organizer(&account)
-                            .or_else(|| super::caldav::own_address(&account));
-                        super::caldav::invite(&ics, organizer.as_deref(), &form.guests)
-                            .map_err(|_| rusqlite::Error::InvalidQuery)?
-                    };
-                    let object_id = ferripost_dav::calendar::repo::enqueue_create(
-                        tx, &calendar, &uid, &ics, now_ms,
-                    )
-                    .map_err(dav_sq)?;
-                    ferripost_dav::calendar::repo::materialize_instances(tx, object_id, None)
-                        .map_err(dav_sq)?;
-                    Ok(object_id)
-                }
-                Some(object_id) => {
-                    let object = ferripost_dav::calendar::repo::get_object(tx, object_id)
-                        .map_err(dav_sq)?
-                        .ok_or(rusqlite::Error::InvalidQuery)?;
-                    if object.calendar_id != calendar_id {
-                        return Err(rusqlite::Error::InvalidQuery);
-                    }
-                    let rid = self.edit_rid(object_id);
-                    let original =
-                        existing_form(&object, rid).ok_or(rusqlite::Error::InvalidQuery)?;
-                    // Rewriting DTSTART/DTEND or RRULE on a title-only edit
-                    // would discard recurrence overrides and second precision.
-                    if original.start_date == form.start_date
-                        && original.end_date == form.end_date
-                        && original.start_time == form.start_time
-                        && original.end_time == form.end_time
-                        && original.all_day == form.all_day
-                    {
-                        patch.time = None;
-                    }
-                    if form.rec_custom.is_some() || original.rec == form.rec {
-                        patch.rrule = None;
-                    }
-                    // The form carries the event's zone (from `existing_form`);
-                    // keep the stored zone unless the user picked another one.
-                    if let Some(time) = &mut patch.time
-                        && form.tzid == original.tzid
-                    {
-                        time.tzid.clone_from(&object.tzid);
-                    }
-                    let args = ferripost_dav::calendar::UpdateArgs {
-                        scope: if rid.is_some() {
-                            EditScope::This
-                        } else {
-                            EditScope::All
-                        },
-                        recurrence_id: rid.map(str::to_owned),
-                        patch,
-                    };
-                    let uid = new_uid().map_err(|_| rusqlite::Error::InvalidQuery)?;
-                    let updated =
-                        ferripost_dav::calendar::update_ics(&object.ics, &args, now_ms, &uid)
-                            .map_err(|_| rusqlite::Error::InvalidQuery)?;
-                    ferripost_dav::calendar::repo::enqueue_update(
-                        tx,
-                        &object,
-                        &calendar,
-                        &updated.ics,
-                        now_ms,
-                    )
-                    .map_err(dav_sq)?;
-                    ferripost_dav::calendar::repo::materialize_instances(tx, object_id, None)
-                        .map_err(dav_sq)?;
-                    Ok(object_id)
-                }
-            }
-        });
-        match result {
-            Ok(_) => {
-                if let Ok(id) = CalendarId::try_from(calendar_id) {
-                    self.services
-                        .events()
-                        .publish(AppEvent::CalendarChanged(id));
-                }
-                self.calendar_state.close_editor();
-                self.calendar_state.set_quick(None);
-                self.sync_calendar_state(cx);
-            }
-            Err(_) => {
-                self.read_failed(cx);
-            }
-        }
-    }
-
-    /// Deletes a calendar event: enqueues the `delete` op (a never-uploaded
-    /// create vanishes without a trace) and refreshes the views.
-    ///
-    /// Called from the event editor's delete action (wired in Wave 5D) and
-    /// exercised by the wiring tests.
-    pub(crate) fn delete_calendar_event(&mut self, object_id: i64, cx: &mut Context<Self>) {
-        let now_ms = chrono::Local::now().timestamp_millis();
-        let db = self.services.db().clone();
-        let result = db.write(|tx| {
-            let object = ferripost_dav::calendar::repo::get_object(tx, object_id)
-                .map_err(dav_sq)?
-                .ok_or(rusqlite::Error::InvalidQuery)?;
-            let calendar = ferripost_dav::calendar::repo::get_calendar(tx, object.calendar_id)
-                .map_err(dav_sq)?
-                .ok_or(rusqlite::Error::InvalidQuery)?;
-            if calendar.read_only {
-                return Err(rusqlite::Error::InvalidQuery);
-            }
-            if let Some(rid) = self.edit_rid(object_id) {
-                let dav::DeleteResult::Update(ics) =
-                    dav::delete_from_ics(&object.ics, EditScope::This, Some(rid), now_ms, false)
-                        .map_err(|_| rusqlite::Error::InvalidQuery)?
-                else {
-                    // A stale occurrence must never authorize deleting the series.
-                    return Err(rusqlite::Error::InvalidQuery);
-                };
-                dav::repo::enqueue_update(tx, &object, &calendar, &ics, now_ms).map_err(dav_sq)?;
-                dav::repo::materialize_instances(tx, object_id, None).map_err(dav_sq)?;
-            } else {
-                dav::repo::enqueue_delete(tx, &object, &calendar, now_ms).map_err(dav_sq)?;
-            }
-            Ok(object.calendar_id)
-        });
-        match result {
-            Ok(calendar_id) => {
-                if let Ok(id) = CalendarId::try_from(calendar_id) {
-                    self.services
-                        .events()
-                        .publish(AppEvent::CalendarChanged(id));
-                }
-                self.calendar_state.close_editor();
-                self.calendar_state.delete_target = None;
-                self.sync_calendar_state(cx);
-            }
-            Err(_) => {
-                self.read_failed(cx);
-            }
-        }
     }
 
     pub(crate) fn reload_calendars(&mut self, cx: &mut Context<Self>) {

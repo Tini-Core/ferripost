@@ -9,6 +9,16 @@ use crate::calendar_ui::*;
 use crate::reader::ReaderEnv;
 use crate::theme::{Mode, Theme};
 
+fn grid_data(days: Vec<NaiveDate>, events: Vec<CalendarInstance>) -> GridData {
+    GridData {
+        days,
+        events,
+        colors: color_map_of(&sample_calendars()),
+        selected_key: None,
+        can_create: true,
+    }
+}
+
 fn env(theme: Theme, mode: Mode) -> ReaderEnv {
     ReaderEnv::new(theme, mode, Language::En)
 }
@@ -218,11 +228,9 @@ fn calendar_sheet_editor_docking_threshold(cx: &mut TestAppContext) {
     // Wide viewport → docked.
     cx.simulate_resize(size(px(1200.), px(800.)));
     cx.run_until_parked();
-    view.update(cx, |v, cx| v.set_viewport_width(1200., cx));
-    cx.run_until_parked();
     view.read_with(cx, |v, _| assert!(v.editor_docked()));
     // Narrow viewport → overlay.
-    view.update(cx, |v, cx| v.set_viewport_width(800., cx));
+    cx.simulate_resize(size(px(800.), px(800.)));
     cx.run_until_parked();
     view.read_with(cx, |v, _| assert!(!v.editor_docked()));
 }
@@ -417,8 +425,8 @@ fn calendar_sheet_docked_editor_keeps_grid_visible(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     // Open the editor for a new event and dock it (wide viewport).
+    cx.simulate_resize(size(px(1200.), px(800.)));
     view.update(cx, |v, cx| {
-        v.set_viewport_width(1200., cx);
         v.edit(sample_form(), None, false, cx);
     });
     cx.run_until_parked();
@@ -432,7 +440,7 @@ fn calendar_sheet_docked_editor_keeps_grid_visible(cx: &mut TestAppContext) {
         "grid stays visible beside the docked editor"
     );
     // Narrow viewport → overlay layout.
-    view.update(cx, |v, cx| v.set_viewport_width(700., cx));
+    cx.simulate_resize(size(px(700.), px(800.)));
     cx.run_until_parked();
     assert!(
         cx.debug_bounds("cal-body-overlay").is_some(),
@@ -503,17 +511,8 @@ fn time_grid_renders_day_and_week(cx: &mut TestAppContext) {
                 sample_event("a", ms(2026, 7, 15, 9, 0), ms(2026, 7, 15, 10, 0)),
                 sample_event("b", ms(2026, 7, 15, 9, 30), ms(2026, 7, 15, 11, 0)),
             ];
-            let colors = color_map_of(&sample_calendars());
-            let (_view, cx) = cx.add_window_view(|_, cx| {
-                TimeGrid::new(
-                    env(theme, mode),
-                    days.clone(),
-                    events.clone(),
-                    colors.clone(),
-                    None,
-                    true,
-                    cx,
-                )
+            let (_view, cx) = cx.add_window_view(|_, _| {
+                TimeGrid::new(env(theme, mode), grid_data(days.clone(), events.clone()))
             });
             cx.run_until_parked();
             assert!(
@@ -535,23 +534,16 @@ fn month_grid_renders_weeks_and_chips(cx: &mut TestAppContext) {
     for theme in [Theme::Ferripost, Theme::Paper] {
         for mode in [Mode::Light, Mode::Dark] {
             let anchor = d(2026, 7, 15);
-            let weeks = month_grid(anchor);
             let events = vec![sample_event(
                 "a",
                 ms(2026, 7, 15, 9, 0),
                 ms(2026, 7, 15, 10, 0),
             )];
-            let colors = color_map_of(&sample_calendars());
-            let (_view, cx) = cx.add_window_view(|_, cx| {
+            let (_view, cx) = cx.add_window_view(|_, _| {
                 MonthGrid::new(
                     env(theme, mode),
-                    weeks.clone(),
+                    grid_data(month_grid(anchor).concat(), events.clone()),
                     anchor,
-                    events.clone(),
-                    colors.clone(),
-                    None,
-                    true,
-                    cx,
                 )
             });
             cx.run_until_parked();
@@ -568,10 +560,10 @@ fn month_grid_renders_weeks_and_chips(cx: &mut TestAppContext) {
 // ── EventEditor ──────────────────────────────────────────────────────────────
 
 #[gpui::test]
-fn event_editor_docked_vs_overlay(cx: &mut TestAppContext) {
+fn event_editor_renders(cx: &mut TestAppContext) {
     for theme in [Theme::Ferripost, Theme::Paper] {
         for mode in [Mode::Light, Mode::Dark] {
-            let (view, cx) = cx.add_window_view(|_, cx| {
+            let (_view, cx) = cx.add_window_view(|_, cx| {
                 EventEditor::new(
                     env(theme, mode),
                     sample_form(),
@@ -588,7 +580,6 @@ fn event_editor_docked_vs_overlay(cx: &mut TestAppContext) {
                     true,
                     cx,
                 )
-                .on_save(|_, _, _| {})
             });
             cx.run_until_parked();
             assert!(
@@ -600,20 +591,6 @@ fn event_editor_docked_vs_overlay(cx: &mut TestAppContext) {
             assert!(cx.debug_bounds("recurrence-freq").is_some());
             assert!(cx.debug_bounds("editor-save").is_some());
             assert!(cx.debug_bounds("editor-close").is_some());
-
-            // Docked at >= 900px.
-            view.update(cx, |v, cx| v.set_viewport_width(1000., cx));
-            cx.run_until_parked();
-            view.read_with(cx, |v, _| assert!(v.is_docked()));
-            assert_eq!(
-                cx.debug_bounds("event-editor").expect("editor").size.width,
-                gpui::px(360.)
-            );
-
-            // Overlay at < 900px.
-            view.update(cx, |v, cx| v.set_viewport_width(800., cx));
-            cx.run_until_parked();
-            view.read_with(cx, |v, _| assert!(!v.is_docked()));
         }
     }
 }
@@ -656,7 +633,13 @@ fn quick_create_renders(cx: &mut TestAppContext) {
     for theme in [Theme::Ferripost, Theme::Paper] {
         for mode in [Mode::Light, Mode::Dark] {
             let (_view, cx) = cx.add_window_view(|_, cx| {
-                QuickCreate::new(env(theme, mode), sample_form(), sample_calendars(), cx)
+                QuickCreate::new(
+                    env(theme, mode),
+                    sample_form(),
+                    sample_calendars(),
+                    gpui::Bounds::default(),
+                    cx,
+                )
             });
             cx.run_until_parked();
             assert!(
@@ -903,7 +886,6 @@ fn time_grid_snap_minutes_and_drag_slot() {
         current: 540,
     };
     assert_eq!(click.slot(), (540, 600));
-    assert_eq!(click.ghost(), (540, 60));
 
     // A downward drag spans anchor..=current plus one snap step.
     let down = Drag {
@@ -931,51 +913,44 @@ fn time_grid_snap_minutes_and_drag_slot() {
 }
 
 #[gpui::test]
-fn time_grid_drag_state_machine_and_ghost(cx: &mut TestAppContext) {
-    let days = vec![d(2026, 7, 15)];
-    let colors = color_map_of(&sample_calendars());
-    let (view, cx) = cx.add_window_view(|_, cx| {
+fn dragging_over_the_time_grid_marks_a_slot(cx: &mut TestAppContext) {
+    let days = vec![d(2026, 7, 15), d(2026, 7, 16)];
+    let (grid, cx) = cx.add_window_view(|_, _| {
         TimeGrid::new(
             env(Theme::Ferripost, Mode::Light),
-            days.clone(),
-            Vec::new(),
-            colors.clone(),
-            None,
-            true,
-            cx,
+            grid_data(days, Vec::new()),
         )
     });
-    cx.run_until_parked();
-    // No drag initially → no ghost.
-    assert!(cx.debug_bounds("cal-ghost-0").is_none());
-    view.update(cx, |v, cx| {
-        v.set_grid_origin(0., cx);
-        v.begin_drag(0, 9. * HOUR_H, cx); // 09:00
+    let slots = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let created = slots.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&grid, move |_, event, _| {
+            if let GridEvent::Create(slot) = event {
+                created
+                    .borrow_mut()
+                    .push((slot.day, slot.start_min, slot.end_min));
+            }
+        })
+        .detach();
     });
     cx.run_until_parked();
-    view.read_with(cx, |v, _| {
-        let drag = v.drag().expect("drag active");
-        assert_eq!(drag.col, 0);
-        assert_eq!(drag.anchor, 540);
-    });
-    assert!(cx.debug_bounds("cal-ghost-0").is_some(), "ghost renders");
-    // Move within the column updates the current minute.
-    view.update(cx, |v, cx| v.move_drag(0, 10. * HOUR_H, cx));
-    cx.run_until_parked();
-    view.read_with(cx, |v, _| {
-        assert_eq!(v.drag().map(|d| d.current), Some(600))
-    });
-    // Moving in a DIFFERENT column is ignored.
-    view.update(cx, |v, cx| v.move_drag(1, 12. * HOUR_H, cx));
-    cx.run_until_parked();
-    view.read_with(cx, |v, _| {
-        assert_eq!(v.drag().map(|d| d.current), Some(600))
-    });
-    // Ending returns the slot and clears the drag.
-    let slot = view.update(cx, |v, cx| v.end_drag(cx));
-    cx.run_until_parked();
-    assert_eq!(slot, Some((0, 540, 615)));
-    view.read_with(cx, |v, _| assert!(v.drag().is_none(), "drag cleared"));
+    assert!(cx.debug_bounds("cal-ghost-1").is_none());
+
+    // The first hours are scrolled away, so the place is taken from the column.
+    let column = cx.debug_bounds("cal-col-1").expect("second day");
+    let at = |hour: f32| gpui::point(column.center().x, column.top() + px(hour * HOUR_H + 1.));
+    let none = gpui::Modifiers::default();
+    cx.simulate_mouse_down(at(10.), gpui::MouseButton::Left, none);
+    cx.simulate_mouse_move(at(11.), gpui::MouseButton::Left, none);
+    assert!(
+        cx.debug_bounds("cal-ghost-1").is_some(),
+        "marked while dragging"
+    );
+    cx.simulate_mouse_up(at(11.), gpui::MouseButton::Left, none);
+    cx.simulate_click(at(13.), none);
+    let day = d(2026, 7, 16);
+    assert_eq!(*slots.borrow(), [(day, 600, 675), (day, 780, 840)]);
+    grid.read_with(cx, |grid, _| assert!(grid.drag().is_none()));
 }
 
 // ── EventEditor tzid + attendees ────────────────────────────────────────────
@@ -996,18 +971,19 @@ fn event_editor_tzid_row_toggles(cx: &mut TestAppContext) {
         )
     });
     cx.run_until_parked();
-    // Timed event → the zone row renders, starting Floating (None).
-    assert!(cx.debug_bounds("editor-tz").is_some(), "tz row renders");
+    // An event without a zone differs from the system, so the row shows.
     view.read_with(cx, |v, _| assert_eq!(v.form().tzid, None));
-    // Click toggles Floating → system zone.
-    let tz = cx.debug_bounds("editor-tz").expect("tz row clickable");
-    cx.simulate_click(tz.center(), gpui::Modifiers::default());
-    cx.run_until_parked();
-    view.read_with(cx, |v, _| assert!(v.form().tzid.is_some(), "zone set"));
-    // Click again → back to Floating.
-    let tz = cx.debug_bounds("editor-tz").expect("tz row clickable");
-    cx.simulate_click(tz.center(), gpui::Modifiers::default());
-    cx.run_until_parked();
+    let click = |cx: &mut gpui::VisualTestContext, id: &'static str| {
+        let at = cx.debug_bounds(id).expect("drawn").center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+    click(cx, "event-zone");
+    click(cx, "event-zone-1");
+    let zone = view.read_with(cx, |v, _| v.form().tzid.clone());
+    assert!(zone.is_some(), "a zone is chosen");
+    click(cx, "event-zone");
+    click(cx, "event-zone-0");
     view.read_with(cx, |v, _| {
         assert_eq!(v.form().tzid, None, "back to floating")
     });
@@ -1299,9 +1275,9 @@ fn calendar_sheet_quick_create_popover(cx: &mut TestAppContext) {
         "More… opens the editor"
     );
     assert!(cx.debug_bounds("quick-cancel").is_some());
-    assert!(cx.debug_bounds("quick-allday").is_some(), "all-day toggle");
+    assert!(cx.debug_bounds("event-all-day").is_some(), "all-day toggle");
     assert!(
-        cx.debug_bounds("quick-calendar").is_some(),
+        cx.debug_bounds("event-calendar").is_some(),
         "calendar selector"
     );
 }

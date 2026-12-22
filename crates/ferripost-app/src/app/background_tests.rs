@@ -575,7 +575,8 @@ fn discovered_calendar_accepts_editor_clicks_after_theme_change(cx: &mut TestApp
     cx.simulate_keystrokes("m e e t");
     cx.dispatch_action(crate::shell::ToggleMode);
     cx.run_until_parked();
-    click(cx, "transparency-row");
+    click(cx, "event-show-as");
+    click(cx, "event-show-as-1");
     click(cx, "editor-save");
     let ics: String = db
         .read(|conn| conn.query_row("SELECT ics FROM cal_objects", [], |r| r.get(0)))

@@ -248,7 +248,7 @@ impl InvitationCard {
                 *field = text.to_owned();
             })
             .placeholder(placeholder)
-            .boxed()
+            .compact()
         };
         div()
             .debug_selector(|| "propose-form".into())

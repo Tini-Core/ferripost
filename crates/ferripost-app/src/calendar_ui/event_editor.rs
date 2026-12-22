@@ -8,39 +8,27 @@
 //! - [`availability_strip`] — 08–20 free/busy bars & next common free slot
 //! - [`editor_prompts`] — scope choice, `SendUpdatePrompt`, `CancelPrompt`, `RemindPrompt`, `PublishPrompt`
 
-use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
 use ferripost_core::i18n::StringKey;
 use ferripost_dav::itip::EventSchedulingInfo;
-use gpui::prelude::*;
-use gpui::{App, Context, Div, FontWeight, Window, div, px, rgb};
+use gpui::{App, Context, Window};
 
-use crate::calendar_ui::attendees_section::{ContactSuggestion, render_attendees_section};
+use crate::calendar_ui::attendees_section::ContactSuggestion;
 use crate::calendar_ui::availability_strip::{
     PersonAvailability, find_common_free_slot, form_utc_range,
 };
-use crate::calendar_ui::calendar_sheet::DOCK_MIN_WIDTH;
-use crate::calendar_ui::editor_fields::{
-    AttendeeHandler, EditorHandler, FormHandler, ScopeHandler, alarm_label, field, freq_label,
-    input_div,
-};
-use crate::calendar_ui::editor_prompts::{EditorPrompt, render_prompt};
-use crate::calendar_ui::rrule::{
-    ALARM_PRESETS, AlarmChoice, RecurrenceEnd, RecurrenceFreq, WEEKDAYS,
-};
+use crate::calendar_ui::editor_fields::{AttendeeHandler, EditorHandler};
+use crate::calendar_ui::editor_prompts::EditorPrompt;
 use crate::calendar_ui::send_preview::{
-    SendPreview, classify_send_preview, compute_form_diff, guests_besides_organizer,
-    render_send_preview_line, save_action, save_button_label, will_send,
+    SendPreview, classify_send_preview, compute_form_diff, guests_besides_organizer, will_send,
 };
+use crate::calendar_ui::time_fields::{FormFields, FormView};
 use crate::calendar_ui::types::{
-    CalendarAttendee, CalendarEditScope, CalendarSummary, EventForm, RsvpPartstat, Transparency,
+    CalendarAttendee, CalendarEditScope, CalendarSummary, EventForm, RsvpPartstat,
 };
-use crate::calendar_ui::video_call_field::{
-    InviteSettings, VideoCallMode, VideoCallState, render_video_call_field,
-};
+use crate::calendar_ui::video_call_field::{InviteSettings, VideoCallMode, VideoCallState};
 use crate::reader::ReaderEnv;
-use crate::text_edit::TextField;
 
 /// Rich save payload emitted by `EventEditor` when saving an event.
 #[derive(Debug, Clone)]
@@ -50,6 +38,19 @@ pub struct SaveEventRequest {
     pub scope: Option<CalendarEditScope>,
     pub notify_attendees: Option<bool>,
     pub message: Option<String>,
+}
+
+impl SaveEventRequest {
+    /// A new event without guests.
+    pub fn new(form: EventForm) -> Self {
+        Self {
+            form,
+            attendees: Vec::new(),
+            scope: None,
+            notify_attendees: None,
+            message: None,
+        }
+    }
 }
 
 /// Rich delete payload emitted by `EventEditor`.
@@ -69,54 +70,52 @@ pub type ThreadJumpHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 pub struct EventEditor {
     pub(crate) env: ReaderEnv,
-    form: EventForm,
-    baseline_form: EventForm,
-    field_focus: [gpui::FocusHandle; 9],
-    dates: [String; 2],
-    guest_msg_text: String,
-    guest_msg_focus: gpui::FocusHandle,
-    video_call: VideoCallState,
-    vc_paste_focus: gpui::FocusHandle,
-    calendars: Vec<CalendarSummary>,
-    attendees: Vec<CalendarAttendee>,
-    baseline_attendees: Vec<CalendarAttendee>,
-    attendee_text: String,
-    attendee_focus: gpui::FocusHandle,
-    contact_suggestions: Vec<ContactSuggestion>,
-    active_suggestion: usize,
-    copied_guest: Option<String>,
-    scheduling_info: Option<EventSchedulingInfo>,
-    availability: Vec<PersonAvailability>,
-    no_free_slot: bool,
-    silent: bool,
-    rsvp_busy: bool,
-    prompt: Option<EditorPrompt>,
-    prompt_msg_text: String,
-    prompt_msg_focus: gpui::FocusHandle,
-    publish_recipients: Vec<String>,
-    publish_to_text: String,
-    publish_to_focus: gpui::FocusHandle,
-    existing_calendar_id: Option<i64>,
-    read_only: bool,
-    recurring: bool,
-    organizer_is_me: bool,
-    viewport_width: f32,
-    edit_series: Option<EditorHandler>,
-    on_close: Option<EditorHandler>,
-    on_save: Option<FormHandler>,
-    on_save_request: Option<SaveRequestHandler>,
-    on_delete: Option<EditorHandler>,
-    on_delete_request: Option<DeleteRequestHandler>,
-    on_scope: Option<ScopeHandler>,
-    on_add_attendee: Option<AttendeeHandler>,
-    on_remove_attendee: Option<AttendeeHandler>,
-    on_remind_attendee: Option<AttendeeHandler>,
-    on_remind_guests: Option<RemindGuestsHandler>,
-    on_publish_event: Option<PublishEventHandler>,
-    on_query_contacts: Option<ContactQueryHandler>,
-    on_rsvp: Option<InlineRsvpHandler>,
-    on_open_invite_settings: Option<EditorHandler>,
-    on_open_proposal_thread: Option<ThreadJumpHandler>,
+    pub(super) form: EventForm,
+    pub(super) baseline_form: EventForm,
+    /// Title, place and description.
+    pub(super) text_focus: [gpui::FocusHandle; 3],
+    pub(super) fields: FormFields,
+    pub(super) guest_msg_text: String,
+    pub(super) guest_msg_focus: gpui::FocusHandle,
+    pub(super) video_call: VideoCallState,
+    pub(super) vc_paste_focus: gpui::FocusHandle,
+    pub(super) calendars: Vec<CalendarSummary>,
+    pub(super) attendees: Vec<CalendarAttendee>,
+    pub(super) baseline_attendees: Vec<CalendarAttendee>,
+    pub(super) attendee_text: String,
+    pub(super) attendee_focus: gpui::FocusHandle,
+    pub(super) contact_suggestions: Vec<ContactSuggestion>,
+    pub(super) active_suggestion: usize,
+    pub(super) copied_guest: Option<String>,
+    pub(super) scheduling_info: Option<EventSchedulingInfo>,
+    pub(super) availability: Vec<PersonAvailability>,
+    pub(super) no_free_slot: bool,
+    pub(super) silent: bool,
+    pub(super) rsvp_busy: bool,
+    pub(super) prompt: Option<EditorPrompt>,
+    pub(super) prompt_msg_text: String,
+    pub(super) prompt_msg_focus: gpui::FocusHandle,
+    pub(super) publish_recipients: Vec<String>,
+    pub(super) publish_to_text: String,
+    pub(super) publish_to_focus: gpui::FocusHandle,
+    pub(super) existing_calendar_id: Option<i64>,
+    pub(super) read_only: bool,
+    pub(super) recurring: bool,
+    /// How many reminders the stored event has.
+    pub(super) alarm_count: usize,
+    pub(super) organizer_is_me: bool,
+    pub(super) on_close: Option<EditorHandler>,
+    pub(super) on_save_request: Option<SaveRequestHandler>,
+    pub(super) on_delete_request: Option<DeleteRequestHandler>,
+    pub(super) on_add_attendee: Option<AttendeeHandler>,
+    pub(super) on_remove_attendee: Option<AttendeeHandler>,
+    pub(super) on_remind_attendee: Option<AttendeeHandler>,
+    pub(super) on_remind_guests: Option<RemindGuestsHandler>,
+    pub(super) on_publish_event: Option<PublishEventHandler>,
+    pub(super) on_query_contacts: Option<ContactQueryHandler>,
+    pub(super) on_rsvp: Option<InlineRsvpHandler>,
+    pub(super) on_open_invite_settings: Option<EditorHandler>,
+    pub(super) on_open_proposal_thread: Option<ThreadJumpHandler>,
 }
 
 impl EventEditor {
@@ -132,13 +131,12 @@ impl EventEditor {
         organizer_is_me: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        let dates = [form.start_date.to_string(), form.end_date.to_string()];
         let baseline_form = form.clone();
         let baseline_attendees = attendees.clone();
         Self {
             env,
-            field_focus: std::array::from_fn(|_| cx.focus_handle()),
-            dates,
+            text_focus: std::array::from_fn(|_| cx.focus_handle()),
+            fields: FormFields::new(cx),
             guest_msg_text: String::new(),
             guest_msg_focus: cx.focus_handle(),
             video_call: VideoCallState::new(InviteSettings::default()),
@@ -167,15 +165,11 @@ impl EventEditor {
             existing_calendar_id,
             read_only,
             recurring,
+            alarm_count: 1,
             organizer_is_me,
-            viewport_width: 1440.,
-            edit_series: None,
             on_close: None,
-            on_save: None,
             on_save_request: None,
-            on_delete: None,
             on_delete_request: None,
-            on_scope: None,
             on_add_attendee: None,
             on_remove_attendee: None,
             on_remind_attendee: None,
@@ -188,18 +182,13 @@ impl EventEditor {
         }
     }
 
-    pub(crate) fn with_series_action(mut self, action: Option<EditorHandler>) -> Self {
-        self.edit_series = action;
+    pub fn alarm_count(mut self, count: usize) -> Self {
+        self.alarm_count = count;
         self
     }
 
     pub fn on_close(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Rc::new(f));
-        self
-    }
-
-    pub fn on_save(mut self, f: impl Fn(&EventForm, &mut Window, &mut App) + 'static) -> Self {
-        self.on_save = Some(Rc::new(f));
         self
     }
 
@@ -211,24 +200,11 @@ impl EventEditor {
         self
     }
 
-    pub fn on_delete(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.on_delete = Some(Rc::new(f));
-        self
-    }
-
     pub fn on_delete_request(
         mut self,
         f: impl Fn(DeleteEventRequest, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_delete_request = Some(Rc::new(f));
-        self
-    }
-
-    pub fn on_scope(
-        mut self,
-        f: impl Fn(CalendarEditScope, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_scope = Some(Rc::new(f));
         self
     }
 
@@ -335,15 +311,6 @@ impl EventEditor {
         cx.notify();
     }
 
-    pub fn set_viewport_width(&mut self, width: f32, cx: &mut Context<Self>) {
-        self.viewport_width = width;
-        cx.notify();
-    }
-
-    pub fn is_docked(&self) -> bool {
-        self.viewport_width >= DOCK_MIN_WIDTH
-    }
-
     pub fn set_scope_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.prompt = open.then_some(EditorPrompt::SaveScope);
         cx.notify();
@@ -367,7 +334,7 @@ impl EventEditor {
 
     pub fn request_delete(&mut self, cx: &mut Context<Self>) {
         let other_guests = self.other_guest_count();
-        if self.recurring && self.edit_series.is_none() {
+        if self.recurring {
             self.prompt = Some(EditorPrompt::DeleteScope);
         } else if other_guests > 0 && self.organizer_is_me {
             self.prompt = Some(EditorPrompt::Cancel {
@@ -382,6 +349,10 @@ impl EventEditor {
     }
 
     pub(crate) fn dismiss_dialog(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.fields.close_menu() {
+            cx.notify();
+            return true;
+        }
         if self.prompt.is_some() {
             self.prompt = None;
             cx.notify();
@@ -396,7 +367,7 @@ impl EventEditor {
     }
 
     pub fn set_form(&mut self, form: EventForm, cx: &mut Context<Self>) {
-        self.dates = [form.start_date.to_string(), form.end_date.to_string()];
+        self.fields.clear_drafts();
         self.form = form;
         cx.notify();
     }
@@ -522,7 +493,7 @@ impl EventEditor {
         guests_besides_organizer(&self.attendees, self.my_addresses()).len()
     }
 
-    fn current_diff(&self) -> crate::calendar_ui::send_preview::FormDiff {
+    pub(super) fn current_diff(&self) -> crate::calendar_ui::send_preview::FormDiff {
         compute_form_diff(
             &self.baseline_form,
             &self.form,
@@ -532,7 +503,7 @@ impl EventEditor {
         )
     }
 
-    fn current_preview(&self) -> SendPreview {
+    pub(super) fn current_preview(&self) -> SendPreview {
         let diff = self.current_diff();
         let host = self
             .scheduling_info
@@ -852,10 +823,7 @@ impl EventEditor {
             find_common_free_slot(&self.availability, self.form.start_date, s + 60_000, dur)
         {
             self.form = super::with_start(&self.form, date, &time);
-            self.dates = [
-                self.form.start_date.to_string(),
-                self.form.end_date.to_string(),
-            ];
+            self.fields.clear_drafts();
             self.no_free_slot = false;
         } else {
             self.no_free_slot = true;
@@ -962,7 +930,7 @@ impl EventEditor {
         if self.validated_form().is_err() {
             return;
         }
-        if self.recurring && self.edit_series.is_none() && self.on_scope.is_some() {
+        if self.recurring {
             self.prompt = Some(EditorPrompt::SaveScope);
             cx.notify();
             return;
@@ -977,13 +945,6 @@ impl EventEditor {
         cx: &mut Context<Self>,
     ) {
         self.prompt = None;
-        if let Some(cb) = self.on_scope.clone()
-            && self.on_save_request.is_none()
-        {
-            cb(scope, window, cx);
-            cx.notify();
-            return;
-        }
         self.proceed_save_with_scope(Some(scope), window, cx);
     }
 
@@ -1035,8 +996,6 @@ impl EventEditor {
                 message,
             };
             cb(&req, window, cx);
-        } else if let Some(cb) = self.on_save.clone() {
-            cb(&form, window, cx);
         }
         cx.notify();
     }
@@ -1077,718 +1036,20 @@ impl EventEditor {
                 window,
                 cx,
             );
-        } else if let Some(cb) = self.on_delete.clone() {
-            cb(window, cx);
         }
         cx.notify();
     }
 
-    fn validated_form(&self) -> Result<EventForm, StringKey> {
-        let mut form = self.form.clone();
-        form.start_date = self.dates[0].parse().map_err(|_| StringKey::CvErrTime)?;
-        form.end_date = self.dates[1].parse().map_err(|_| StringKey::CvErrTime)?;
-        if let Some(error) = super::validate_form(&form) {
-            return Err(error);
+    pub(super) fn validated_form(&self) -> Result<EventForm, StringKey> {
+        match super::validate_form(&self.form) {
+            Some(error) => Err(error),
+            None => Ok(self.form.clone()),
         }
-        Ok(form)
-    }
-
-    fn text_input(&self, index: usize, placeholder: &str, cx: &mut Context<Self>) -> Div {
-        let value = [
-            &self.form.summary,
-            &self.form.location,
-            &self.form.description,
-            &self.form.conference,
-            &self.dates[0],
-            &self.dates[1],
-            &self.form.start_time,
-            &self.form.end_time,
-            &self.form.guests,
-        ][index];
-        let p = self.env.palette();
-        if self.read_only {
-            return input_div(value, placeholder, p);
-        }
-        let mut input = TextField::bound(
-            &self.field_focus[index],
-            value,
-            p,
-            cx,
-            move |editor, text, _| {
-                let old_start = (editor.form.start_date, editor.form.start_time.clone());
-                let old_end = (editor.form.end_date, editor.form.end_time.clone());
-                let field = match index {
-                    0 => &mut editor.form.summary,
-                    1 => &mut editor.form.location,
-                    2 => &mut editor.form.description,
-                    3 => &mut editor.form.conference,
-                    4 | 5 => &mut editor.dates[index - 4],
-                    6 => &mut editor.form.start_time,
-                    7 => &mut editor.form.end_time,
-                    _ => &mut editor.form.guests,
-                };
-                *field = text.to_owned();
-                if index == 4 || index == 6 {
-                    editor.sync_start_preserving_duration(old_start, old_end);
-                }
-            },
-        )
-        .placeholder(placeholder.to_owned())
-        .boxed();
-        if index == 2 {
-            input = input.multiline().max_chars(5000);
-        }
-        div()
-            .debug_selector(move || format!("event-text-{index}"))
-            .child(input)
-    }
-
-    fn sync_start_preserving_duration(
-        &mut self,
-        old_start: (chrono::NaiveDate, String),
-        old_end: (chrono::NaiveDate, String),
-    ) {
-        if let Ok(date) = self.dates[0].parse::<chrono::NaiveDate>() {
-            self.form.start_date = date;
-        }
-        self.form = super::preserve_duration(&self.form, old_start, old_end);
-        self.dates[0] = self.form.start_date.to_string();
-        self.dates[1] = self.form.end_date.to_string();
-    }
-
-    fn recurrence_section(&self, p: &crate::theme::Palette, cx: &mut Context<Self>) -> Div {
-        let env = &self.env;
-        let form = &self.form;
-        let rec = &form.rec;
-        let editable = !self.read_only;
-
-        if let Some(custom) = &form.rec_custom {
-            return field(
-                env.t(StringKey::CvRepeat),
-                p,
-                div()
-                    .debug_selector(|| "recurrence-custom".into())
-                    .px_2()
-                    .py_1p5()
-                    .rounded_md()
-                    .bg(rgb(p.warning_subtle))
-                    .child(
-                        div()
-                            .fs_xs()
-                            .text_color(rgb(p.text3))
-                            .child(env.t(StringKey::CvRecCustom)),
-                    )
-                    .child(
-                        div()
-                            .mt_1()
-                            .fs_xs()
-                            .text_color(rgb(p.text))
-                            .child(custom.clone()),
-                    )
-                    .when(editable, |el| {
-                        el.child(
-                            div()
-                                .id("rec-replace")
-                                .debug_selector(|| "rec-replace".into())
-                                .mt_2()
-                                .cursor_pointer()
-                                .fs_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(p.accent))
-                                .on_click(cx.listener(|editor, _, _, cx| {
-                                    editor.form.rec_custom = None;
-                                    editor.form =
-                                        super::with_freq(&editor.form, RecurrenceFreq::Weekly);
-                                    cx.notify();
-                                }))
-                                .child(env.t(StringKey::CvRecReplace)),
-                        )
-                    }),
-            );
-        }
-
-        let freq_row = div()
-            .debug_selector(|| "recurrence-freq".into())
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .fs_md()
-                    .text_color(rgb(p.text))
-                    .child(freq_label(env, rec.freq))
-                    .id("event-frequency")
-                    .when(editable, |el| {
-                        el.cursor_pointer()
-                            .on_click(cx.listener(|editor, _, _, cx| {
-                                use RecurrenceFreq::*;
-                                let next = match editor.form.rec.freq {
-                                    None => Daily,
-                                    Daily => Weekly,
-                                    Weekly => Monthly,
-                                    Monthly => Yearly,
-                                    Yearly => None,
-                                };
-                                editor.form = super::with_freq(&editor.form, next);
-                                cx.notify();
-                            }))
-                    }),
-            );
-
-        if rec.freq == RecurrenceFreq::None {
-            return field(env.t(StringKey::CvRepeat), p, freq_row);
-        }
-
-        let unit_label = match rec.freq {
-            RecurrenceFreq::Daily => env.t(StringKey::CvUnitDay),
-            RecurrenceFreq::Weekly => env.t(StringKey::CvUnitWeek),
-            RecurrenceFreq::Monthly => env.t(StringKey::CvUnitMonth),
-            RecurrenceFreq::Yearly => env.t(StringKey::CvUnitYear),
-            RecurrenceFreq::None => "",
-        };
-
-        let interval_row = div()
-            .debug_selector(|| "recurrence-interval".into())
-            .flex()
-            .items_center()
-            .gap_2()
-            .mt_1()
-            .child(
-                div()
-                    .fs_xs()
-                    .text_color(rgb(p.text3))
-                    .child(env.t(StringKey::CvEvery)),
-            )
-            .child(
-                div()
-                    .id("rec-interval")
-                    .debug_selector(|| "rec-interval".into())
-                    .child(input_div(&rec.interval.to_string(), "1", p).w(px(64.)))
-                    .when(editable, |el| {
-                        el.cursor_pointer()
-                            .on_click(cx.listener(|editor, _, _, cx| {
-                                let next = editor.form.rec.interval + 1;
-                                editor.form.rec.interval = if next > super::MAX_REC_INTERVAL {
-                                    1
-                                } else {
-                                    next
-                                };
-                                cx.notify();
-                            }))
-                    }),
-            )
-            .child(div().fs_xs().text_color(rgb(p.text3)).child(unit_label));
-
-        let weekday_row = (rec.freq == RecurrenceFreq::Weekly).then(|| {
-            let mut days: Vec<Div> = Vec::new();
-            for (i, &d) in WEEKDAYS.iter().enumerate() {
-                let on = rec.byday.iter().any(|b| b == d);
-                days.push(
-                    div().child(
-                        div()
-                            .id(crate::calendar_ui::blocks::named_id("rec-day", i))
-                            .debug_selector(|| format!("rec-day-{d}"))
-                            .w(px(28.))
-                            .h(px(24.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .fs_xs()
-                            .rounded_sm()
-                            .when(on, |el| el.bg(rgb(p.accent)).text_color(rgb(p.on_accent)))
-                            .when(!on, |el| {
-                                el.border_1()
-                                    .border_color(rgb(p.border))
-                                    .text_color(rgb(p.text2))
-                            })
-                            .when(editable, |el| {
-                                el.cursor_pointer().on_click(cx.listener(
-                                    move |editor, _, _, cx| {
-                                        let byday = &mut editor.form.rec.byday;
-                                        if let Some(pos) = byday.iter().position(|b| b == d) {
-                                            byday.remove(pos);
-                                        } else {
-                                            byday.push(d.to_owned());
-                                        }
-                                        byday.sort_by_key(|b| {
-                                            WEEKDAYS.iter().position(|w| w == b).unwrap_or(0)
-                                        });
-                                        cx.notify();
-                                    },
-                                ))
-                            })
-                            .child(d.chars().take(2).collect::<String>()),
-                    ),
-                );
-            }
-            div()
-                .debug_selector(|| "recurrence-days".into())
-                .flex()
-                .gap_1()
-                .mt_1()
-                .children(days)
-        });
-
-        let end_label = match &rec.end {
-            RecurrenceEnd::Never => env.t(StringKey::CvEndNever).to_owned(),
-            RecurrenceEnd::Until(d) => {
-                format!("{} {}", env.t(StringKey::CvEndUntil), d.format("%Y-%m-%d"))
-            }
-            RecurrenceEnd::Count(n) => format!("{} {n}", env.t(StringKey::CvEndCount)),
-        };
-        let end_row = div()
-            .debug_selector(|| "recurrence-end".into())
-            .mt_1()
-            .fs_xs()
-            .text_color(rgb(p.text3))
-            .child(
-                div()
-                    .id("rec-end")
-                    .debug_selector(|| "rec-end".into())
-                    .child(format!("{}: {end_label}", env.t(StringKey::CvRecEnds)))
-                    .when(editable, |el| {
-                        el.cursor_pointer()
-                            .text_color(rgb(p.text2))
-                            .on_click(cx.listener(|editor, _, _, cx| {
-                                let start = editor.form.start_date;
-                                editor.form.rec.end = match &editor.form.rec.end {
-                                    RecurrenceEnd::Never => RecurrenceEnd::Until(start),
-                                    RecurrenceEnd::Until(_) => RecurrenceEnd::Count(2),
-                                    RecurrenceEnd::Count(n) => {
-                                        if *n >= super::MAX_REC_INTERVAL {
-                                            RecurrenceEnd::Never
-                                        } else {
-                                            RecurrenceEnd::Count(n + 1)
-                                        }
-                                    }
-                                };
-                                cx.notify();
-                            }))
-                    }),
-            );
-
-        field(
-            env.t(StringKey::CvRepeat),
-            p,
-            div()
-                .child(freq_row)
-                .child(interval_row)
-                .when_some(weekday_row, |el, row| el.child(row))
-                .child(end_row),
-        )
     }
 }
 
-impl gpui::Render for EventEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let env = self.env.clone();
-        let p = env.palette();
-        let docked = self.is_docked();
-        let heading = if self.edit_series.is_some() {
-            env.t(StringKey::CvScopeThis)
-        } else if self.recurring {
-            env.t(StringKey::CvScopeAll)
-        } else if self.existing_calendar_id.is_some() {
-            env.t(StringKey::CvEditorEdit)
-        } else {
-            env.t(StringKey::CvEditorNew)
-        };
-        let form = self.form.clone();
-        let has_save = self.on_save_request.is_some() || self.on_save.is_some();
-        let on_close = self.on_close.clone();
-        let read_only = self.read_only;
-
-        let checked = self.validated_form();
-        let diff = self.current_diff();
-        let preview = self.current_preview();
-        let action = save_action(&preview, self.is_existing());
-        let show_guest_msg = !read_only && will_send(&preview) && !self.silent;
-        let show_publish = self.is_existing()
-            && self.organizer_is_me
-            && !read_only
-            && !diff.unsaved
-            && self.on_publish_event.is_some();
-
-        let cal_name = self
-            .calendars
-            .iter()
-            .find(|c| Some(c.id) == form.calendar_id)
-            .map(|c| c.display_name.clone())
-            .unwrap_or_else(|| env.t(StringKey::CvCalendar).to_owned());
-
-        let alarm_text = match &form.alarm {
-            AlarmChoice::Custom => env.t(StringKey::CvAlarmCustom).replace(" ({n})", ""),
-            other => alarm_label(&env, &other.id()).to_owned(),
-        };
-
-        let transparency_text = match form.transparency {
-            Transparency::Opaque => env.t(StringKey::CvBusy),
-            Transparency::Transparent => env.t(StringKey::CvFree),
-        };
-
-        let vc_paste_focus = self.vc_paste_focus.clone();
-        let video_call_el = render_video_call_field(self, &vc_paste_focus, cx);
-        let attendees_el = (!self.attendees.is_empty()
-            || (self.organizer_is_me && !read_only)
-            || self.on_add_attendee.is_some()
-            || self
-                .scheduling_info
-                .as_ref()
-                .is_some_and(|i| i.invitation.is_some()))
-        .then(|| render_attendees_section(self, diff.unsaved, cx));
-        let send_preview_el = (!read_only)
-            .then(|| render_send_preview_line(self, &preview, cx))
-            .flatten();
-        let prompt_el = self.prompt.clone().map(|pr| render_prompt(self, &pr, cx));
-
-        let guest_msg_el = show_guest_msg.then(|| {
-            field(
-                &format!(
-                    "{} ({})",
-                    env.t(StringKey::IvMessage),
-                    env.t(StringKey::IvOptional)
-                ),
-                p,
-                div()
-                    .debug_selector(|| "guest-message-field".into())
-                    .child(
-                        TextField::bound(
-                            &self.guest_msg_focus,
-                            &self.guest_msg_text,
-                            p,
-                            cx,
-                            |ed, text, _| ed.guest_msg_text = text.to_owned(),
-                        )
-                        .placeholder(env.t(StringKey::IvMessage))
-                        .multiline()
-                        .max_chars(2000)
-                        .boxed(),
-                    )
-                    .child(
-                        div()
-                            .mt_1()
-                            .fs_xs()
-                            .text_color(rgb(p.text3))
-                            .child(env.t(StringKey::IvMessageHelp)),
-                    ),
-            )
-        });
-
-        let panel = div()
-            .id("event-editor")
-            .h_full()
-            .overflow_y_scroll()
-            .debug_selector(|| "event-editor".into())
-            .flex()
-            .flex_col()
-            .when(docked, |el| {
-                el.w(px(360.))
-                    .flex_none()
-                    .border_l_1()
-                    .border_color(rgb(p.border))
-            })
-            .when(!docked, |el| {
-                el.absolute()
-                    .top(px(0.))
-                    .right(px(0.))
-                    .bottom(px(0.))
-                    .w(px(360.))
-                    .border_l_1()
-                    .border_color(rgb(p.border))
-                    .shadow_lg()
-            })
-            .bg(rgb(p.content))
-            .p_4()
-            .child(
-                div()
-                    .debug_selector(|| "editor-heading".into())
-                    .flex()
-                    .items_baseline()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .fs_lg()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.text))
-                                    .child(heading),
-                            )
-                            .when(self.recurring, |el| {
-                                el.child(
-                                    div()
-                                        .fs_xs()
-                                        .text_color(rgb(p.text3))
-                                        .child(env.t(StringKey::CvRecurring)),
-                                )
-                            }),
-                    )
-                    .when_some(self.edit_series.clone(), |el, action| {
-                        el.child(
-                            div()
-                                .id("edit-series")
-                                .cursor_pointer()
-                                .fs_md()
-                                .text_color(rgb(p.accent))
-                                .on_click(move |_, window, cx| action(window, cx))
-                                .child(env.t(StringKey::CvScopeAll)),
-                        )
-                    }),
-            )
-            .child(field(
-                env.t(StringKey::CvTitle),
-                p,
-                self.text_input(0, env.t(StringKey::CvTitlePh), cx),
-            ))
-            .child(field(
-                if form.all_day {
-                    env.t(StringKey::CvAllDay)
-                } else {
-                    env.t(StringKey::CvWhen)
-                },
-                p,
-                div()
-                    .debug_selector(|| "editor-when".into())
-                    .children((0..2).map(|i| {
-                        div()
-                            .flex()
-                            .gap_1()
-                            .mb_1()
-                            .child(self.text_input(4 + i, "YYYY-MM-DD", cx))
-                            .when(!form.all_day, |el| {
-                                el.child(self.text_input(6 + i, "HH:MM", cx))
-                            })
-                    }))
-                    .when_some(checked.as_ref().err(), |el, error| {
-                        el.child(div().fs_md().text_color(rgb(p.danger)).child(env.t(*error)))
-                    })
-                    .child(
-                        div()
-                            .debug_selector(|| "editor-allday-toggle".into())
-                            .mt_1()
-                            .fs_xs()
-                            .text_color(rgb(if form.all_day { p.accent } else { p.text3 }))
-                            .child(env.t(StringKey::CvAllDay))
-                            .id("event-all-day")
-                            .when(!read_only, |el| {
-                                el.cursor_pointer()
-                                    .on_click(cx.listener(|editor, _, _, cx| {
-                                        editor.form =
-                                            super::with_all_day(&editor.form, !editor.form.all_day);
-                                        cx.notify();
-                                    }))
-                            }),
-                    )
-                    .when(!form.all_day, |el| {
-                        let label = match &form.tzid {
-                            Some(z) => z.clone(),
-                            None => env.t(StringKey::CvTimezoneFloating).to_owned(),
-                        };
-                        el.child(
-                            div()
-                                .debug_selector(|| "editor-tz".into())
-                                .mt_1()
-                                .fs_xs()
-                                .text_color(rgb(if form.tzid.is_some() {
-                                    p.text2
-                                } else {
-                                    p.text3
-                                }))
-                                .child(format!("{}: {label}", env.t(StringKey::CvTimezone)))
-                                .id("event-tz")
-                                .when(!read_only, |el| {
-                                    el.cursor_pointer()
-                                        .on_click(cx.listener(|editor, _, _, cx| {
-                                            editor.form.tzid = match &editor.form.tzid {
-                                                Some(_) => None,
-                                                None => iana_time_zone::get_timezone().ok(),
-                                            };
-                                            cx.notify();
-                                        }))
-                                }),
-                        )
-                    }),
-            ))
-            .child(field(
-                env.t(StringKey::CvCalendar),
-                p,
-                div().child(input_div(&cal_name, "", p)).when(
-                    self.existing_calendar_id.is_some(),
-                    |el| {
-                        el.child(
-                            div()
-                                .mt_1()
-                                .fs_xs()
-                                .italic()
-                                .text_color(rgb(p.text3))
-                                .child(env.t(StringKey::CvCalendarFixed)),
-                        )
-                    },
-                ),
-            ))
-            .when_some(attendees_el, |el, sec| el.child(sec))
-            .child(field(
-                env.t(StringKey::CvLocation),
-                p,
-                div()
-                    .child(self.text_input(1, env.t(StringKey::CvLocation), cx))
-                    .child(video_call_el),
-            ))
-            .child(field(
-                env.t(StringKey::CvDescription),
-                p,
-                self.text_input(2, env.t(StringKey::CvDescription), cx),
-            ))
-            .when(self.edit_series.is_none(), |el| {
-                el.child(self.recurrence_section(p, cx))
-            })
-            .child(field(
-                env.t(StringKey::CvAlarm),
-                p,
-                div().child(
-                    div()
-                        .debug_selector(|| "alarm-row".into())
-                        .fs_md()
-                        .text_color(rgb(p.text))
-                        .child(alarm_text)
-                        .id("event-alarm")
-                        .when(!read_only && form.alarm != AlarmChoice::Custom, |el| {
-                            el.cursor_pointer()
-                                .on_click(cx.listener(|editor, _, _, cx| {
-                                    let id = editor.form.alarm.id();
-                                    let next = ALARM_PRESETS
-                                        .iter()
-                                        .position(|v| v.0 == id)
-                                        .map_or(0, |i| (i + 1) % ALARM_PRESETS.len());
-                                    editor.form.alarm = AlarmChoice::from_id(ALARM_PRESETS[next].0);
-                                    cx.notify();
-                                }))
-                        }),
-                ),
-            ))
-            .child(field(
-                env.t(StringKey::CvShowAs),
-                p,
-                div().child(
-                    div()
-                        .debug_selector(|| "transparency-row".into())
-                        .fs_md()
-                        .text_color(rgb(p.text))
-                        .child(transparency_text)
-                        .id("event-busy")
-                        .when(!read_only, |el| {
-                            el.cursor_pointer()
-                                .on_click(cx.listener(|editor, _, _, cx| {
-                                    editor.form.transparency = match editor.form.transparency {
-                                        Transparency::Transparent => Transparency::Opaque,
-                                        Transparency::Opaque => Transparency::Transparent,
-                                    };
-                                    cx.notify();
-                                }))
-                        }),
-                ),
-            ))
-            .when_some(guest_msg_el, |el, gm| el.child(gm))
-            .when_some(send_preview_el, |el, sp| el.child(sp))
-            .when_some(prompt_el, |el, pr| el.child(pr))
-            .child(
-                div()
-                    .debug_selector(|| "editor-footer".into())
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_3()
-                    .mt_4()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(rgb(p.border))
-                    .when(
-                        !read_only
-                            && self.existing_calendar_id.is_some()
-                            && (self.on_delete.is_some() || self.on_delete_request.is_some()),
-                        |el| {
-                            el.child(
-                                div()
-                                    .id("editor-delete")
-                                    .debug_selector(|| "editor-delete".into())
-                                    .cursor_pointer()
-                                    .text_color(rgb(p.danger))
-                                    .on_click(cx.listener(|v, _, _, cx| v.request_delete(cx)))
-                                    .child(env.t(StringKey::CvDelete)),
-                            )
-                        },
-                    )
-                    .when(show_publish, |el| {
-                        el.child(
-                            div()
-                                .id("editor-publish")
-                                .debug_selector(|| "editor-publish".into())
-                                .cursor_pointer()
-                                .fs_xs()
-                                .text_color(rgb(p.accent))
-                                .on_click(cx.listener(|v, _, _, cx| v.open_publish_prompt(cx)))
-                                .child(env.t(StringKey::OtInfoOpen)),
-                        )
-                    })
-                    .when(!read_only && !has_save, |el| {
-                        el.child(
-                            div()
-                                .fs_md()
-                                .text_color(rgb(p.text2))
-                                .child(match env.lang {
-                                    ferripost_core::Language::En => {
-                                        "Saving is unavailable in this preview."
-                                    }
-                                    ferripost_core::Language::De => {
-                                        "Speichern ist in dieser Vorschau nicht verfügbar."
-                                    }
-                                }),
-                        )
-                    })
-                    .when(!read_only && has_save, |el| {
-                        el.child(
-                            div()
-                                .id("editor-save")
-                                .debug_selector(|| "editor-save".into())
-                                .cursor_pointer()
-                                .px_3()
-                                .py_1p5()
-                                .rounded_md()
-                                .bg(rgb(p.accent))
-                                .fs_md()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(p.on_accent))
-                                .on_click(cx.listener(|ed, _: &gpui::ClickEvent, window, cx| {
-                                    ed.handle_save_clicked(window, cx);
-                                }))
-                                .child(save_button_label(&env, action)),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("editor-close")
-                            .debug_selector(|| "editor-close".into())
-                            .cursor_pointer()
-                            .fs_md()
-                            .text_color(rgb(p.text3))
-                            .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
-                                if let Some(cb) = &on_close {
-                                    cb(window, cx);
-                                }
-                            }))
-                            .child(env.t(StringKey::CvClose)),
-                    ),
-            )
-            .text_color(rgb(p.text));
-
-        div()
-            .debug_selector(|| "editor-slot".into())
-            .flex()
-            .when(docked, |el| el.flex_none().h_full())
-            .when(!docked, |el| el.flex_1().min_w(px(0.)).relative())
-            .child(panel)
+impl FormView for EventEditor {
+    fn parts(&mut self) -> (&mut EventForm, &mut FormFields) {
+        (&mut self.form, &mut self.fields)
     }
 }

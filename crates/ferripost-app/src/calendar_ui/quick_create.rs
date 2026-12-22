@@ -1,30 +1,41 @@
-//! The quick-create popover:
-//! title, time, calendar — "More …" opens the full editor with the draft.
+//! The small form beside a marked slot of the grid. "More …" opens the full
+//! editor with the same draft.
 
-use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
 use ferripost_core::i18n::StringKey;
 use gpui::prelude::*;
-use gpui::{App, Context, FontWeight, Window, div, px, rgb};
+use gpui::{
+    App, Bounds, Context, FocusHandle, FontWeight, Pixels, Point, Size, Window, anchored, deferred,
+    div, point, px, rgb,
+};
 
-use crate::calendar_ui::types::{CalendarSummary, EventForm};
+use super::time_fields::{FormFields, FormView, calendar_select, time_fields};
+use super::types::{CalendarSummary, EventForm};
 use crate::reader::ReaderEnv;
 use crate::text_edit::TextField;
+use crate::type_scale::TypeScale as _;
+use crate::ui_kit::Look;
+
+const WIDTH: f32 = 320.;
+/// Enough for the form without an error line.
+const HEIGHT: f32 = 308.;
+const EDGE: f32 = 8.;
 
 /// A quick-create callback passing the form.
 pub type QuickFormHandler = Rc<dyn Fn(&EventForm, &mut Window, &mut App)>;
 /// A quick-create callback.
 pub type QuickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// A text-input styled div (GPUI headless renders the value as text).
-/// The quick-create popover.
 pub struct QuickCreate {
     env: ReaderEnv,
     form: EventForm,
+    fields: FormFields,
     calendars: Vec<CalendarSummary>,
-    /// Keyboard focus for the editable title field.
-    title_focus: gpui::FocusHandle,
+    /// The marked slot in the window.
+    beside: Bounds<Pixels>,
+    title_focus: FocusHandle,
+    focused: bool,
     on_save: Option<QuickFormHandler>,
     on_more: Option<QuickFormHandler>,
     on_cancel: Option<QuickHandler>,
@@ -35,13 +46,17 @@ impl QuickCreate {
         env: ReaderEnv,
         form: EventForm,
         calendars: Vec<CalendarSummary>,
+        beside: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
             env,
             form,
+            fields: FormFields::new(cx),
             calendars,
+            beside,
             title_focus: cx.focus_handle(),
+            focused: false,
             on_save: None,
             on_more: None,
             on_cancel: None,
@@ -68,187 +83,169 @@ impl QuickCreate {
         &self.form
     }
 
+    fn can_save(&self) -> bool {
+        self.form.calendar_id.is_some() && super::validate_form(&self.form).is_none()
+    }
+
     fn save(&self, window: &mut Window, cx: &mut App) {
-        if let Some(cb) = &self.on_save {
-            cb(&self.form, window, cx);
+        if self.can_save()
+            && let Some(save) = &self.on_save
+        {
+            save(&self.form, window, cx);
         }
     }
 }
 
-impl gpui::Render for QuickCreate {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let env = self.env.clone();
-        let p = env.palette();
-        let on_more = self.on_more.clone();
-        let on_cancel = self.on_cancel.clone();
-        let cal_name = self
-            .calendars
-            .iter()
-            .find(|c| Some(c.id) == self.form.calendar_id)
-            .map(|c| c.display_name.clone())
-            .unwrap_or_default();
-        let when_text = if self.form.all_day {
-            format!(
-                "{} · {}",
-                self.form.start_date.format("%Y-%m-%d"),
-                env.t(StringKey::CvAllDayShort)
-            )
-        } else {
-            format!(
-                "{} {} – {}",
-                self.form.start_date.format("%Y-%m-%d"),
-                self.form.start_time,
-                self.form.end_time
-            )
-        };
-        let summary = self.form.summary.clone();
-        let all_day = self.form.all_day;
+impl FormView for QuickCreate {
+    fn parts(&mut self) -> (&mut EventForm, &mut FormFields) {
+        (&mut self.form, &mut self.fields)
+    }
+}
 
-        div()
-            .id("quick-create")
-            .debug_selector(|| "quick-create".into())
-            .absolute()
-            .top(px(80.))
-            .left(px(80.))
-            .w(px(320.))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_4()
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(p.border))
-            .bg(rgb(p.raised))
-            .shadow_lg()
+/// Beside the slot, so that it stays visible, or else below it.
+fn place(slot: Bounds<Pixels>, window: Size<Pixels>) -> Point<Pixels> {
+    let (width, height, edge) = (px(WIDTH), px(HEIGHT), px(EDGE));
+    let top = slot.top().min(window.height - height - edge).max(edge);
+    if slot.right() + edge + width <= window.width - edge {
+        point(slot.right() + edge, top)
+    } else if slot.left() - width - edge >= edge {
+        point(slot.left() - width - edge, top)
+    } else {
+        let left = slot.left().min(window.width - width - edge).max(edge);
+        let below = slot.bottom() + px(6.);
+        point(left, below.min(window.height - height - edge).max(edge))
+    }
+}
+
+impl gpui::Render for QuickCreate {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focused {
+            self.focused = true;
+            window.focus(&self.title_focus);
+        }
+        self.fields.drop_left_drafts(window);
+        let env = self.env.clone();
+        let look = Look::new(env.theme, env.palette());
+        let p = look.palette;
+        let error = super::validate_form(&self.form);
+        let can_save = self.can_save();
+        let title = TextField::bound(
+            &self.title_focus,
+            &self.form.summary,
+            p,
+            cx,
+            |quick, text, _| quick.form.summary = text.to_owned(),
+        );
+
+        let card = crate::overlays::card::card("quick-create", WIDTH, look)
+            .occlude()
+            .pt(px(14.))
+            .px(px(16.))
+            .pb(px(12.))
+            .text_color(rgb(p.text))
+            .on_key_down(
+                cx.listener(|quick, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "enter" {
+                        cx.stop_propagation();
+                        quick.save(window, cx);
+                    }
+                }),
+            )
             .child(
                 div()
-                    .fs_xs()
+                    .mb(px(8.))
+                    .fs_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.accent))
                     .child(env.t(StringKey::CvQuickTitle)),
             )
-            // Editable title: focus + key handling, Enter saves.
             .child(
                 div()
-                    .id("quick-title")
                     .debug_selector(|| "quick-title".into())
-                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "enter" {
-                            cx.stop_propagation();
-                            this.save(window, cx);
-                        }
-                    }))
-                    .child(
-                        TextField::bound(&self.title_focus, &summary, p, cx, |this, text, _| {
-                            this.form.summary = text.to_owned();
-                        })
-                        .placeholder(env.t(StringKey::CvTitlePh))
-                        .boxed(),
-                    ),
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(title.placeholder(env.t(StringKey::CvTitlePh)).boxed()),
             )
             .child(
                 div()
-                    .debug_selector(|| "quick-when".into())
+                    .mt(px(10.))
+                    .child(time_fields(&env, &self.form, &self.fields, true, cx)),
+            )
+            .child(div().mt(px(10.)).child(calendar_select(
+                &self.calendars,
+                false,
+                &self.form,
+                &self.fields,
+                look,
+                cx,
+            )))
+            .children(error.map(|error| {
+                div()
+                    .mt(px(8.))
                     .fs_xs()
-                    .text_color(rgb(p.text2))
-                    .child(when_text),
-            )
-            // All-day toggle.
+                    .text_color(rgb(p.accent))
+                    .child(env.t(error))
+            }))
             .child(
                 div()
-                    .id("quick-allday")
-                    .debug_selector(|| "quick-allday".into())
-                    .cursor_pointer()
-                    .fs_xs()
-                    .text_color(rgb(if all_day { p.accent } else { p.text3 }))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.form = super::with_all_day(&this.form, !this.form.all_day);
-                        cx.notify();
-                    }))
-                    .child(env.t(StringKey::CvAllDay)),
-            )
-            // Calendar switcher: click cycles writable calendars.
-            .child(
-                div()
-                    .id("quick-calendar")
-                    .debug_selector(|| "quick-calendar".into())
-                    .cursor_pointer()
-                    .fs_xs()
-                    .text_color(rgb(p.text3))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let writable: Vec<i64> = this
-                            .calendars
-                            .iter()
-                            .filter(|c| !c.read_only && c.holds_events())
-                            .map(|c| c.id)
-                            .collect();
-                        if writable.is_empty() {
-                            return;
-                        }
-                        let current = this
-                            .form
-                            .calendar_id
-                            .and_then(|id| writable.iter().position(|w| *w == id))
-                            .map(|i| i as i64)
-                            .unwrap_or(-1);
-                        let next = writable[((current + 1) as usize) % writable.len()];
-                        this.form.calendar_id = Some(next);
-                        cx.notify();
-                    }))
-                    .child(cal_name),
-            )
-            .child(
-                div()
+                    .mt(px(12.))
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap(px(12.))
                     .child(
-                        div()
-                            .id("quick-save")
-                            .debug_selector(|| "quick-save".into())
-                            .cursor_pointer()
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(p.accent))
-                            .fs_md()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(p.on_accent))
-                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
-                            .child(env.t(StringKey::CvSave)),
+                        look.small_primary("quick-save", env.t(StringKey::CvSave), can_save)
+                            .on_click(cx.listener(|quick, _, window, cx| quick.save(window, cx))),
                     )
-                    .child({
-                        let form = self.form.clone();
-                        let on_more = on_more.clone();
-                        div()
-                            .id("quick-more")
-                            .debug_selector(|| "quick-more".into())
-                            .cursor_pointer()
-                            .fs_md()
-                            .text_color(rgb(p.accent))
-                            .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
-                                if let Some(cb) = &on_more {
-                                    cb(&form, window, cx);
+                    .child(
+                        look.text_button("quick-more", env.t(StringKey::CvMoreOptions))
+                            .on_click(cx.listener(|quick, _, window, cx| {
+                                if let Some(more) = &quick.on_more {
+                                    more(&quick.form, window, cx);
                                 }
-                            }))
-                            .child(env.t(StringKey::CvMoreOptions))
-                    })
+                            })),
+                    )
                     .child(div().flex_1())
                     .child(
-                        div()
-                            .id("quick-cancel")
-                            .debug_selector(|| "quick-cancel".into())
-                            .cursor_pointer()
-                            .fs_md()
-                            .text_color(rgb(p.text3))
-                            .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
-                                if let Some(cb) = &on_cancel {
-                                    cb(window, cx);
+                        look.text_button("quick-cancel", env.t(StringKey::Cancel))
+                            .on_click(cx.listener(|quick, _, window, cx| {
+                                if let Some(cancel) = &quick.on_cancel {
+                                    cancel(window, cx);
                                 }
-                            }))
-                            .child(env.t(StringKey::Cancel)),
+                            })),
                     ),
-            )
-            .text_color(rgb(p.text))
+            );
+        deferred(
+            anchored()
+                .position(place(self.beside, window.viewport_size()))
+                .snap_to_window_with_margin(px(EDGE))
+                .child(card),
+        )
+        .with_priority(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::size;
+
+    #[test]
+    fn stands_beside_the_slot_and_inside_the_window() {
+        let window = size(px(1000.), px(700.));
+        let slot = |x: f32, y: f32, w: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(40.)));
+        assert_eq!(
+            place(slot(100., 200., 80.), window),
+            point(px(188.), px(200.))
+        );
+        assert_eq!(
+            place(slot(800., 200., 80.), window),
+            point(px(472.), px(200.))
+        );
+        // Near the bottom it moves up.
+        assert_eq!(place(slot(100., 600., 80.), window).y, px(384.));
+        // A slot over the whole width leaves only the room below.
+        assert_eq!(
+            place(slot(10., 100., 980.), window),
+            point(px(10.), px(146.))
+        );
     }
 }

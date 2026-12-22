@@ -4,7 +4,9 @@
 use chrono::NaiveDate;
 use ferripost_core::i18n::StringKey;
 
-use crate::calendar_ui::rrule::{MAX_INTERVAL, RecurrenceEnd, RecurrenceFreq, RecurrenceSpec};
+use crate::calendar_ui::rrule::{
+    MAX_INTERVAL, RecurrenceEnd, RecurrenceFreq, RecurrenceSpec, WEEKDAYS,
+};
 use crate::calendar_ui::types::EventForm;
 
 /// Validate a form (`validateForm`): returns the error key if invalid.
@@ -41,6 +43,21 @@ pub fn validate_form(form: &EventForm) -> Option<StringKey> {
         return Some(StringKey::CvErrUntil);
     }
     None
+}
+
+/// Turns a weekday of a weekly series on or off. One day always stays.
+pub fn with_weekday_toggled(form: &mut EventForm, day: &str) {
+    let days = &mut form.rec.byday;
+    match days.iter().position(|d| d == day) {
+        Some(_) if days.len() == 1 => {}
+        Some(at) => {
+            days.remove(at);
+        }
+        None => {
+            days.push(day.to_owned());
+            days.sort_by_key(|d| WEEKDAYS.iter().position(|w| w == d));
+        }
+    }
 }
 
 /// Change the recurrence frequency; weekly without days gets the start's
@@ -132,42 +149,35 @@ pub fn with_start(form: &EventForm, start_date: NaiveDate, start_time: &str) -> 
         next.start_time = start_time.to_owned();
         return next;
     };
-    let duration = (old_end - old_start).max(30);
-    let (end_date, end_time) = from_minutes(new_start + duration);
     next.start_date = start_date;
     next.start_time = start_time.to_owned();
+    let duration = old_end - old_start;
+    if duration <= 0 {
+        return next;
+    }
+    let (end_date, end_time) = from_minutes(new_start + duration);
     next.end_date = end_date;
     next.end_time = end_time;
     next
 }
 
-/// Recompute the end after the start moved, preserving the duration of the
-/// OLD start/end pair. `form` already carries the NEW start date/time;
-/// `old_start`/`old_end` are the values from before the edit. All-day events
-/// keep their length in days. Returns the updated form (end shifted).
-pub fn preserve_duration(
-    form: &EventForm,
-    old_start: (NaiveDate, String),
-    old_end: (NaiveDate, String),
-) -> EventForm {
-    let mut next = form.clone();
-    if form.all_day {
-        let dur_days = (old_end.0 - old_start.0).num_days().max(0);
-        next.end_date = form.start_date + chrono::Duration::days(dur_days);
-        return next;
-    }
-    let (Some(os), Some(oe), Some(ns)) = (
-        to_minutes(old_start.0, &old_start.1),
-        to_minutes(old_end.0, &old_end.1),
-        to_minutes(form.start_date, &form.start_time),
-    ) else {
-        return next;
+/// The times of a series after one of its occurrences was moved from
+/// `occurrence` to `moved`.
+pub fn moved_series(series: &EventForm, occurrence: &EventForm, moved: EventForm) -> EventForm {
+    let start = |form: &EventForm| {
+        let time = if form.all_day {
+            "00:00"
+        } else {
+            &form.start_time
+        };
+        to_minutes(form.start_date, time)
     };
-    let duration = (oe - os).max(30);
-    let (end_date, end_time) = from_minutes(ns + duration);
-    next.end_date = end_date;
-    next.end_time = end_time;
-    next
+    let (Some(first), Some(from), Some(to)) = (start(series), start(occurrence), start(&moved))
+    else {
+        return moved;
+    };
+    let (day, time) = from_minutes(first + to - from);
+    with_start(&moved, day, &time)
 }
 
 #[cfg(test)]
@@ -301,16 +311,30 @@ mod tests {
     }
 
     #[test]
-    fn preserve_duration_uses_old_pair() {
-        // Old: 09:00–10:00 (60 min). New start 14:00 → end 15:00.
-        let mut f = form();
-        f.start_date = d(2026, 7, 15);
-        f.start_time = "14:00".to_owned(); // already the NEW start
-        let old_start = (d(2026, 7, 15), "09:00".to_owned());
-        let old_end = (d(2026, 7, 15), "10:00".to_owned());
-        let out = preserve_duration(&f, old_start, old_end);
-        assert_eq!(out.start_time, "14:00");
-        assert_eq!(out.end_time, "15:00", "60-minute duration preserved");
-        assert_eq!(out.end_date, d(2026, 7, 15));
+    fn a_series_moves_as_far_as_its_occurrence() {
+        let series = form();
+        let mut occurrence = form();
+        occurrence.start_date = d(2026, 7, 22);
+        occurrence.end_date = d(2026, 7, 22);
+        let mut moved = occurrence.clone();
+        moved.start_time = "14:30".to_owned();
+        moved.end_time = "16:00".to_owned();
+        let out = moved_series(&series, &occurrence, moved);
+        assert_eq!(out.start_date, d(2026, 7, 15));
+        assert_eq!(
+            (out.start_time, out.end_time),
+            ("14:30".into(), "16:00".into())
+        );
+    }
+
+    #[test]
+    fn a_weekly_series_keeps_one_day() {
+        let mut form = with_freq(&form(), RecurrenceFreq::Weekly);
+        with_weekday_toggled(&mut form, "WE");
+        assert_eq!(form.rec.byday, ["WE"]);
+        with_weekday_toggled(&mut form, "MO");
+        assert_eq!(form.rec.byday, ["MO", "WE"]);
+        with_weekday_toggled(&mut form, "WE");
+        assert_eq!(form.rec.byday, ["MO"]);
     }
 }

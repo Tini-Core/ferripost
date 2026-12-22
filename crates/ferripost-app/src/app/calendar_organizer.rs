@@ -27,7 +27,7 @@ use crate::calendar_ui::{
 };
 use crate::shell::{Shell, ShellView};
 
-use super::calendar::{existing_form, form_patch, new_uid};
+use super::calendar::{edit_patch, form_patch, new_uid};
 use super::services::dav_sq;
 
 impl Shell {
@@ -333,36 +333,14 @@ impl Shell {
                     if object.calendar_id != calendar_id {
                         return Err(rusqlite::Error::InvalidQuery);
                     }
-                    let rid = self.edit_rid_for(object_id);
-                    let original =
-                        existing_form(&object, rid).ok_or(rusqlite::Error::InvalidQuery)?;
-                    if original.start_date == req.form.start_date
-                        && original.end_date == req.form.end_date
-                        && original.start_time == req.form.start_time
-                        && original.end_time == req.form.end_time
-                        && original.all_day == req.form.all_day
-                    {
-                        patch.time = None;
-                    }
-                    if req.form.rec_custom.is_some() || original.rec == req.form.rec {
-                        patch.rrule = None;
-                    }
-                    if let Some(time) = &mut patch.time
-                        && req.form.tzid == original.tzid
-                    {
-                        time.tzid.clone_from(&object.tzid);
-                    }
-                    let scope = match req.scope {
-                        Some(CalendarEditScope::This) => EditScope::This,
-                        Some(CalendarEditScope::Following) => EditScope::Following,
-                        Some(CalendarEditScope::All) => EditScope::All,
-                        None => {
-                            if rid.is_some() {
-                                EditScope::This
-                            } else {
-                                EditScope::All
-                            }
-                        }
+                    let rid = self.edit_rid(object_id);
+                    let scope = edit_scope(req.scope, rid);
+                    let attendees = patch.attendees.take();
+                    let organizer = patch.organizer.take();
+                    let patch = dav::EventPatch {
+                        attendees,
+                        organizer,
+                        ..edit_patch(&object, rid, scope, &req.form)?
                     };
                     let args = dav::UpdateArgs {
                         scope,
@@ -505,20 +483,8 @@ impl Shell {
             let server_sends = server_sends_invitations(&account);
             let own = super::caldav::own_address(&account);
 
-            let rid = self.edit_rid_for(object_id);
-            let scope = match req.scope {
-                Some(CalendarEditScope::This) => EditScope::This,
-                Some(CalendarEditScope::Following) => EditScope::Following,
-                Some(CalendarEditScope::All) => EditScope::All,
-                None => {
-                    if rid.is_some() {
-                        EditScope::This
-                    } else {
-                        EditScope::All
-                    }
-                }
-            };
-
+            let rid = self.edit_rid(object_id);
+            let scope = edit_scope(req.scope, rid);
             let del = dav::delete_from_ics(&object.ics, scope, rid, now_ms, false)
                 .map_err(|_| rusqlite::Error::InvalidQuery)?;
             match del {
@@ -894,4 +860,15 @@ fn enqueue_imip_outbox(
     let msg_id = format!("<{uid}>");
     repos::enqueue_outbox(tx, mail_account_id, &payload.to_string(), now_ms, &msg_id)
         .map_err(|_| rusqlite::Error::InvalidQuery)
+}
+
+/// Without an answer, an open occurrence stands for itself.
+fn edit_scope(chosen: Option<CalendarEditScope>, rid: Option<&str>) -> EditScope {
+    match chosen {
+        Some(CalendarEditScope::This) => EditScope::This,
+        Some(CalendarEditScope::Following) => EditScope::Following,
+        Some(CalendarEditScope::All) => EditScope::All,
+        None if rid.is_some() => EditScope::This,
+        None => EditScope::All,
+    }
 }

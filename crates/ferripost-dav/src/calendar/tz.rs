@@ -9,6 +9,14 @@ use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
 
+/// The names of all known time zones.
+pub fn time_zone_names() -> Vec<String> {
+    jiff::tz::db()
+        .available()
+        .map(|name| name.to_string())
+        .collect()
+}
+
 /// A wall-clock time (no zone attached).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Wall {
