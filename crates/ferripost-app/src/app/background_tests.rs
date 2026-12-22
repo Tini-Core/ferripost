@@ -695,7 +695,7 @@ fn system_lock_hooks_unmount_live_shell_even_when_lock_event_lags(cx: &mut TestA
         assert_eq!(observer.try_recv(), Ok(AppEvent::LockChanged(true)));
         if lag {
             for _ in 0..100 {
-                services.events().publish(AppEvent::OutboxChanged);
+                services.events().publish(AppEvent::AnnotationsChanged);
             }
         }
         cx.run_until_parked();
@@ -728,7 +728,7 @@ fn lagged_shell_reloads_mailbox_without_another_mail_event(cx: &mut TestAppConte
         MessageId::try_from(id).expect("id"),
     ));
     for _ in 0..100 {
-        services.events().publish(AppEvent::OutboxChanged);
+        services.events().publish(AppEvent::AnnotationsChanged);
     }
     cx.run_until_parked();
     assert!(shell.read_with(cx, |s, cx| {

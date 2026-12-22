@@ -289,9 +289,7 @@ impl LiveAppServices {
             ai_queue,
             apple,
             oauth: super::oauth::Clients::new(&vault),
-            outbox: ferripost_mail::outbox::EventDrivenOutboxWorker::new(
-                ferripost_mail::outbox::DEFAULT_UNDO_SECONDS,
-            ),
+            outbox: ferripost_mail::outbox::EventDrivenOutboxWorker::new(),
             mail: DbMailService {
                 db: Arc::clone(&db),
             },

@@ -6,7 +6,7 @@
 //!   account voice note, the live Ferris pose) and wires every rail and agenda
 //!   callback. Refreshes run at startup and on `MessageChanged`,
 //!   `FolderChanged`, `CalendarChanged`, `CalendarsRefreshed`,
-//!   `AccountChanged`, `OutboxChanged` and compose/draft mutations.
+//!   `AccountChanged` and compose/draft mutations.
 //! * The agenda entity stays the shell's `rail_agenda` (owned by
 //!   `app/calendar.rs`'s loader); [`Shell::sync_rail_agenda`] reconciles it
 //!   into the rail's interior slot and re-attaches the callbacks whenever
@@ -23,10 +23,10 @@
 //!   profiles (HTTPS, or plain HTTP to loopback hosts only; no probe result,
 //!   no green dot).
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use ferripost_core::AppEvent;
-use ferripost_core::i18n::{StringKey, fmt, t};
+use ferripost_core::i18n::{StringKey, t};
 use ferripost_db::DbError;
 use ferripost_db::repos;
 use gpui::{Context, Entity};
@@ -34,7 +34,7 @@ use gpui::{Context, Entity};
 use crate::calendar_ui::{CalendarInstance, RailAgenda};
 use crate::chrome::pane_frame::PaneId;
 use crate::chrome::swap_to_done;
-use crate::chrome::toast::{Countdown, Toast, ToastAction, ToastKind};
+use crate::chrome::toast::{Toast, ToastAction};
 use crate::composer::ComposerPhase;
 use crate::lists::WaitingRow;
 use crate::reader::{
@@ -44,7 +44,6 @@ use crate::shell::{Shell, ShellView};
 
 /// The toast id of the undo-send countdown (1 and 2 are the read-failed and
 /// dictation toasts; only one send can be pending at a time).
-const UNDO_TOAST_ID: u64 = 3;
 /// The toast ticker's period — fine enough for live countdown seconds.
 const TOAST_TICK_MS: u64 = 250;
 
@@ -135,13 +134,6 @@ fn join_link_of(ics: &str, recurrence_id: Option<&str>) -> Option<String> {
         }
     }
     None
-}
-
-/// `SystemTime` → milliseconds on the UNIX epoch (the toast clock).
-fn epoch_ms(time: SystemTime) -> i64 {
-    time.duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 /// Whose style Ferris writes in, with what is known about it.
@@ -235,8 +227,7 @@ impl Shell {
                     | AppEvent::FolderChanged(_)
                     | AppEvent::CalendarChanged(_)
                     | AppEvent::CalendarsRefreshed
-                    | AppEvent::AccountChanged(_)
-                    | AppEvent::OutboxChanged => {
+                    | AppEvent::AccountChanged(_) => {
                         shell.refresh_rail(cx);
                         shell.refresh_rail_agenda(cx);
                     }
@@ -325,18 +316,18 @@ impl Shell {
     /// Populates the rail's data from the DB and the live compose buffer.
     pub(crate) fn refresh_rail(&mut self, cx: &mut Context<Self>) {
         let now_ms = chrono::Local::now().timestamp_millis();
-        let (phase, draft_key, live_text, subject) = {
+        let (phase, live_text, subject) = {
             let sheet = self.compose_sheet.read(cx);
             let editor = sheet.editor();
             (
                 sheet.phase(),
-                sheet.draft_key().to_owned(),
                 editor.read(cx).document().to_plain_text().to_owned(),
                 sheet.subject().to_owned(),
             )
         };
         let composing = !matches!(phase, ComposerPhase::Idle | ComposerPhase::Sending);
-        let live_key = (composing && !live_text.trim().is_empty()).then_some(draft_key);
+        let live_key = (composing && !live_text.trim().is_empty())
+            .then(|| crate::composer::NEW_MESSAGE_SLOT.to_owned());
 
         // The style belongs to the account of the open conversation.
         let account = {
@@ -619,13 +610,8 @@ impl Shell {
         let Some(key) = self.rail_draft_keys.get(index).cloned() else {
             return;
         };
-        let is_live = {
-            let sheet = self.compose_sheet.read(cx);
-            !matches!(sheet.phase(), ComposerPhase::Idle | ComposerPhase::Sending)
-                && sheet.draft_key() == key
-        };
-        if is_live {
-            self.set_view(ShellView::Compose, cx);
+        if key == crate::composer::NEW_MESSAGE_SLOT {
+            self.new_compose(cx);
         } else {
             self.jump_to_thread(&key, cx);
         }
@@ -753,81 +739,6 @@ impl Shell {
             changed = true;
         }
 
-        // The undo-send countdown mirrors the composer's pending send.
-        let pending = {
-            let sheet = self.compose_sheet.read(cx);
-            sheet.send_queue().pending().cloned()
-        }
-        .filter(|pending| now < epoch_ms(pending.send_at));
-        let showing = self
-            .toasts
-            .current
-            .as_ref()
-            .filter(|toast| toast.id == UNDO_TOAST_ID && toast.countdown.is_some())
-            .cloned();
-        match pending {
-            Some(pending) => {
-                let send_at_ms = epoch_ms(pending.send_at);
-                let current_until = showing
-                    .as_ref()
-                    .and_then(|toast| toast.countdown.as_ref())
-                    .map(|countdown| countdown.until_ms);
-                if current_until != Some(send_at_ms) {
-                    let lang = self.state.read(cx).language;
-                    let addr = pending.from_addr.clone();
-                    // "{n}" stays literal in the template; the host fills in
-                    // the live seconds at render time.
-                    let template = fmt(
-                        lang,
-                        StringKey::ToastSendingIn,
-                        &[("addr", addr.as_str()), ("n", "{n}")],
-                    );
-                    let done = fmt(lang, StringKey::ToastSentAs, &[("addr", addr.as_str())]);
-                    self.toasts.push(
-                        Toast {
-                            id: UNDO_TOAST_ID,
-                            kind: ToastKind::Countdown,
-                            text: template.clone(),
-                            action: Some(ToastAction {
-                                label: t(lang, StringKey::ToastUndo).to_owned(),
-                                kbd: Some("Z".to_owned()),
-                            }),
-                            secondary: Some(ToastAction {
-                                label: t(lang, StringKey::ToastSendNow).to_owned(),
-                                kbd: None,
-                            }),
-                            ferris: false,
-                            dismiss: false,
-                            created_at_ms: now,
-                            duration_ms: None,
-                            expires_at_ms: None,
-                            countdown: Some(Countdown {
-                                until_ms: send_at_ms,
-                                text_template: template,
-                                done_text: done,
-                            }),
-                        },
-                        now,
-                    );
-                    changed = true;
-                }
-            }
-            None => {
-                // No send inside its window: an ended countdown was already
-                // swapped to its done text above; a still-running countdown
-                // whose send finished early ("Send now") is dropped.
-                if let Some(showing) = showing
-                    && showing
-                        .countdown
-                        .as_ref()
-                        .is_some_and(|countdown| now < countdown.until_ms)
-                {
-                    self.toasts.dismiss(UNDO_TOAST_ID, now);
-                    changed = true;
-                }
-            }
-        }
-
         // Live countdown seconds need a repaint every tick.
         if self
             .toasts
@@ -842,42 +753,25 @@ impl Shell {
         }
     }
 
-    /// The host's primary button: the countdown's "Undo" cancels the send;
-    /// any other toast's action simply acknowledges it.
     pub(crate) fn toast_primary(&mut self, cx: &mut Context<Self>) {
-        let is_undo = self
-            .toasts
-            .current
-            .as_ref()
-            .is_some_and(|toast| toast.id == UNDO_TOAST_ID && toast.countdown.is_some());
-        if is_undo || self.toast_undoes_removal() {
-            self.undo_last(cx);
-        }
-        self.dismiss_current_toast(cx);
+        self.press_toast(|toast| toast.action.as_ref(), cx);
     }
 
-    /// The host's secondary button: the countdown's "Send now" finishes the
-    /// undo window early so the outbox worker sends immediately.
     pub(crate) fn toast_secondary(&mut self, cx: &mut Context<Self>) {
-        let is_undo = self
-            .toasts
-            .current
-            .as_ref()
-            .is_some_and(|toast| toast.id == UNDO_TOAST_ID && toast.countdown.is_some());
-        if is_undo {
-            let outbox_id = {
-                let sheet = self.compose_sheet.read(cx);
-                sheet
-                    .send_queue()
-                    .pending()
-                    .map(|pending| pending.outbox_id)
-            };
-            if let Some(id) = outbox_id {
-                self.compose_sheet
-                    .update(cx, |sheet, cx| sheet.finish_undo_window(id, cx));
-            }
-        }
+        self.press_toast(|toast| toast.secondary.as_ref(), cx);
+    }
+
+    fn press_toast(
+        &mut self,
+        button: impl Fn(&Toast) -> Option<&ToastAction>,
+        cx: &mut Context<Self>,
+    ) {
+        let command = self.toasts.current.as_ref().and_then(button);
+        let command = command.map(|action| action.command);
         self.dismiss_current_toast(cx);
+        if let Some(command) = command {
+            self.run_toast_command(command, cx);
+        }
     }
 
     /// The host's dismiss button.

@@ -53,10 +53,24 @@ pub enum AppEvent {
     CalendarsRefreshed,
     SettingsChanged(SettingsKey),
     LockChanged(bool),
-    /// The outbox gained or lost a row (enqueue, cancel, send, failure).
-    OutboxChanged,
+    /// A mail left the outbox or finally failed.
+    MailFinished {
+        outbox_id: i64,
+        outcome: MailOutcome,
+        /// A calendar message, not a mail the user wrote.
+        invitation: bool,
+    },
     /// A newer release is available; carries the latest version string.
     UpdateAvailable(String),
+}
+
+/// What became of a mail in the outbox.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MailOutcome {
+    Sent,
+    /// The server may have taken it.
+    Unknown,
+    Failed,
 }
 
 #[derive(Clone)]

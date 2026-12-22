@@ -41,6 +41,7 @@ impl Shell {
                             shell.load_mailbox(cx);
                             shell.reload_calendars(cx);
                             shell.reload_settings(cx);
+                            shell.check_outgoing(cx);
                         });
                         continue;
                     }
@@ -72,6 +73,11 @@ impl Shell {
                         shell.load_waiting(cx);
                         shell.load_tasks(cx);
                     }
+                    AppEvent::MailFinished {
+                        outbox_id,
+                        outcome,
+                        invitation,
+                    } => shell.mail_finished(outbox_id, outcome, invitation, cx),
                     AppEvent::OpenThread(key) => {
                         cx.activate(true);
                         shell.jump_to_thread(&key, cx);

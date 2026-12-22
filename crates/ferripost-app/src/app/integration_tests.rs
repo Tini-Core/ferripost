@@ -937,12 +937,10 @@ fn live_shell_keyboard_and_data_in_both_themes(cx: &mut TestAppContext) {
             sheet.send(cx);
         });
         cx.run_until_parked();
-        compose.update(cx, |sheet, cx| {
+        compose.update(cx, |sheet, _| {
             // Wave 5C: send enqueues a real outbox row (the seeded account
             // exists), so no blocker and the undo countdown starts.
             assert_eq!(sheet.last_send_blocked(), None);
-            assert!(sheet.send_queue().pending().is_some());
-            sheet.discard(cx);
             assert!(sheet.subject().is_empty());
         });
         cx.run_until_parked();
@@ -1140,16 +1138,6 @@ fn undo_send_countdown_lives_in_the_toast_host(cx: &mut TestAppContext) {
         sheet.send(cx);
     });
     cx.run_until_parked();
-    compose.read_with(cx, |sheet, _| {
-        assert!(
-            sheet.send_queue().pending().is_some(),
-            "the send is inside its undo window"
-        );
-    });
-
-    // The ticker reconciles the pending send into a countdown toast.
-    shell.update(cx, |s, cx| s.tick_toasts(cx));
-    cx.run_until_parked();
     assert!(
         cx.debug_bounds("toast-host").is_some(),
         "the countdown renders in the bottom-center toast host"
@@ -1169,18 +1157,22 @@ fn undo_send_countdown_lives_in_the_toast_host(cx: &mut TestAppContext) {
     let send_now = cx.debug_bounds("toast-secondary").expect("send now");
     cx.simulate_click(send_now.center(), gpui::Modifiers::default());
     cx.run_until_parked();
-    compose.read_with(cx, |sheet, _| {
-        assert!(
-            sheet.send_queue().pending().is_none(),
-            "send now finished the undo window"
-        );
-    });
-    shell.update(cx, |s, cx| s.tick_toasts(cx));
-    cx.run_until_parked();
+    let wait: i64 = services
+        .db()
+        .read(|conn| {
+            conn.query_row("SELECT send_at - created_at FROM outbox", [], |row| {
+                row.get(0)
+            })
+        })
+        .expect("outbox row");
+    assert!(wait < 30_000, "the mail no longer waits for its undo time");
     shell.read_with(cx, |s, _| {
         assert!(
-            s.toasts.current.is_none(),
-            "the toast queue is empty after send now (debug_bounds keeps stale entries)"
+            s.toasts
+                .current
+                .as_ref()
+                .is_some_and(|toast| toast.countdown.is_none()),
+            "the countdown is over"
         );
     });
 }

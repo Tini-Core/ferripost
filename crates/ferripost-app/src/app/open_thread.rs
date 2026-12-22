@@ -178,9 +178,13 @@ impl Shell {
         });
         self.email_sheet
             .update(cx, |sheet, cx| sheet.set_suggested_task(suggested, cx));
-        if refreshed {
+        let unsent = self
+            .unsent_reply
+            .as_ref()
+            .is_some_and(|(thread, _)| *thread == key);
+        if refreshed && !unsent {
             // An open reply stays as the user left it.
-        } else if thread.has_saved_draft {
+        } else if thread.has_saved_draft || unsent {
             self.open_inline_reply_for_thread(&key, crate::composer::ReplyMode::Reply, cx);
         } else {
             self.inline_reply_thread = None;

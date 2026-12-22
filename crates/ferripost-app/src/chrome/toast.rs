@@ -37,11 +37,25 @@ pub fn priority(kind: ToastKind) -> u8 {
     }
 }
 
+/// What a button on the toast does. Mails are named by their outbox id.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ToastCommand {
+    /// Takes back the last archive or delete.
+    UndoRemoval,
+    UndoSend(i64),
+    SendNow(i64),
+    /// Opens the draft of a mail that could not be sent.
+    OpenFailed(i64),
+    /// Brings back the new mail that made room for another one.
+    BringBackDraft,
+}
+
 /// A button on the toast. The key chip acts identically to the button.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ToastAction {
     pub label: String,
     pub kbd: Option<String>,
+    pub command: ToastCommand,
 }
 
 /// The undo-send countdown: runs until `until_ms`, shows `text_template`
@@ -705,10 +719,12 @@ mod tests {
         countdown.action = Some(ToastAction {
             label: "Undo".to_owned(),
             kbd: Some("Z".to_owned()),
+            command: ToastCommand::UndoSend(1),
         });
         countdown.secondary = Some(ToastAction {
             label: "Send now".to_owned(),
             kbd: None,
+            command: ToastCommand::SendNow(1),
         });
         countdown.countdown = Some(Countdown {
             until_ms: 10_000,

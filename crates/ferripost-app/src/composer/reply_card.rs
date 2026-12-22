@@ -14,7 +14,6 @@ use crate::type_scale::TypeScale as _;
 use crate::ui_kit::ListenerAction as _;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::SystemTime;
 
 use ferripost_core::i18n::{StringKey, fmt};
 use gpui::{App, Context, Entity, FocusHandle, Window, actions, div, prelude::*, px, rgb};
@@ -33,9 +32,7 @@ use super::reply_logic::{
 };
 use super::rich_document::RichDocument;
 use super::rich_editor::RichEditorView;
-use super::send_state::{
-    CancelResult, ComposerPhase, PendingSend, SendQueueState, mentions_attachment,
-};
+use super::send_state::{ComposerPhase, RestoredDraft, mentions_attachment};
 use super::signature_view::SignatureConfig;
 use super::{ComposerEnv, parts};
 
@@ -110,7 +107,6 @@ pub struct ReplyComposerCard {
     attachments: AttachmentSlots,
     signature: Option<SignatureConfig>,
     phase: ComposerPhase,
-    send_queue: SendQueueState,
     confirm_send: bool,
     last_send_blocked: Option<SendBlocker>,
 }
@@ -202,7 +198,6 @@ impl ReplyComposerCard {
             attachments: AttachmentSlots::new(),
             signature: None,
             phase: ComposerPhase::Idle,
-            send_queue: SendQueueState::new(),
             confirm_send: false,
             last_send_blocked: None,
         };
@@ -294,10 +289,6 @@ impl ReplyComposerCard {
         });
         cx.notify();
         true
-    }
-
-    pub fn send_queue(&self) -> &SendQueueState {
-        &self.send_queue
     }
 
     pub fn attachments(&self) -> &[OutgoingAttachment] {
@@ -429,32 +420,28 @@ impl ReplyComposerCard {
         cx.notify();
     }
 
-    pub fn begin_send(&mut self, pending: PendingSend, now: SystemTime, cx: &mut Context<Self>) {
-        self.send_queue.begin(pending, now);
-        self.phase = ComposerPhase::Sending;
-        cx.notify();
-    }
-
-    /// Undo inside the window: cancels the deferred thread archiving and
-    /// restores the draft back into this reply card.
-    pub fn undo_send(&mut self, now: SystemTime, cx: &mut Context<Self>) -> CancelResult {
-        let Some(outbox_id) = self.send_queue.pending().map(|pending| pending.outbox_id) else {
-            return CancelResult::Unknown;
-        };
-        let result = self.send_queue.cancel(outbox_id, now);
-        if let CancelResult::Undone(draft) = &result {
-            let draft = draft.clone();
-            self.subject = draft.subject.clone();
-            self.editor.update(cx, |editor, cx| {
-                editor.set_document(
-                    RichDocument::from_draft(&draft.text_body, &draft.html_body),
-                    cx,
-                );
-            });
-            self.phase = ComposerPhase::Ready;
+    /// Puts a reply back that did not go out. Its text comes from the saved
+    /// draft.
+    pub(crate) fn restore(&mut self, draft: &RestoredDraft, cx: &mut Context<Self>) {
+        if draft.subject != self.subject {
+            self.edit_subject(&draft.subject, cx);
         }
-        cx.notify();
-        result
+        for (field, addresses) in [
+            (&self.to, &draft.to),
+            (&self.cc, &draft.cc),
+            (&self.bcc, &draft.bcc),
+        ] {
+            field.update(cx, |field, cx| {
+                field.clear_chips(cx);
+                for address in addresses {
+                    field.add_chip(address, cx);
+                }
+            });
+        }
+        let _ = self
+            .encryption
+            .update(cx, |toggle, cx| toggle.set_encrypt(draft.encrypt, cx));
+        self.add_attachments(draft.attachments.clone(), cx);
     }
 
     /// The send guards + draft construction (same rules as the compose
@@ -493,8 +480,8 @@ impl ReplyComposerCard {
             self.block(SendBlocker::UnusedFerrisNote, cx);
             return;
         }
-        let html_raw = self.editor.read(cx).document().to_safe_html();
-        let (text_body, html_raw) = build_bodies(&text, &html_raw, self.signature.as_ref());
+        let typed_html = self.editor.read(cx).document().to_safe_html();
+        let (text_body, html_raw) = build_bodies(&text, &typed_html, self.signature.as_ref());
         let html_body = match sanitize_outgoing_html(&html_raw) {
             Ok(html) => html,
             Err(_) => {
@@ -515,6 +502,8 @@ impl ReplyComposerCard {
             subject: self.subject.clone(),
             text_body,
             html_body,
+            typed_text: text,
+            typed_html,
             attachments: self.attachments().to_vec(),
             planned_security,
             encrypt,
@@ -540,6 +529,9 @@ impl ReplyComposerCard {
     }
 
     pub(crate) fn block(&mut self, blocker: SendBlocker, cx: &mut Context<Self>) {
+        if self.phase == ComposerPhase::Sending {
+            self.phase = ComposerPhase::Ready;
+        }
         self.last_send_blocked = Some(blocker);
         cx.notify();
     }

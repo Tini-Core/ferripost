@@ -17,7 +17,7 @@
 use base64::Engine;
 use ferripost_core::AppError;
 
-use crate::outbox::OutboxAttachment;
+use crate::outbox::{CalendarMessage, OutboxAttachment};
 
 /// Input for [`build_rfc5322_message`]. Note there is deliberately NO `bcc`
 /// field — Bcc recipients belong only in the SMTP envelope, never in headers.
@@ -34,6 +34,7 @@ pub struct OutgoingMessageInput<'a> {
     pub text_body: &'a str,
     pub html_body: Option<&'a str>,
     pub attachments: &'a [OutboxAttachment],
+    pub calendar: Option<&'a CalendarMessage>,
 }
 
 /// Reject CR/LF/NUL in a header field value (injection guard).
@@ -200,52 +201,47 @@ pub fn build_rfc5322_message(input: &OutgoingMessageInput<'_>) -> Result<Vec<u8>
     out.push_str("MIME-Version: 1.0\r\n");
 
     // --- Body ---
-    let has_html = input.html_body.is_some();
-    let has_attachments = !input.attachments.is_empty();
-
-    if has_attachments {
-        let mixed_boundary = generate_boundary();
-        out.push_str(&format!(
-            "Content-Type: multipart/mixed; boundary=\"{mixed_boundary}\"\r\n\r\n"
-        ));
-        // First part: the message body (alternative or singlepart).
-        out.push_str(&format!("--{mixed_boundary}\r\n"));
-        if has_html {
-            let alt_boundary = generate_boundary();
-            out.push_str(&format!(
-                "Content-Type: multipart/alternative; boundary=\"{alt_boundary}\"\r\n\r\n"
-            ));
-            out.push_str(&format!("--{alt_boundary}\r\n"));
-            push_text_part(&mut out, "plain", input.text_body);
-            out.push_str(&format!("--{alt_boundary}\r\n"));
-            if let Some(html) = input.html_body {
-                push_text_part(&mut out, "html", html);
-            }
-            out.push_str(&format!("--{alt_boundary}--\r\n"));
-        } else {
-            push_text_part(&mut out, "plain", input.text_body);
-        }
-        // Attachment parts.
-        for att in input.attachments {
-            out.push_str(&format!("--{mixed_boundary}\r\n"));
-            push_attachment_part(&mut out, att)?;
-        }
-        out.push_str(&format!("--{mixed_boundary}--\r\n"));
-    } else if has_html {
-        let alt_boundary = generate_boundary();
-        out.push_str(&format!(
-            "Content-Type: multipart/alternative; boundary=\"{alt_boundary}\"\r\n\r\n"
-        ));
-        out.push_str(&format!("--{alt_boundary}\r\n"));
-        push_text_part(&mut out, "plain", input.text_body);
-        out.push_str(&format!("--{alt_boundary}\r\n"));
-        if let Some(html) = input.html_body {
-            push_text_part(&mut out, "html", html);
-        }
-        out.push_str(&format!("--{alt_boundary}--\r\n"));
-    } else {
-        push_text_part(&mut out, "plain", input.text_body);
+    let mut versions = vec![("text/plain; charset=\"utf-8\"".to_owned(), input.text_body)];
+    if let Some(html) = input.html_body {
+        versions.push(("text/html; charset=\"utf-8\"".to_owned(), html));
     }
+    let mut files = Vec::new();
+    for att in input.attachments {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(att.bytes_b64.as_bytes())
+            .map_err(|_| AppError::InvalidInput)?;
+        files.push(attachment_part(&att.filename, &att.mime_type, &bytes));
+    }
+    if let Some(calendar) = input.calendar {
+        if !calendar.method.bytes().all(|b| b.is_ascii_uppercase()) {
+            return Err(AppError::InvalidInput);
+        }
+        // As a version of the text for mail programs with a calendar, and as
+        // a file for all others (RFC 6047).
+        let kind = format!(
+            "text/calendar; charset=\"utf-8\"; method={}",
+            calendar.method
+        );
+        versions.push((kind, &calendar.content));
+        files.push(attachment_part(
+            "invite.ics",
+            "application/ics",
+            calendar.content.as_bytes(),
+        ));
+    }
+    let versions: Vec<String> = versions
+        .into_iter()
+        .map(|(kind, text)| {
+            format!(
+                "Content-Type: {kind}\r\nContent-Transfer-Encoding: base64\r\n\r\n{}",
+                base64_wrapped(text.as_bytes())
+            )
+        })
+        .collect();
+    let body = multipart("alternative", versions);
+    let mut parts = vec![body];
+    parts.append(&mut files);
+    out.push_str(&multipart("mixed", parts));
 
     let bytes = out.into_bytes();
     // Final strict-CRLF validation before returning (P1-7).
@@ -259,40 +255,34 @@ pub fn build_rfc5322_message(input: &OutgoingMessageInput<'_>) -> Result<Vec<u8>
     Ok(bytes)
 }
 
-/// Append a `text/plain` or `text/html` part with Base64 content-transfer
-/// encoding (76-char CRLF-wrapped lines — always within the 998-octet limit).
-fn push_text_part(out: &mut String, subtype: &str, body: &str) {
-    out.push_str(&format!(
-        "Content-Type: text/{subtype}; charset=\"utf-8\"\r\n\
-         Content-Transfer-Encoding: base64\r\n\r\n"
-    ));
-    out.push_str(&base64_wrapped(body.as_bytes()));
+/// Joins parts to one multipart. A single part stays as it is.
+fn multipart(kind: &str, mut parts: Vec<String>) -> String {
+    if parts.len() == 1 {
+        return parts.remove(0);
+    }
+    let boundary = generate_boundary();
+    let mut out = format!("Content-Type: multipart/{kind}; boundary=\"{boundary}\"\r\n\r\n");
+    for part in parts {
+        out.push_str(&format!("--{boundary}\r\n{part}"));
+    }
+    out.push_str(&format!("--{boundary}--\r\n"));
+    out
 }
 
-/// Append an attachment part with sanitized Content-Disposition filename.
-fn push_attachment_part(out: &mut String, att: &OutboxAttachment) -> Result<(), AppError> {
-    let mime = if att.mime_type.is_ascii() && !att.mime_type.contains(['"', '\\']) {
-        att.mime_type.as_str()
+/// A file. CR and LF in its name and type were refused before.
+fn attachment_part(filename: &str, mime_type: &str, bytes: &[u8]) -> String {
+    let mime = if mime_type.is_ascii() && !mime_type.contains(['"', '\\']) {
+        mime_type
     } else {
         "application/octet-stream"
     };
-    // Sanitize filename for the quoted-string: strip any residual dangerous
-    // chars (CRLF already rejected above).
-    let safe_filename: String = att
-        .filename
-        .chars()
-        .map(|c| if c == '"' || c == '\\' { '_' } else { c })
-        .collect();
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(att.bytes_b64.as_bytes())
-        .map_err(|_| AppError::InvalidInput)?;
-    out.push_str(&format!(
-        "Content-Type: {mime}; name=\"{safe_filename}\"\r\n\
+    let name = filename.replace(['"', '\\'], "_");
+    format!(
+        "Content-Type: {mime}; name=\"{name}\"\r\n\
          Content-Transfer-Encoding: base64\r\n\
-         Content-Disposition: attachment; filename=\"{safe_filename}\"\r\n\r\n"
-    ));
-    out.push_str(&base64_wrapped(&bytes));
-    Ok(())
+         Content-Disposition: attachment; filename=\"{name}\"\r\n\r\n{}",
+        base64_wrapped(bytes)
+    )
 }
 
 #[cfg(test)]
@@ -318,6 +308,7 @@ mod tests {
             text_body: "Hello World",
             html_body: None,
             attachments,
+            calendar: None,
         }
     }
 
@@ -499,5 +490,55 @@ mod tests {
         let raw2 = build_rfc5322_message(&input).expect("build2");
         // Two builds of the same input must produce different boundaries.
         assert_ne!(raw1, raw2, "boundaries must be CSPRNG-random");
+    }
+
+    #[test]
+    fn an_invitation_is_readable_with_and_without_a_calendar() {
+        let to = default_to();
+        let calendar = CalendarMessage {
+            method: "REQUEST".to_owned(),
+            content: "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nEND:VCALENDAR\r\n".to_owned(),
+        };
+        let input = OutgoingMessageInput {
+            html_body: Some("<p>Hello</p>"),
+            calendar: Some(&calendar),
+            ..base_input(&to, &[], &[], &[])
+        };
+        let raw = build_rfc5322_message(&input).expect("build");
+        let message = mail_parser::MessageParser::default()
+            .parse(&raw)
+            .expect("parse");
+        let kinds: Vec<String> = message
+            .parts
+            .iter()
+            .filter_map(|part| {
+                use mail_parser::MimeHeaders;
+                let kind = part.content_type()?;
+                Some(format!("{}/{}", kind.ctype(), kind.subtype()?))
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "multipart/mixed",
+                "multipart/alternative",
+                "text/plain",
+                "text/html",
+                "text/calendar",
+                "application/ics"
+            ]
+        );
+        let text = String::from_utf8_lossy(&raw);
+        assert!(text.contains("method=REQUEST\r\n"), "{text}");
+
+        let bad = CalendarMessage {
+            method: "REQUEST\r\nBcc: x@example.invalid".to_owned(),
+            ..calendar
+        };
+        let input = OutgoingMessageInput {
+            calendar: Some(&bad),
+            ..base_input(&to, &[], &[], &[])
+        };
+        assert!(build_rfc5322_message(&input).is_err());
     }
 }

@@ -33,7 +33,7 @@ mod ai;
 mod calendar;
 pub(crate) mod network;
 pub(crate) mod notify;
-mod outbox;
+pub(crate) mod outbox;
 pub(crate) mod updates;
 
 pub use network::{build_smtp_config, resolve_imap_config};

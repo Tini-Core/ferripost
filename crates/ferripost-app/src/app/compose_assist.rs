@@ -4,23 +4,23 @@
 //! - Forward attachment byte resolution (`attachments.local_path` fast path +
 //!   async IMAP `fetch_raw` + `RichMimeParser::extract_attachment`)
 
-use std::time::SystemTime;
-
 use ferripost_core::AppError;
 use ferripost_core::i18n::StringKey;
 use ferripost_db::{DbError, repos};
 use gpui::{AppContext, Context};
+use rusqlite::Connection;
 
 use crate::composer::attachments::{
     AttachmentSource, MAX_OUTGOING_ATTACHMENT_BYTES, OutgoingAttachment,
 };
 use crate::composer::{
-    ComposerEnv, FerrisBarEvent, OutgoingDraft, ReplyCardEvent, ReplyComposerCard, ReplyMessage,
-    ReplyMode, RestoredDraft, RichDocument, SendBlocker,
+    ComposerEnv, FerrisBarEvent, ReplyCardEvent, ReplyComposerCard, ReplyMessage, ReplyMode,
+    RestoredDraft, RichDocument, SendBlocker,
 };
 use crate::shell::Shell;
 
 use super::ferris_writes::Desk;
+use super::sending::SendDesk;
 use super::services::LiveAppServices;
 
 /// Matches the allowlist in ferripost-core.
@@ -39,7 +39,7 @@ pub(crate) struct PersistedComposeDraft {
     pub subject: String,
     pub body: String,
     pub html: String,
-    pub reply_to_message_id: Option<i64>,
+    pub encrypt: Option<bool>,
     pub forward_attachments: Vec<PersistedForwardAttachment>,
 }
 
@@ -52,13 +52,96 @@ pub(crate) struct PersistedForwardAttachment {
 }
 
 impl PersistedComposeDraft {
-    pub(crate) fn is_meaningfully_empty(&self) -> bool {
-        self.to.is_empty()
+    /// Files other than those of a forwarded mail live only in memory.
+    pub(crate) fn of(draft: &RestoredDraft) -> Self {
+        let forward_attachments = draft
+            .attachments
+            .iter()
+            .filter_map(|file| match file.source {
+                AttachmentSource::Forward { attachment_id } => Some(PersistedForwardAttachment {
+                    attachment_id,
+                    filename: file.filename.clone(),
+                    mime_type: file.mime_type.clone(),
+                    size_bytes: file.size_bytes,
+                }),
+                _ => None,
+            })
+            .collect();
+        Self {
+            account_id: draft.account_id,
+            to: draft.to.clone(),
+            cc: draft.cc.clone(),
+            bcc: draft.bcc.clone(),
+            subject: draft.subject.clone(),
+            body: draft.text_body.clone(),
+            html: draft.html_body.clone(),
+            encrypt: draft.encrypt,
+            forward_attachments,
+        }
+    }
+
+    pub(crate) fn restored(self) -> RestoredDraft {
+        let attachments = self
+            .forward_attachments
+            .into_iter()
+            .map(|file| {
+                OutgoingAttachment::forward(
+                    format!("fwd-{}", file.attachment_id),
+                    file.filename,
+                    file.mime_type,
+                    file.size_bytes,
+                    file.attachment_id,
+                )
+            })
+            .collect();
+        RestoredDraft {
+            account_id: self.account_id,
+            to: self.to,
+            cc: self.cc,
+            bcc: self.bcc,
+            subject: self.subject,
+            text_body: self.body,
+            html_body: self.html,
+            encrypt: self.encrypt,
+            attachments,
+        }
+    }
+
+    /// Stores the draft of the new mail. An empty one is deleted.
+    pub(crate) fn save(mut self, tx: &Connection) -> Result<(), DbError> {
+        let empty = self.to.is_empty()
             && self.cc.is_empty()
             && self.bcc.is_empty()
             && self.subject.trim().is_empty()
             && self.body.trim().is_empty()
-            && self.forward_attachments.is_empty()
+            && self.forward_attachments.is_empty();
+        if empty {
+            return Self::clear(tx);
+        }
+        for text in [&mut self.body, &mut self.html] {
+            if let Some((end, _)) = text.char_indices().nth(MAX_COMPOSE_DRAFT_BODY_CHARS) {
+                text.truncate(end);
+            }
+        }
+        let json = serde_json::to_string(&self.to_json_value())?;
+        ferripost_core::check_set(COMPOSE_DRAFT_SETTING_KEY, &json)
+            .map_err(|_| DbError::InvalidInput("compose draft"))?;
+        repos::set_setting(tx, COMPOSE_DRAFT_SETTING_KEY, &json)
+    }
+
+    pub(crate) fn load(conn: &Connection) -> Result<Option<Self>, DbError> {
+        let raw = repos::get_setting(conn, COMPOSE_DRAFT_SETTING_KEY)?;
+        Ok(raw
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .and_then(|value| Self::from_json_value(&value)))
+    }
+
+    pub(crate) fn clear(tx: &Connection) -> Result<(), DbError> {
+        tx.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            [COMPOSE_DRAFT_SETTING_KEY],
+        )?;
+        Ok(())
     }
 
     fn to_json_value(&self) -> serde_json::Value {
@@ -82,7 +165,7 @@ impl PersistedComposeDraft {
             "subject": self.subject,
             "body": self.body,
             "html": self.html,
-            "replyToMessageId": self.reply_to_message_id,
+            "encrypt": self.encrypt,
             "forwardAttachments": fwds,
         })
     }
@@ -140,63 +223,10 @@ impl PersistedComposeDraft {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_owned(),
-            reply_to_message_id: obj.get("replyToMessageId").and_then(|v| v.as_i64()),
+            encrypt: obj.get("encrypt").and_then(|v| v.as_bool()),
             forward_attachments,
         })
     }
-}
-
-pub(crate) fn save_new_compose_draft_json(
-    db: &ferripost_db::DbHandle,
-    draft: &PersistedComposeDraft,
-) -> Result<(), AppError> {
-    if draft.is_meaningfully_empty() {
-        return clear_new_compose_draft_json(db);
-    }
-    let mut capped = draft.clone();
-    capped.body = capped
-        .body
-        .chars()
-        .take(MAX_COMPOSE_DRAFT_BODY_CHARS)
-        .collect();
-    capped.html = capped
-        .html
-        .chars()
-        .take(MAX_COMPOSE_DRAFT_BODY_CHARS)
-        .collect();
-    let json =
-        serde_json::to_string(&capped.to_json_value()).map_err(|_| AppError::InvalidInput)?;
-    ferripost_core::check_set(COMPOSE_DRAFT_SETTING_KEY, &json)
-        .map_err(|_| AppError::InvalidInput)?;
-    db.write(|tx| {
-        repos::set_setting(tx, COMPOSE_DRAFT_SETTING_KEY, &json).map_err(DbError::into_rusqlite)
-    })
-    .map_err(|_| AppError::Unavailable)
-}
-
-pub(crate) fn load_new_compose_draft_json(
-    db: &ferripost_db::DbHandle,
-) -> Result<Option<PersistedComposeDraft>, AppError> {
-    let raw = db
-        .read_err(|conn| repos::get_setting(conn, COMPOSE_DRAFT_SETTING_KEY))
-        .map_err(|_| AppError::Unavailable)?;
-    let Some(raw) = raw.filter(|s| !s.trim().is_empty()) else {
-        return Ok(None);
-    };
-    Ok(serde_json::from_str::<serde_json::Value>(&raw)
-        .ok()
-        .and_then(|v| PersistedComposeDraft::from_json_value(&v)))
-}
-
-pub(crate) fn clear_new_compose_draft_json(db: &ferripost_db::DbHandle) -> Result<(), AppError> {
-    db.write(|tx| {
-        tx.execute(
-            "DELETE FROM settings WHERE key = ?1",
-            [COMPOSE_DRAFT_SETTING_KEY],
-        )?;
-        Ok(())
-    })
-    .map_err(|_| AppError::Unavailable)
 }
 
 // ---------------------------------------------------------------------------
@@ -279,6 +309,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.save_inline_reply_draft(cx);
+        let unsent = self
+            .unsent_reply
+            .take_if(|(thread, _)| thread == thread_key)
+            .map(|(_, draft)| draft);
+        let mode = match &unsent {
+            Some(draft) if !draft.cc.is_empty() => ReplyMode::ReplyAll,
+            _ => mode,
+        };
 
         let Ok(rows) = self
             .services
@@ -322,6 +360,9 @@ impl Shell {
                     ed.set_document(RichDocument::from_draft(&saved.text, &saved.html), cx);
                 });
             }
+            if let Some(draft) = &unsent {
+                card.restore(draft, cx);
+            }
             card
         });
 
@@ -334,13 +375,7 @@ impl Shell {
                     if filled.account_id.is_none() {
                         filled.account_id = shell.inline_reply_account;
                     }
-                    if filled.from_addr.is_empty()
-                        && let Some(aid) = filled.account_id
-                        && let Some(acc) = shell.accounts.iter().find(|a| a.id == aid)
-                    {
-                        filled.from_addr = acc.email.clone();
-                    }
-                    shell.enqueue_inline_reply_send(card_ent, filled, cx);
+                    shell.send_draft(SendDesk::Card(card_ent), filled, cx);
                 }
                 ReplyCardEvent::Discard => {
                     shell.delete_saved_draft(&tk_sub, cx);
@@ -411,94 +446,5 @@ impl Shell {
             .update(cx, |sheet, cx| sheet.set_reply_card(None, cx));
         self.refresh_rail(cx);
         cx.notify();
-    }
-
-    fn enqueue_inline_reply_send(
-        &mut self,
-        card: gpui::Entity<ReplyComposerCard>,
-        draft: OutgoingDraft,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(account_id) = draft.account_id else {
-            card.update(cx, |c, cx| c.block(SendBlocker::DeliveryUnavailable, cx));
-            return;
-        };
-        if !self.accounts.iter().any(|a| a.id == account_id) {
-            card.update(cx, |c, cx| c.block(SendBlocker::DeliveryUnavailable, cx));
-            return;
-        }
-        let Some(mut payload) = super::compose_wire::outbox_payload(&draft, self.services.db())
-        else {
-            card.update(cx, |c, cx| c.block(SendBlocker::SendFailed, cx));
-            return;
-        };
-        let draft_key = draft.thread_key.clone();
-        let result = self.services.db().write(|tx| {
-            if let Some(parent) = draft.reply_to_message_id {
-                let (message_id, refs): (Option<String>, Option<String>) = tx.query_row(
-                    "SELECT message_id, refs FROM messages WHERE id=?1 AND account_id=?2",
-                    [parent, account_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )?;
-                payload.references = refs
-                    .as_deref()
-                    .unwrap_or_default()
-                    .split_ascii_whitespace()
-                    .map(str::to_owned)
-                    .collect();
-                payload.references.extend(message_id.iter().cloned());
-                payload.in_reply_to = message_id;
-            }
-            self.services
-                .outbox
-                .enqueue_in_tx(
-                    tx,
-                    account_id,
-                    &payload,
-                    super::compose_wire::address_domain(&draft.from_addr),
-                    false,
-                    draft_key.as_deref(),
-                )
-                .map_err(|_| rusqlite::Error::InvalidQuery)
-        });
-        let Ok((outbox_id, send_at_ms, notify_outbox)) = result else {
-            card.update(cx, |c, cx| c.block(SendBlocker::SendFailed, cx));
-            self.read_failed(cx);
-            return;
-        };
-        notify_outbox.notify_one();
-        let send_at = SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(send_at_ms as u64);
-        let editor = card.read(cx).editor();
-        let doc = editor.read(cx).document();
-        let restored = RestoredDraft {
-            thread_key: draft.thread_key.clone(),
-            account_id: Some(account_id),
-            to: draft.to.clone(),
-            cc: draft.cc.clone(),
-            bcc: draft.bcc.clone(),
-            subject: draft.subject.clone(),
-            text_body: doc.to_plain_text().to_owned(),
-            html_body: doc.to_safe_html(),
-            attachment_keys: Vec::new(),
-        };
-        let pending = crate::composer::PendingSend {
-            outbox_id,
-            send_at,
-            account_id,
-            from_addr: draft.from_addr.clone(),
-            subject: draft.subject.clone(),
-            to: draft.to.clone(),
-            archive: None,
-            draft: restored,
-        };
-        card.update(cx, |c, cx| c.begin_send(pending, SystemTime::now(), cx));
-        let now_ms = chrono::Local::now().timestamp_millis();
-        let msg = ferripost_core::i18n::fmt(
-            self.state.read(cx).language,
-            StringKey::ToastSentAs,
-            &[("addr", &draft.from_addr)],
-        );
-        self.push_info_toast(msg, now_ms, cx);
-        self.close_inline_reply(false, cx);
     }
 }

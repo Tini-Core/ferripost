@@ -259,6 +259,12 @@ pub struct Shell {
     /// Toast id sequence for shell-pushed toasts (1 and 2 are taken by the
     /// read-failed and dictation toasts).
     pub(crate) toast_seq: u64,
+    /// Mails sent in this session, the latest first.
+    pub(crate) outgoing: Vec<crate::app::sending::OutgoingMail>,
+    /// A reply that did not go out and opens again with its thread.
+    pub(crate) unsent_reply: Option<(String, crate::composer::RestoredDraft)>,
+    /// The unsent new mail that made room for another one.
+    pub(crate) compose_aside: Option<crate::composer::RestoredDraft>,
     /// The draft thread keys in display order (rail row index → thread).
     pub(crate) rail_draft_keys: Vec<String>,
     /// The waiting follow-up message ids in display order (rail row index → id).
@@ -440,6 +446,9 @@ impl Shell {
             ai_probe_task: None,
             ai_health: None,
             toast_seq: 100,
+            outgoing: Vec::new(),
+            unsent_reply: None,
+            compose_aside: None,
             rail_draft_keys: Vec::new(),
             rail_waiting_ids: Vec::new(),
             observed_editor: None,

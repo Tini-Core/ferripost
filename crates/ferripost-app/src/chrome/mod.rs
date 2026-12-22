@@ -21,8 +21,9 @@ pub use pane_frame::{
 };
 pub use sidebar::{NavId, Sidebar, SidebarItem};
 pub use toast::{
-    Countdown, INFO_TOAST_MS, RESHOW_FRESH_MS, Toast, ToastAction, ToastKind, ToastQueue,
-    remaining_fraction, seconds_left, show_ferris_eyes, swap_to_done, toast_alive, toast_host,
+    Countdown, INFO_TOAST_MS, RESHOW_FRESH_MS, Toast, ToastAction, ToastCommand, ToastKind,
+    ToastQueue, remaining_fraction, seconds_left, show_ferris_eyes, swap_to_done, toast_alive,
+    toast_host,
 };
 pub use top_bar::TopBar;
 

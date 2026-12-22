@@ -338,7 +338,8 @@ fn compose_draft_persists_full_recipients_subject_and_account_in_settings(cx: &m
     cx.run_until_parked();
 
     // Persisted JSON in settings["compose.draft"] has all fields.
-    let loaded = crate::app::compose_assist::load_new_compose_draft_json(&db)
+    let loaded = db
+        .read_err(crate::app::compose_assist::PersistedComposeDraft::load)
         .expect("load compose draft")
         .expect("persisted compose draft");
     assert_eq!(loaded.account_id, Some(acc_id));

@@ -3,7 +3,7 @@
 //! OverrideMenu, ReportProblemDialog, and Settings help/report/reset triggers.
 
 use ferripost_core::Language;
-use ferripost_core::i18n::{StringKey, t};
+use ferripost_core::i18n::{StringKey, fmt, t};
 use ferripost_db::{DbError, repos};
 use ferripost_mail::outbox::OutboxPayload;
 use gpui::{AppContext, ClipboardItem, Context};
@@ -14,7 +14,7 @@ use crate::chrome::folder_tree::{
     AccountEntry as TreeAccount, FolderEntry, FolderRole, UnifiedTarget,
 };
 use crate::chrome::sidebar::SidebarEvent;
-use crate::composer::{ReplyMode, RichDocument};
+use crate::composer::{ReplyMode, RichDocument, build_bodies, sanitize_outgoing_html};
 use crate::lists::Mbox;
 use crate::lists::account_filter::AccountFilterEvent;
 use crate::lists::inbox_list::{InboxActionEvent, RowAction};
@@ -27,13 +27,6 @@ use crate::shell::{LIST, RAIL, Shell, ShellView};
 use crate::views::ReportProblemEvent;
 
 use super::ferris_writes::Desk;
-
-fn address_domain(address: &str) -> &str {
-    address
-        .rsplit_once('@')
-        .map(|(_, domain)| domain)
-        .unwrap_or("localhost")
-}
 
 fn category_slug(category: AiCategory) -> &'static str {
     match category {
@@ -490,91 +483,62 @@ impl Shell {
     fn send_waiting_nudge(
         &mut self,
         message_id: i64,
-        body_text: &str,
-        body_html: &str,
+        text: &str,
+        html: &str,
         cx: &mut Context<Self>,
     ) {
-        let now_ms = chrono::Local::now().timestamp_millis();
-        let db = self.services.db().clone();
-        let meta = db.read(|conn| {
+        let sent = self.services.db().read(|conn| {
             conn.query_row(
-                "SELECT m.account_id, m.subject, m.to_json, m.message_id, m.refs
-                 FROM messages m WHERE m.id = ?1",
+                "SELECT account_id, COALESCE(subject, ''), COALESCE(to_json, '[]')
+                 FROM messages WHERE id = ?1",
                 [message_id],
-                |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, Option<String>>(1)?,
-                        r.get::<_, Option<String>>(2)?,
-                        r.get::<_, Option<String>>(3)?,
-                        r.get::<_, Option<String>>(4)?,
-                    ))
-                },
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
-            .optional()
         });
-        let Ok(Some((account_id, subject, to_json, parent_msgid, refs))) = meta else {
+        let Ok((account_id, subject, to)): Result<(i64, String, String), _> = sent else {
             self.read_failed(cx);
             return;
         };
-        let Some(account) = self.accounts.iter().find(|a| a.id == account_id) else {
+        let to: Vec<repos::Recipient> = serde_json::from_str(&to).unwrap_or_default();
+        let signature = self.load_signature_for_account(account_id);
+        let (text_body, html) = build_bodies(text, html, signature.as_ref());
+        let (Some(first), Ok(html)) = (to.first(), sanitize_outgoing_html(&html)) else {
             self.read_failed(cx);
             return;
         };
-        let to: Vec<String> = to_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<Vec<repos::Recipient>>(raw).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|r| r.address)
-            .collect();
-        if to.is_empty() {
-            self.read_failed(cx);
-            return;
-        }
-        let subj = subject.unwrap_or_default();
-        let reply_subject = if subj.to_lowercase().starts_with("re:") {
-            subj
-        } else {
-            format!("Re: {subj}")
-        };
-        let mut references: Vec<String> = refs
-            .as_deref()
-            .unwrap_or_default()
-            .split_ascii_whitespace()
-            .map(str::to_owned)
-            .collect();
-        references.extend(parent_msgid.iter().cloned());
+        let name = first.name.clone().unwrap_or_else(|| first.address.clone());
         let payload = OutboxPayload {
             encrypt: None,
-            to,
+            to: to.into_iter().map(|recipient| recipient.address).collect(),
             cc: Vec::new(),
             bcc: Vec::new(),
-            subject: reply_subject,
-            text_body: body_text.to_owned(),
-            html_body: (!body_html.is_empty()).then(|| body_html.to_owned()),
+            subject: if subject.to_lowercase().starts_with("re:") {
+                subject
+            } else {
+                format!("Re: {subject}")
+            },
+            text_body,
+            html_body: (!html.is_empty()).then_some(html),
             reply_to_message_id: Some(message_id),
-            in_reply_to: parent_msgid,
-            references,
+            in_reply_to: None,
+            references: Vec::new(),
             attachments: Vec::new(),
+            draft: None,
+            calendar: None,
         };
-        let domain = address_domain(&account.email);
-        let result = db.write(|tx| {
-            let (_, _, notify) = self
-                .services
-                .outbox
-                .enqueue_in_tx(tx, account_id, &payload, domain, false, None)
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            repos::mark_followup_nudged(tx, message_id, now_ms).map_err(DbError::into_rusqlite)?;
-            Ok(notify)
-        });
-        match result {
-            Ok(notify) => {
-                notify.notify_one();
-                self.load_waiting(cx);
-            }
-            Err(_) => self.read_failed(cx),
+        let now = chrono::Local::now().timestamp_millis();
+        let nudged = |tx: &rusqlite::Connection| {
+            repos::mark_followup_nudged(tx, message_id, now)?;
+            Ok(())
+        };
+        if self.queue_mail(account_id, payload, nudged, cx).is_err() {
+            self.read_failed(cx);
+            return;
         }
+        let lang = self.state.read(cx).language;
+        let text = fmt(lang, StringKey::ToastNudgeSent, &[("name", &name)]);
+        self.push_info_toast(text, now, cx);
+        self.load_waiting(cx);
     }
 
     pub(crate) fn stop_waiting_followup(&mut self, message_id: i64, cx: &mut Context<Self>) {

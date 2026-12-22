@@ -12,19 +12,21 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::OutboxWorker;
 use crate::loopback_tls::{MemoryPinStore, PinningLoopbackVerifier};
-use crate::smtp::WireSmtpTransport;
+use crate::smtp::{OutgoingEnvelope, SmtpConfig, SmtpTransport, WireSmtpTransport};
 
-fn seed_db() -> (Connection, i64) {
-    let db = ferripost_db::open_in_memory().expect("db");
-    db.execute(
-        "INSERT INTO accounts(account_name,email,provider,credential_type,imap_host,imap_port,smtp_host,smtp_port,created_at)
-         VALUES('t','t@example.invalid','imap','password','localhost',993,'localhost',465,0)",
-        [],
-    )
-    .expect("account");
-    let account = db.last_insert_rowid();
+fn seed_db(port: i64) -> (Arc<DbHandle>, i64) {
+    let db = Arc::new(DbHandle::open_in_memory().expect("db"));
+    let account = db
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO accounts(account_name,email,provider,credential_type,imap_host,imap_port,smtp_host,smtp_port,created_at)
+                 VALUES('t','t@example.invalid','imap','password','127.0.0.1',993,'127.0.0.1',?1,0)",
+                [port],
+            )?;
+            Ok(tx.last_insert_rowid())
+        })
+        .expect("account");
     (db, account)
 }
 
@@ -41,6 +43,8 @@ fn payload() -> OutboxPayload {
         in_reply_to: None,
         references: vec![],
         attachments: vec![],
+        draft: None,
+        calendar: None,
     }
 }
 
@@ -53,105 +57,236 @@ fn retry_backoff_doubles() {
 }
 
 #[test]
-fn undo_seconds_clamped() {
-    assert_eq!(clamp_undo_seconds(0), 0);
-    assert_eq!(clamp_undo_seconds(30), 30);
-    assert_eq!(clamp_undo_seconds(120), 120);
-    assert_eq!(clamp_undo_seconds(999), 120);
+fn the_undo_window_follows_the_setting_within_limits() {
+    assert_eq!(undo_window(None), Duration::from_secs(30));
+    assert_eq!(undo_window(Some("x")), Duration::from_secs(30));
+    assert_eq!(undo_window(Some("0")), Duration::ZERO);
+    assert_eq!(undo_window(Some("999")), Duration::from_secs(120));
+}
+
+fn enqueue(db: &DbHandle, worker: &EventDrivenOutboxWorker, account: i64, undo: u64) -> i64 {
+    db.write_err::<_, ferripost_db::DbError>(|tx| {
+        Ok(worker
+            .enqueue(tx, account, &payload(), Duration::from_secs(undo))
+            .expect("enqueue")
+            .0)
+    })
+    .expect("write")
+}
+
+fn row(db: &DbHandle, id: i64) -> OutboxRecord {
+    db.read_err(|conn| outbox_repo::get_outbox(conn, id))
+        .expect("read")
+        .expect("row")
+}
+
+/// Answers every send with the same result and notes what it was told.
+struct TestCourier {
+    result: Result<SendResult, SendFailureKind>,
+    sent: std::sync::Mutex<Vec<i64>>,
+    told: std::sync::Mutex<Vec<String>>,
+    booking_fails: bool,
+}
+
+impl TestCourier {
+    fn new(result: Result<(), SendFailureKind>) -> Arc<Self> {
+        Arc::new(Self {
+            result: result.map(|()| SendResult::default()),
+            sent: std::sync::Mutex::default(),
+            told: std::sync::Mutex::default(),
+            booking_fails: false,
+        })
+    }
+}
+
+impl Courier for TestCourier {
+    fn send(&self, row: &OutboxRecord, _payload: &OutboxPayload) -> SendFuture {
+        self.sent.lock().expect("sent").push(row.id);
+        let result = self
+            .result
+            .clone()
+            .map_err(|kind| SendFailure::new(kind, DeliveryPhase::PreData, "synthetic".to_owned()));
+        Box::pin(async move { result })
+    }
+
+    fn book(
+        &self,
+        tx: &Connection,
+        row: &OutboxRecord,
+        _payload: &OutboxPayload,
+        _outcome: &SendOutcome,
+    ) -> rusqlite::Result<()> {
+        tx.execute(
+            "INSERT INTO drafts(thread_key,display_name,subject,text,html,updated_at)
+             VALUES(?1,'','','','',0)",
+            [format!("booked-{}", row.id)],
+        )?;
+        if self.booking_fails {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(())
+    }
+
+    fn finished(&self, id: i64, _payload: &OutboxPayload, outcome: &SendOutcome) {
+        let outcome = match outcome {
+            SendOutcome::Sent(_) => "sent",
+            SendOutcome::Unknown(_) => "unknown",
+            SendOutcome::Failed(_) => "failed",
+        };
+        self.told
+            .lock()
+            .expect("told")
+            .push(format!("{id} {outcome}"));
+    }
+}
+
+fn booked(db: &DbHandle) -> i64 {
+    db.read(|conn| conn.query_row("SELECT count(*) FROM drafts", [], |r| r.get(0)))
+        .expect("count")
+}
+
+/// Sends what is due and stops.
+async fn drain(db: &Arc<DbHandle>, courier: &Arc<TestCourier>) {
+    let worker = EventDrivenOutboxWorker::new();
+    let courier: Arc<dyn Courier> = courier.clone();
+    worker
+        .settle_interrupted(db, &courier)
+        .await
+        .expect("settle");
+    worker.send_due(db, &courier).await.expect("send");
 }
 
 #[test]
-fn enqueue_generates_stable_message_id() {
-    let (db, account) = seed_db();
-    let worker = EventDrivenOutboxWorker::new(30);
-    let (id, send_at) = worker
-        .enqueue(&db, account, &payload(), "example.invalid", false)
-        .expect("enqueue");
-    let row = outbox_repo::get_outbox(&db, id).expect("get").expect("row");
-    assert!(row.message_id.is_some());
-    let mid = row.message_id.expect("message_id");
-    assert!(mid.starts_with('<'));
-    assert!(mid.ends_with("@example.invalid>"));
-    assert!(send_at > now_ms());
+fn a_queued_mail_has_a_stable_message_id_and_can_be_taken_back_once() {
+    let (db, account) = seed_db(465);
+    let worker = EventDrivenOutboxWorker::new();
+    let id = enqueue(&db, &worker, account, 30);
+    let queued = row(&db, id);
+    let message_id = queued.message_id.expect("message id");
+    assert!(message_id.starts_with('<') && message_id.ends_with("@example.invalid>"));
+    assert!(queued.send_at > now_ms());
+    db.write_err::<_, ferripost_db::DbError>(|tx| {
+        assert!(worker.cancel(tx, id).expect("cancel").is_some());
+        assert!(worker.cancel(tx, id).expect("again").is_none());
+        Ok(())
+    })
+    .expect("write");
 }
 
-#[test]
-fn cancel_atomic_only_pending() {
-    let (db, account) = seed_db();
-    let worker = EventDrivenOutboxWorker::new(30);
-    let (id, _) = worker
-        .enqueue(&db, account, &payload(), "example.invalid", false)
-        .expect("enqueue");
-    assert!(worker.cancel(&db, id).expect("cancel").is_some());
-    assert!(worker.cancel(&db, id).expect("cancel2").is_none());
-}
-
-#[test]
-fn send_now_only_for_fresh_pending() {
-    let (db, account) = seed_db();
-    let worker = EventDrivenOutboxWorker::new(30);
-    let (id, _) = worker
-        .enqueue(&db, account, &payload(), "example.invalid", false)
-        .expect("enqueue");
-    assert!(worker.send_now(&db, id).expect("send_now"));
-    let claimed = outbox_repo::claim_due_outbox(&db, now_ms() + 1000, 1).expect("claim");
-    assert_eq!(claimed.len(), 1);
-    outbox_repo::retry_outbox(&db, id, now_ms(), 1000, "x").expect("retry");
-    assert!(!worker.send_now(&db, id).expect("send_now2"));
-}
-
-/// P1-5: `enqueue_in_tx` enqueues the outbox row and deletes the draft in
-/// the SAME transaction, returning a wake handle that fires AFTER commit.
-#[test]
-fn enqueue_in_tx_enqueues_and_deletes_draft_atomically() {
-    let (mut db, account) = seed_db();
-    // Seed a draft row.
-    db.execute(
-        "INSERT INTO drafts(thread_key,display_name,subject,text,html,updated_at)
-         VALUES('thread-1','Draft','Hi','Hello','',0)",
-        [],
-    )
-    .expect("draft");
-    let worker = EventDrivenOutboxWorker::new(30);
-    let tx = db.transaction().expect("tx");
-    let (outbox_id, _send_at, wake) = worker
-        .enqueue_in_tx(
-            &tx,
-            account,
-            &payload(),
-            "example.invalid",
-            false,
-            Some("thread-1"),
-        )
-        .expect("enqueue_in_tx");
-    // Inside the transaction: both the outbox row and the draft deletion
-    // are visible.
-    assert!(
-        outbox_repo::get_outbox(&tx, outbox_id)
-            .expect("get")
-            .is_some()
+#[tokio::test]
+async fn a_sent_mail_is_booked_and_reported() {
+    let (db, account) = seed_db(465);
+    let worker = EventDrivenOutboxWorker::new();
+    let first = enqueue(&db, &worker, account, 0);
+    let second = enqueue(&db, &worker, account, 0);
+    let later = enqueue(&db, &worker, account, 60);
+    let courier = TestCourier::new(Ok(()));
+    drain(&db, &courier).await;
+    assert_eq!(*courier.sent.lock().expect("sent"), [first, second]);
+    assert_eq!(
+        *courier.told.lock().expect("told"),
+        [format!("{first} sent"), format!("{second} sent")]
     );
-    let draft_count: i64 = tx
-        .query_row(
-            "SELECT count(*) FROM drafts WHERE thread_key='thread-1'",
-            [],
-            |r| r.get(0),
+    assert_eq!(row(&db, first).state, outbox_repo::OutboxState::Sent);
+    assert_eq!(row(&db, later).state, outbox_repo::OutboxState::Pending);
+    assert_eq!(booked(&db), 2);
+}
+
+#[tokio::test]
+async fn a_mail_stays_sent_when_booking_the_result_fails() {
+    let (db, account) = seed_db(465);
+    let id = enqueue(&db, &EventDrivenOutboxWorker::new(), account, 0);
+    let mut courier = TestCourier::new(Ok(()));
+    Arc::get_mut(&mut courier).expect("own").booking_fails = true;
+    drain(&db, &courier).await;
+    assert_eq!(row(&db, id).state, outbox_repo::OutboxState::Sent);
+    assert_eq!(booked(&db), 0, "half a booking must not stay");
+}
+
+#[tokio::test]
+async fn a_passing_error_is_tried_again_and_reported_only_at_the_end() {
+    let (db, account) = seed_db(465);
+    let id = enqueue(&db, &EventDrivenOutboxWorker::new(), account, 0);
+    let courier = TestCourier::new(Err(SendFailureKind::Retry));
+    drain(&db, &courier).await;
+    let waiting = row(&db, id);
+    assert_eq!(waiting.state, outbox_repo::OutboxState::Pending);
+    assert_eq!(waiting.attempts, 1);
+    assert!(waiting.send_at > now_ms() + 20_000);
+    assert!(courier.told.lock().expect("told").is_empty());
+
+    db.write(|tx| {
+        tx.execute(
+            "UPDATE outbox SET attempts = ?1, send_at = 0",
+            [MAX_SEND_ATTEMPTS - 1],
         )
-        .expect("count");
-    assert_eq!(draft_count, 0, "draft deleted in same transaction");
-    tx.commit().expect("commit");
-    // After commit: the wake handle is the worker's notifier.
-    wake.notify_one();
-    // Rollback case: nothing persists.
-    let tx2 = db.transaction().expect("tx2");
-    let (id2, _, _) = worker
-        .enqueue_in_tx(&tx2, account, &payload(), "example.invalid", false, None)
-        .expect("enqueue2");
-    tx2.rollback().expect("rollback");
-    assert!(
-        outbox_repo::get_outbox(&db, id2).expect("get2").is_none(),
-        "rolled-back enqueue must not persist"
+    })
+    .expect("last attempt");
+    drain(&db, &courier).await;
+    assert_eq!(row(&db, id).state, outbox_repo::OutboxState::Error);
+    assert_eq!(
+        *courier.told.lock().expect("told"),
+        [format!("{id} failed")]
     );
+}
+
+#[tokio::test]
+async fn uncertain_and_refused_mails_are_never_sent_again() {
+    for (kind, state) in [
+        (SendFailureKind::Unknown, outbox_repo::OutboxState::Unknown),
+        (SendFailureKind::Permanent, outbox_repo::OutboxState::Error),
+    ] {
+        let (db, account) = seed_db(465);
+        let id = enqueue(&db, &EventDrivenOutboxWorker::new(), account, 0);
+        let courier = TestCourier::new(Err(kind));
+        drain(&db, &courier).await;
+        drain(&db, &courier).await;
+        assert_eq!(row(&db, id).state, state);
+        assert_eq!(courier.sent.lock().expect("sent").len(), 1);
+        assert_eq!(courier.told.lock().expect("told").len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_mail_is_settled_before_anything_is_sent() {
+    let (db, account) = seed_db(465);
+    let worker = EventDrivenOutboxWorker::new();
+    let stuck = enqueue(&db, &worker, account, 0);
+    db.write_err(|tx| outbox_repo::claim_due_outbox(tx, now_ms(), 1))
+        .expect("claim");
+    let fresh = enqueue(&db, &worker, account, 0);
+    let courier = TestCourier::new(Ok(()));
+    drain(&db, &courier).await;
+    assert_eq!(*courier.sent.lock().expect("sent"), [fresh]);
+    assert_eq!(row(&db, stuck).state, outbox_repo::OutboxState::Unknown);
+    assert_eq!(
+        *courier.told.lock().expect("told"),
+        [format!("{stuck} unknown"), format!("{fresh} sent")]
+    );
+}
+
+#[tokio::test]
+async fn the_worker_wakes_up_for_new_mail() {
+    let (db, account) = seed_db(465);
+    let worker = Arc::new(EventDrivenOutboxWorker::new());
+    let courier = TestCourier::new(Ok(()));
+    let running = tokio::spawn({
+        let (worker, db, courier) = (worker.clone(), db.clone(), courier.clone());
+        async move { worker.run(db, courier).await }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let id = enqueue(&db, &worker, account, 0);
+    worker.wake();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while courier.told.lock().expect("told").is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("sent in time");
+    assert_eq!(row(&db, id).state, outbox_repo::OutboxState::Sent);
+    worker.cancellation_token().cancel();
+    running.await.expect("join").expect("run");
 }
 
 /// `OutboxPayload` with only the original fields must still deserialize
@@ -188,170 +323,28 @@ fn outbox_attachment_debug_redacted() {
     assert!(debug.contains("application/pdf"));
 }
 
-#[tokio::test]
-async fn event_driven_sends_due_mail() {
-    let (db, account) = seed_db();
-    let worker = EventDrivenOutboxWorker::new(0);
-    let (id, _) = worker
-        .enqueue(&db, account, &payload(), "example.invalid", true)
-        .expect("enqueue");
+/// Sends a bare message over the real SMTP transport.
+struct WireCourier(SmtpConfig);
 
-    let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let sent_clone = Arc::clone(&sent);
-    let send_fn: SendCallback = Arc::new(move |_acc, _id, _payload, _mid| {
-        let sent = Arc::clone(&sent_clone);
+impl Courier for WireCourier {
+    fn send(&self, _row: &OutboxRecord, payload: &OutboxPayload) -> SendFuture {
+        let config = self.0.clone();
+        let to = payload.to.clone();
         Box::pin(async move {
-            sent.store(true, std::sync::atomic::Ordering::SeqCst);
-            Ok(())
+            let raw = format!("To: {}\r\n\r\nHello\r\n", to.join(", ")).into_bytes();
+            let envelope =
+                OutgoingEnvelope::new("t@example.invalid", to, vec![], vec![]).expect("envelope");
+            WireSmtpTransport::new()
+                .send_mail(&config, &envelope, &raw, &CancellationToken::new())
+                .await
         })
-    });
-
-    worker.drain_once(&db, send_fn).await.expect("drain");
-    assert!(sent.load(std::sync::atomic::Ordering::SeqCst));
-    let row = outbox_repo::get_outbox(&db, id).expect("get").expect("row");
-    assert_eq!(row.state, outbox_repo::OutboxState::Sent);
+    }
 }
 
+/// A server that drops the line right after the body may have taken the mail,
+/// so the mail must end as `Unknown` and never go out again.
 #[tokio::test]
-async fn transient_error_retries_with_backoff() {
-    let (db, account) = seed_db();
-    let worker = EventDrivenOutboxWorker::new(0);
-    let (id, _) = worker
-        .enqueue(&db, account, &payload(), "example.invalid", true)
-        .expect("enqueue");
-
-    let send_fn: SendCallback = Arc::new(move |_acc, _id, _p, _m| {
-        Box::pin(async move {
-            Err(SendFailure::new(
-                SendFailureKind::Retry,
-                DeliveryPhase::PreData,
-                "connection reset".to_owned(),
-            ))
-        })
-    });
-
-    worker.drain_once(&db, send_fn).await.expect("drain");
-    let row = outbox_repo::get_outbox(&db, id).expect("get").expect("row");
-    assert_eq!(row.state, outbox_repo::OutboxState::Pending);
-    assert!(row.send_at > now_ms());
-    assert_eq!(row.attempts, 1);
-}
-
-#[tokio::test]
-async fn post_data_disconnect_marks_unknown() {
-    let (db, account) = seed_db();
-    let worker = EventDrivenOutboxWorker::new(0);
-    let (id, _) = worker
-        .enqueue(&db, account, &payload(), "example.invalid", true)
-        .expect("enqueue");
-
-    let send_fn: SendCallback = Arc::new(move |_acc, _id, _p, _m| {
-        Box::pin(async move {
-            Err(SendFailure::from_response(
-                None,
-                DeliveryPhase::PostData,
-                "socket drop during DATA",
-            ))
-        })
-    });
-
-    worker.drain_once(&db, send_fn).await.expect("drain");
-    let row = outbox_repo::get_outbox(&db, id).expect("get").expect("row");
-    assert_eq!(row.state, outbox_repo::OutboxState::Unknown);
-}
-
-#[tokio::test]
-async fn permanent_error_marks_error() {
-    let (db, account) = seed_db();
-    let worker = EventDrivenOutboxWorker::new(0);
-    let (id, _) = worker
-        .enqueue(&db, account, &payload(), "example.invalid", true)
-        .expect("enqueue");
-
-    let send_fn: SendCallback = Arc::new(move |_acc, _id, _p, _m| {
-        Box::pin(async move {
-            Err(SendFailure::from_response(
-                Some(550),
-                DeliveryPhase::PreData,
-                "550 mailbox unavailable",
-            ))
-        })
-    });
-
-    worker.drain_once(&db, send_fn).await.expect("drain");
-    let row = outbox_repo::get_outbox(&db, id).expect("get").expect("row");
-    assert_eq!(row.state, outbox_repo::OutboxState::Error);
-}
-
-#[tokio::test]
-async fn recovery_runs_before_claiming() {
-    let (db, account) = seed_db();
-    let worker = EventDrivenOutboxWorker::new(0);
-    let (stuck_id, _) = worker
-        .enqueue(&db, account, &payload(), "example.invalid", true)
-        .expect("enqueue stuck");
-    outbox_repo::claim_due_outbox(&db, now_ms(), 1).expect("claim stuck");
-    let (fresh_id, _) = worker
-        .enqueue(&db, account, &payload(), "example.invalid", true)
-        .expect("enqueue fresh");
-
-    let send_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let send_clone = Arc::clone(&send_count);
-    let send_fn: SendCallback = Arc::new(move |_acc, _id, _p, _m| {
-        let count = Arc::clone(&send_clone);
-        Box::pin(async move {
-            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(())
-        })
-    });
-
-    worker.drain_once(&db, send_fn).await.expect("drain");
-    assert_eq!(send_count.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(
-        outbox_repo::get_outbox(&db, stuck_id)
-            .expect("get")
-            .expect("row")
-            .state,
-        outbox_repo::OutboxState::Unknown
-    );
-    assert_eq!(
-        outbox_repo::get_outbox(&db, fresh_id)
-            .expect("get")
-            .expect("row")
-            .state,
-        outbox_repo::OutboxState::Sent
-    );
-}
-
-#[tokio::test]
-async fn claims_one_row_at_a_time() {
-    let (db, account) = seed_db();
-    let worker = EventDrivenOutboxWorker::new(0);
-    let (id1, _) = worker
-        .enqueue(&db, account, &payload(), "example.invalid", true)
-        .expect("enqueue 1");
-    let (id2, _) = worker
-        .enqueue(&db, account, &payload(), "example.invalid", true)
-        .expect("enqueue 2");
-
-    let claimed = outbox_repo::claim_due_outbox(&db, now_ms(), 1).expect("claim");
-    assert_eq!(claimed.len(), 1);
-    assert_eq!(claimed[0].id, id1);
-    assert_eq!(
-        outbox_repo::get_outbox(&db, id2)
-            .expect("get")
-            .expect("row")
-            .state,
-        outbox_repo::OutboxState::Pending
-    );
-}
-
-/// End-to-end: WireSmtpTransport -> smtp_send_callback ->
-/// EventDrivenOutboxWorker::drain over a real loopback TLS server that
-/// drops the socket right after DATA body (PostData) MUST mark the outbox
-/// row `Unknown` (never auto-resent).
-#[tokio::test]
-async fn wired_wire_smtp_transport_post_data_drop_marks_outbox_unknown() {
+async fn a_connection_lost_after_the_body_leaves_the_outcome_unknown() {
     ferripost_core::ensure_hybrid_tls_provider().expect("hybrid tls");
 
     let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).expect("cert");
@@ -417,17 +410,7 @@ async fn wired_wire_smtp_transport_post_data_drop_marks_outbox_unknown() {
         }
     });
 
-    let db = Arc::new(DbHandle::open_in_memory().expect("db"));
-    let account_id: i64 = db
-        .write(|tx| {
-            tx.execute(
-                "INSERT INTO accounts(account_name,email,provider,credential_type,imap_host,imap_port,smtp_host,smtp_port,created_at)
-                 VALUES('t','t@example.invalid','imap','password','127.0.0.1',993,'127.0.0.1',?1,0)",
-                [i64::from(port)],
-            )?;
-            Ok(tx.last_insert_rowid())
-        })
-        .expect("account");
+    let (db, account_id) = seed_db(i64::from(port));
     let acc = AccountId::try_from(account_id).expect("acc");
     let pin_store = Arc::new(MemoryPinStore::new());
     let verifier = Arc::new(PinningLoopbackVerifier::new(
@@ -445,57 +428,11 @@ async fn wired_wire_smtp_transport_post_data_drop_marks_outbox_unknown() {
         xoauth2: false,
         loopback_verifier: Some(verifier),
     };
-    let transport: SharedSmtpTransport = Arc::new(WireSmtpTransport::new());
-    let send_cb = smtp_send_callback(transport, CancellationToken::new(), move |_, _, p, _| {
-        let envelope = OutgoingEnvelope::new(
-            "t@example.invalid",
-            p.to.clone(),
-            p.cc.clone(),
-            p.bcc.clone(),
-        )
-        .map_err(|_| {
-            SendFailure::new(
-                SendFailureKind::Permanent,
-                DeliveryPhase::PreData,
-                "invalid envelope".to_owned(),
-            )
-        })?;
-        let raw = format!(
-            "From: t@example.invalid\r\nTo: {}\r\nSubject: {}\r\n\r\n{}\r\n",
-            p.to.join(", "),
-            p.subject,
-            p.text_body
-        )
-        .into_bytes();
-        Ok(PreparedDelivery {
-            config: smtp_cfg.clone(),
-            envelope,
-            raw_wire_message: raw,
-        })
-    });
-
-    let worker = EventDrivenOutboxWorker::with_wired_sender(0, Arc::clone(&db), send_cb);
-    let outbox_id = db
-        .write(|tx| {
-            let (id, _) = worker
-                .enqueue(tx, account_id, &payload(), "example.invalid", true)
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            Ok(id)
-        })
-        .expect("enqueue");
-
-    worker.drain(acc).await.expect("wired drain");
-    let row = db
-        .read(|conn| {
-            outbox_repo::get_outbox(conn, outbox_id).map_err(|_| rusqlite::Error::InvalidQuery)
-        })
-        .expect("read")
-        .expect("row");
-    assert_eq!(
-        row.state,
-        outbox_repo::OutboxState::Unknown,
-        "post-DATA disconnect through WireSmtpTransport must mark outbox row Unknown"
-    );
+    let id = enqueue(&db, &EventDrivenOutboxWorker::new(), account_id, 0);
+    let worker = EventDrivenOutboxWorker::new();
+    let courier: Arc<dyn Courier> = Arc::new(WireCourier(smtp_cfg));
+    worker.send_due(&db, &courier).await.expect("send");
+    assert_eq!(row(&db, id).state, outbox_repo::OutboxState::Unknown);
     tokio::time::timeout(Duration::from_secs(2), server)
         .await
         .expect("server must finish")

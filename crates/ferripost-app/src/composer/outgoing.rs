@@ -41,6 +41,9 @@ pub struct OutgoingDraft {
     pub text_body: String,
     /// Safe-subset HTML, sanitized fail-closed through `MailHtmlSanitizer`.
     pub html_body: String,
+    /// The text as typed, without signature.
+    pub typed_text: String,
+    pub typed_html: String,
     /// Metadata only — content is read from disk at send time.
     pub attachments: Vec<OutgoingAttachment>,
     pub planned_security: PlannedSecurity,

@@ -59,11 +59,7 @@ pub use reply_logic::{
 pub use rich_document::{FontSizeStep, Format, RichDocument, TextRun};
 pub use rich_editor::RichEditorView;
 pub use rich_html::{escape_html, safe_href};
-pub use send_state::{
-    CancelResult, ComposerPhase, EchoState, ErrorRecovery, PendingSend, RestoredDraft,
-    SendQueueState, SentEcho, SentListItem, StagedArchive, UNDO_SEND_DEFAULT_SECS,
-    UNDO_SEND_MAX_SECS, echo_confirmed_by, mentions_attachment, undo_send_window,
-};
+pub use send_state::{ComposerPhase, RestoredDraft, mentions_attachment};
 pub use signature_view::{
     SignatureBlock, SignatureConfig, SignatureContent, SignatureImage, SignatureImagePos,
     SignatureImageShape, append_signature_text, render_signature_text,

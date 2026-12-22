@@ -103,10 +103,12 @@ impl Shell {
                 let hidden = shell.pending_removal.as_ref().map(|r| &r.thread_key);
                 let language = shell.state.read(cx).language;
                 let now = chrono::Local::now();
-                let sent = shell.inbox_list.read(cx).mbox == Mbox::Sent;
+                let mbox = shell.inbox_list.read(cx).mbox;
+                let (sent, inbox) = (mbox == Mbox::Sent, mbox == Mbox::Inbox);
                 let rows: Vec<_> = threads
                     .into_iter()
                     .filter(|row| Some(&row.thread_key) != hidden)
+                    .filter(|row| !inbox || !shell.is_answered(&row.thread_key))
                     .map(|row| {
                         let account = shell.accounts.iter().find(|a| a.id == row.account_id);
                         let has_draft = draft_keys.contains(&row.thread_key);
@@ -207,6 +209,7 @@ impl Shell {
                     bar.thread = thread_state;
                     cx.notify();
                 });
+                shell.show_echoes(cx);
                 shell.refresh_sidebar_folders(cx);
                 if let Some(key) = selected {
                     shell.open_thread(key, cx);

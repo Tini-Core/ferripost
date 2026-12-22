@@ -336,14 +336,6 @@ fn compose_send_wakes_shared_outbox_after_commit_and_undo_cancels(cx: &mut TestA
     assert_eq!(payload.to, vec!["recipient@example.invalid".to_owned()]);
     assert_eq!(payload.subject, "Hallo Welt");
 
-    // The sheet started the undo countdown; tick the toast clock so ToastHost
-    // surfaces the bottom-center countdown bar and click its Undo button.
-    compose.read_with(cx, |sheet, _| {
-        assert!(sheet.send_queue().pending().is_some(), "undo window active");
-    });
-    shell.update(cx, |s, cx| s.tick_toasts(cx));
-    cx.run_until_parked();
-
     let button = cx.debug_bounds("toast-primary").expect("visible undo");
     cx.simulate_click(button.center(), gpui::Modifiers::default());
     cx.run_until_parked();
@@ -358,6 +350,11 @@ fn compose_send_wakes_shared_outbox_after_commit_and_undo_cancels(cx: &mut TestA
         })
         .expect("state");
     assert_eq!(state, "canceled", "outbox row canceled by undo");
+    compose.read_with(cx, |sheet, cx| {
+        let back = sheet.snapshot(cx);
+        assert_eq!(back.to, ["recipient@example.invalid"]);
+        assert_eq!(back.subject, "Hallo Welt");
+    });
 }
 
 #[gpui::test]

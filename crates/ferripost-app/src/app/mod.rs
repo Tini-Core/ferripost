@@ -36,6 +36,7 @@ pub(crate) mod rail_wire;
 pub(crate) mod recipients;
 pub mod runtime;
 mod search_wire;
+pub(crate) mod sending;
 pub mod services;
 mod settings_hydrate;
 mod settings_wire;

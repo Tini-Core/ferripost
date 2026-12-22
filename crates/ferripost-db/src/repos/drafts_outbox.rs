@@ -335,54 +335,44 @@ pub fn next_due_timestamp(db: &Connection) -> Result<Option<i64>> {
     Ok(row.flatten())
 }
 
-/// Recover rows that were `sending` at shutdown: if the Message-ID is in
-/// the local Sent folder they are `sent`, otherwise `unknown`.
-pub fn recover_interrupted_outbox(db: &Connection) -> Result<Vec<(i64, OutboxState)>> {
-    let rows: Vec<(i64, i64, Option<String>, String)> = {
-        let mut stmt = db.prepare(
-            "SELECT id, account_id, message_id, state FROM outbox
-             WHERE state IN ('sending', 'unknown')",
-        )?;
-        stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, Option<String>>(2)?,
-                r.get::<_, String>(3)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-    };
-
-    let mut notifications = Vec::new();
-    for (id, account_id, message_id, state) in rows {
-        let in_sent = match &message_id {
-            Some(mid) => {
-                let bare = mid.trim_start_matches('<').trim_end_matches('>');
-                let found: Option<i64> = db
-                    .query_row(
-                        "SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id
-                         WHERE m.account_id = ?1 AND f.special_use = '\\Sent'
-                           AND m.message_id IN (?2, ?3) LIMIT 1",
-                        params![account_id, bare, format!("<{bare}>")],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                found.is_some()
-            }
+/// Settles rows that were `sending` at shutdown: `sent` when the Message-ID
+/// is in the local Sent folder, otherwise `unknown`. A row that is already
+/// `unknown` turns to `sent` once its copy shows up there. Returns the rows
+/// that changed, each with whether the copy was found.
+pub fn recover_interrupted_outbox(db: &Connection) -> Result<Vec<(OutboxRecord, bool)>> {
+    let rows = db
+        .prepare(&format!(
+            "SELECT {OUTBOX_COLS} FROM outbox WHERE state IN ('sending', 'unknown')"
+        ))?
+        .query_map([], row_to_outbox)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut settled = Vec::new();
+    for row in rows {
+        let in_sent = match &row.message_id {
+            Some(id) => is_in_sent_folder(db, row.account_id, id)?,
             None => false,
         };
         if in_sent {
-            mark_outbox_sent(db, id)?;
-            notifications.push((id, OutboxState::Sent));
-        } else if state == "sending" {
-            mark_outbox_unknown(db, id, "Versand unterbrochen — Ausgang ungewiss")?;
-            notifications.push((id, OutboxState::Unknown));
+            mark_outbox_sent(db, row.id)?;
+        } else if row.state == OutboxState::Sending {
+            mark_outbox_unknown(db, row.id, "interrupted while sending")?;
         } else {
-            notifications.push((id, OutboxState::Unknown));
+            continue;
         }
+        settled.push((row, in_sent));
     }
-    Ok(notifications)
+    Ok(settled)
+}
+
+fn is_in_sent_folder(db: &Connection, account_id: i64, message_id: &str) -> Result<bool> {
+    let bare = message_id.trim_start_matches('<').trim_end_matches('>');
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id
+          WHERE m.account_id = ?1 AND f.special_use = '\\Sent'
+            AND m.message_id IN (?2, ?3))",
+        params![account_id, bare, format!("<{bare}>")],
+        |row| row.get(0),
+    )?)
 }
 
 // ---------------------------------------------------------------------------

@@ -11,7 +11,7 @@ use ferripost_core::{AppEvent, MessageId};
 use ferripost_db::repos::{self, MailAction};
 use gpui::Context;
 
-use crate::chrome::{Toast, ToastAction, ToastKind};
+use crate::chrome::{Toast, ToastAction, ToastCommand, ToastKind};
 use crate::lists::Mbox;
 use crate::shell::{Shell, ShellView};
 
@@ -179,6 +179,7 @@ impl Shell {
         toast.action = Some(ToastAction {
             label: t(lang, StringKey::ToastUndo).to_owned(),
             kbd: Some("Z".to_owned()),
+            command: ToastCommand::UndoRemoval,
         });
         toast.expires_at_ms = i64::try_from(REMOVAL_UNDO.as_millis())
             .ok()
@@ -219,19 +220,9 @@ impl Shell {
         true
     }
 
-    /// Whether the toast on screen offers to take a removal back.
-    pub(crate) fn toast_undoes_removal(&self) -> bool {
-        self.pending_removal.as_ref().is_some_and(|removal| {
-            self.toasts
-                .current
-                .as_ref()
-                .is_some_and(|toast| toast.id == removal.toast_id)
-        })
-    }
-
     /// The undo key: the last archive or delete, or else the last send.
     pub(crate) fn undo_last(&mut self, cx: &mut Context<Self>) {
-        if self.undo_removal(cx) || self.undo_send(cx) {
+        if self.undo_removal(cx) || self.undo_last_send(cx) {
             return;
         }
         self.confirm_action(StringKey::ToastNothingUndo, cx);
@@ -244,7 +235,7 @@ impl Shell {
     }
 
     /// Moves the selection to the row below, or above at the end of the list.
-    fn select_neighbor_of(&mut self, thread_key: &str, cx: &mut Context<Self>) {
+    pub(crate) fn select_neighbor_of(&mut self, thread_key: &str, cx: &mut Context<Self>) {
         let list = self.inbox_list.read(cx);
         let index = list
             .rows

@@ -11,7 +11,6 @@
 //! `ferripost_security::MailHtmlSanitizer` (never hand-rolled sanitization).
 
 use crate::type_scale::TypeScale as _;
-use std::time::SystemTime;
 
 use ferripost_core::i18n::{StringKey, fmt};
 use gpui::{App, Context, Entity, FocusHandle, Window, actions, div, prelude::*, px, rgb};
@@ -29,9 +28,7 @@ use super::parts;
 use super::recipient_input::RecipientInput;
 use super::rich_document::RichDocument;
 use super::rich_editor::RichEditorView;
-use super::send_state::{
-    CancelResult, ComposerPhase, PendingSend, RestoredDraft, SendQueueState, mentions_attachment,
-};
+use super::send_state::{ComposerPhase, RestoredDraft, mentions_attachment};
 use super::signature_view::SignatureConfig;
 use crate::text_edit::TextField;
 use crate::ui_kit::ListenerAction as _;
@@ -42,7 +39,7 @@ pub enum ComposeSheetEvent {
     PickAttachments,
     /// Guards passed: enqueue this draft (the mail crate assigns the outbox ID).
     Send(Box<OutgoingDraft>),
-    Discard(String),
+    Discard,
     Ferris(FerrisBarEvent),
     /// ⌘D or the Dictate button: start/stop dictating.
     DictateRequested,
@@ -67,7 +64,6 @@ pub struct ComposeSheet {
     show_cc: bool,
     show_bcc: bool,
     subject: String,
-    reply: Option<(String, i64)>,
     ferris_notes: Entity<FerrisNoteStore>,
     ferris_bar: Entity<FerrisBar>,
     dictation: Entity<DictationStrip>,
@@ -77,7 +73,6 @@ pub struct ComposeSheet {
     encryption: Entity<EncryptionToggle>,
     signature: Option<SignatureConfig>,
     phase: ComposerPhase,
-    send_queue: SendQueueState,
     /// Second send press confirms the attachment/ferris-note warnings.
     confirm_send: bool,
     last_send_blocked: Option<SendBlocker>,
@@ -134,7 +129,6 @@ impl ComposeSheet {
             show_cc: false,
             show_bcc: false,
             subject: String::new(),
-            reply: None,
             ferris_notes,
             ferris_bar,
             dictation,
@@ -144,7 +138,6 @@ impl ComposeSheet {
             encryption,
             signature: None,
             phase: ComposerPhase::Idle,
-            send_queue: SendQueueState::new(),
             confirm_send: false,
             last_send_blocked: None,
             auto_note: None,
@@ -275,10 +268,6 @@ impl ComposeSheet {
         }
     }
 
-    pub fn send_queue(&self) -> &SendQueueState {
-        &self.send_queue
-    }
-
     pub fn last_send_blocked(&self) -> Option<SendBlocker> {
         self.last_send_blocked
     }
@@ -316,29 +305,6 @@ impl ComposeSheet {
         cx.notify();
     }
 
-    /// Starts the undo-send countdown for an enqueued mail (the mail crate
-    /// assigned `outbox_id` and `send_at`).
-    pub fn begin_send(&mut self, pending: PendingSend, now: SystemTime, cx: &mut Context<Self>) {
-        self.send_queue.begin(pending, now);
-        self.phase = ComposerPhase::Sending;
-        cx.notify();
-    }
-
-    /// Undo inside the countdown window: cancels the deferred archive and
-    /// restores the draft back into this compose view.
-    pub fn undo_send(&mut self, now: SystemTime, cx: &mut Context<Self>) -> CancelResult {
-        let Some(outbox_id) = self.send_queue.pending().map(|pending| pending.outbox_id) else {
-            return CancelResult::Unknown;
-        };
-        let result = self.send_queue.cancel(outbox_id, now);
-        if let CancelResult::Undone(draft) = &result {
-            let draft = draft.clone();
-            self.restore_draft(&draft, cx);
-        }
-        cx.notify();
-        result
-    }
-
     /// Puts a restored draft back into the compose view (undo / error recovery).
     pub fn restore_draft(&mut self, draft: &RestoredDraft, cx: &mut Context<Self>) {
         if let Some(account) = draft.account_id {
@@ -372,6 +338,11 @@ impl ComposeSheet {
         });
         self.show_cc = !draft.cc.is_empty();
         self.show_bcc = !draft.bcc.is_empty();
+        let _ = self
+            .encryption
+            .update(cx, |toggle, cx| toggle.set_encrypt(draft.encrypt, cx));
+        self.attachments
+            .set(NEW_MESSAGE_SLOT, draft.attachments.clone());
         self.phase = ComposerPhase::Ready;
         self.confirm_send = false;
         self.last_send_blocked = None;
@@ -415,8 +386,8 @@ impl ComposeSheet {
             .selected_account()
             .map(|account| (account.email.clone(), Some(account.id)))
             .unwrap_or_default();
-        let html_raw = self.editor.read(cx).document().to_safe_html();
-        let (text_body, html_raw) = build_bodies(&text, &html_raw, self.signature.as_ref());
+        let typed_html = self.editor.read(cx).document().to_safe_html();
+        let (text_body, html_raw) = build_bodies(&text, &typed_html, self.signature.as_ref());
         // Fail-closed sanitization of the outgoing HTML alternative.
         let html_body = match sanitize_outgoing_html(&html_raw) {
             Ok(html) => html,
@@ -434,11 +405,13 @@ impl ComposeSheet {
             subject: self.subject.clone(),
             text_body,
             html_body,
+            typed_text: text,
+            typed_html,
             attachments: self.attachments().to_vec(),
             planned_security: self.encryption.read(cx).planned_security(),
             encrypt: self.encryption.read(cx).encrypt(),
-            thread_key: self.reply.as_ref().map(|(key, _)| key.clone()),
-            reply_to_message_id: self.reply.as_ref().map(|(_, id)| *id),
+            thread_key: None,
+            reply_to_message_id: None,
         };
         self.confirm_send = false;
         self.last_send_blocked = None;
@@ -450,37 +423,33 @@ impl ComposeSheet {
     /// Discards the draft: clears the session slots and emits
     /// [`ComposeSheetEvent::Discard`].
     pub fn discard(&mut self, cx: &mut Context<Self>) {
-        let key = self.draft_key().to_owned();
         self.clear_fields(cx);
-        cx.emit(ComposeSheetEvent::Discard(key));
+        cx.emit(ComposeSheetEvent::Discard);
     }
 
-    pub(crate) fn draft_key(&self) -> &str {
-        self.reply.as_ref().map_or(NEW_MESSAGE_SLOT, |(key, _)| key)
-    }
-
-    pub(crate) fn start_draft(
-        &mut self,
-        draft: RestoredDraft,
-        parent: Option<i64>,
-        cx: &mut Context<Self>,
-    ) {
+    /// Replaces what is in the compose view.
+    pub(crate) fn start_draft(&mut self, draft: &RestoredDraft, cx: &mut Context<Self>) {
         self.clear_fields(cx);
-        self.reply = draft.thread_key.clone().zip(parent);
-        self.restore_draft(&draft, cx);
+        self.restore_draft(draft, cx);
     }
 
-    pub(crate) fn finish_undo_window(&mut self, id: i64, cx: &mut Context<Self>) {
-        if self.send_queue.pending().is_some_and(|p| p.outbox_id == id) {
-            self.send_queue.clear(id);
-            if self.phase == ComposerPhase::Sending {
-                self.clear_fields(cx);
-            }
+    /// What is in the compose view now.
+    pub(crate) fn snapshot(&self, cx: &gpui::App) -> RestoredDraft {
+        let document = self.editor.read(cx).document();
+        RestoredDraft {
+            account_id: self.from_picker.read(cx).selected_id(),
+            to: self.to.read(cx).all_addresses(),
+            cc: self.cc.read(cx).all_addresses(),
+            bcc: self.bcc.read(cx).all_addresses(),
+            subject: self.subject.clone(),
+            text_body: document.to_plain_text().to_owned(),
+            html_body: document.to_safe_html(),
+            encrypt: self.encryption.read(cx).encrypt(),
+            attachments: self.attachments().to_vec(),
         }
     }
 
-    fn clear_fields(&mut self, cx: &mut Context<Self>) {
-        self.reply = None;
+    pub(crate) fn clear_fields(&mut self, cx: &mut Context<Self>) {
         self.from_picker
             .update(cx, |picker, _| picker.forget_manual_choice());
         self.show_cc = false;

@@ -159,6 +159,30 @@ pub fn record_mail_outcome(
     )
 }
 
+/// Records that the mail server refused one recipient of a mail that went out
+/// to the others.
+pub fn record_refusal(
+    db: &Connection,
+    outbox_id: i64,
+    recipient: &str,
+    code: Option<u16>,
+    response: &str,
+    now_ms: i64,
+) -> rusqlite::Result<usize> {
+    db.execute(
+        "UPDATE cal_itip_delivery
+         SET state = 'rejected', code = ?1, detail = ?2, updated_at = ?3
+         WHERE outbox_id = ?4 AND channel = 'mail' AND recipient = ?5",
+        params![
+            code.map(|code| code.to_string()),
+            ferripost_core::truncate_utf8(response, 300),
+            now_ms,
+            outbox_id,
+            recipient.trim().to_ascii_lowercase()
+        ],
+    )
+}
+
 /// Extracts `SCHEDULE-STATUS` parameters from a server-saved ICS and upserts
 /// `channel = 'server'` rows in `cal_itip_delivery`.
 pub fn record_schedule_status(

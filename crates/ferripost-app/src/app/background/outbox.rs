@@ -1,28 +1,33 @@
-//! The Network stage's outbox side: the event-driven worker over the wired
-//! SMTP transport. Review 4 fixes: the canonical `ferripost_mail` MIME builder
-//! replaces the hand-rolled wire entity (P1-7 — Date, In-Reply-To,
-//! References, RFC 2047, CSPRNG boundaries, real attachments, zero Bcc), the
-//! send callback is fully async (P1-15 — no more `block_on_ready`
-//! single-poll hack), loopback SMTP hosts use the greeting probe (P1-9),
-//! and the loop is supervised (P1-14).
+//! The network side of the outbox: builds, protects and delivers each mail,
+//! and books what came of it.
 
 use std::sync::Arc;
 
-use ferripost_core::AppError;
+use ferripost_core::{AppError, AppEvent, MailOutcome};
+use ferripost_dav::itip::{DeliveryState, record_mail_outcome, record_refusal};
+use ferripost_db::{DbError, repos::OutboxRecord};
 use ferripost_mail::imap::probe_loopback_smtp_implicit_tls;
 use ferripost_mail::mime_builder::{OutgoingMessageInput, build_rfc5322_message};
-use ferripost_mail::outbox::{
-    OutboxPayload, PreparedDelivery, SendCallback, SendFuture, SharedSmtpTransport,
-};
+use ferripost_mail::outbox::{Courier, OutboxPayload, SendFuture, SendOutcome, file_sent_copy};
 use ferripost_mail::smtp::{
-    DeliveryPhase, OutgoingEnvelope, SendFailure, SendFailureKind, WireSmtpTransport,
+    DeliveryPhase, OutgoingEnvelope, SendFailure, SendFailureKind, SmtpConfig, SmtpTransport,
+    WireSmtpTransport,
 };
 use ferripost_security::mail_security::OutgoingRecipients;
+use rusqlite::Connection;
 use tokio_util::sync::CancellationToken;
 
+use super::super::sending::put_draft_back;
 use super::super::services::LiveAppServices;
 use super::network::build_smtp_config;
 use super::{SUPERVISE_MIN_BACKOFF, supervise};
+
+/// A mail that is ready for the wire.
+struct PreparedDelivery {
+    config: SmtpConfig,
+    envelope: OutgoingEnvelope,
+    raw_wire_message: Vec<u8>,
+}
 
 /// Maps a preparation error onto a typed send failure: transient
 /// unavailability retries, everything else fails permanently pre-DATA.
@@ -108,7 +113,11 @@ async fn prepare_delivery_async(
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     let wire_entity = build_rfc5322_message(&OutgoingMessageInput {
-        from_name: None,
+        from_name: account
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty()),
         from_addr: &account.email,
         to: &payload.to,
         cc: &payload.cc,
@@ -120,6 +129,7 @@ async fn prepare_delivery_async(
         text_body: &payload.text_body,
         html_body: payload.html_body.as_deref(),
         attachments: &payload.attachments,
+        calendar: payload.calendar.as_ref(),
     })
     .map_err(send_failure)?;
 
@@ -146,26 +156,35 @@ async fn prepare_delivery_async(
     })
 }
 
-/// Builds the fully-async [`SendCallback`] (P1-15): the prepare step
-/// `.await`s the security planner directly instead of the old
-/// `block_on_ready` single-poll hack.
-fn build_async_send_callback(
+/// Delivers the mail of all accounts.
+pub(crate) struct AccountCourier {
     services: Arc<LiveAppServices>,
-    transport: SharedSmtpTransport,
+    transport: Arc<WireSmtpTransport>,
     cancel: CancellationToken,
-) -> SendCallback {
-    Arc::new(move |account_id, _outbox_id, payload, message_id| {
-        let services = Arc::clone(&services);
-        let transport = Arc::clone(&transport);
-        let cancel = cancel.clone();
-        let payload = payload.clone();
-        let message_id = message_id.map(str::to_owned);
-        let future: SendFuture = Box::pin(async move {
+}
+
+impl AccountCourier {
+    pub(crate) fn new(services: Arc<LiveAppServices>, cancel: CancellationToken) -> Self {
+        Self {
+            services,
+            transport: Arc::new(WireSmtpTransport::new()),
+            cancel,
+        }
+    }
+}
+
+impl Courier for AccountCourier {
+    fn send(&self, row: &OutboxRecord, payload: &OutboxPayload) -> SendFuture {
+        let services = Arc::clone(&self.services);
+        let transport = Arc::clone(&self.transport);
+        let cancel = self.cancel.clone();
+        let (row, payload) = (row.clone(), payload.clone());
+        Box::pin(async move {
             let delivery = prepare_delivery_async(
                 services,
-                account_id,
+                row.account_id,
                 &payload,
-                message_id.as_deref(),
+                row.message_id.as_deref(),
                 cancel.clone(),
             )
             .await?;
@@ -177,10 +196,84 @@ fn build_async_send_callback(
                     &cancel,
                 )
                 .await
-                .map(|_| ())
+        })
+    }
+
+    fn book(
+        &self,
+        tx: &Connection,
+        row: &OutboxRecord,
+        payload: &OutboxPayload,
+        outcome: &SendOutcome,
+    ) -> rusqlite::Result<()> {
+        book_outcome(tx, row, payload, outcome, now_ms()).map_err(DbError::into_rusqlite)
+    }
+
+    fn finished(&self, outbox_id: i64, payload: &OutboxPayload, outcome: &SendOutcome) {
+        let outcome = match outcome {
+            SendOutcome::Sent(_) => MailOutcome::Sent,
+            SendOutcome::Unknown(_) => MailOutcome::Unknown,
+            SendOutcome::Failed(_) => MailOutcome::Failed,
+        };
+        let events = self.services.events();
+        events.publish(AppEvent::MailFinished {
+            outbox_id,
+            outcome,
+            invitation: payload.calendar.is_some(),
         });
-        future
-    })
+        // Files the copy and fetches the server's one.
+        if outcome == MailOutcome::Sent {
+            events.publish(AppEvent::SyncRequested);
+        }
+    }
+}
+
+/// What follows from the outcome of a mail: the copy in Sent, the delivery
+/// state of an invitation, the draft of a mail that failed.
+pub(crate) fn book_outcome(
+    tx: &Connection,
+    row: &OutboxRecord,
+    payload: &OutboxPayload,
+    outcome: &SendOutcome,
+    now: i64,
+) -> Result<(), DbError> {
+    let state = match outcome {
+        SendOutcome::Sent(result) => {
+            if let Some(copy) = &result.sent_copy {
+                file_sent_copy(tx, row.account_id, copy)?;
+            }
+            DeliveryState::Sent
+        }
+        SendOutcome::Unknown(_) => DeliveryState::Unknown,
+        SendOutcome::Failed(_) => {
+            put_draft_back(tx, row.account_id, payload, now)?;
+            DeliveryState::Failed
+        }
+    };
+    if payload.calendar.is_some() {
+        let detail = match outcome {
+            SendOutcome::Sent(_) => None,
+            SendOutcome::Unknown(why) | SendOutcome::Failed(why) => Some(why.as_str()),
+        };
+        record_mail_outcome(tx, row.id, state, None, detail, now)?;
+        if let SendOutcome::Sent(result) = outcome {
+            for refused in &result.rejected {
+                record_refusal(
+                    tx,
+                    row.id,
+                    &refused.address,
+                    refused.code,
+                    &refused.response,
+                    now,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn now_ms() -> i64 {
+    chrono::Local::now().timestamp_millis()
 }
 
 /// The Network stage's outbox loop: the event-driven worker over the wired
@@ -192,13 +285,12 @@ pub(crate) async fn run_outbox_loop(services: Arc<LiveAppServices>, cancel: Canc
         if cancel.is_cancelled() {
             return;
         }
-        let transport: SharedSmtpTransport = Arc::new(WireSmtpTransport::new());
-        let send = build_async_send_callback(Arc::clone(&services), transport, cancel.clone());
+        let courier = Arc::new(AccountCourier::new(Arc::clone(&services), cancel.clone()));
         // Compose and delivery share the same Notify, including across retries.
         let worker = &services.outbox;
         let result = tokio::select! {
             _ = cancel.cancelled() => return,
-            result = worker.run_with_handle(services.db().clone(), send) => result,
+            result = worker.run(services.db().clone(), courier) => result,
         };
         let mapped = result.map_err(|error| {
             eprintln!("outbox worker stopped: {error}");
