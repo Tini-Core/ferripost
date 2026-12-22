@@ -274,7 +274,7 @@ impl Shell {
                 self.fetched_for = None;
                 self.sync_now(cx);
             }
-            Err(_) => self.read_failed(cx),
+            Err(_) => self.save_failed(cx),
         }
     }
 
@@ -284,11 +284,11 @@ impl Shell {
             return;
         };
         let name = self.services.db().read(|conn| {
-            conn.query_row(
+            Ok(conn.query_row(
                 "SELECT filename FROM attachments WHERE id = ?1",
                 [id],
                 |row| row.get::<_, Option<String>>(0),
-            )
+            )?)
         });
         let Ok(name) = name else {
             self.read_failed(cx);
@@ -406,11 +406,11 @@ impl Shell {
                 EmailSheetEvent::Message(_, MessageBoxEvent::AllowSender(addr)) => {
                     let key = format!("images.allow.{}", addr.trim().to_lowercase());
                     let _ = shell.services.db().write(move |tx| {
-                        tx.execute(
+                        Ok(tx.execute(
                             "INSERT INTO settings(key, value) VALUES(?1, '1')
                              ON CONFLICT(key) DO UPDATE SET value = '1'",
                             params![key],
-                        )
+                        )?)
                     });
                     if let Some(selected) = shell.inbox_list.read(cx).selected_key.clone() {
                         shell.open_thread(selected, cx);

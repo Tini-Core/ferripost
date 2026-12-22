@@ -41,7 +41,13 @@ fn row_to_outbox(row: &rusqlite::Row<'_>) -> rusqlite::Result<OutboxRecord> {
         account_id: row.get("account_id")?,
         payload_json: row.get("payload_json")?,
         send_at: row.get("send_at")?,
-        state: OutboxState::parse(&state_raw).ok_or(rusqlite::Error::InvalidQuery)?,
+        state: OutboxState::parse(&state_raw).ok_or_else(|| {
+            rusqlite::Error::FromSqlConversionFailure(
+                4,
+                rusqlite::types::Type::Text,
+                format!("unknown outbox state {state_raw:?}").into(),
+            )
+        })?,
         last_error: row.get("last_error")?,
         created_at: row.get("created_at")?,
         message_id: row.get("message_id")?,

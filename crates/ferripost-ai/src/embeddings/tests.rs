@@ -101,14 +101,6 @@ struct Fixture {
     db: Arc<DbHandle>,
 }
 
-/// Maps a repo error back into the closure's rusqlite error channel.
-fn db_err(error: ferripost_db::DbError) -> rusqlite::Error {
-    match error {
-        ferripost_db::DbError::Sql(inner) => inner,
-        _ => rusqlite::Error::InvalidQuery,
-    }
-}
-
 impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -146,8 +138,7 @@ impl Fixture {
                         "INSERT INTO message_bodies(message_id,text_plain,html_raw) VALUES(?1,?2,NULL)",
                         params![message, body],
                     )?;
-                    ferripost_db::repos::messages::refresh_message_search_index(tx, message)
-                        .map_err(db_err)?;
+                    ferripost_db::repos::messages::refresh_message_search_index(tx, message)?;
                     Ok(message)
                 })
                 .expect("seed")
@@ -173,11 +164,18 @@ async fn new_and_changed_mail_gets_a_vector() {
     let fixture = Fixture::new();
     let message = fixture.seed_message("Wintergarten", "Der Wintergarten wird gebaut.");
     assert_eq!(index_all(&fixture).await.0, 1);
-    let counts = || fixture.db.read(index_counts).expect("counts");
+    let counts = || {
+        fixture
+            .db
+            .read(|conn| Ok(index_counts(conn)?))
+            .expect("counts")
+    };
     assert_eq!((counts().eligible, counts().indexed), (1, 1));
     let bytes: Vec<u8> = fixture
         .db
-        .read(|conn| conn.query_row("SELECT vector FROM message_vectors", [], |row| row.get(0)))
+        .read(
+            |conn| Ok(conn.query_row("SELECT vector FROM message_vectors", [], |row| row.get(0))?),
+        )
         .expect("vector");
     assert_eq!(bytes.len(), EMBEDDING_DIMENSIONS);
 
@@ -189,7 +187,7 @@ async fn new_and_changed_mail_gets_a_vector() {
                  WHERE message_id = ?1",
                 [message],
             )?;
-            ferripost_db::repos::messages::refresh_message_search_index(tx, message).map_err(db_err)
+            ferripost_db::repos::messages::refresh_message_search_index(tx, message)
         })
         .expect("update");
     assert_eq!(counts().indexed, 0);
@@ -227,10 +225,10 @@ async fn mail_the_ai_may_not_read_does_not_hold_up_the_rest() {
                      VALUES (?1, 'pgp', 1, 0)",
                     [id],
                 )?;
-                tx.execute(
+                Ok(tx.execute(
                     "INSERT OR REPLACE INTO settings(key, value) VALUES ('pgp.aiPolicy', 'off')",
                     [],
-                )
+                )?)
             })
             .expect("protect");
     }

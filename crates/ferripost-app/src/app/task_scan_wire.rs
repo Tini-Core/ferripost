@@ -75,7 +75,7 @@ impl Shell {
 
     fn stop_task_scan(&mut self, cx: &mut Context<Self>) {
         if self.services.db().write_err(task_scan::end).is_err() {
-            self.read_failed(cx);
+            self.save_failed(cx);
             return;
         }
         self.services.pace.set_requested(false);
@@ -138,7 +138,7 @@ impl Shell {
             .db()
             .write_err(|tx| repos::decide_task_suggestion(tx, thread_key, accept, now_ms()));
         if decided.is_err() {
-            self.read_failed(cx);
+            self.save_failed(cx);
             return;
         }
         self.tasks_list.update(cx, |list, cx| {
@@ -176,14 +176,14 @@ mod tests {
                        'address', a.email)) FROM accounts a WHERE a.id = messages.account_id)",
                     [now_ms()],
                 )?;
-                tx.execute(
+                Ok(tx.execute(
                     "INSERT OR REPLACE INTO ai_annotations
                        (message_id, category, priority, action_items_json, needs_reply, model,
                         prompt_version, created_at)
                      SELECT min(id), 'work', 4, '[{\"title\":\"Send the plan\"}]', 1, 'test', 1, 1
                      FROM messages GROUP BY thread_key LIMIT 2",
                     [],
-                )
+                )?)
             })
             .expect("annotations");
         let (shell, cx) = test_shell(cx, services.clone());
@@ -199,11 +199,11 @@ mod tests {
             services
                 .db()
                 .read(|conn| {
-                    conn.query_row(
+                    Ok(conn.query_row(
                         "SELECT count(*) FROM tasks WHERE title = 'Send the plan' AND status = 'open'",
                         [],
                         |row| row.get::<_, i64>(0),
-                    )
+                    )?)
                 })
                 .expect("tasks")
         };

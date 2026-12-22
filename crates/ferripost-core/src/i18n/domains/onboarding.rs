@@ -112,5 +112,6 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::ObAiPausedFootnote, "email works without AI — Ferris just sleeps", "E-Mail funktioniert auch ohne KI – nur Ferris schläft"),
     (StringKey::AccountSignInFailed, "Sign-in failed. Please check your password.", "Anmeldung fehlgeschlagen. Bitte prüfe dein Passwort."),
     (StringKey::AccountServerFailed, "Could not connect to the mail server. Please check the server and the port.", "Der Mailserver ist nicht erreichbar. Bitte prüfe Server und Port."),
+    (StringKey::AccountEmailTaken, "This address is already set up as an account.", "Diese Adresse ist schon als Konto eingerichtet."),
     (StringKey::AccountNameTaken, "Another account already has this name.", "Ein anderes Konto hat schon diesen Namen."),
 ];

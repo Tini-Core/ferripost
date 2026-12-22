@@ -195,7 +195,7 @@ fn list_conversations(db: &DbHandle) -> Vec<FerrisConversationRow> {
                 row.get::<_, i64>(3)?,
             ))
         })?;
-        rows.collect::<Result<Vec<_>, _>>()
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     })
     .unwrap_or_default()
     .into_iter()
@@ -218,12 +218,13 @@ fn list_conversations(db: &DbHandle) -> Vec<FerrisConversationRow> {
 fn load_conversation(db: &DbHandle, id: i64) -> Option<Vec<FerrisMessage>> {
     use rusqlite::OptionalExtension;
     db.read(|conn| {
-        conn.query_row(
-            "SELECT messages_json FROM ferris_conversations WHERE id = ?1",
-            [id],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
+        Ok(conn
+            .query_row(
+                "SELECT messages_json FROM ferris_conversations WHERE id = ?1",
+                [id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?)
     })
     .ok()
     .flatten()
@@ -265,7 +266,7 @@ fn save_conversation(
 }
 
 fn delete_conversation(db: &DbHandle, id: i64) -> bool {
-    db.write(|tx| tx.execute("DELETE FROM ferris_conversations WHERE id = ?1", [id]))
+    db.write(|tx| Ok(tx.execute("DELETE FROM ferris_conversations WHERE id = ?1", [id])?))
         .map(|changed| changed > 0)
         .unwrap_or(false)
 }
@@ -738,10 +739,10 @@ mod tests {
     fn corrupt_messages_json_loads_empty() {
         let db = DbHandle::open_in_memory().expect("in-memory db");
         db.write(|tx| {
-            tx.execute(
+            Ok(tx.execute(
                 "INSERT INTO ferris_conversations (title, messages_json, created_at, updated_at) VALUES ('Broken', 'not json', 1, 1)",
                 [],
-            )
+            )?)
         })
         .expect("seed");
         let rows = list_conversations(&db);

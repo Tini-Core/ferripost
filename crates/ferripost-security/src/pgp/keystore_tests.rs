@@ -417,7 +417,7 @@ fn sqlite_pgp_key_store_persists_across_reopen_and_preserves_user_version() {
         let store = SqlitePgpKeyStore::new(std::sync::Arc::clone(&db));
         let info = generate_own_key(&store, &vault, None, None, "tim@me.example", now())
             .expect("generate");
-        db.write(|tx|tx.execute_batch("CREATE TRIGGER reject_rotation BEFORE UPDATE ON pgp_keys_store_own BEGIN SELECT RAISE(ABORT, 'rejected'); END;")).expect("install trigger");
+        db.write(|tx|Ok(tx.execute_batch("CREATE TRIGGER reject_rotation BEFORE UPDATE ON pgp_keys_store_own BEGIN SELECT RAISE(ABORT, 'rejected'); END;")?)).expect("install trigger");
         assert!(
             extend_own_key_with_duration(
                 &store,
@@ -430,7 +430,7 @@ fn sqlite_pgp_key_store_persists_across_reopen_and_preserves_user_version() {
         );
         assert!(unlock_own_key(&store, &vault, &info.fingerprint).is_some());
         let version: i64 = db
-            .read(|c| c.pragma_query_value(None, "user_version", |r| r.get(0)))
+            .read(|c| Ok(c.pragma_query_value(None, "user_version", |r| r.get(0))?))
             .expect("user_version");
         assert_eq!(version, i64::from(ferripost_db::LATEST_VERSION));
         info.fingerprint

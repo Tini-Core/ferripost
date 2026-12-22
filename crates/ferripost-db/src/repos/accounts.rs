@@ -214,10 +214,29 @@ pub fn message_counts_by_account(db: &Connection) -> Result<std::collections::Ha
     Ok(rows)
 }
 
+/// Names the value that another account already has.
+fn taken(error: rusqlite::Error) -> DbError {
+    match &error {
+        rusqlite::Error::SqliteFailure(code, Some(text))
+            if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
+        {
+            if text.contains("account_name") {
+                DbError::NameTaken
+            } else if text.contains("accounts.email") {
+                DbError::EmailTaken
+            } else {
+                error.into()
+            }
+        }
+        _ => error.into(),
+    }
+}
+
 /// Insert a new account. Returns the new row id.
 ///
-/// Fails when `account_name` is empty (trigger) or duplicates an existing
-/// name case-insensitively (unique index), or when `email` duplicates.
+/// Fails when `account_name` is empty (trigger), with [`DbError::NameTaken`]
+/// when it duplicates an existing name case-insensitively, and with
+/// [`DbError::EmailTaken`] when `email` duplicates.
 pub fn insert_account(db: &Connection, new: &NewAccount) -> Result<i64> {
     db.execute(
         "INSERT INTO accounts (email, account_name, display_name, provider, credential_type,
@@ -241,7 +260,8 @@ pub fn insert_account(db: &Connection, new: &NewAccount) -> Result<i64> {
             new.sync_days,
             new.created_at,
         ],
-    )?;
+    )
+    .map_err(taken)?;
     Ok(db.last_insert_rowid())
 }
 
@@ -288,7 +308,7 @@ pub fn update_account(db: &Connection, id: i64, update: &AccountUpdate) -> Resul
         id_param
     );
     let params_refs: Vec<&dyn rusqlite::ToSql> = values.iter().map(|v| v.as_ref()).collect();
-    let changed = db.execute(&sql, params_refs.as_slice())?;
+    let changed = db.execute(&sql, params_refs.as_slice()).map_err(taken)?;
     Ok(changed > 0)
 }
 

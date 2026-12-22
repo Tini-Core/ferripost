@@ -63,15 +63,6 @@ fn event_bus() -> Arc<EventBus> {
     Arc::new(EventBus::new(NonZeroUsize::new(64).expect("nonzero")))
 }
 
-/// Maps a repository error into the `rusqlite::Error` channel the
-/// `DbHandle::read` closures use (same mapping as the composition root).
-fn sq(error: ferripost_db::DbError) -> rusqlite::Error {
-    match error {
-        ferripost_db::DbError::Sql(inner) => inner,
-        _ => rusqlite::Error::InvalidQuery,
-    }
-}
-
 /// A live `LiveAppServices` on a fresh file-backed database in `dir`, with a
 /// `MemoryVault` and an ephemeral app-lock store. Returns the services, the
 /// lock manager and the shared handle for seeding.
@@ -252,7 +243,7 @@ fn live_services_read_seeded_accounts_folders_messages_threads() -> Result<(), A
 
     // Folders and messages through the shared handle and the mail service.
     let folders = db
-        .read(|conn| repos::list_folders(conn, account.0.get()).map_err(sq))
+        .read(|conn| repos::list_folders(conn, account.0.get()))
         .map_err(|_| AppError::Unavailable)?;
     assert_eq!(folders.len(), 1);
     assert_eq!(folders[0].path, "INBOX");
@@ -262,7 +253,7 @@ fn live_services_read_seeded_accounts_folders_messages_threads() -> Result<(), A
 
     // Threads through the typed repo on the migrated schema.
     let threads = db
-        .read(|conn| repos::list_threads(conn, &repos::ThreadListQuery::default()).map_err(sq))
+        .read(|conn| repos::list_threads(conn, &repos::ThreadListQuery::default()))
         .map_err(|_| AppError::Unavailable)?;
     assert_eq!(threads.len(), 1, "both messages share one thread");
     assert_eq!(threads[0].message_count, 2);
@@ -857,7 +848,7 @@ fn app_runtime_persists_tofu_pins_pgp_and_smime_stores_across_restart() -> Resul
     let version: u32 = reopened
         .services
         .db()
-        .read(|conn| conn.pragma_query_value(None, "user_version", |r| r.get(0)))
+        .read(|conn| Ok(conn.pragma_query_value(None, "user_version", |r| r.get(0))?))
         .map_err(|_| AppError::Unavailable)?;
     assert_eq!(
         version,
@@ -1021,7 +1012,7 @@ fn replacing_profile_file_cannot_replace_vault_lock() {
 
 /// The persisted `ui.railByView` JSON from the settings table.
 fn stored_rail_by_view(db: &DbHandle) -> Option<String> {
-    db.read(|conn| repos::get_setting(conn, "ui.railByView").map_err(sq))
+    db.read(|conn| repos::get_setting(conn, "ui.railByView"))
         .ok()
         .flatten()
 }
@@ -1171,9 +1162,11 @@ fn undo_send_countdown_lives_in_the_toast_host(cx: &mut TestAppContext) {
     let wait: i64 = services
         .db()
         .read(|conn| {
-            conn.query_row("SELECT send_at - created_at FROM outbox", [], |row| {
-                row.get(0)
-            })
+            Ok(
+                conn.query_row("SELECT send_at - created_at FROM outbox", [], |row| {
+                    row.get(0)
+                })?,
+            )
         })
         .expect("outbox row");
     assert!(wait < 30_000, "the mail no longer waits for its undo time");

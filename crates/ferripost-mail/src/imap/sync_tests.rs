@@ -482,21 +482,21 @@ async fn probe_1_public_imap_sync_engine_handle_ingests_durably() {
 
     let count: i64 = db
         .read(|conn| {
-            conn.query_row(
+            Ok(conn.query_row(
                 "SELECT count(*) FROM messages WHERE folder_id = ?1",
                 [folder_id],
                 |r| r.get(0),
-            )
+            )?)
         })
         .expect("count");
     assert_eq!(count, 2, "both envelopes must be committed durably");
     let uidnext: Option<i64> = db
         .read(|conn| {
-            conn.query_row(
+            Ok(conn.query_row(
                 "SELECT uidnext FROM folders WHERE id = ?1",
                 [folder_id],
                 |r| r.get(0),
-            )
+            )?)
         })
         .expect("uidnext");
     assert_eq!(uidnext, Some(3));
@@ -624,8 +624,9 @@ async fn expunge_reconciliation_covers_uids_older_than_500() {
     let remaining: Vec<i64> = db
         .read(|conn| {
             let mut stmt = conn.prepare("SELECT uid FROM messages WHERE folder_id = ?1")?;
-            stmt.query_map([folder_id], |r| r.get(0))?
-                .collect::<Result<Vec<_>, _>>()
+            Ok(stmt
+                .query_map([folder_id], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?)
         })
         .expect("remaining");
     assert_eq!(remaining, vec![700], "old expunged UID 5 must be removed");
@@ -667,11 +668,11 @@ async fn incomplete_fetch_cannot_expunge_or_advance_uidnext() {
         );
         let state: (i64, i64) = db
             .read(|conn| {
-                conn.query_row(
+                Ok(conn.query_row(
                     "SELECT uidnext,(SELECT COUNT(*) FROM messages) FROM folders WHERE id=?1",
                     [f],
                     |row| Ok((row.get(0)?, row.get(1)?)),
-                )
+                )?)
             })
             .expect("state");
         assert_eq!(state, (2, 1));
@@ -721,12 +722,12 @@ async fn first_sync_reads_only_the_chosen_period() {
         .expect("sync");
         let stored: (i64, i64, i64, i64) = db
             .read(|conn| {
-                conn.query_row(
+                Ok(conn.query_row(
                     "SELECT count(*), min(uid), max(uid), (SELECT uidnext FROM folders)
                      FROM messages",
                     [],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-                )
+                )?)
             })
             .expect("read");
         assert_eq!(stored, (601, 400, 1_000, 1_001));

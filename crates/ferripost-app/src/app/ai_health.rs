@@ -10,7 +10,6 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferripost_db::DbError;
 use ferripost_db::repos;
 use gpui::Context;
 
@@ -26,9 +25,7 @@ impl Shell {
         let local_only = self
             .services
             .db()
-            .read(|conn| {
-                repos::get_setting(conn, "privacy.localOnly").map_err(DbError::into_rusqlite)
-            })
+            .read(|conn| repos::get_setting(conn, "privacy.localOnly"))
             .ok()
             .flatten()
             .map(|raw| raw != "0")
@@ -136,12 +133,10 @@ impl Shell {
                         if fill_triage || fill_draft {
                             let _ = db.write(|tx| {
                                 if fill_triage {
-                                    repos::set_setting(tx, "ai.triageModel", &picked.triage)
-                                        .map_err(DbError::into_rusqlite)?;
+                                    repos::set_setting(tx, "ai.triageModel", &picked.triage)?;
                                 }
                                 if fill_draft {
-                                    repos::set_setting(tx, "ai.draftModel", &picked.draft)
-                                        .map_err(DbError::into_rusqlite)?;
+                                    repos::set_setting(tx, "ai.draftModel", &picked.draft)?;
                                 }
                                 Ok(())
                             });

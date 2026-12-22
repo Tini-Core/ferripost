@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ferripost_core::AccountId;
-use ferripost_db::DbHandle;
 use ferripost_db::repos::outbox as outbox_repo;
+use ferripost_db::{DbError, DbHandle};
 use rusqlite::Connection;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -115,7 +115,7 @@ impl Courier for TestCourier {
         row: &OutboxRecord,
         payload: &OutboxPayload,
         _outcome: &SendOutcome,
-    ) -> rusqlite::Result<()> {
+    ) -> Result<(), DbError> {
         tx.execute(
             "INSERT INTO drafts(thread_key,display_name,subject,text,html,updated_at)
              VALUES(?1,'',?2,?3,'',0)",
@@ -126,7 +126,7 @@ impl Courier for TestCourier {
             ],
         )?;
         if self.booking_fails {
-            return Err(rusqlite::Error::InvalidQuery);
+            return Err(DbError::InvalidInput("synthetic"));
         }
         Ok(())
     }
@@ -149,7 +149,7 @@ impl Courier for TestCourier {
 }
 
 fn booked(db: &DbHandle) -> i64 {
-    db.read(|conn| conn.query_row("SELECT count(*) FROM drafts", [], |r| r.get(0)))
+    db.read(|conn| Ok(conn.query_row("SELECT count(*) FROM drafts", [], |r| r.get(0))?))
         .expect("count")
 }
 
@@ -229,7 +229,7 @@ async fn a_failed_mail_without_a_draft_stays_within_reach() {
 }
 
 fn damage(db: &DbHandle, json: &str) {
-    db.write(|tx| tx.execute("UPDATE outbox SET payload_json = ?1", [json]))
+    db.write(|tx| Ok(tx.execute("UPDATE outbox SET payload_json = ?1", [json])?))
         .expect("damage");
 }
 
@@ -251,9 +251,9 @@ async fn a_damaged_mail_is_never_sent_but_reported_and_kept() {
         );
         let kept: (String, String) = db
             .read(|conn| {
-                conn.query_row("SELECT subject, text FROM drafts", [], |r| {
+                Ok(conn.query_row("SELECT subject, text FROM drafts", [], |r| {
                     Ok((r.get(0)?, r.get(1)?))
-                })
+                })?)
             })
             .expect("draft");
         assert_eq!(kept, (subject.to_owned(), text.to_owned()));
@@ -302,10 +302,10 @@ async fn a_passing_error_is_tried_again_and_reported_only_at_the_end() {
     assert!(courier.told.lock().expect("told").is_empty());
 
     db.write(|tx| {
-        tx.execute(
+        Ok(tx.execute(
             "UPDATE outbox SET attempts = ?1, send_at = ?2",
             [MAX_SEND_ATTEMPTS - 1, now_ms()],
-        )
+        )?)
     })
     .expect("last attempt");
     drain(&db, &courier).await;
@@ -356,7 +356,7 @@ async fn an_interrupted_mail_is_settled_before_anything_is_sent() {
 fn only_a_plain_imap_server_gets_a_copy_for_sent() {
     for (provider, copies) in [("imap", 1), ("gmail", 0)] {
         let (db, account) = seed_db(465);
-        db.write(|tx| tx.execute("UPDATE accounts SET provider = ?1", [provider]))
+        db.write(|tx| Ok(tx.execute("UPDATE accounts SET provider = ?1", [provider])?))
             .expect("provider");
         db.write_err(|tx| file_sent_copy(tx, account, b"Subject: s\r\n\r\ntext"))
             .expect("filed");

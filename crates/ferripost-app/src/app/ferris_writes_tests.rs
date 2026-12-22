@@ -95,7 +95,6 @@ fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     db.write(|tx| {
         ferripost_db::repos::set_setting(tx, "ai.draftProfile", &profile.id)
             .and_then(|()| ferripost_db::repos::set_setting(tx, "ai.draftModel", "test-model"))
-            .map_err(ferripost_db::DbError::into_rusqlite)
     })
     .expect("assign model");
     let (shell, cx) = test_shell(cx, services);
@@ -226,7 +225,7 @@ fn a_follow_up_is_kept_and_errors_change_nothing(cx: &mut TestAppContext) {
     assert_eq!(text(&editor, cx), "Kurze Erinnerung");
     let saved: String = fixture
         .db
-        .read(|conn| conn.query_row("SELECT nudge_draft FROM followups", [], |row| row.get(0)))
+        .read(|conn| Ok(conn.query_row("SELECT nudge_draft FROM followups", [], |row| row.get(0))?))
         .expect("saved");
     assert_eq!(saved, "Kurze Erinnerung");
 

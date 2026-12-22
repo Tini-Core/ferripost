@@ -16,7 +16,7 @@ use crate::shell::{Shell, ShellView};
 
 fn queued(db: &DbHandle) -> repos::OutboxRecord {
     let id = db
-        .read(|c| c.query_row("SELECT max(id) FROM outbox", [], |row| row.get(0)))
+        .read(|c| Ok(c.query_row("SELECT max(id) FROM outbox", [], |row| row.get(0))?))
         .expect("a queued mail");
     db.read_err(|c| repos::get_outbox(c, id))
         .expect("read")
@@ -106,7 +106,7 @@ fn the_thread_is_archived_once_the_reply_is_out(cx: &mut TestAppContext) {
     send_reply(&shell, cx);
     let id = queued(&db).id;
     let archived = || -> i64 {
-        db.read(|c| c.query_row("SELECT count(*) FROM op_queue", [], |row| row.get(0)))
+        db.read(|c| Ok(c.query_row("SELECT count(*) FROM op_queue", [], |row| row.get(0))?))
             .expect("count")
     };
     assert_eq!(archived(), 0, "nothing is archived before the mail is out");
@@ -165,10 +165,10 @@ fn a_damaged_mail_can_be_taken_back(cx: &mut TestAppContext) {
     send_reply(&shell, cx);
     let id = queued(&db).id;
     db.write(|tx| {
-        tx.execute(
+        Ok(tx.execute(
             "UPDATE outbox SET payload_json = '{\"to\":7,\"textBody\":\"what is left\"}'",
             [],
-        )
+        )?)
     })
     .expect("damage");
     shell.update(cx, |shell, cx| shell.undo_send(id, cx));
@@ -176,11 +176,11 @@ fn a_damaged_mail_can_be_taken_back(cx: &mut TestAppContext) {
     assert_eq!(queued(&db).state, repos::OutboxState::Canceled);
     let kept: i64 = db
         .read(|conn| {
-            conn.query_row(
+            Ok(conn.query_row(
                 "SELECT count(*) FROM drafts WHERE text = 'what is left'",
                 [],
                 |row| row.get(0),
-            )
+            )?)
         })
         .expect("drafts");
     assert_eq!(kept, 1);
@@ -252,7 +252,7 @@ fn the_books_know_the_copy_the_guests_and_the_draft() {
     assert_eq!(ops.len(), 1);
     assert!(ops[0].contains("\\\\Sent"), "{}", ops[0]);
     let states: Vec<_> = db
-        .read(|c| ferripost_dav::itip::list_delivery(c, "uid"))
+        .read(|c| Ok(ferripost_dav::itip::list_delivery(c, "uid")?))
         .expect("delivery")
         .into_iter()
         .map(|d| (d.recipient, d.state.as_str(), d.code))
@@ -302,10 +302,10 @@ fn invitation_mail_follows_the_upload(cx: &mut TestAppContext) {
     let (mail_account, _, _) = seed_mail(&db).expect("seed");
     let calendar_id = crate::app::wiring_tests::seed_calendar(&db).expect("calendar");
     db.write(|tx| {
-        tx.execute(
+        Ok(tx.execute(
             "UPDATE cal_accounts SET mail_account_id = ?1",
             [mail_account],
-        )
+        )?)
     })
     .expect("link");
     let (shell, cx) = test_shell(cx, services.clone());
@@ -331,13 +331,13 @@ fn invitation_mail_follows_the_upload(cx: &mut TestAppContext) {
             .expect("flush")
     };
     assert_eq!(flush(), 0, "nothing leaves before the upload");
-    db.write(|tx| tx.execute("DELETE FROM cal_pending_ops", []))
+    db.write(|tx| Ok(tx.execute("DELETE FROM cal_pending_ops", [])?))
         .expect("uploaded");
     assert_eq!(flush(), 1);
     assert_eq!(flush(), 0, "only once");
 
     let payload: String = db
-        .read(|conn| conn.query_row("SELECT payload_json FROM outbox", [], |row| row.get(0)))
+        .read(|conn| Ok(conn.query_row("SELECT payload_json FROM outbox", [], |row| row.get(0))?))
         .expect("one mail");
     let payload: OutboxPayload = serde_json::from_str(&payload).expect("payload");
     assert_eq!(payload.to, ["guest@example.invalid"]);

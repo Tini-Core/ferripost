@@ -13,8 +13,8 @@
 //! missing usage metadata follows an explicit policy.
 
 use ferripost_core::AppError;
-use ferripost_db::DbHandle;
 use ferripost_db::repos::settings_ai;
+use ferripost_db::{DbError, DbHandle};
 use rusqlite::Connection;
 use std::sync::Arc;
 
@@ -63,12 +63,12 @@ pub fn monthly_budget(conn: &Connection) -> f64 {
 pub fn usage_summary(
     conn: &Connection,
     today: &str,
-) -> Result<settings_ai::AiUsageSummary, AppError> {
-    settings_ai::get_daily_monthly_usage(conn, today).map_err(|_| AppError::Unavailable)
+) -> Result<settings_ai::AiUsageSummary, DbError> {
+    settings_ai::get_daily_monthly_usage(conn, today)
 }
 
 /// Hard gate: true when the daily or monthly cap is reached.
-pub fn is_budget_exceeded(conn: &Connection, today: &str) -> Result<bool, AppError> {
+pub fn is_budget_exceeded(conn: &Connection, today: &str) -> Result<bool, DbError> {
     let summary = usage_summary(conn, today)?;
     Ok(summary.today_cost_usd >= daily_budget(conn)
         || summary.month_cost_usd >= monthly_budget(conn))
@@ -82,7 +82,7 @@ pub fn log_usage(
     input_tokens: u64,
     output_tokens: u64,
     cost_usd: f64,
-) -> Result<(), AppError> {
+) -> Result<(), DbError> {
     settings_ai::log_ai_usage(
         conn,
         day,
@@ -91,7 +91,6 @@ pub fn log_usage(
         output_tokens as i64,
         cost_usd,
     )
-    .map_err(|_| AppError::Unavailable)
 }
 
 /// True when the profile is an external priced OpenRouter profile — the only
@@ -169,7 +168,7 @@ impl BudgetReservation {
                     (id, day),
                 )? != 1
                 {
-                    return Err(rusqlite::Error::QueryReturnedNoRows);
+                    return Err(DbError::NotFound("budget reservation"));
                 }
                 log_usage(
                     tx,
@@ -179,7 +178,6 @@ impl BudgetReservation {
                     usage.output_tokens,
                     cost,
                 )
-                .map_err(|_| rusqlite::Error::InvalidQuery)
             })
             .map_err(|_| AppError::Unavailable)
     }
@@ -190,10 +188,10 @@ impl Drop for BudgetReservation {
         if let Some(id) = self.hold.take() {
             // Cancellation before completion. Failure conservatively leaves the hold.
             let _ = self.enforcer.db.write(|tx| {
-                tx.execute(
+                Ok(tx.execute(
                     "DELETE FROM ai_usage_log WHERE id = ?1 AND requests = 0",
                     [id],
-                )
+                )?)
             });
         }
     }
@@ -245,7 +243,7 @@ impl BudgetEnforcer {
         };
         let hold = if is_priced_external(profile) {
             let id = self.db.write(|tx| {
-                let logged = usage_summary(tx, today).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                let logged = usage_summary(tx, today)?;
                 if logged.today_cost_usd + estimate >= daily_budget(tx)
                     || logged.month_cost_usd + estimate >= monthly_budget(tx) {
                     return Ok(None);
@@ -394,11 +392,8 @@ mod tests {
         let (_dir, db, enforcer) = enforcer_fixture();
         let today = "2026-01-15";
         // Spend the entire daily budget.
-        db.write(|tx| {
-            log_usage(tx, today, "model", 1000, 1000, DEFAULT_DAILY_BUDGET_USD)
-                .map_err(|_| rusqlite::Error::InvalidQuery)
-        })
-        .expect("log");
+        db.write(|tx| log_usage(tx, today, "model", 1000, 1000, DEFAULT_DAILY_BUDGET_USD))
+            .expect("log");
         // Reserve must deny: the caller makes ZERO HTTP requests.
         let result = enforcer.reserve(&priced_profile(), today, 0.01);
         assert!(
@@ -423,7 +418,6 @@ mod tests {
                 1000,
                 DEFAULT_DAILY_BUDGET_USD - 0.015,
             )
-            .map_err(|_| rusqlite::Error::InvalidQuery)
         })
         .expect("log");
         // Two reservations of $0.01 each: the first fits ($0.485+$0.01 <
@@ -461,9 +455,7 @@ mod tests {
         // Hold released.
 
         // Actual cost logged.
-        let summary = db
-            .read(|conn| usage_summary(conn, today).map_err(|_| rusqlite::Error::InvalidQuery))
-            .expect("read");
+        let summary = db.read(|conn| usage_summary(conn, today)).expect("read");
         assert!((summary.today_cost_usd - 0.003).abs() < 1e-9);
     }
 
@@ -480,9 +472,7 @@ mod tests {
         drop(reservation);
 
         // Nothing logged.
-        let summary = db
-            .read(|conn| usage_summary(conn, today).map_err(|_| rusqlite::Error::InvalidQuery))
-            .expect("read");
+        let summary = db.read(|conn| usage_summary(conn, today)).expect("read");
         assert_eq!(summary.today_cost_usd, 0.0);
     }
 
@@ -498,9 +488,7 @@ mod tests {
         reservation
             .reconcile(None, "model", today)
             .expect("reconcile");
-        let summary = db
-            .read(|conn| usage_summary(conn, today).map_err(|_| rusqlite::Error::InvalidQuery))
-            .expect("read");
+        let summary = db.read(|conn| usage_summary(conn, today)).expect("read");
         assert!(
             (summary.today_cost_usd - 0.02).abs() < 1e-9,
             "ChargeEstimate must log the reserved estimate"

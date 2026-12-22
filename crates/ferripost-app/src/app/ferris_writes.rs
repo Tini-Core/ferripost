@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use ferripost_ai::drafts::{DraftEngine, DraftEvent, DraftRequest, DraftTask};
 use ferripost_dav::itip;
-use ferripost_db::{DbError, repos};
+use ferripost_db::repos;
 use gpui::{App, Context, Entity, WeakEntity};
 use rusqlite::Connection;
 use tokio::sync::mpsc;
@@ -215,9 +215,9 @@ impl Shell {
         let saved = self
             .services
             .db()
-            .write(|tx| repos::cache_nudge_draft(tx, id, &text).map_err(DbError::into_rusqlite));
+            .write(|tx| repos::cache_nudge_draft(tx, id, &text));
         if saved.is_err() {
-            self.read_failed(cx);
+            self.save_failed(cx);
         }
     }
 

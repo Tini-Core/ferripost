@@ -9,7 +9,7 @@ use ferripost_db::{DbError, repos};
 use ferripost_macos::notifications::NativeNotification;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::super::services::{LiveAppServices, NotificationKind, dav_sq};
+use super::super::services::{LiveAppServices, NotificationKind};
 
 const FRESH_MS: i64 = 30 * 60_000;
 const URGENT: i64 = 5;
@@ -99,7 +99,7 @@ pub(crate) fn remind(services: &LiveAppServices, now: i64) -> Result<(), AppErro
         });
     let due = services
         .db()
-        .write(|tx| ferripost_dav::calendar::take_due_reminders(tx, now, lang).map_err(dav_sq))
+        .write(|tx| Ok(ferripost_dav::calendar::take_due_reminders(tx, now, lang)?))
         .map_err(|_| AppError::Unavailable)?;
     for notice in due {
         let part = notice.recurrence_id.unwrap_or_default();

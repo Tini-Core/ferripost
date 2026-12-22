@@ -104,7 +104,7 @@ impl PgpKeyStore for SqlitePgpKeyStore {
                         origin: origin_from_str(&origin),
                     })
                 })?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
             })
             .unwrap_or_default()
     }
@@ -117,40 +117,42 @@ impl PgpKeyStore for SqlitePgpKeyStore {
     fn own_entry(&self, fingerprint: &str) -> Result<Option<OwnKeyEntry>, AppError> {
         self.db
             .read(|conn| {
-                conn.query_row(
-                    "SELECT fingerprint, account_id, user_ids_json, created_at_ms,
+                Ok(conn
+                    .query_row(
+                        "SELECT fingerprint, account_id, user_ids_json, created_at_ms,
                             backed_up_at_ms, expires_at_ms, armored_public, origin,
                             sealed_private, seal_version
                        FROM pgp_keys_store_own
                       WHERE fingerprint = ?1",
-                    params![fingerprint],
-                    |r| {
-                        let account_raw: Option<i64> = r.get(1)?;
-                        let user_ids_json: String = r.get(2)?;
-                        let user_ids: Vec<String> =
-                            serde_json::from_str(&user_ids_json).unwrap_or_default();
-                        let created_at_ms: i64 = r.get(3)?;
-                        let backed_up_at_ms: Option<i64> = r.get(4)?;
-                        let expires_at_ms: Option<i64> = r.get(5)?;
-                        let origin: String = r.get(7)?;
-                        let seal_version: u32 = r.get(9)?;
-                        Ok(OwnKeyEntry {
-                            info: OwnKeyInfo {
-                                fingerprint: r.get(0)?,
-                                account_id: account_raw.and_then(|id| AccountId::try_from(id).ok()),
-                                user_ids,
-                                created_at: from_ms(created_at_ms),
-                                backed_up_at: backed_up_at_ms.map(from_ms),
-                                expires_at: expires_at_ms.map(from_ms),
-                                armored_public: r.get(6)?,
-                                origin: origin_from_str(&origin),
-                            },
-                            sealed_private: r.get(8)?,
-                            seal_version,
-                        })
-                    },
-                )
-                .optional()
+                        params![fingerprint],
+                        |r| {
+                            let account_raw: Option<i64> = r.get(1)?;
+                            let user_ids_json: String = r.get(2)?;
+                            let user_ids: Vec<String> =
+                                serde_json::from_str(&user_ids_json).unwrap_or_default();
+                            let created_at_ms: i64 = r.get(3)?;
+                            let backed_up_at_ms: Option<i64> = r.get(4)?;
+                            let expires_at_ms: Option<i64> = r.get(5)?;
+                            let origin: String = r.get(7)?;
+                            let seal_version: u32 = r.get(9)?;
+                            Ok(OwnKeyEntry {
+                                info: OwnKeyInfo {
+                                    fingerprint: r.get(0)?,
+                                    account_id: account_raw
+                                        .and_then(|id| AccountId::try_from(id).ok()),
+                                    user_ids,
+                                    created_at: from_ms(created_at_ms),
+                                    backed_up_at: backed_up_at_ms.map(from_ms),
+                                    expires_at: expires_at_ms.map(from_ms),
+                                    armored_public: r.get(6)?,
+                                    origin: origin_from_str(&origin),
+                                },
+                                sealed_private: r.get(8)?,
+                                seal_version,
+                            })
+                        },
+                    )
+                    .optional()?)
             })
             .map_err(|_| AppError::Unavailable)
     }
@@ -227,7 +229,7 @@ impl PgpKeyStore for SqlitePgpKeyStore {
                         verified: r.get::<_, i64>(7)? != 0,
                     })
                 })?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
             })
             .unwrap_or_default()
     }

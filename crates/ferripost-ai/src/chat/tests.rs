@@ -53,10 +53,7 @@ impl Fixture {
                     "INSERT INTO message_bodies(message_id,text_plain) VALUES(?1,?2)",
                     params![id, body],
                 )?;
-                ferripost_db::repos::messages::refresh_message_search_index(tx, id).map_err(|e| match e {
-                    ferripost_db::DbError::Sql(inner) => inner,
-                    _ => rusqlite::Error::InvalidQuery,
-                })?;
+                ferripost_db::repos::messages::refresh_message_search_index(tx, id)?;
             }
             Ok(())
         })
@@ -177,9 +174,8 @@ fn sender_inventory_lists_correspondents() {
     let fixture = Fixture::new();
     fixture
         .db
-        .read(|conn| {
-            let inventory = sender_inventory(conn, fixture.account, 100)
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        .read_err(|conn| {
+            let inventory = sender_inventory(conn, fixture.account, 100)?;
             assert!(
                 inventory.contains("bauer@example.invalid"),
                 "got: {inventory}"
@@ -187,7 +183,7 @@ fn sender_inventory_lists_correspondents() {
             assert!(inventory.contains("stadtwerke@example.invalid"));
             // Counts are included.
             assert!(inventory.contains('('));
-            Ok(())
+            Ok::<_, AppError>(())
         })
         .expect("inventory");
 }

@@ -1,6 +1,6 @@
 //! Connects calendar accounts, keeps them in sync and finds their address books.
 use super::calendar_organizer::InvitationOutbox;
-use super::services::{LiveAppServices, dav_sq};
+use super::services::LiveAppServices;
 use crate::{
     settings_ui::{CalDavInput, CalDavRequest},
     shell::Shell,
@@ -11,6 +11,7 @@ use ferripost_dav::calendar::{repo, sync};
 use ferripost_dav::contacts_sync;
 use ferripost_dav::dav::{DavError, DavLocation, DavService, SignIn, find_service};
 use ferripost_dav::vtodo;
+use ferripost_db::DbError;
 use gpui::Context;
 use rusqlite::params;
 use zeroize::Zeroizing;
@@ -95,7 +96,7 @@ fn store(
         let id:i64=tx.query_row("INSERT INTO cal_accounts(name,server_url,home_url,principal_url,username,user_addresses,auto_schedule,state,created_at,schedule_outbox_url)
             SELECT ?8,?2,?3,?4,?1,?5,?6,'idle',?7,?9 WHERE NOT EXISTS (SELECT 1 FROM cal_accounts WHERE home_url=?3 AND username=?1) RETURNING id",
             params![user,place.server,place.home,place.principal,addresses,info.auto_schedule,chrono::Utc::now().timestamp_millis(),name,place.schedule_outbox],|r|r.get(0))?;
-        let account = repo::get_cal_account(tx,id).map_err(dav_sq)?.ok_or(rusqlite::Error::InvalidQuery)?;
+        let account = repo::get_cal_account(tx,id)?.ok_or(DbError::NotFound("calendar account"))?;
         // The mail account of the same address sends the invitations.
         for address in ferripost_dav::itip::calendar_account_addresses(&account) {
             let linked = tx.execute(
@@ -107,9 +108,9 @@ fn store(
                 break;
             }
         }
-        sync::apply_calendar_list(tx,&account,&info.calendars).map_err(dav_sq)?;
+        sync::apply_calendar_list(tx,&account,&info.calendars)?;
         let label = password_label(id);
-        services.vault().put(&label,Zeroizing::new(input.password.as_bytes().to_vec())).map_err(|_|rusqlite::Error::InvalidQuery)?;
+        services.vault().put(&label,Zeroizing::new(input.password.as_bytes().to_vec()))?;
         stored=Some(label);
         stored_id=Some(id);
         Ok(())
@@ -154,7 +155,7 @@ pub(super) fn stored_account(
 ) -> Result<repo::CalAccountRow, AppError> {
     services
         .db()
-        .read(|conn| repo::get_cal_account(conn, account_id).map_err(dav_sq))
+        .read(|conn| Ok(repo::get_cal_account(conn, account_id)?))
         .map_err(|_| AppError::Unavailable)?
         .ok_or(AppError::Unavailable)
 }
@@ -256,7 +257,7 @@ pub(super) async fn connect_contacts(
     .await?;
     services
         .db()
-        .write(|tx| contacts_sync::enable_contacts(tx, account_id, &found.home))
+        .write(|tx| Ok(contacts_sync::enable_contacts(tx, account_id, &found.home)?))
         .map_err(|_| DavError::NoService)
 }
 
@@ -296,9 +297,9 @@ impl Shell {
             let forgotten = self
                 .services
                 .db()
-                .write(|tx| contacts_sync::disable_contacts(tx, account_id));
+                .write(|tx| Ok(contacts_sync::disable_contacts(tx, account_id)?));
             if forgotten.is_err() {
-                self.read_failed(cx);
+                self.save_failed(cx);
             }
             self.hydrate_settings_panels(cx);
             return;

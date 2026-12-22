@@ -2,6 +2,7 @@
 //! account-delete search cleanup tests.
 
 use super::*;
+use crate::DbError;
 use crate::open_in_memory;
 use rusqlite::params;
 
@@ -53,7 +54,7 @@ fn accounts_crud_and_unique_nocase() {
             created_at: now(),
         },
     );
-    assert!(dup.is_err(), "duplicate account_name (nocase) must fail");
+    assert!(matches!(dup, Err(DbError::NameTaken)), "{dup:?}");
 
     assert!(account_name_taken(&db, "PERSONAL", None).expect("taken"));
     assert!(!account_name_taken(&db, "Personal", Some(id1)).expect("taken excl"));

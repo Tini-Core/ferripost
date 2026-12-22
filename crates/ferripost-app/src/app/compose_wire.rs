@@ -224,11 +224,11 @@ impl Shell {
 
     fn has_thread(&self, key: &str) -> bool {
         let found = self.services.db().read(|conn| {
-            conn.query_row(
+            Ok(conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM messages WHERE thread_key = ?1)",
                 [key],
                 |row| row.get(0),
-            )
+            )?)
         });
         found.unwrap_or(false)
     }
@@ -288,7 +288,7 @@ impl Shell {
             .db()
             .write_err(|tx| repos::discard_draft(tx, key, now));
         let Ok(discarded) = discarded else {
-            self.read_failed(cx);
+            self.save_failed(cx);
             return;
         };
         if in_sheet {
@@ -345,7 +345,7 @@ impl Shell {
             }
             Ok(None) => false,
             Err(_) => {
-                self.read_failed(cx);
+                self.save_failed(cx);
                 false
             }
         }

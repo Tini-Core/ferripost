@@ -23,7 +23,7 @@ pub fn reserve_seal_generation(
     current: u32,
 ) -> Result<u32> {
     db.write(|tx| {
-        tx.query_row(
+        Ok(tx.query_row(
             "INSERT INTO vault_seal_generations(namespace, fingerprint, generation)
              VALUES (?1, ?2, ?3 + 1)
              ON CONFLICT(namespace, fingerprint) DO UPDATE SET
@@ -31,7 +31,7 @@ pub fn reserve_seal_generation(
              RETURNING generation",
             params![namespace, fingerprint, current],
             |row| row.get(0),
-        )
+        )?)
     })
 }
 

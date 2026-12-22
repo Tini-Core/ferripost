@@ -103,6 +103,17 @@ pub enum RepoError {
     ObjectNotFound,
 }
 
+impl From<RepoError> for ferripost_db::DbError {
+    fn from(error: RepoError) -> Self {
+        match error {
+            RepoError::Sql(error) => Self::Sql(error),
+            RepoError::CalendarNotFound => Self::NotFound("calendar"),
+            RepoError::AccountNotFound => Self::NotFound("calendar account"),
+            RepoError::ObjectNotFound => Self::NotFound("event"),
+        }
+    }
+}
+
 fn row_to_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<CalAccountRow> {
     Ok(CalAccountRow {
         id: row.get("id")?,

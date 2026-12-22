@@ -106,7 +106,7 @@ impl Fixture {
 
         let db = Arc::new(DbHandle::open_in_memory().expect("db"));
         db.write(|tx| {
-            tx.execute_batch(&format!(
+            Ok(tx.execute_batch(&format!(
                 "INSERT INTO accounts(id,account_name,display_name,email,provider,credential_type,
                                       imap_host,imap_port,smtp_host,smtp_port,created_at)
                    VALUES(1,'Privat','Lena Hartmann','lena@example.invalid','imap','password',
@@ -125,7 +125,7 @@ impl Fixture {
                    VALUES(1,'Hallo Lena, passt dir Dienstag um 14 Uhr für den Bericht?'),
                          (2,'Anbei das Angebot. Was meinen Sie dazu?'),
                          (3,'Milch kaufen');"
-            ))
+            ))?)
         })
         .expect("seed");
         let registry = Arc::new(ProfileRegistry::new(
@@ -155,7 +155,7 @@ impl Fixture {
 
     fn set(&self, key: &str, value: &str) {
         self.db
-            .write(|tx| set_setting(tx, key, value).map_err(ferripost_db::DbError::into_rusqlite))
+            .write(|tx| set_setting(tx, key, value))
             .expect("setting");
     }
 
@@ -165,12 +165,12 @@ impl Fixture {
     }
 
     fn execute(&self, sql: &str) {
-        self.db.write(|tx| tx.execute_batch(sql)).expect("sql");
+        self.db.write(|tx| Ok(tx.execute_batch(sql)?)).expect("sql");
     }
 
     fn text<T: rusqlite::types::FromSql>(&self, sql: &str) -> T {
         self.db
-            .read(|conn| conn.query_row(sql, [], |row| row.get(0)))
+            .read(|conn| Ok(conn.query_row(sql, [], |row| row.get(0))?))
             .expect("query")
     }
 

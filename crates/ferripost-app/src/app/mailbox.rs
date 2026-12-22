@@ -224,7 +224,7 @@ impl Shell {
 
     #[track_caller]
     pub(crate) fn read_failed(&mut self, cx: &mut Context<Self>) {
-        self.failed(StringKey::SyncFailed, cx);
+        self.failed(StringKey::ToastNotLoaded, cx);
     }
 
     /// Something the user changed could not be stored.

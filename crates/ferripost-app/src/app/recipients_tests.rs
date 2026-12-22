@@ -32,24 +32,24 @@ fn public_key(address: &str) -> String {
 
 fn meet(db: &DbHandle, account: i64, address: &str, name: &str, sent: i64) {
     db.write(|tx| {
-        tx.execute(
+        Ok(tx.execute(
             "INSERT INTO contact_stats(account_id,addr,display_name,sent_count,last_interaction)
              VALUES(?1,?2,?3,?4,5)",
             params![account, address, name, sent],
-        )
+        )?)
     })
     .expect("contact");
 }
 
 fn second_account(db: &DbHandle) -> i64 {
     db.write(|tx| {
-        tx.query_row(
+        Ok(tx.query_row(
             "INSERT INTO accounts(account_name,email,provider,credential_type,imap_host,imap_port,smtp_host,smtp_port,created_at)
              VALUES('work','work@example.invalid','imap','password','localhost',993,'localhost',465,1)
              RETURNING id",
             [],
             |row| row.get(0),
-        )
+        )?)
     })
     .expect("account")
 }
@@ -173,11 +173,11 @@ fn sending_follows_what_the_user_chose() {
 
     let set = |key: &'static str, value: &'static str| {
         db.write(|tx| {
-            tx.execute(
+            Ok(tx.execute(
                 "INSERT INTO settings(key,value) VALUES(?1,?2)
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 [key, value],
-            )
+            )?)
         })
         .expect("setting");
     };
@@ -214,19 +214,19 @@ fn keys_are_only_looked_up_when_the_settings_allow_it() {
         std::mem::take(&mut *asked.0.lock().expect("lock"))
     };
     db.write(|tx| {
-        tx.execute(
+        Ok(tx.execute(
             "INSERT INTO settings(key,value) VALUES('pgp.keyLookup','off')
              ON CONFLICT(key) DO UPDATE SET value='off'",
             [],
-        )
+        )?)
     })
     .expect("setting");
     assert!(plan().is_empty());
     db.write(|tx| {
-        tx.execute(
+        Ok(tx.execute(
             "UPDATE settings SET value='wkd' WHERE key='pgp.keyLookup'",
             [],
-        )
+        )?)
     })
     .expect("setting");
     let urls = plan();

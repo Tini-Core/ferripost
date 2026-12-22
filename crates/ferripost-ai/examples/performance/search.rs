@@ -76,7 +76,7 @@ fn measure(
     for _ in 0..ROUNDS {
         let started = Instant::now();
         let hits = engine.search_blocking(&query, vector)?;
-        found = db.read(|conn| describe_hits(conn, text, &hits))?.len();
+        found = db.read(|conn| Ok(describe_hits(conn, text, &hits)?))?.len();
         times.push(started.elapsed());
     }
     let first = times[0];

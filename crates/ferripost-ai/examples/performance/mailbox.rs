@@ -100,7 +100,7 @@ pub fn open(path: &Path, mails: usize) -> Result<DbHandle, DbError> {
     let db = DbHandle::open(path, Default::default())?;
     let is_empty = |table: &str| {
         let sql = format!("SELECT NOT EXISTS(SELECT 1 FROM {table})");
-        db.read(|conn| conn.query_row(&sql, [], |row| row.get::<_, bool>(0)))
+        db.read(|conn| Ok(conn.query_row(&sql, [], |row| row.get::<_, bool>(0))?))
     };
     if is_empty("messages")? {
         fill(&db, mails)?;
@@ -113,7 +113,7 @@ pub fn open(path: &Path, mails: usize) -> Result<DbHandle, DbError> {
 
 pub fn fill(db: &DbHandle, mails: usize) -> Result<(), DbError> {
     let words = vocabulary();
-    let (account, inbox) = db.write(add_account)?;
+    let (account, inbox) = db.write(|tx| Ok(add_account(tx)?))?;
     let mut random = Random::new(2);
     let people: Vec<(String, String)> = (0..PEOPLE)
         .map(|_| {
@@ -156,7 +156,7 @@ pub fn fill(db: &DbHandle, mails: usize) -> Result<(), DbError> {
                     "INSERT INTO message_bodies(message_id, text_plain) VALUES(?1, ?2)",
                     params![id, text(&mut random, &words, body_length)],
                 )?;
-                repos::refresh_message_search_index(tx, id).map_err(DbError::into_rusqlite)?;
+                repos::refresh_message_search_index(tx, id)?;
             }
             Ok(())
         })?;
@@ -170,9 +170,9 @@ pub fn fill(db: &DbHandle, mails: usize) -> Result<(), DbError> {
 fn fill_vectors(db: &DbHandle) -> Result<(), DbError> {
     let vectors = MadeUpVectors::new();
     let ids: Vec<i64> = db.read(|conn| {
-        conn.prepare("SELECT id FROM messages ORDER BY id")?
-            .query_map([], |row| row.get(0))?
-            .collect()
+        let mut all = conn.prepare("SELECT id FROM messages ORDER BY id")?;
+        let ids = all.query_map([], |row| row.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
     })?;
     for chunk in ids.chunks(CHUNK) {
         db.write(|tx| {

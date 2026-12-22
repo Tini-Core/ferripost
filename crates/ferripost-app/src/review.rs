@@ -253,7 +253,8 @@ fn seed_review_data(db: &ferripost_db::DbHandle) {
 /// drawn here and in another program.
 fn seed_from_file(db: &ferripost_db::DbHandle, file: &Path) {
     let sql = std::fs::read_to_string(file).expect("review data file");
-    db.write(|tx| tx.execute_batch(&sql)).expect("review data");
+    db.write(|tx| Ok(tx.execute_batch(&sql)?))
+        .expect("review data");
 }
 
 /// `FERRIPOST_REVIEW_SIZE=1440x900` draws the window in that size.

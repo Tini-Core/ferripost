@@ -205,8 +205,8 @@ impl Courier for AccountCourier {
         row: &OutboxRecord,
         payload: &OutboxPayload,
         outcome: &SendOutcome,
-    ) -> rusqlite::Result<()> {
-        book_outcome(tx, row, payload, outcome, now_ms()).map_err(DbError::into_rusqlite)
+    ) -> Result<(), DbError> {
+        book_outcome(tx, row, payload, outcome, now_ms())
     }
 
     fn overdue(&self) {

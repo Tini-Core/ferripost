@@ -80,7 +80,7 @@ impl Shell {
                 let signal = stop.signal();
                 executor.spawn(async move {
                     let hits = engine.search_until(&query, vector.as_deref(), &signal)?;
-                    db.read(|conn| describe_hits(conn, &query.text, &hits))
+                    db.read(|conn| Ok(describe_hits(conn, &query.text, &hits)?))
                         .map_err(|_| AppError::Unavailable)
                 })
             };

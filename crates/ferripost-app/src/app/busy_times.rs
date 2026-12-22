@@ -7,7 +7,7 @@ use ferripost_core::{AppError, EmailAddress};
 use ferripost_dav::itip;
 
 use super::caldav::{sign_in_password, stored_account};
-use super::services::{LiveAppServices, dav_sq};
+use super::services::LiveAppServices;
 use crate::calendar_ui::{BusyLoader, BusyQuery, BusyTimes};
 
 const MAX_GUESTS: usize = 50;
@@ -36,8 +36,8 @@ async fn load(
     let own = services
         .db()
         .read(|conn| {
-            let mine = itip::my_addresses(conn).map_err(dav_sq)?;
-            itip::self_busy(conn, &input, &mine)
+            let mine = itip::my_addresses(conn)?;
+            Ok(itip::self_busy(conn, &input, &mine)?)
         })
         .map_err(|_| AppError::Unavailable)?;
     let guests = match services.tokio() {
@@ -63,7 +63,7 @@ async fn ask_server(
     let outbox = account.schedule_outbox_url.clone()?;
     let organizer = services
         .db()
-        .read(|conn| itip::own_address_of(conn, &account))
+        .read(|conn| Ok(itip::own_address_of(conn, &account)?))
         .ok()??;
     let password = sign_in_password(services, account.id)?;
     let request = itip::FreeBusyRequestOptions {

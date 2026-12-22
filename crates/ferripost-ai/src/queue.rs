@@ -153,12 +153,12 @@ impl AiQueue {
         }
         self.db
             .read(|conn| {
-                conn.query_row(
+                Ok(conn.query_row(
                     "SELECT EXISTS(SELECT 1 FROM ai_jobs WHERE status = 'pending'
                      AND (next_attempt_at IS NULL OR next_attempt_at <= ?1))",
                     [now],
                     |row| row.get(0),
-                )
+                )?)
             })
             .map_err(|_| AppError::Unavailable)
     }
@@ -240,12 +240,12 @@ impl AiQueue {
     fn is_recent(&self, message_id: i64, now: i64) -> Result<bool, AppError> {
         self.db
             .read(|conn| {
-                conn.query_row(
+                Ok(conn.query_row(
                     "SELECT EXISTS(SELECT 1 FROM messages
                      WHERE id = ?1 AND coalesce(date, internal_date) >= ?2)",
                     [message_id, now - WINDOW_MS],
                     |row| row.get(0),
-                )
+                )?)
             })
             .map_err(|_| AppError::Unavailable)
     }

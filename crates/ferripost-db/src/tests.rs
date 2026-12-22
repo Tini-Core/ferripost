@@ -45,7 +45,7 @@ fn encrypted_roundtrip_requires_correct_key() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("mail.db");
     let db = DbHandle::open(&path, fixture_key())?;
-    db.write(|tx| tx.execute("INSERT INTO settings VALUES (?1,?2)", ["fixture", "ok"]))?;
+    db.write(|tx| Ok(tx.execute("INSERT INTO settings VALUES (?1,?2)", ["fixture", "ok"])?))?;
     drop(db);
     assert_encrypted(&path)?;
     assert!(DbHandle::open(&path, Zeroizing::new([7; 32])).is_err());
@@ -83,12 +83,12 @@ fn encrypted_backup_precedes_upgrade_and_survives_reopen() -> Result<()> {
     let db = DbHandle::open(&path, fixture_key())?;
     db.write(|tx| {
         tx.execute_batch(WITHOUT_059)?;
-        tx.execute_batch("DROP TABLE cal_occurrence_reply; PRAGMA user_version=55;")
+        Ok(tx.execute_batch("DROP TABLE cal_occurrence_reply; PRAGMA user_version=55;")?)
     })?;
     drop(db);
     let db = DbHandle::open(&path, fixture_key())?;
     assert_eq!(
-        db.read(|c| c.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0)))?,
+        db.read(|c| Ok(c.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?))?,
         migrate::LATEST_VERSION
     );
     let backup = dir.path().join("mail.db.bak-v55");
@@ -154,11 +154,11 @@ fn wal_readers_see_only_committed_writes() -> Result<()> {
     let db = DbHandle::open(&dir.path().join("mail.db"), fixture_key())?;
     let count = || {
         db.read(|conn| {
-            conn.query_row(
+            Ok(conn.query_row(
                 "SELECT count(*) FROM settings WHERE key=?1",
                 ["fixture"],
                 |r| r.get::<_, i64>(0),
-            )
+            )?)
         })
     };
     db.write(|tx| {
@@ -254,7 +254,7 @@ fn saving_works_again_after_a_panic_in_a_write() -> Result<()> {
         let stored = db.read_err(|conn| repos::get_setting(conn, "fixture"))?;
         assert_eq!(stored, None, "half a write is undone");
     }
-    db.write(|tx| put(tx, "whole"))?;
+    db.write(|tx| Ok(put(tx, "whole")?))?;
     assert_eq!(
         db.read_err(|conn| repos::get_setting(conn, "fixture"))?
             .as_deref(),
@@ -265,6 +265,21 @@ fn saving_works_again_after_a_panic_in_a_write() -> Result<()> {
         .pragma_query_value(None, "synchronous", |row| row.get(0))?;
     assert_eq!(mode, 2, "commits are durable again");
     Ok(())
+}
+
+/// What went wrong reaches the caller, not only that something did.
+#[test]
+fn the_reason_of_a_failure_survives_the_transaction() {
+    let db = DbHandle::open_in_memory().expect("db");
+    let written = db.write(|tx| -> Result<()> {
+        repos::set_setting(tx, "fixture", "half")?;
+        Err(DbError::NotFound("event"))
+    });
+    assert!(matches!(written, Err(DbError::NotFound("event"))));
+    let stored = db.read(|conn| repos::get_setting(conn, "fixture"));
+    assert_eq!(stored.expect("read"), None, "half a write is undone");
+    let broken = db.read(|_| Ok(serde_json::from_str::<i64>("{")?));
+    assert!(matches!(broken, Err(DbError::Json(_))));
 }
 
 /// Tables that the code made on first use are taken over with their rows.

@@ -177,21 +177,23 @@ impl DraftEngine {
         let access = MailAccess::new(self.policy.current(), locality);
         let account = match &request.task {
             DraftTask::Reply { thread_key } => self.db.read(|conn| {
-                conn.query_row(
-                    "SELECT account_id FROM messages WHERE thread_key = ?1
+                Ok(conn
+                    .query_row(
+                        "SELECT account_id FROM messages WHERE thread_key = ?1
                      ORDER BY coalesce(date, internal_date, 0) DESC LIMIT 1",
-                    [thread_key],
-                    |row| row.get(0),
-                )
-                .optional()
+                        [thread_key],
+                        |row| row.get(0),
+                    )
+                    .optional()?)
             })?,
             DraftTask::FollowUp { message_id } => self.db.read(|conn| {
-                conn.query_row(
-                    "SELECT account_id FROM messages WHERE id = ?1",
-                    [message_id],
-                    |row| row.get(0),
-                )
-                .optional()
+                Ok(conn
+                    .query_row(
+                        "SELECT account_id FROM messages WHERE id = ?1",
+                        [message_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?)
             })?,
             DraftTask::New { account_id, .. } | DraftTask::Sample { account_id } => {
                 Some(*account_id)

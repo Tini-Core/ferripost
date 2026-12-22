@@ -229,7 +229,7 @@ impl HybridSearchEngine {
     /// Reads what the search by meaning needs, in small steps between which
     /// others can use the database. Blocks, so not for the main thread.
     pub fn warm_up(&self) -> Result<(), AppError> {
-        let step = |conn: &Connection| self.caches.vectors.load_some(conn);
+        let step = |conn: &Connection| Ok(self.caches.vectors.load_some(conn)?);
         while self.db.read(step).map_err(|_| AppError::Unavailable)? {}
         Ok(())
     }
@@ -494,14 +494,14 @@ mod tests {
         let db =
             Arc::new(DbHandle::open(&path, Default::default()).map_err(|_| AppError::Unavailable)?);
         let account = db
-            .write(|tx| seed_account(tx, "a"))
+            .write(|tx| Ok(seed_account(tx, "a")?))
             .map_err(|_| AppError::Unavailable)?;
         let folder = db
-            .write(|tx| seed_folder(tx, account, "INBOX"))
+            .write(|tx| Ok(seed_folder(tx, account, "INBOX")?))
             .map_err(|_| AppError::Unavailable)?;
         let hit = db
             .write(|tx| {
-                seed_message(
+                Ok(seed_message(
                     tx,
                     folder,
                     1,
@@ -511,7 +511,7 @@ mod tests {
                     None,
                     100,
                     "",
-                )
+                )?)
             })
             .map_err(|_| AppError::Unavailable)?;
         let engine = HybridSearchEngine::new(Arc::clone(&db), embedder);
@@ -832,7 +832,7 @@ mod tests {
     fn db_failures_surface_as_unavailable_and_are_counted() -> Result<(), AppError> {
         let (_dir, db, engine, _hit) = file_backed_engine(Some(Arc::new(NoopEmbedder)))?;
         // Break the FTS table so the next search hits a real SQL error.
-        db.write(|tx| tx.execute("DROP TABLE message_words", []))
+        db.write(|tx| Ok(tx.execute("DROP TABLE message_words", [])?))
             .map_err(|_| AppError::Unavailable)?;
         let result = block_on(engine.search(query("garten", None)));
         assert!(matches!(result, Err(AppError::Unavailable)));
@@ -877,13 +877,13 @@ mod tests {
             let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)
                            SELECT count(*) FROM n";
             let count = || conn.query_row(endless, [], |row| row.get::<_, i64>(0));
-            std::thread::scope(|scope| {
+            Ok(std::thread::scope(|scope| {
                 scope.spawn(|| {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                     drop(stop);
                 });
                 signal.run(conn, count).transpose()
-            })
+            })?)
         });
         assert!(counting.is_err(), "the endless query was interrupted");
         let words = query("garten", None);

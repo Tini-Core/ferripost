@@ -560,7 +560,7 @@ fn discovered_calendar_accepts_editor_clicks_after_theme_change(cx: &mut TestApp
     db.write(|tx| {
         tx.execute("INSERT INTO cal_accounts(id,name,server_url,home_url,username,created_at)
              VALUES(42,'Test','https://dav.example.invalid/','/home/','test',0)", [])?;
-        tx.execute("INSERT INTO calendars(id,account_id,url,display_name) VALUES(7,42,'https://dav.example.invalid/home/work/','Work')", [])
+        Ok(tx.execute("INSERT INTO calendars(id,account_id,url,display_name) VALUES(7,42,'https://dav.example.invalid/home/work/','Work')", [])?)
     }).expect("discovery");
     services.events().publish(AppEvent::CalendarsRefreshed);
     cx.run_until_parked();
@@ -582,7 +582,7 @@ fn discovered_calendar_accepts_editor_clicks_after_theme_change(cx: &mut TestApp
     click(cx, "event-show-as-1");
     click(cx, "editor-save");
     let ics: String = db
-        .read(|conn| conn.query_row("SELECT ics FROM cal_objects", [], |r| r.get(0)))
+        .read(|conn| Ok(conn.query_row("SELECT ics FROM cal_objects", [], |r| r.get(0))?))
         .expect("saved event");
     assert!(ics.contains("SUMMARY:meet"));
     assert!(ics.contains("TRANSP:TRANSPARENT"));
@@ -720,10 +720,10 @@ fn lagged_shell_reloads_mailbox_without_another_mail_event(cx: &mut TestAppConte
     let (shell, cx) = test_shell(cx, services.clone());
     cx.run_until_parked();
     db.write(|tx| {
-        tx.execute(
+        Ok(tx.execute(
             "UPDATE messages SET subject='Recovered' WHERE thread_key='thread-1'",
             [],
-        )
+        )?)
     })
     .expect("update");
     services.events().publish(AppEvent::MessageChanged(
@@ -791,13 +791,13 @@ fn ferris_tokio_stream_preserves_history_and_local_protected_context(cx: &mut Te
     use std::io::{BufRead, BufReader, Read, Write};
     let dir = tempfile::tempdir().expect("dir");
     let (services, _, db) = test_services(&dir).expect("services");
-    db.write(|tx| tx.execute("INSERT INTO accounts(account_name,email,provider,credential_type,imap_host,imap_port,smtp_host,smtp_port,created_at)
-        VALUES('first','first@example.invalid','imap','password','localhost',993,'localhost',465,0)", [])).expect("inactive account");
+    db.write(|tx| Ok(tx.execute("INSERT INTO accounts(account_name,email,provider,credential_type,imap_host,imap_port,smtp_host,smtp_port,created_at)
+        VALUES('first','first@example.invalid','imap','password','localhost',993,'localhost',465,0)", [])?)).expect("inactive account");
     let (_, _, id) = seed_mail(&db).expect("seed");
     db.write(|tx| {
         tx.execute("DELETE FROM messages WHERE id <> ?1", [id])?;
         for (key, value) in [("privacy.localOnly", "1"), ("pgp.aiPolicy", "local")] {
-            ferripost_db::repos::set_setting(tx, key, value).map_err(ferripost_db::DbError::into_rusqlite)?;
+            ferripost_db::repos::set_setting(tx, key, value)?;
         }
         tx.execute("INSERT INTO message_security(message_id,format,encrypted,signature,checked_at) VALUES(?1,'pgp',1,'none',1000)", [id])?;
         Ok(())
@@ -825,7 +825,6 @@ fn ferris_tokio_stream_preserves_history_and_local_protected_context(cx: &mut Te
         db.write(|tx| {
             ferripost_db::repos::set_setting(tx, "ai.draftProfile", &profile.id)
                 .and_then(|()| ferripost_db::repos::set_setting(tx, "ai.draftModel", "test-model"))
-                .map_err(ferripost_db::DbError::into_rusqlite)
         })
         .expect("assign draft profile");
         s.ferris_view.clone()

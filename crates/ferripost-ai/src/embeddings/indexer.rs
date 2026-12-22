@@ -179,7 +179,7 @@ impl<E: Embedder> EmbeddingIndexer<E> {
     pub async fn run_batch(&self) -> Result<usize, AppError> {
         let batch = self
             .db
-            .read(|conn| select_pending(conn, self.before.load(Ordering::Relaxed)))
+            .read(|conn| Ok(select_pending(conn, self.before.load(Ordering::Relaxed))?))
             .map_err(|_| AppError::Unavailable)?;
         let Some(last) = batch.last() else {
             return Ok(0);

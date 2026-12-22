@@ -9,6 +9,7 @@
 
 use ferripost_core::i18n::{StringKey, t};
 use ferripost_core::{AppError, AppEvent, SettingsKey, UserFacingError};
+use ferripost_db::DbError;
 use ferripost_db::repos::{self, CredentialType, NewAccount, Provider};
 use gpui::Context;
 use zeroize::Zeroizing;
@@ -41,7 +42,7 @@ pub(crate) fn oauth_access_label(account_id: i64) -> String {
 pub(crate) fn create_imap_account(
     services: &crate::app::services::LiveAppServices,
     form: &ImapConnectForm,
-) -> Result<i64, AppError> {
+) -> Result<i64, DbError> {
     let new = NewAccount {
         email: form.email.clone(),
         account_name: form.account_name.clone(),
@@ -59,20 +60,13 @@ pub(crate) fn create_imap_account(
         sync_days: form.sync_days.map(i64::from),
         created_at: chrono::Local::now().timestamp_millis(),
     };
-    let account_id = services
-        .db()
-        .write(|tx| repos::insert_account(tx, &new).map_err(ferripost_db::DbError::into_rusqlite))
-        .map_err(|_| AppError::Unavailable)?;
+    let account_id = services.db().write(|tx| repos::insert_account(tx, &new))?;
     let secret = Zeroizing::new(form.password.as_bytes().to_vec());
-    if services
-        .vault()
-        .put(&password_label(account_id), secret)
-        .is_err()
-    {
-        let _ = services.db().write(|tx| {
-            repos::delete_account(tx, account_id).map_err(ferripost_db::DbError::into_rusqlite)
-        });
-        return Err(AppError::Unavailable);
+    if let Err(refused) = services.vault().put(&password_label(account_id), secret) {
+        let _ = services
+            .db()
+            .write(|tx| repos::delete_account(tx, account_id));
+        return Err(refused.into());
     }
     Ok(account_id)
 }
@@ -136,9 +130,7 @@ pub(super) fn account_entries(
 ) -> Vec<AccountEntry> {
     let counts = services
         .db()
-        .read(|conn| {
-            repos::message_counts_by_account(conn).map_err(ferripost_db::DbError::into_rusqlite)
-        })
+        .read(repos::message_counts_by_account)
         .unwrap_or_default();
     accounts
         .iter()
@@ -228,6 +220,15 @@ pub(super) fn both(key: StringKey) -> UserFacingError {
     }
 }
 
+/// Why the database did not take a new account.
+pub(super) fn not_added(error: &DbError) -> UserFacingError {
+    both(match error {
+        DbError::NameTaken => StringKey::AccountNameTaken,
+        DbError::EmailTaken => StringKey::AccountEmailTaken,
+        _ => StringKey::ToastNotSaved,
+    })
+}
+
 /// Where an account is added from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AddedFrom {
@@ -278,7 +279,7 @@ impl Shell {
     ) {
         match create_imap_account(&self.services, form) {
             Ok(id) => self.account_added(id, from, cx),
-            Err(_) => self.account_failed(from, &both(StringKey::AccountServerFailed), cx),
+            Err(error) => self.account_failed(from, &not_added(&error), cx),
         }
     }
 
@@ -318,7 +319,7 @@ impl Shell {
             .db()
             .write_err(|tx| repos::set_setting(tx, "privacy.localOnly", value));
         if stored.is_err() {
-            self.read_failed(cx);
+            self.save_failed(cx);
             return;
         }
         self.reload_settings(cx);
@@ -358,17 +359,9 @@ impl Shell {
     fn apply_onboarding_boot(&mut self, cx: &mut Context<Self>) {
         use crate::views::{OnboardingBootDecision, onboarding_boot_decision};
         let db = self.services.db();
-        let read = |key: &str| {
-            db.read(|conn| {
-                repos::get_setting(conn, key).map_err(ferripost_db::DbError::into_rusqlite)
-            })
-            .ok()
-            .flatten()
-        };
+        let read = |key: &str| db.read(|conn| repos::get_setting(conn, key)).ok().flatten();
         let write = |key: &str, value: &str| {
-            let _ = db.write(|tx| {
-                repos::set_setting(tx, key, value).map_err(ferripost_db::DbError::into_rusqlite)
-            });
+            let _ = db.write(|tx| repos::set_setting(tx, key, value));
         };
         let onboarded = read("ferripost.onboarded").as_deref() == Some("1");
         let started = read("ferripost.onboardingStarted").as_deref() == Some("1");
@@ -479,10 +472,8 @@ impl Shell {
                 // `ferripost.onboarded` so the next boot skips onboarding.
                 let db = shell.services.db();
                 let _ = db.write(|tx| {
-                    repos::set_setting(tx, "ferripost.onboarded", "1")
-                        .map_err(ferripost_db::DbError::into_rusqlite)?;
+                    repos::set_setting(tx, "ferripost.onboarded", "1")?;
                     repos::set_setting(tx, "ferripost.onboardingStarted", "1")
-                        .map_err(ferripost_db::DbError::into_rusqlite)
                 });
                 shell.show_onboarding = false;
                 shell.toast_key(StringKey::ToastWelcome, cx);
@@ -564,19 +555,16 @@ impl Shell {
             || vault.remove(&password_label(account_id)).is_err()
             || vault.remove(&oauth_access_label(account_id)).is_err()
         {
-            self.read_failed(cx);
+            self.save_failed(cx);
             return;
         }
         let deleted = self
             .services
             .db()
-            .write(|tx| {
-                repos::delete_account_tx(tx, account_id)
-                    .map_err(ferripost_db::DbError::into_rusqlite)
-            })
+            .write(|tx| repos::delete_account_tx(tx, account_id))
             .unwrap_or(false);
         if !deleted {
-            self.read_failed(cx);
+            self.save_failed(cx);
             return;
         }
         super::storage::renew_copies(&self.services);

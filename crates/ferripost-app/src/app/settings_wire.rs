@@ -28,7 +28,6 @@ use super::accounts::{publish_account_changed, reload_accounts};
 use super::ai_setup::apply_task_assignment;
 use super::background::updates::{UpdateCheckOutcome, check_updates_now};
 use super::diagnostics;
-use super::services::dav_sq;
 
 impl Shell {
     /// Subscribes to `SettingsAction` and hydrates all live Settings panels.
@@ -81,11 +80,6 @@ impl Shell {
 
             SettingsAction::RenameAccount { account_id, name } => {
                 let res = self.services.db().write(|tx| {
-                    let taken = repos::account_name_taken(tx, &name, Some(account_id))
-                        .map_err(DbError::into_rusqlite)?;
-                    if taken {
-                        return Err(rusqlite::Error::InvalidQuery);
-                    }
                     repos::update_account(
                         tx,
                         account_id,
@@ -94,14 +88,14 @@ impl Shell {
                             ..Default::default()
                         },
                     )
-                    .map_err(DbError::into_rusqlite)
                 });
-                if res.is_ok() {
-                    reload_accounts(self, cx);
-                    publish_account_changed(self, account_id);
-                } else {
-                    self.read_failed(cx);
+                match res {
+                    Ok(_) => publish_account_changed(self, account_id),
+                    Err(DbError::NameTaken) => self.toast_key(StringKey::AccountNameTaken, cx),
+                    Err(_) => self.save_failed(cx),
                 }
+                // Also after a failure: the page shows the stored name again.
+                reload_accounts(self, cx);
             }
 
             SettingsAction::SetAccountColor { account_id, color } => {
@@ -280,7 +274,7 @@ impl Shell {
                     self.push_info_toast(msg, now_ms, cx);
                     publish_account_changed(self, account_id);
                 } else {
-                    self.read_failed(cx);
+                    self.save_failed(cx);
                 }
             }
 
@@ -345,7 +339,7 @@ impl Shell {
                     self.push_info_toast(msg, now_ms, cx);
                     self.hydrate_settings_panels(cx);
                 } else {
-                    self.read_failed(cx);
+                    self.save_failed(cx);
                 }
             }
 
@@ -469,7 +463,7 @@ impl Shell {
                 visible,
             } => {
                 self.save_switch(cx, |tx| {
-                    Ok(cal_repo::set_calendar_visible(tx, calendar_id, visible).map_err(dav_sq)?)
+                    Ok(cal_repo::set_calendar_visible(tx, calendar_id, visible)?)
                 });
                 self.reload_calendars(cx);
             }
@@ -564,13 +558,10 @@ impl Shell {
                     && self
                         .services
                         .db()
-                        .write(|tx| {
-                            cal_repo::set_account_state(tx, account_id, "idle", None)
-                                .map_err(dav_sq)
-                        })
+                        .write(|tx| Ok(cal_repo::set_account_state(tx, account_id, "idle", None)?))
                         .is_ok();
                 if !saved {
-                    self.read_failed(cx);
+                    self.save_failed(cx);
                     return;
                 }
                 self.toast_key(StringKey::ToastCredUpdated, cx);
@@ -583,7 +574,7 @@ impl Shell {
                 // that could not be removed still needs it.
                 let label = super::caldav::password_label(account_id);
                 let removed = self.save_setting(cx, |tx| {
-                    cal_repo::delete_cal_account(tx, account_id).map_err(dav_sq)?;
+                    cal_repo::delete_cal_account(tx, account_id)?;
                     repos::record_pending_vault_delete(tx, &label)
                 });
                 if removed {
@@ -610,12 +601,15 @@ impl Shell {
                 enabled,
             } => {
                 let saved = self.services.db().write(|tx| {
-                    card_repo::set_addressbook_enabled(tx, addressbook_id, enabled)
-                        .map_err(|_| rusqlite::Error::InvalidQuery)
+                    Ok(card_repo::set_addressbook_enabled(
+                        tx,
+                        addressbook_id,
+                        enabled,
+                    )?)
                 });
                 match saved {
                     Ok(()) => self.services.calendar_sync.request(),
-                    Err(_) => self.read_failed(cx),
+                    Err(_) => self.save_failed(cx),
                 }
                 self.hydrate_settings_panels(cx);
             }
@@ -628,10 +622,11 @@ impl Shell {
 
             SettingsAction::SetInvitationSender { account_id, sender } => {
                 self.save_switch(cx, |tx| {
-                    Ok(
-                        cal_repo::set_invitation_sender(tx, account_id, Some(&sender))
-                            .map_err(dav_sq)?,
-                    )
+                    Ok(cal_repo::set_invitation_sender(
+                        tx,
+                        account_id,
+                        Some(&sender),
+                    )?)
                 });
                 self.reload_calendars(cx);
             }

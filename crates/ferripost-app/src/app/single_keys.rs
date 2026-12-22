@@ -198,14 +198,15 @@ impl Shell {
             return;
         };
         let thread = self.services.db().read(|conn| {
-            conn.query_row(
-                "SELECT m.thread_key FROM tasks t
+            Ok(conn
+                .query_row(
+                    "SELECT m.thread_key FROM tasks t
                  JOIN messages m ON m.id = t.source_id
                  WHERE t.id = ?1",
-                [id as i64],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
+                    [id as i64],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?)
         });
         if let Ok(Some(thread)) = thread {
             self.jump_to_thread(&thread, cx);
