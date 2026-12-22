@@ -5,7 +5,7 @@
 use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, fmt, t};
 use ferripost_db::{DbError, repos};
-use ferripost_mail::outbox::OutboxPayload;
+use ferripost_mail::outbox::{DraftCopy, OutboxPayload};
 use gpui::{AppContext, ClipboardItem, Context};
 use rusqlite::OptionalExtension;
 
@@ -122,6 +122,9 @@ impl Shell {
                     RowAction::Delete => shell.delete_thread(thread_key, cx),
                     RowAction::ToggleFlag => shell.toggle_flagged(thread_key, cx),
                 },
+                InboxActionEvent::Settle { outbox_id, arrived } => {
+                    shell.settle_unknown(*outbox_id, *arrived, cx);
+                }
                 InboxActionEvent::LoadMore => {
                     let list = shell.inbox_list.read(cx);
                     let loaded = list.total_rows.unwrap_or(list.rows.len());
@@ -486,20 +489,27 @@ impl Shell {
         html: &str,
         cx: &mut Context<Self>,
     ) {
+        type Sent = (i64, String, String, Option<String>);
         let sent = self.services.db().read(|conn| {
             conn.query_row(
-                "SELECT account_id, COALESCE(subject, ''), COALESCE(to_json, '[]')
+                "SELECT account_id, COALESCE(subject, ''), COALESCE(to_json, '[]'), thread_key
                  FROM messages WHERE id = ?1",
                 [message_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
         });
-        let Ok((account_id, subject, to)): Result<(i64, String, String), _> = sent else {
+        let Ok((account_id, subject, to, thread_key)): Result<Sent, _> = sent else {
             self.read_failed(cx);
             return;
         };
         let to: Vec<repos::Recipient> = serde_json::from_str(&to).unwrap_or_default();
         let signature = self.load_signature_for_account(account_id);
+        let typed = DraftCopy {
+            thread_key,
+            text: text.to_owned(),
+            html: html.to_owned(),
+            follow_up: true,
+        };
         let (text_body, html) = build_bodies(text, html, signature.as_ref());
         let (Some(first), Ok(html)) = (to.first(), sanitize_outgoing_html(&html)) else {
             self.read_failed(cx);
@@ -522,7 +532,7 @@ impl Shell {
             in_reply_to: None,
             references: Vec::new(),
             attachments: Vec::new(),
-            draft: None,
+            draft: Some(typed),
             calendar: None,
         };
         let now = chrono::Local::now().timestamp_millis();

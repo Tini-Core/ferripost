@@ -59,6 +59,8 @@ pub(crate) enum InboxActionEvent {
         thread_key: String,
         action: RowAction,
     },
+    /// The user settles what became of a mail of unknown fate.
+    Settle { outbox_id: i64, arrived: bool },
     /// The list was scrolled near the bottom: load the next page.
     LoadMore,
     /// The "Needs you" inbox filter was toggled.
@@ -528,7 +530,7 @@ impl Render for InboxList {
                     }
                     let echoes = this.echoes.len();
                     if let Some(echo) = this.echoes.get(index) {
-                        this.render_echo(echo, palette)
+                        this.render_echo(echo, look, &cx.entity())
                     } else if let Some(row) = this.rows.get(index - echoes) {
                         this.render_row(row, &cx.entity(), look)
                     } else {

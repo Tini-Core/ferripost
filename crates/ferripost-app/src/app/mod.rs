@@ -21,6 +21,7 @@ mod compose_assist;
 mod compose_wire;
 mod diagnostics;
 mod dictation;
+pub(crate) mod draft_store;
 pub(crate) mod dropped_changes;
 mod encryption;
 mod ferris_wire;
@@ -49,10 +50,13 @@ pub(crate) mod shell_panes;
 pub(crate) mod shell_wiring;
 mod single_keys;
 pub mod startup;
+pub(crate) mod storage;
 pub(crate) mod work_wire;
 
 #[cfg(test)]
 mod background_tests;
+#[cfg(test)]
+mod drafts_tests;
 #[cfg(test)]
 mod ferris_writes_tests;
 #[cfg(test)]

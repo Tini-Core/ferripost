@@ -579,6 +579,7 @@ impl Shell {
             self.read_failed(cx);
             return;
         }
+        super::storage::renew_copies(&self.services);
         publish_account_changed(self, account_id);
         reload_accounts(self, cx);
         self.settings.update(cx, |s, cx| {

@@ -274,6 +274,17 @@ pub fn live_stages(
                         });
                     }
                     BackgroundStageId::Updates => {
+                        let copy_services = Arc::clone(&services);
+                        let copy_cancel = cancel.clone();
+                        handle.spawn(async move {
+                            supervise_stage(
+                                "safety copy",
+                                copy_services,
+                                copy_cancel,
+                                super::storage::run_safety_copies,
+                            )
+                            .await;
+                        });
                         handle.spawn(async move {
                             supervise_stage("updates", services, cancel, updates::run_updates_loop)
                                 .await;

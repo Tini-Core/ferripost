@@ -26,6 +26,9 @@ tokio = { version = "=1.54.2", features = ["sync"] }
 url = "=2.5.9"
 zeroize = "=1.9.0"
 
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
 [workspace.lints.clippy]
 unwrap_used = "deny"
 undocumented_unsafe_blocks = "deny"

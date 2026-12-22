@@ -263,12 +263,18 @@ pub struct Shell {
     pub(crate) toast_seq: u64,
     /// Mails sent in this session, the latest first.
     pub(crate) outgoing: Vec<crate::app::sending::OutgoingMail>,
-    /// A reply that did not go out and opens again with its thread.
-    pub(crate) unsent_reply: Option<(String, crate::composer::RestoredDraft)>,
-    /// The unsent new mail that made room for another one.
+    /// The thread whose stored reply opens again with it.
+    pub(crate) reopen_reply: Option<String>,
+    /// The new mail that made room for another one, by its key.
+    pub(crate) draft_aside: Option<String>,
+    /// When the last draft was discarded.
+    pub(crate) discarded_at_ms: i64,
+    /// The user was told that a draft can't be stored.
+    pub(crate) draft_unsaved: bool,
+    /// Whether the open reply has a stored draft.
+    pub(crate) inline_reply_stored: bool,
     /// The link of a mail that waits for "Open anyway".
     pub(crate) suspicious_link: Option<String>,
-    pub(crate) compose_aside: Option<crate::composer::RestoredDraft>,
     /// The draft thread keys in display order (rail row index → thread).
     pub(crate) rail_draft_keys: Vec<String>,
     /// The waiting follow-up message ids in display order (rail row index → id).
@@ -462,9 +468,12 @@ impl Shell {
             ai_health: None,
             toast_seq: 100,
             outgoing: Vec::new(),
-            unsent_reply: None,
+            reopen_reply: None,
+            draft_aside: None,
+            discarded_at_ms: 0,
+            draft_unsaved: false,
+            inline_reply_stored: false,
             suspicious_link: None,
-            compose_aside: None,
             rail_draft_keys: Vec::new(),
             rail_waiting_ids: Vec::new(),
             observed_editor: None,
@@ -649,6 +658,8 @@ impl Shell {
         shell.connect_toasts(cx);
         shell.connect_ai_status(cx);
         shell.connect_work(cx);
+        shell.pick_up_outbox(cx);
+        shell.show_storage_notice(cx);
         shell
     }
 

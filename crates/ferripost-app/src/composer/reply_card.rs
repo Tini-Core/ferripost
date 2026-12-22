@@ -32,7 +32,8 @@ use super::reply_logic::{
 };
 use super::rich_document::RichDocument;
 use super::rich_editor::RichEditorView;
-use super::send_state::{ComposerPhase, RestoredDraft, mentions_attachment};
+use super::send_guard::{MailCheck, SendGuard};
+use super::send_state::{ComposerPhase, RestoredDraft};
 use super::signature_view::SignatureConfig;
 use super::{ComposerEnv, parts};
 
@@ -109,7 +110,7 @@ pub struct ReplyComposerCard {
     attachments: AttachmentSlots,
     signature: Option<SignatureConfig>,
     phase: ComposerPhase,
-    confirm_send: bool,
+    guard: SendGuard,
     last_send_blocked: Option<SendBlocker>,
 }
 
@@ -200,7 +201,7 @@ impl ReplyComposerCard {
             attachments: AttachmentSlots::new(),
             signature: None,
             phase: ComposerPhase::Idle,
-            confirm_send: false,
+            guard: SendGuard::default(),
             last_send_blocked: None,
         };
         card.refill_recipients(cx);
@@ -422,8 +423,41 @@ impl ReplyComposerCard {
         cx.notify();
     }
 
-    /// Puts a reply back that did not go out. Its text comes from the saved
-    /// draft.
+    /// What is in the card now.
+    pub(crate) fn snapshot(&self, cx: &App) -> RestoredDraft {
+        let document = self.editor.read(cx).document();
+        let (to, cc) = self.to_and_cc(cx);
+        RestoredDraft {
+            account_id: None,
+            to,
+            cc,
+            bcc: self.bcc.read(cx).all_addresses(),
+            subject: self.subject.clone(),
+            text_body: document.to_plain_text().to_owned(),
+            html_body: document.to_safe_html(),
+            encrypt: self.encryption.read(cx).encrypt(),
+            attachments: self.attachments().to_vec(),
+        }
+    }
+
+    /// The computed recipients with those added by hand.
+    fn to_and_cc(&self, cx: &App) -> (Vec<String>, Vec<String>) {
+        let merged = |computed: &Entity<RecipientInput>, extra: &Entity<RecipientInput>| {
+            let mut all = computed.read(cx).all_addresses();
+            for address in extra.read(cx).all_addresses() {
+                if !all.iter().any(|known| known.eq_ignore_ascii_case(&address)) {
+                    all.push(address);
+                }
+            }
+            all
+        };
+        (
+            merged(&self.to, &self.extra_to),
+            merged(&self.cc, &self.extra_cc),
+        )
+    }
+
+    /// Puts recipients, subject and files of a stored reply back.
     pub(crate) fn restore(&mut self, draft: &RestoredDraft, cx: &mut Context<Self>) {
         if draft.subject != self.subject {
             self.edit_subject(&draft.subject, cx);
@@ -446,40 +480,32 @@ impl ReplyComposerCard {
         self.add_attachments(draft.attachments.clone(), cx);
     }
 
-    /// The send guards + draft construction (same rules as the compose
-    /// sheet). On success emits [`ReplyCardEvent::Send`].
+    /// Checks the reply and hands it over as [`ReplyCardEvent::Send`], or
+    /// shows why it stays here.
     pub fn send(&mut self, cx: &mut Context<Self>) {
-        // The encryption toggle owns the plan: never downgrade a required or
-        // explicitly encrypted reply while the recipient plan is missing.
-        if self.encryption.read(cx).blocks_send() {
-            self.block(SendBlocker::EncryptionBlocked, cx);
+        if self.phase == ComposerPhase::Sending {
             return;
         }
-        let merged = |computed: &Entity<RecipientInput>, extra: &Entity<RecipientInput>| {
-            let mut all = computed.read(cx).all_addresses();
-            for address in extra.read(cx).all_addresses() {
-                if !all.iter().any(|known| known.eq_ignore_ascii_case(&address)) {
-                    all.push(address);
-                }
-            }
-            all
-        };
-        let to = merged(&self.to, &self.extra_to);
-        let cc = merged(&self.cc, &self.extra_cc);
+        let (to, cc) = self.to_and_cc(cx);
         let bcc = self.bcc.read(cx).all_addresses();
-        if to.is_empty() && cc.is_empty() && bcc.is_empty() {
-            self.block(SendBlocker::NoRecipient, cx);
-            return;
-        }
         let text = self.editor.read(cx).document().to_plain_text().to_owned();
-        if !self.confirm_send && mentions_attachment(&text) && self.attachments().is_empty() {
-            self.confirm_send = true;
-            self.block(SendBlocker::AttachmentMentioned, cx);
-            return;
-        }
-        if !self.confirm_send && self.ferris_bar.read(cx).is_note_unused(cx) {
-            self.confirm_send = true;
-            self.block(SendBlocker::UnusedFerrisNote, cx);
+        let check = MailCheck {
+            addressed: !(to.is_empty() && cc.is_empty() && bcc.is_empty()),
+            half_typed: self
+                .recipient_fields()
+                .iter()
+                .any(|field| field.read(cx).is_half_typed()),
+            busy: self.dictation.read(cx).state() != DictationState::Idle
+                || self.ferris_bar.read(cx).is_busy(),
+            encryption_blocks: self.encryption.read(cx).blocks_send(),
+            subject: &self.subject,
+            text: &text,
+            has_files: !self.attachments().is_empty(),
+            note_unused: self.ferris_bar.read(cx).is_note_unused(cx),
+        };
+        let now = cx.background_executor().now();
+        if let Some(blocker) = self.guard.check(&check, now) {
+            self.block(blocker, cx);
             return;
         }
         let typed_html = self.editor.read(cx).document().to_safe_html();
@@ -512,22 +538,28 @@ impl ReplyComposerCard {
             thread_key: Some(self.thread_key.clone()),
             reply_to_message_id: self.recipients.as_ref().map(|r| r.reply_to_message_id),
         };
-        self.confirm_send = false;
+        self.guard.reset();
         self.last_send_blocked = None;
         self.phase = ComposerPhase::Sending;
         cx.emit(ReplyCardEvent::Send(Box::new(draft)));
         cx.notify();
     }
 
+    /// The shell stores the text once more before it closes the card, so that
+    /// it can be brought back.
     pub fn discard(&mut self, cx: &mut Context<Self>) {
+        cx.emit(ReplyCardEvent::Discard);
+    }
+
+    pub(crate) fn set_idle(&mut self, cx: &mut Context<Self>) {
+        self.phase = ComposerPhase::Idle;
+        cx.notify();
+    }
+
+    /// Ends the note for Ferris that belongs to this reply.
+    pub(crate) fn forget_note(&self, cx: &mut Context<Self>) {
         let slot = reply_note_slot(&self.thread_key);
         self.ferris_notes.update(cx, |store, _| store.clear(&slot));
-        self.attachments.clear(&slot);
-        self.phase = ComposerPhase::Idle;
-        self.confirm_send = false;
-        self.last_send_blocked = None;
-        cx.emit(ReplyCardEvent::Discard);
-        cx.notify();
     }
 
     pub(crate) fn block(&mut self, blocker: SendBlocker, cx: &mut Context<Self>) {
@@ -885,12 +917,15 @@ impl ReplyComposerCard {
             parts::notice_row(env, true)
                 .debug_selector(|| "send-warning".into())
                 .child(div().flex_1().child(warning_text(&env, blocker)))
-                .when(self.confirm_send, |el| {
+                .when(blocker.is_question(), |el| {
                     el.child(parts::notice_action(
                         env,
                         "send-anyway",
                         env.t(StringKey::ComposeSendAnyway),
-                        cx.listener_action(|card, cx| card.send(cx)),
+                        cx.listener_action(|card, cx| {
+                            card.guard.confirm();
+                            card.send(cx);
+                        }),
                     ))
                 })
                 .child(parts::notice_action(
@@ -899,7 +934,7 @@ impl ReplyComposerCard {
                     env.t(StringKey::ComposerDismiss),
                     cx.listener_action(|card, _| {
                         card.last_send_blocked = None;
-                        card.confirm_send = false;
+                        card.guard.reset();
                     }),
                 ))
                 .into_any_element(),

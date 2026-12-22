@@ -1,233 +1,26 @@
 //! Reader / Composer / Work wiring helpers:
-//! - Full new-message `ComposeDraft` JSON persistence
 //! - Inline `ReplyComposerCard` activation, autosave, close & send in `EmailSheet`
 //! - Forward attachment byte resolution (`attachments.local_path` fast path +
 //!   async IMAP `fetch_raw` + `RichMimeParser::extract_attachment`)
 
 use ferripost_core::AppError;
 use ferripost_core::i18n::StringKey;
-use ferripost_db::{DbError, repos};
+use ferripost_db::repos;
 use gpui::{AppContext, Context};
-use rusqlite::Connection;
 
 use crate::composer::attachments::{
     AttachmentSource, MAX_OUTGOING_ATTACHMENT_BYTES, OutgoingAttachment,
 };
 use crate::composer::{
     ComposerEnv, FerrisBarEvent, ReplyCardEvent, ReplyComposerCard, ReplyMessage, ReplyMode,
-    RestoredDraft, RichDocument, SendBlocker,
+    RichDocument, SendBlocker,
 };
 use crate::shell::Shell;
 
+use super::draft_store;
 use super::ferris_writes::Desk;
 use super::sending::SendDesk;
 use super::services::LiveAppServices;
-
-/// Matches the allowlist in ferripost-core.
-pub(crate) const COMPOSE_DRAFT_SETTING_KEY: &str = "compose.draft";
-/// Max text/html body characters stored in `compose.draft`.
-const MAX_COMPOSE_DRAFT_BODY_CHARS: usize = 40_000;
-
-/// Serializable new-message draft persisted in `settings["compose.draft"]`
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct PersistedComposeDraft {
-    pub account_id: Option<i64>,
-    pub to: Vec<String>,
-    pub cc: Vec<String>,
-    pub bcc: Vec<String>,
-    pub subject: String,
-    pub body: String,
-    pub html: String,
-    pub encrypt: Option<bool>,
-    pub forward_attachments: Vec<PersistedForwardAttachment>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PersistedForwardAttachment {
-    pub attachment_id: i64,
-    pub filename: String,
-    pub mime_type: String,
-    pub size_bytes: u64,
-}
-
-impl PersistedComposeDraft {
-    /// Files other than those of a forwarded mail live only in memory.
-    pub(crate) fn of(draft: &RestoredDraft) -> Self {
-        let forward_attachments = draft
-            .attachments
-            .iter()
-            .filter_map(|file| match file.source {
-                AttachmentSource::Forward { attachment_id } => Some(PersistedForwardAttachment {
-                    attachment_id,
-                    filename: file.filename.clone(),
-                    mime_type: file.mime_type.clone(),
-                    size_bytes: file.size_bytes,
-                }),
-                _ => None,
-            })
-            .collect();
-        Self {
-            account_id: draft.account_id,
-            to: draft.to.clone(),
-            cc: draft.cc.clone(),
-            bcc: draft.bcc.clone(),
-            subject: draft.subject.clone(),
-            body: draft.text_body.clone(),
-            html: draft.html_body.clone(),
-            encrypt: draft.encrypt,
-            forward_attachments,
-        }
-    }
-
-    pub(crate) fn restored(self) -> RestoredDraft {
-        let attachments = self
-            .forward_attachments
-            .into_iter()
-            .map(|file| {
-                OutgoingAttachment::forward(
-                    format!("fwd-{}", file.attachment_id),
-                    file.filename,
-                    file.mime_type,
-                    file.size_bytes,
-                    file.attachment_id,
-                )
-            })
-            .collect();
-        RestoredDraft {
-            account_id: self.account_id,
-            to: self.to,
-            cc: self.cc,
-            bcc: self.bcc,
-            subject: self.subject,
-            text_body: self.body,
-            html_body: self.html,
-            encrypt: self.encrypt,
-            attachments,
-        }
-    }
-
-    /// Stores the draft of the new mail. An empty one is deleted.
-    pub(crate) fn save(mut self, tx: &Connection) -> Result<(), DbError> {
-        let empty = self.to.is_empty()
-            && self.cc.is_empty()
-            && self.bcc.is_empty()
-            && self.subject.trim().is_empty()
-            && self.body.trim().is_empty()
-            && self.forward_attachments.is_empty();
-        if empty {
-            return Self::clear(tx);
-        }
-        for text in [&mut self.body, &mut self.html] {
-            if let Some((end, _)) = text.char_indices().nth(MAX_COMPOSE_DRAFT_BODY_CHARS) {
-                text.truncate(end);
-            }
-        }
-        let json = serde_json::to_string(&self.to_json_value())?;
-        ferripost_core::check_set(COMPOSE_DRAFT_SETTING_KEY, &json)
-            .map_err(|_| DbError::InvalidInput("compose draft"))?;
-        repos::set_setting(tx, COMPOSE_DRAFT_SETTING_KEY, &json)
-    }
-
-    pub(crate) fn load(conn: &Connection) -> Result<Option<Self>, DbError> {
-        let raw = repos::get_setting(conn, COMPOSE_DRAFT_SETTING_KEY)?;
-        Ok(raw
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .and_then(|value| Self::from_json_value(&value)))
-    }
-
-    pub(crate) fn clear(tx: &Connection) -> Result<(), DbError> {
-        tx.execute(
-            "DELETE FROM settings WHERE key = ?1",
-            [COMPOSE_DRAFT_SETTING_KEY],
-        )?;
-        Ok(())
-    }
-
-    fn to_json_value(&self) -> serde_json::Value {
-        let fwds: Vec<serde_json::Value> = self
-            .forward_attachments
-            .iter()
-            .map(|f| {
-                serde_json::json!({
-                    "attachmentId": f.attachment_id,
-                    "filename": f.filename,
-                    "mimeType": f.mime_type,
-                    "sizeBytes": f.size_bytes,
-                })
-            })
-            .collect();
-        serde_json::json!({
-            "accountId": self.account_id,
-            "to": self.to,
-            "cc": self.cc,
-            "bcc": self.bcc,
-            "subject": self.subject,
-            "body": self.body,
-            "html": self.html,
-            "encrypt": self.encrypt,
-            "forwardAttachments": fwds,
-        })
-    }
-
-    fn from_json_value(v: &serde_json::Value) -> Option<Self> {
-        let obj = v.as_object()?;
-        let str_list = |key: &str| -> Vec<String> {
-            obj.get(key)
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|x| x.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let forward_attachments = obj
-            .get("forwardAttachments")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|item| {
-                        let o = item.as_object()?;
-                        Some(PersistedForwardAttachment {
-                            attachment_id: o.get("attachmentId")?.as_i64()?,
-                            filename: o.get("filename")?.as_str()?.to_owned(),
-                            mime_type: o
-                                .get("mimeType")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("application/octet-stream")
-                                .to_owned(),
-                            size_bytes: o.get("sizeBytes").and_then(|v| v.as_u64()).unwrap_or(0),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        Some(Self {
-            account_id: obj.get("accountId").and_then(|v| v.as_i64()),
-            to: str_list("to"),
-            cc: str_list("cc"),
-            bcc: str_list("bcc"),
-            subject: obj
-                .get("subject")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_owned(),
-            body: obj
-                .get("body")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_owned(),
-            html: obj
-                .get("html")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_owned(),
-            encrypt: obj.get("encrypt").and_then(|v| v.as_bool()),
-            forward_attachments,
-        })
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Forward attachment resolution (local_path fast path + IMAP fetch_raw fallback)
@@ -248,9 +41,14 @@ pub(crate) async fn resolve_forward_attachments_async(
     for att in attachments {
         let out = match &att.source {
             AttachmentSource::Forward { attachment_id } => {
-                let (_, bytes) = super::intake::load_attachment(services, *attachment_id)
+                let (name, bytes) = super::intake::load_attachment(services, *attachment_id)
                     .await
                     .map_err(|_| SendBlocker::SendFailed)?;
+                // The number of an attachment can pass to another one when the
+                // mail is read in again. Never send the wrong file.
+                if name.is_some_and(|name| name != att.filename) {
+                    return Err(SendBlocker::SendFailed);
+                }
                 total_bytes = total_bytes.saturating_add(bytes.len() as u64);
                 if total_bytes > MAX_OUTGOING_ATTACHMENT_BYTES {
                     return Err(SendBlocker::AttachmentTooLarge);
@@ -263,14 +61,6 @@ pub(crate) async fn resolve_forward_attachments_async(
                     return Err(SendBlocker::AttachmentTooLarge);
                 }
                 att
-            }
-            AttachmentSource::File { path } => {
-                let bytes = std::fs::read(path).map_err(|_| SendBlocker::SendFailed)?;
-                total_bytes = total_bytes.saturating_add(bytes.len() as u64);
-                if total_bytes > MAX_OUTGOING_ATTACHMENT_BYTES {
-                    return Err(SendBlocker::AttachmentTooLarge);
-                }
-                OutgoingAttachment::in_memory(att.key, att.filename, att.mime_type, bytes)
             }
         };
         resolved.push(out);
@@ -308,13 +98,20 @@ impl Shell {
         mode: ReplyMode,
         cx: &mut Context<Self>,
     ) {
-        self.save_inline_reply_draft(cx);
-        let unsent = self
-            .unsent_reply
-            .take_if(|(thread, _)| thread == thread_key)
-            .map(|(_, draft)| draft);
-        let mode = match &unsent {
-            Some(draft) if !draft.cc.is_empty() => ReplyMode::ReplyAll,
+        if !self.save_inline_reply_draft(cx) {
+            return;
+        }
+        self.reopen_reply.take_if(|thread| thread == thread_key);
+        let stored = self
+            .services
+            .db()
+            .read_err(|conn| draft_store::load(conn, thread_key));
+        let Ok(stored) = stored else {
+            self.read_failed(cx);
+            return;
+        };
+        let mode = match &stored {
+            Some(stored) if !stored.draft.cc.is_empty() => ReplyMode::ReplyAll,
             _ => mode,
         };
 
@@ -345,23 +142,21 @@ impl Shell {
         let own_emails: Vec<String> = self.accounts.iter().map(|a| a.email.clone()).collect();
         let state = self.state.read(cx);
         let env = ComposerEnv::new(state.theme, state.mode, state.language);
-        let saved = self.load_saved_draft(thread_key).ok().flatten();
         let sig = self.load_signature_for_account(account_id);
 
         let tk = thread_key.to_owned();
         let card = cx.new(|cx| {
             let mut card = ReplyComposerCard::new(env, &tk, messages, own_emails, mode, cx);
             card.set_signature(sig, cx);
-            if let Some(saved) = saved
-                && !saved.text.is_empty()
-            {
-                let editor = card.editor();
-                editor.update(cx, |ed, cx| {
-                    ed.set_document(RichDocument::from_draft(&saved.text, &saved.html), cx);
+            if let Some(stored) = &stored {
+                let draft = &stored.draft;
+                card.editor().update(cx, |editor, cx| {
+                    let text = RichDocument::from_draft(&draft.text_body, &draft.html_body);
+                    editor.set_document(text, cx);
                 });
-            }
-            if let Some(draft) = &unsent {
-                card.restore(draft, cx);
+                if stored.addressed {
+                    card.restore(draft, cx);
+                }
             }
             card
         });
@@ -377,10 +172,7 @@ impl Shell {
                     }
                     shell.send_draft(SendDesk::Card(card_ent), filled, cx);
                 }
-                ReplyCardEvent::Discard => {
-                    shell.delete_saved_draft(&tk_sub, cx);
-                    shell.close_inline_reply(false, cx);
-                }
+                ReplyCardEvent::Discard => shell.discard_draft(&tk_sub, cx),
                 ReplyCardEvent::DictateRequested => shell.dictate_mail(cx),
                 ReplyCardEvent::PickAttachments => {
                     match shell.pick_attachments(card_ent.read(cx).attachments()) {
@@ -402,50 +194,60 @@ impl Shell {
 
         self.inline_reply_thread = Some(thread_key.to_owned());
         self.inline_reply_account = Some(account_id);
+        self.inline_reply_stored = stored.is_some();
         let bar = card.read(cx).ferris_bar();
         let ferris = cx.subscribe(&bar, |shell, _, event: &FerrisBarEvent, cx| {
             shell.handle_ferris_bar(Desk::Reply, event, cx);
         });
         let editor = card.read(cx).editor();
         let autosave = cx.observe(&editor, |shell, _, cx| shell.schedule_draft_save(cx));
+        let fields_autosave = cx.observe(&card, |shell, _, cx| shell.schedule_draft_save(cx));
         let (fields, toggle) = {
             let card = card.read(cx);
             (card.recipient_fields(), card.encryption())
         };
         self.email_sheet
             .update(cx, |sheet, cx| sheet.set_reply_card(Some(card), cx));
-        let mut subscriptions = vec![sub, ferris, autosave];
+        let mut subscriptions = vec![sub, ferris, autosave, fields_autosave];
+        subscriptions.extend(
+            fields
+                .iter()
+                .map(|field| cx.observe(field, |shell, _, cx| shell.schedule_draft_save(cx))),
+        );
         subscriptions.extend(self.watch_recipients(Desk::Reply, fields, toggle, cx));
         self.inline_reply_subscription = Some(subscriptions);
         cx.notify();
     }
 
-    /// Autosaves the active inline reply card (if any) into `drafts`.
-    pub(crate) fn save_inline_reply_draft(&mut self, cx: &mut Context<Self>) {
+    /// Stores the open reply. Returns `false` when it could not be stored, so
+    /// that nothing takes its place.
+    pub(crate) fn save_inline_reply_draft(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(thread_key) = self.inline_reply_thread.clone() else {
-            return;
+            return true;
         };
         let Some(card) = self.email_sheet.read(cx).reply_card() else {
-            return;
+            return true;
         };
-        let editor = card.read(cx).editor();
-        let doc = editor.read(cx).document();
-        let text = doc.to_plain_text().to_owned();
-        let html = doc.to_safe_html();
-        if text.trim().is_empty() {
-            self.delete_saved_draft(&thread_key, cx);
-        } else {
-            self.save_active_draft(&thread_key, &text, &html, cx);
+        let mut draft = card.read(cx).snapshot(cx);
+        draft.account_id = self.inline_reply_account;
+        // The computed recipients alone are no draft.
+        let empty = draft.text_body.trim().is_empty() && draft.attachments.is_empty();
+        if empty && !self.inline_reply_stored {
+            // An empty card never deletes a draft that it did not show.
+            return true;
         }
+        self.inline_reply_stored = !empty;
+        self.store_draft(&thread_key, (!empty).then_some(&draft), cx)
     }
 
     /// Closes the inline reply card (optionally saving the draft first).
     pub(crate) fn close_inline_reply(&mut self, save_first: bool, cx: &mut Context<Self>) {
-        if save_first {
-            self.save_inline_reply_draft(cx);
+        if save_first && !self.save_inline_reply_draft(cx) {
+            return;
         }
         self.inline_reply_thread = None;
         self.inline_reply_account = None;
+        self.inline_reply_stored = false;
         self.inline_reply_subscription = None;
         self.email_sheet
             .update(cx, |sheet, cx| sheet.set_reply_card(None, cx));

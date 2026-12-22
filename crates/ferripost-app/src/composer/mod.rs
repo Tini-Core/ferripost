@@ -17,6 +17,7 @@ pub mod reply_logic;
 pub mod rich_document;
 pub mod rich_editor;
 pub mod rich_html;
+mod send_guard;
 pub mod send_state;
 pub mod signature_view;
 pub mod spell;

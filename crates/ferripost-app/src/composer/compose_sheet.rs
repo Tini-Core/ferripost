@@ -30,7 +30,8 @@ use super::parts;
 use super::recipient_input::RecipientInput;
 use super::rich_document::RichDocument;
 use super::rich_editor::RichEditorView;
-use super::send_state::{ComposerPhase, RestoredDraft, mentions_attachment};
+use super::send_guard::{MailCheck, SendGuard};
+use super::send_state::{ComposerPhase, RestoredDraft};
 use super::signature_view::SignatureConfig;
 use crate::text_edit::TextField;
 use crate::ui_kit::ListenerAction as _;
@@ -77,8 +78,7 @@ pub struct ComposeSheet {
     encryption: Entity<EncryptionToggle>,
     signature: Option<SignatureConfig>,
     phase: ComposerPhase,
-    /// Second send press confirms the attachment/ferris-note warnings.
-    confirm_send: bool,
+    guard: SendGuard,
     last_send_blocked: Option<SendBlocker>,
     /// Why the sender changed by itself, for a few seconds.
     auto_note: Option<String>,
@@ -141,7 +141,7 @@ impl ComposeSheet {
             encryption,
             signature: None,
             phase: ComposerPhase::Idle,
-            confirm_send: false,
+            guard: SendGuard::default(),
             last_send_blocked: None,
             auto_note: None,
             _auto_note_task: None,
@@ -347,15 +347,13 @@ impl ComposeSheet {
         self.attachments
             .set(NEW_MESSAGE_SLOT, draft.attachments.clone());
         self.phase = ComposerPhase::Ready;
-        self.confirm_send = false;
+        self.guard.reset();
         self.last_send_blocked = None;
         cx.notify();
     }
 
-    /// The send guards + draft construction. On success emits
-    /// [`ComposeSheetEvent::Send`]; otherwise records the blocker and shows
-    /// the warning. The attachment-mention and unused-note warnings require a
-    /// second send press ("send anyway"); the encryption block refuses.
+    /// Checks the mail and hands it over as [`ComposeSheetEvent::Send`], or
+    /// shows why it stays here.
     pub fn send(&mut self, cx: &mut Context<Self>) {
         if self.phase == ComposerPhase::Sending {
             return;
@@ -363,23 +361,24 @@ impl ComposeSheet {
         let to = self.to.read(cx).all_addresses();
         let cc = self.cc.read(cx).all_addresses();
         let bcc = self.bcc.read(cx).all_addresses();
-        if to.is_empty() && cc.is_empty() && bcc.is_empty() {
-            self.block(SendBlocker::NoRecipient, cx);
-            return;
-        }
         let text = self.editor.read(cx).document().to_plain_text().to_owned();
-        if !self.confirm_send && mentions_attachment(&text) && self.attachments().is_empty() {
-            self.confirm_send = true;
-            self.block(SendBlocker::AttachmentMentioned, cx);
-            return;
-        }
-        if !self.confirm_send && self.ferris_bar.read(cx).is_note_unused(cx) {
-            self.confirm_send = true;
-            self.block(SendBlocker::UnusedFerrisNote, cx);
-            return;
-        }
-        if self.encryption.read(cx).blocks_send() {
-            self.block(SendBlocker::EncryptionBlocked, cx);
+        let half_typed = [&self.to, &self.cc, &self.bcc]
+            .iter()
+            .any(|field| field.read(cx).is_half_typed());
+        let check = MailCheck {
+            addressed: !(to.is_empty() && cc.is_empty() && bcc.is_empty()),
+            half_typed,
+            busy: self.dictation.read(cx).state() != DictationState::Idle
+                || self.ferris_bar.read(cx).is_busy(),
+            encryption_blocks: self.encryption.read(cx).blocks_send(),
+            subject: &self.subject,
+            text: &text,
+            has_files: !self.attachments().is_empty(),
+            note_unused: self.ferris_bar.read(cx).is_note_unused(cx),
+        };
+        let now = cx.background_executor().now();
+        if let Some(blocker) = self.guard.check(&check, now) {
+            self.block(blocker, cx);
             return;
         }
 
@@ -416,17 +415,16 @@ impl ComposeSheet {
             thread_key: None,
             reply_to_message_id: None,
         };
-        self.confirm_send = false;
+        self.guard.reset();
         self.last_send_blocked = None;
         self.phase = ComposerPhase::Sending;
         cx.emit(ComposeSheetEvent::Send(Box::new(draft)));
         cx.notify();
     }
 
-    /// Discards the draft: clears the session slots and emits
-    /// [`ComposeSheetEvent::Discard`].
+    /// The shell stores the text once more before it empties the sheet, so
+    /// that it can be brought back.
     pub fn discard(&mut self, cx: &mut Context<Self>) {
-        self.clear_fields(cx);
         cx.emit(ComposeSheetEvent::Discard);
     }
 
@@ -476,7 +474,7 @@ impl ComposeSheet {
             .update(cx, |store, _| store.clear(NEW_NOTE_SLOT));
         self.attachments.clear(NEW_MESSAGE_SLOT);
         self.phase = ComposerPhase::Idle;
-        self.confirm_send = false;
+        self.guard.reset();
         self.last_send_blocked = None;
         cx.notify();
     }
@@ -796,12 +794,15 @@ impl ComposeSheet {
                 parts::notice_row(env, true)
                     .debug_selector(|| "send-warning".into())
                     .child(div().flex_1().child(warning_text(&env, blocker)))
-                    .when(self.confirm_send, |el| {
+                    .when(blocker.is_question(), |el| {
                         el.child(parts::notice_action(
                             env,
                             "send-anyway",
                             env.t(StringKey::ComposeSendAnyway),
-                            cx.listener_action(|sheet, cx| sheet.send(cx)),
+                            cx.listener_action(|sheet, cx| {
+                                sheet.guard.confirm();
+                                sheet.send(cx);
+                            }),
                         ))
                     })
                     .child(parts::notice_action(
@@ -810,7 +811,7 @@ impl ComposeSheet {
                         env.t(StringKey::ComposerDismiss),
                         cx.listener_action(|sheet, _| {
                             sheet.last_send_blocked = None;
-                            sheet.confirm_send = false;
+                            sheet.guard.reset();
                         }),
                     ))
                     .into_any_element(),

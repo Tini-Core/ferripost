@@ -9,6 +9,7 @@ mod link_check;
 pub mod mail_request;
 mod network_connections;
 mod org;
+mod outbox_rules;
 mod priority_gate;
 mod services;
 mod settings;
@@ -23,6 +24,7 @@ pub use domain::*;
 pub use link_check::*;
 pub use network_connections::*;
 pub use org::*;
+pub use outbox_rules::*;
 pub use priority_gate::*;
 pub use services::*;
 pub use settings::*;
@@ -66,7 +68,14 @@ pub enum AppEvent {
         outcome: MailOutcome,
         /// A calendar message, not a mail the user wrote.
         invitation: bool,
+        /// Recipients that the server refused although the mail went out.
+        refused: Vec<String>,
     },
+    /// Mails wait that missed their time. They go out only once the user has
+    /// seen them.
+    MailOverdue,
+    /// The database is damaged. The next start repairs it.
+    StorageDamaged,
     /// The search model was fetched or failed, or the index has grown.
     SearchIndexChanged,
     /// A newer release is available; carries the latest version string.

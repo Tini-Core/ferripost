@@ -12,6 +12,12 @@ fn memory_vault_lifecycle() -> std::result::Result<(), vault::VaultError> {
     Ok(())
 }
 
+/// Takes migration 059 back, so that it can run again.
+const WITHOUT_059: &str = "DROP TABLE draft_files;
+    ALTER TABLE drafts DROP COLUMN mail_json;
+    ALTER TABLE drafts DROP COLUMN discarded_at;
+    ALTER TABLE drafts DROP COLUMN discarded_from;";
+
 fn fixture_key() -> DbKey {
     Zeroizing::new([42; 32])
 }
@@ -44,7 +50,7 @@ fn encrypted_roundtrip_requires_correct_key() -> Result<()> {
         assert_eq!(mode, "wal");
         for (name, value) in [
             ("foreign_keys", 1),
-            ("synchronous", 1),
+            ("synchronous", 2),
             ("cache_size", -32000),
             ("temp_store", 2),
         ] {
@@ -68,12 +74,15 @@ fn encrypted_backup_precedes_upgrade_and_survives_reopen() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("mail.db");
     let db = DbHandle::open(&path, fixture_key())?;
-    db.write(|tx| tx.execute_batch("DROP TABLE cal_occurrence_reply; PRAGMA user_version=55;"))?;
+    db.write(|tx| {
+        tx.execute_batch(WITHOUT_059)?;
+        tx.execute_batch("DROP TABLE cal_occurrence_reply; PRAGMA user_version=55;")
+    })?;
     drop(db);
     let db = DbHandle::open(&path, fixture_key())?;
     assert_eq!(
         db.read(|c| c.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0)))?,
-        58
+        59
     );
     let backup = dir.path().join("mail.db.bak-v55");
     assert_encrypted(&backup)?;
@@ -90,14 +99,15 @@ fn encrypted_backup_precedes_upgrade_and_survives_reopen() -> Result<()> {
 #[test]
 fn downgrade_is_refused_and_migration_failure_restores_foreign_keys() -> Result<()> {
     let mut db = open_in_memory()?;
-    db.pragma_update(None, "user_version", 59)?;
+    db.pragma_update(None, "user_version", 60)?;
     assert!(matches!(
         migrate::run(&mut db, None),
         Err(DbError::DatabaseTooNew {
-            found: 59,
-            supported: 58
+            found: 60,
+            supported: 59
         })
     ));
+    db.execute_batch(WITHOUT_059)?;
     db.execute_batch(
         "PRAGMA user_version=55; DROP TABLE cal_occurrence_reply;
         PRAGMA foreign_keys=OFF;
@@ -153,5 +163,83 @@ fn wal_readers_see_only_committed_writes() -> Result<()> {
         Ok(())
     })?;
     assert_eq!(count()?, 1);
+    Ok(())
+}
+
+/// The new mail was a setting with a shortened text, and drafts of joined
+/// threads lay in a table that nothing showed.
+#[test]
+fn migration_059_brings_every_old_draft_along() -> Result<()> {
+    let mut db = open_in_memory()?;
+    db.execute_batch(WITHOUT_059)?;
+    db.execute_batch(
+        r#"PRAGMA user_version=58;
+        INSERT INTO settings VALUES('compose.draft',
+          '{"accountId":7,"to":["a@example.invalid"],"subject":"Plan","body":"short","html":""}');
+        INSERT INTO drafts(thread_key,text,html,updated_at) VALUES
+          ('new','the whole text','<p>the whole text</p>',5),
+          ('thread-1','an answer','',6);
+        CREATE TABLE draft_conflicts(id INTEGER PRIMARY KEY, thread_key TEXT,
+          original_thread_key TEXT, display_name TEXT, subject TEXT, text TEXT, html TEXT,
+          updated_at INTEGER, merged_at INTEGER);
+        INSERT INTO draft_conflicts VALUES(1,'thread-1','old','Lena','Trip','lost text','',4,6);"#,
+    )?;
+    migrate::run(&mut db, None)?;
+
+    let new = repos::get_draft(&db, "new")?.expect("the new mail");
+    assert_eq!(
+        (new.text.as_str(), new.subject.as_deref()),
+        ("the whole text", Some("Plan"))
+    );
+    let mail: serde_json::Value = serde_json::from_str(&new.mail_json.expect("mail"))?;
+    assert_eq!(mail["to"][0], "a@example.invalid");
+    assert!(mail.get("body").is_none());
+    assert_eq!(repos::get_setting(&db, "compose.draft")?, None);
+
+    let texts: Vec<String> = repos::list_drafts(&db)?
+        .into_iter()
+        .map(|d| d.text)
+        .collect();
+    assert_eq!(texts, ["an answer", "the whole text", "lost text"]);
+    Ok(())
+}
+
+/// A panic while saving must not stop every later save.
+#[test]
+fn saving_works_again_after_a_panic_in_a_write() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = DbHandle::open(&dir.path().join("mail.db"), fixture_key())?;
+    let put = |tx: &Transaction<'_>, value: &str| {
+        tx.execute(
+            "INSERT OR REPLACE INTO settings VALUES('fixture', ?1)",
+            [value],
+        )
+    };
+    for relaxed in [false, true] {
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let broken = |tx: &Transaction<'_>| -> Result<()> {
+                put(tx, "half")?;
+                panic!("synthetic")
+            };
+            if relaxed {
+                db.write_refetchable(broken)
+            } else {
+                db.write_err(broken)
+            }
+        }));
+        assert!(crashed.is_err());
+        let stored = db.read_err(|conn| repos::get_setting(conn, "fixture"))?;
+        assert_eq!(stored, None, "half a write is undone");
+    }
+    db.write(|tx| put(tx, "whole"))?;
+    assert_eq!(
+        db.read_err(|conn| repos::get_setting(conn, "fixture"))?
+            .as_deref(),
+        Some("whole")
+    );
+    let mode: i64 = db
+        .writer()
+        .pragma_query_value(None, "synchronous", |row| row.get(0))?;
+    assert_eq!(mode, 2, "commits are durable again");
     Ok(())
 }

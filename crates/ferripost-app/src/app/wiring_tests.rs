@@ -289,6 +289,9 @@ fn compose_send_wakes_shared_outbox_after_commit_and_undo_cancels(cx: &mut TestA
         sheet
             .from_picker()
             .update(cx, |picker, cx| picker.select(account_id, cx));
+        sheet
+            .editor()
+            .update(cx, |editor, cx| editor.insert_text("Hello", cx));
         sheet.send(cx);
     });
     cx.run_until_parked();
@@ -432,6 +435,9 @@ fn compose_send_without_account_blocks_delivery(cx: &mut TestAppContext) {
             .update(cx, |field, cx| {
                 field.add_chip("recipient@example.invalid", cx)
             });
+        sheet
+            .editor()
+            .update(cx, |editor, cx| editor.insert_text("Hello", cx));
         sheet.send(cx);
     });
     cx.run_until_parked();
@@ -443,42 +449,6 @@ fn compose_send_without_account_blocks_delivery(cx: &mut TestAppContext) {
             "no account => DeliveryUnavailable"
         );
     });
-}
-
-// ---------------------------------------------------------------------------
-// 3. Draft persistence: save, load, delete
-// ---------------------------------------------------------------------------
-
-#[gpui::test]
-fn draft_save_load_delete_roundtrip(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let (services, _lock, _db) = test_services(&dir).expect("services");
-    seed_mail(services.db()).expect("seed");
-    let (shell, cx) = test_shell(cx, services.clone());
-    cx.run_until_parked();
-
-    // Save a draft.
-    shell.update(cx, |shell, cx| {
-        shell.save_active_draft("thread-1", "Entwurfstext", "<p>Entwurf</p>", cx);
-    });
-    cx.run_until_parked();
-
-    // Load it back.
-    let draft = shell
-        .read_with(cx, |shell, _| shell.load_saved_draft("thread-1"))
-        .expect("load ok");
-    assert!(draft.is_some(), "draft persisted");
-    let draft = draft.expect("draft");
-    assert_eq!(draft.text, "Entwurfstext");
-    assert_eq!(draft.html, "<p>Entwurf</p>");
-
-    // Delete it.
-    shell.update(cx, |shell, cx| shell.delete_saved_draft("thread-1", cx));
-    cx.run_until_parked();
-    let draft = shell
-        .read_with(cx, |shell, _| shell.load_saved_draft("thread-1"))
-        .expect("load ok");
-    assert!(draft.is_none(), "draft deleted");
 }
 
 // ---------------------------------------------------------------------------

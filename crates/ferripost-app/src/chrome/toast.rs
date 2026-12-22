@@ -51,6 +51,8 @@ pub enum ToastCommand {
     OpenFailed(i64),
     /// Brings back the new mail that made room for another one.
     BringBackDraft,
+    /// Brings back the draft that was discarded last.
+    UndoDiscard,
     /// Opens the suspicious link the user was warned about.
     OpenLink,
 }

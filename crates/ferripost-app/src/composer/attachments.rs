@@ -1,10 +1,9 @@
-//! File-backed outgoing attachments.
+//! Outgoing attachments.
 //!
-//! An outgoing attachment is a [`PathBuf`] plus byte-size/MIME metadata (or a
-//! forward reference to an attachment of the original message). Content is
-//! read from disk at send time by the mail crate — never held as a base64
-//! JSON string in the composer. The limits are
-//! 20 files / 18 MiB total per outgoing mail.
+//! An added file is read at once and kept in memory and in the stored draft,
+//! so it goes out as it was when the user chose it. A file of a forwarded mail
+//! is a reference that is resolved when the mail is sent. The limits are
+//! 20 files and 18 MiB per mail.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -23,8 +22,6 @@ pub const NEW_MESSAGE_SLOT: &str = "new";
 /// Where the content of an outgoing attachment comes from.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AttachmentSource {
-    /// A file the user added; content is read from `path` at send time.
-    File { path: PathBuf },
     /// An attachment of the original message a forward carries over; the
     /// mail crate loads it from the original by ID.
     Forward { attachment_id: i64 },
@@ -33,7 +30,7 @@ pub enum AttachmentSource {
     InMemory { bytes: Vec<u8> },
 }
 
-/// One outgoing attachment: metadata only, no content in memory.
+/// One outgoing attachment.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OutgoingAttachment {
     /// Local key for lists and removal.
@@ -46,24 +43,6 @@ pub struct OutgoingAttachment {
 }
 
 impl OutgoingAttachment {
-    /// A user-picked file. `size_bytes` is the on-disk size; the content is
-    /// not read here.
-    pub fn file(
-        key: String,
-        filename: String,
-        mime_type: String,
-        size_bytes: u64,
-        path: PathBuf,
-    ) -> Self {
-        Self {
-            key,
-            filename,
-            mime_type,
-            size_bytes,
-            source: AttachmentSource::File { path },
-        }
-    }
-
     /// A forward reference to an attachment of the original message.
     pub fn forward(
         key: String,
@@ -286,12 +265,12 @@ mod tests {
     }
 
     fn file(key: &str, size: u64) -> OutgoingAttachment {
-        OutgoingAttachment::file(
+        OutgoingAttachment::forward(
             key.to_owned(),
             format!("{key}.pdf"),
             "application/pdf".to_owned(),
             size,
-            PathBuf::from(format!("/tmp/{key}.pdf")),
+            1,
         )
     }
 
@@ -337,28 +316,11 @@ mod tests {
     }
 
     #[test]
-    fn attachments_store_metadata_not_content() {
-        // Zero base64 amplification: an 18 MiB file costs a path and a
-        // number, not ~24 MiB of base64 JSON in memory.
-        assert!(std::mem::size_of::<OutgoingAttachment>() < 256);
-        let big = file("big", MAX_OUTGOING_ATTACHMENT_BYTES);
-        assert_eq!(big.size_bytes, MAX_OUTGOING_ATTACHMENT_BYTES);
-        match &big.source {
-            AttachmentSource::File { path } => {
-                assert_eq!(path.to_str().unwrap_or(""), "/tmp/big.pdf")
-            }
-            AttachmentSource::Forward { .. } | AttachmentSource::InMemory { .. } => {
-                panic!("expected a file source")
-            }
-        }
+    fn slots_keep_the_files_of_each_mail() {
         let mut slots = AttachmentSlots::new();
-        let rejected = slots.add(NEW_MESSAGE_SLOT, vec![big]);
-        assert_eq!(rejected, None);
+        let big = file("big", MAX_OUTGOING_ATTACHMENT_BYTES);
+        assert_eq!(slots.add(NEW_MESSAGE_SLOT, vec![big]), None);
         assert_eq!(slots.get(NEW_MESSAGE_SLOT).len(), 1);
-        assert_eq!(
-            total_bytes(slots.get(NEW_MESSAGE_SLOT)),
-            MAX_OUTGOING_ATTACHMENT_BYTES
-        );
         slots.remove(NEW_MESSAGE_SLOT, "big");
         assert!(slots.get(NEW_MESSAGE_SLOT).is_empty());
     }

@@ -99,8 +99,40 @@ fn envelope_debug_hides_bcc_addresses() {
 fn dot_stuffing_is_byte_exact() {
     let raw = b"From: a@b.cd\r\n\r\n.line one\r\n..line two\r\nnormal\r\n";
     let data = dot_stuff(raw);
-    assert!(data.starts_with(b"From: a@b.cd\r\n\r\n..line one\r\n...line two\r\n"));
-    assert!(data.ends_with(b".\r\n"));
+    assert_eq!(
+        data,
+        b"From: a@b.cd\r\n\r\n..line one\r\n...line two\r\nnormal\r\n"
+    );
+}
+
+/// Every mail of up to seven pieces: the server reads back exactly what was
+/// written, and no line of the mail ends it early.
+#[test]
+fn no_text_can_end_a_mail_early() {
+    const PIECES: [&[u8]; 3] = [b".", b"a", b"\r\n"];
+    for length in 0..=7u32 {
+        for number in 0..PIECES.len().pow(length) {
+            let mut rest = number;
+            let mut raw = Vec::new();
+            for _ in 0..length {
+                raw.extend_from_slice(PIECES[rest % PIECES.len()]);
+                rest /= PIECES.len();
+            }
+            let wire =
+                String::from_utf8([dot_stuff(&raw), END_OF_MAIL.to_vec()].concat()).expect("ascii");
+            let mut read = String::new();
+            let mut lines = wire.split_inclusive("\r\n");
+            for line in lines.by_ref().take_while(|line| *line != ".\r\n") {
+                read.push_str(line.strip_prefix('.').unwrap_or(line));
+            }
+            assert_eq!(lines.next(), None, "ended early: {raw:?}");
+            let mut expected = String::from_utf8(raw).expect("ascii");
+            if !expected.ends_with("\r\n") {
+                expected.push_str("\r\n");
+            }
+            assert_eq!(read, expected);
+        }
+    }
 }
 
 #[tokio::test]
@@ -128,4 +160,44 @@ async fn wire_transport_rejects_bare_cr_before_connect() {
         .expect_err("bare CR must be rejected");
     assert_eq!(err.kind, SendFailureKind::Permanent);
     assert_eq!(err.phase, DeliveryPhase::PreData);
+}
+
+#[tokio::test]
+async fn answers_of_the_server_are_read_strictly() {
+    let read = async |answer: &str| {
+        let mut reader = BufReader::new(answer.as_bytes());
+        let cancel = CancellationToken::new();
+        let phase = DeliveryPhase::PostData;
+        let answer = read_smtp_response(&mut reader, &cancel, phase, SMTP_IO_TIMEOUT).await;
+        answer
+            .map(|(code, lines)| (code, lines.len()))
+            .map_err(|failure| failure.kind)
+    };
+    assert_eq!(read("250 ok\r\n").await, Ok((250, 1)));
+    assert_eq!(read("250\r\n").await, Ok((250, 1)));
+    assert_eq!(read("250-a\r\n250-b\r\n250 c\r\n").await, Ok((250, 3)));
+    let long = |length: usize| format!("250 {}\r\n", "x".repeat(length - 6));
+    assert_eq!(read(&long(8_192)).await, Ok((250, 1)));
+    let lines = |count: usize| "250-x\r\n".repeat(count - 1) + "250 x\r\n";
+    assert_eq!(read(&lines(64)).await, Ok((250, 64)));
+    // Nothing of this tells whether the server has the mail.
+    let (too_long, too_many) = (long(8_193), lines(65));
+    for answer in [
+        "",
+        "ok\r\n",
+        "abc ok\r\n",
+        "250-a\r\n",
+        "250-a\r\n550 b\r\n",
+        "25\u{e9} ok\r\n",
+        "2\u{1f980} ok\r\n",
+        too_long.as_str(),
+        too_many.as_str(),
+    ] {
+        assert_eq!(
+            read(answer).await,
+            Err(SendFailureKind::Unknown),
+            "{answer}"
+        );
+    }
+    assert_eq!(read("250\u{e9} ok\r\n250 ok\r\n").await, Ok((250, 2)));
 }

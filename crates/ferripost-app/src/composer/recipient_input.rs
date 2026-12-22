@@ -210,6 +210,14 @@ impl RecipientInput {
         addresses
     }
 
+    /// Whether the field holds text that is no address and would be left out.
+    pub fn is_half_typed(&self) -> bool {
+        SPLIT_RE
+            .split(&self.text)
+            .map(str::trim)
+            .any(|part| !part.is_empty() && EmailAddress::parse(part).is_err())
+    }
+
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.text = text.to_owned();
         self.rejected = None;

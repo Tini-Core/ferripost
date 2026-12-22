@@ -221,7 +221,7 @@ impl Shell {
 
     /// The undo key: the last archive or delete, or else the last send.
     pub(crate) fn undo_last(&mut self, cx: &mut Context<Self>) {
-        if self.undo_removal(cx) || self.undo_last_send(cx) {
+        if self.undo_removal(cx) || self.undo_last_send(cx) || self.undo_discard(cx) {
             return;
         }
         self.confirm_action(StringKey::ToastNothingUndo, cx);

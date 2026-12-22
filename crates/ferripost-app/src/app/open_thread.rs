@@ -180,10 +180,7 @@ impl Shell {
         });
         self.email_sheet
             .update(cx, |sheet, cx| sheet.set_suggested_task(suggested, cx));
-        let unsent = self
-            .unsent_reply
-            .as_ref()
-            .is_some_and(|(thread, _)| *thread == key);
+        let unsent = self.reopen_reply.as_ref() == Some(&key);
         if refreshed && !unsent {
             // An open reply stays as the user left it.
         } else if thread.has_saved_draft || unsent {
@@ -191,6 +188,7 @@ impl Shell {
         } else {
             self.inline_reply_thread = None;
             self.inline_reply_account = None;
+            self.inline_reply_stored = false;
             self.inline_reply_subscription = None;
         }
         let row = self
@@ -482,8 +480,7 @@ fn load_thread(
         cards: load_cards(conn, ids, chrono::Local::now().timestamp_millis()),
         messages,
         suggestion: repos::get_thread_task_suggestion(conn, key)?,
-        has_saved_draft: repos::get_draft(conn, key)?
-            .is_some_and(|draft| !draft.text.trim().is_empty()),
+        has_saved_draft: repos::get_draft(conn, key)?.is_some(),
     })
 }
 

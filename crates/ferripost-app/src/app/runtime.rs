@@ -16,7 +16,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ferripost_core::{AppError, EventBus, ORG_CONFIG};
-use ferripost_db::DbHandle;
 #[cfg(target_os = "macos")]
 use ferripost_db::vault::KeychainVault;
 use ferripost_db::vault::SecretVault;
@@ -29,6 +28,7 @@ use zeroize::Zeroizing;
 use super::background;
 use super::services::{LiveAppServices, load_or_create_db_key};
 use super::startup::{BackgroundStage, StartupBackgroundScheduler};
+use super::storage;
 
 /// A [`SensitiveResourceGuard`](ferripost_security::SensitiveResourceGuard) that
 /// publishes `AppEvent::LockChanged` on the event bus for every lock/unlock
@@ -318,8 +318,18 @@ fn boot_foundation(
 ) -> Result<Arc<LiveAppServices>, AppError> {
     ferripost_core::ensure_hybrid_tls_provider()?;
     dirs.ensure()?;
-    let key = load_or_create_db_key(vault.as_ref(), DB_KEY_LABEL, dirs.database())?;
-    let db = Arc::new(DbHandle::open(dirs.database(), key).map_err(|_| AppError::Unavailable)?);
+    let key = load_or_create_db_key(vault.as_ref(), DB_KEY_LABEL, dirs.database())
+        .map_err(|_| storage::key_error(dirs.database()))?;
+    let (db, notice) = storage::open(dirs.database(), key)?;
+    let db = Arc::new(db);
+    // Mail from an earlier run waits until its countdown is on the screen.
+    // Without this a mail could go out that nobody sees, so it must work.
+    let now = chrono::Local::now().timestamp_millis();
+    db.write_err(|tx| {
+        ferripost_db::repos::hold_waiting_outbox(tx)?;
+        ferripost_db::repos::expire_discarded_drafts(tx, now)
+    })
+    .map_err(|_| AppError::Unavailable)?;
     let events = Arc::new(EventBus::new(
         NonZeroUsize::new(64).ok_or(AppError::InvalidInput)?,
     ));
@@ -330,13 +340,11 @@ fn boot_foundation(
     lock.add_guard(Arc::new(EventBusLockGuard {
         events: Arc::clone(&events),
     }));
-    Ok(Arc::new(LiveAppServices::new(
-        db,
-        events,
-        vault,
-        lock,
-        dirs.root(),
-    )?))
+    let services = LiveAppServices::new(db, events, vault, lock, dirs.root())?;
+    if let Some(notice) = notice {
+        services.set_storage_notice(notice);
+    }
+    Ok(Arc::new(services))
 }
 
 impl AppRuntime {

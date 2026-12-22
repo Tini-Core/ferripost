@@ -25,6 +25,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ferripost_core::AppError;
+pub use ferripost_core::{DeliveryPhase, SendErrorKind, classify_send_error};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -36,19 +37,17 @@ use crate::loopback_tls::{PinningLoopbackVerifier, ensure_loopback_peer};
 
 /// Default bound for all SMTP I/O operations (reads, writes, TLS handshakes).
 pub const SMTP_IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the server may take to accept the whole mail. RFC 5321 (4.5.3.2.6)
+/// asks for ten minutes: many servers scan the mail before they answer, and
+/// giving up earlier leaves a delivered mail with an unknown fate.
+pub const SMTP_ACCEPT_TIMEOUT: Duration = Duration::from_secs(600);
+/// The mail is out when we say goodbye, so nobody waits for the answer.
+const SMTP_QUIT_TIMEOUT: Duration = Duration::from_secs(2);
+/// The mail is written in parts of this size, each within [`SMTP_IO_TIMEOUT`],
+/// so that a slow line can still carry large attachments.
+const SMTP_CHUNK_BYTES: usize = 64 * 1024;
 /// Bound for the initial TCP connect.
 pub const SMTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// SMTP error classification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SendErrorKind {
-    /// Transient (4xx, connection reset pre-DATA) — retryable.
-    Transient,
-    /// Socket drop during/after DATA — outcome uncertain.
-    Unknown,
-    /// Permanent (5xx, auth failure, configuration).
-    Permanent,
-}
 
 /// How an outbox send failure is classified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,29 +67,6 @@ impl From<SendErrorKind> for SendFailureKind {
             SendErrorKind::Unknown => Self::Unknown,
             SendErrorKind::Permanent => Self::Permanent,
         }
-    }
-}
-
-/// The delivery phase when a failure occurred.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeliveryPhase {
-    /// Before the DATA command was accepted — safe to retry.
-    PreData,
-    /// DATA was accepted by the server; the outcome is uncertain on
-    /// disconnect, committed on 250.
-    PostData,
-}
-
-/// Classify a send error from its SMTP response code and phase.
-pub fn classify_send_error(response_code: Option<u16>, phase: DeliveryPhase) -> SendErrorKind {
-    match response_code {
-        Some(code) if (400..500).contains(&code) => SendErrorKind::Transient,
-        Some(code) if code >= 500 => SendErrorKind::Permanent,
-        Some(_) => SendErrorKind::Permanent,
-        None => match phase {
-            DeliveryPhase::PostData => SendErrorKind::Unknown,
-            DeliveryPhase::PreData => SendErrorKind::Transient,
-        },
     }
 }
 
@@ -348,6 +324,7 @@ async fn read_smtp_response<R>(
     reader: &mut BufReader<R>,
     cancel: &CancellationToken,
     phase: DeliveryPhase,
+    timeout: Duration,
 ) -> Result<(u16, Vec<String>), SendFailure>
 where
     R: AsyncRead + Unpin,
@@ -359,7 +336,7 @@ where
     loop {
         let mut line = String::new();
         let n = run_bounded(
-            SMTP_IO_TIMEOUT,
+            timeout,
             cancel,
             phase,
             "SMTP read",
@@ -374,16 +351,11 @@ where
             ));
         }
         let trimmed = line.trim_end();
-        if trimmed.len() < 3 {
-            return Err(SendFailure::from_response(
-                None,
-                phase,
-                "malformed SMTP response",
-            ));
-        }
-        let line_code: u16 = trimmed[..3]
-            .parse()
-            .map_err(|_| SendFailure::from_response(None, phase, "non-numeric SMTP status code"))?;
+        // `get`, because the server decides where a character ends.
+        let line_code: u16 = trimmed
+            .get(..3)
+            .and_then(|code| code.parse().ok())
+            .ok_or_else(|| SendFailure::from_response(None, phase, "malformed SMTP response"))?;
         if code == 0 {
             code = line_code;
         } else if line_code != code {
@@ -401,7 +373,7 @@ where
                 "SMTP response exceeded line cap",
             ));
         }
-        if (trimmed.len() >= 4 && &trimmed[3..4] == " ") || trimmed.len() == 3 {
+        if matches!(trimmed.as_bytes().get(3), None | Some(b' ')) {
             break;
         }
     }
@@ -418,7 +390,9 @@ struct PlainSmtpStream(BufReader<TcpStream>);
 
 impl PlainSmtpStream {
     async fn read_greeting(&mut self, cancel: &CancellationToken) -> Result<u16, SendFailure> {
-        let (code, _) = read_smtp_response(&mut self.0, cancel, DeliveryPhase::PreData).await?;
+        let (code, _) =
+            read_smtp_response(&mut self.0, cancel, DeliveryPhase::PreData, SMTP_IO_TIMEOUT)
+                .await?;
         Ok(code)
     }
 
@@ -431,7 +405,7 @@ impl PlainSmtpStream {
         wire.extend_from_slice(cmd.as_bytes());
         wire.extend_from_slice(b"\r\n");
         write_bounded(self.0.get_mut(), &wire, cancel, DeliveryPhase::PreData).await?;
-        read_smtp_response(&mut self.0, cancel, DeliveryPhase::PreData).await
+        read_smtp_response(&mut self.0, cancel, DeliveryPhase::PreData, SMTP_IO_TIMEOUT).await
     }
 
     /// Consumes the plaintext stream and upgrades it to a [`SecuredSmtpStream`]
@@ -495,7 +469,7 @@ impl SecuredSmtpStream {
         cancel: &CancellationToken,
         phase: DeliveryPhase,
     ) -> Result<(u16, Vec<String>), SendFailure> {
-        read_smtp_response(&mut self.0, cancel, phase).await
+        read_smtp_response(&mut self.0, cancel, phase, SMTP_IO_TIMEOUT).await
     }
 
     async fn command(
@@ -508,7 +482,7 @@ impl SecuredSmtpStream {
         wire.extend_from_slice(cmd.as_bytes());
         wire.extend_from_slice(b"\r\n");
         write_bounded(self.0.get_mut(), &wire, cancel, phase).await?;
-        read_smtp_response(&mut self.0, cancel, phase).await
+        read_smtp_response(&mut self.0, cancel, phase, SMTP_IO_TIMEOUT).await
     }
 
     async fn auth(
@@ -648,17 +622,21 @@ impl SecuredSmtpStream {
             ));
         }
 
-        // Byte-exact RFC 5321 dot-stuffing. Because `raw` is strictly CRLF,
-        // lines start after `\n` (which is always preceded by `\r`).
-        let stuffed = dot_stuff(raw);
-        write_bounded(self.0.get_mut(), &stuffed, cancel, DeliveryPhase::PostData).await?;
+        // Until the closing dot goes out the server has no complete mail and
+        // must not deliver it (RFC 5321, 4.1.1.4), so the mail can be sent
+        // again after a failure.
+        for part in dot_stuff(raw).chunks(SMTP_CHUNK_BYTES) {
+            write_bounded(self.0.get_mut(), part, cancel, DeliveryPhase::PreData).await?;
+        }
+        let phase = DeliveryPhase::PostData;
+        write_bounded(self.0.get_mut(), END_OF_MAIL, cancel, phase).await?;
 
-        // Final response: any disconnect/timeout here is PostData => Unknown!
-        let (code, _) = self.read_response(cancel, DeliveryPhase::PostData).await?;
-        if code != 250 {
+        // Any disconnect or timeout from here on leaves the outcome unknown.
+        let (code, _) = read_smtp_response(&mut self.0, cancel, phase, SMTP_ACCEPT_TIMEOUT).await?;
+        if !(200..300).contains(&code) {
             return Err(SendFailure::from_response(
                 Some(code),
-                DeliveryPhase::PostData,
+                phase,
                 &format!("DATA final response rejected ({code})"),
             ));
         }
@@ -667,11 +645,16 @@ impl SecuredSmtpStream {
 
     async fn quit(&mut self, cancel: &CancellationToken) {
         // QUIT failure never un-commits an already-accepted DATA.
-        let _ = self.command("QUIT", cancel, DeliveryPhase::PostData).await;
+        let quit = self.command("QUIT", cancel, DeliveryPhase::PostData);
+        let _ = tokio::time::timeout(SMTP_QUIT_TIMEOUT, quit).await;
     }
 }
 
-/// Byte-exact RFC 5321 dot-stuffing + CRLF terminator.
+/// The closing dot. What [`dot_stuff`] returns ends with a line break.
+const END_OF_MAIL: &[u8] = b".\r\n";
+
+/// Doubles a dot at the start of a line (RFC 5321, 4.5.2), so that no line of
+/// the mail ends it early. Ends with a line break. Expects strict CRLF.
 pub fn dot_stuff(raw: &[u8]) -> Vec<u8> {
     let mut data = Vec::with_capacity(raw.len() + 16);
     let mut at_line_start = true;
@@ -685,7 +668,6 @@ pub fn dot_stuff(raw: &[u8]) -> Vec<u8> {
     if !raw.ends_with(b"\r\n") {
         data.extend_from_slice(b"\r\n");
     }
-    data.extend_from_slice(b".\r\n");
     data
 }
 

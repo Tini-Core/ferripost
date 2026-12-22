@@ -14,7 +14,7 @@
 use std::num::NonZeroU32;
 
 use ferripost_core::{AccountId, AppError};
-use ferripost_db::repos::drafts_outbox::{self as outbox_repo, DeadReason};
+use ferripost_db::repos::outbox::{self as outbox_repo, DeadReason};
 use rusqlite::{Connection, OptionalExtension};
 use tokio_util::sync::CancellationToken;
 

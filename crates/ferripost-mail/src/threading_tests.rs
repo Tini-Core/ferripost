@@ -396,7 +396,7 @@ fn late_parent_merge_preserves_colliding_drafts_and_followups() {
         },
     );
 
-    ferripost_db::repos::drafts_outbox::upsert_draft(
+    ferripost_db::repos::upsert_draft(
         &db,
         "thread-root",
         "Draft A text — must survive",
@@ -404,7 +404,7 @@ fn late_parent_merge_preserves_colliding_drafts_and_followups() {
         1000,
     )
     .expect("draft A");
-    ferripost_db::repos::drafts_outbox::upsert_draft(
+    ferripost_db::repos::upsert_draft(
         &db,
         "thread-b",
         "Draft B precious user text — must NOT be deleted",
@@ -430,19 +430,22 @@ fn late_parent_merge_preserves_colliding_drafts_and_followups() {
     tx.commit().expect("commit");
     assert_eq!(merged.surviving_key, "thread-root");
 
-    let draft_a = ferripost_db::repos::drafts_outbox::get_draft(&db, "thread-root")
+    let draft_a = ferripost_db::repos::get_draft(&db, "thread-root")
         .expect("get A")
         .expect("draft A exists");
     assert_eq!(draft_a.text, "Draft A text — must survive");
 
-    let conflicts = aux_tables::list_draft_conflicts(&db, "thread-root").expect("conflicts");
-    assert_eq!(conflicts.len(), 1);
+    let drafts = ferripost_db::repos::list_drafts(&db).expect("drafts");
+    let other = drafts
+        .iter()
+        .find(|draft| draft.is_new_mail())
+        .expect("draft B is listed as a new mail");
+    assert_eq!(drafts.len(), 2);
     assert_eq!(
-        conflicts[0].text,
+        other.text,
         "Draft B precious user text — must NOT be deleted"
     );
-    assert_eq!(conflicts[0].html, "<p>B</p>");
-    assert_eq!(conflicts[0].original_thread_key, "thread-b");
+    assert_eq!(other.html, "<p>B</p>");
 
     let followup_count: i64 = db
         .query_row(

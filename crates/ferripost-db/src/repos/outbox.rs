@@ -1,7 +1,10 @@
-//! Drafts, outbox and op-queue repositories.
+//! Outbox and op-queue repositories.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
+
+use ferripost_core::LATEST_START_MS;
+pub use ferripost_core::OutboxState;
 
 use crate::{DbError, Result};
 
@@ -14,155 +17,8 @@ fn now_ms() -> i64 {
 }
 
 // ---------------------------------------------------------------------------
-// Drafts (migration 015)
-// ---------------------------------------------------------------------------
-
-/// A saved draft, keyed by `thread_key` (one draft per thread).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DraftRecord {
-    pub thread_key: String,
-    pub display_name: Option<String>,
-    pub subject: Option<String>,
-    pub text: String,
-    pub html: String,
-    pub updated_at: i64,
-}
-
-/// Save (upsert) the draft for a thread. Display name and subject are
-/// copied from the thread's newest message so Ferris bar can label drafts
-/// of archived threads.
-pub fn upsert_draft(
-    db: &Connection,
-    thread_key: &str,
-    text: &str,
-    html: &str,
-    updated_at: i64,
-) -> Result<()> {
-    let from_name: Option<String> = db
-        .query_row(
-            "SELECT from_name FROM messages
-             WHERE thread_key = ?1 AND from_name IS NOT NULL
-             ORDER BY date DESC LIMIT 1",
-            params![thread_key],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
-    let subject: Option<String> = db
-        .query_row(
-            "SELECT subject FROM messages WHERE thread_key = ?1 ORDER BY date DESC LIMIT 1",
-            params![thread_key],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
-
-    db.execute(
-        "INSERT INTO drafts (thread_key, display_name, subject, text, html, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT(thread_key) DO UPDATE SET
-           text = excluded.text,
-           html = excluded.html,
-           display_name = coalesce(excluded.display_name, drafts.display_name),
-           subject = coalesce(excluded.subject, drafts.subject),
-           updated_at = excluded.updated_at",
-        params![thread_key, from_name, subject, text, html, updated_at],
-    )?;
-    Ok(())
-}
-
-/// Get the draft for a thread.
-pub fn get_draft(db: &Connection, thread_key: &str) -> Result<Option<DraftRecord>> {
-    let row = db
-        .query_row(
-            "SELECT thread_key, display_name, subject, text, html, updated_at
-             FROM drafts WHERE thread_key = ?1",
-            params![thread_key],
-            |r| {
-                Ok(DraftRecord {
-                    thread_key: r.get(0)?,
-                    display_name: r.get(1)?,
-                    subject: r.get(2)?,
-                    text: r.get(3)?,
-                    html: r.get(4)?,
-                    updated_at: r.get(5)?,
-                })
-            },
-        )
-        .optional()?;
-    Ok(row)
-}
-
-/// All saved drafts, newest first.
-pub fn list_drafts(db: &Connection) -> Result<Vec<DraftRecord>> {
-    let mut stmt = db.prepare(
-        "SELECT thread_key, display_name, subject, text, html, updated_at
-         FROM drafts ORDER BY updated_at DESC",
-    )?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(DraftRecord {
-                thread_key: r.get(0)?,
-                display_name: r.get(1)?,
-                subject: r.get(2)?,
-                text: r.get(3)?,
-                html: r.get(4)?,
-                updated_at: r.get(5)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
-}
-
-/// Delete a thread's draft; returns `true` when one existed.
-pub fn delete_draft(db: &Connection, thread_key: &str) -> Result<bool> {
-    let changed = db.execute(
-        "DELETE FROM drafts WHERE thread_key = ?1",
-        params![thread_key],
-    )?;
-    Ok(changed > 0)
-}
-
-// ---------------------------------------------------------------------------
 // Outbox (migrations 007 + 024)
 // ---------------------------------------------------------------------------
-
-/// Outbox state machine values.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum OutboxState {
-    Pending,
-    Sending,
-    Sent,
-    Canceled,
-    Error,
-    Unknown,
-}
-
-impl OutboxState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Sending => "sending",
-            Self::Sent => "sent",
-            Self::Canceled => "canceled",
-            Self::Error => "error",
-            Self::Unknown => "unknown",
-        }
-    }
-
-    fn from_str(s: &str) -> Option<Self> {
-        match s {
-            "pending" => Some(Self::Pending),
-            "sending" => Some(Self::Sending),
-            "sent" => Some(Self::Sent),
-            "canceled" => Some(Self::Canceled),
-            "error" => Some(Self::Error),
-            "unknown" => Some(Self::Unknown),
-            _ => None,
-        }
-    }
-}
 
 /// A row of the `outbox` table.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,7 +41,7 @@ fn row_to_outbox(row: &rusqlite::Row<'_>) -> rusqlite::Result<OutboxRecord> {
         account_id: row.get("account_id")?,
         payload_json: row.get("payload_json")?,
         send_at: row.get("send_at")?,
-        state: OutboxState::from_str(&state_raw).unwrap_or(OutboxState::Pending),
+        state: OutboxState::parse(&state_raw).ok_or(rusqlite::Error::InvalidQuery)?,
         last_error: row.get("last_error")?,
         created_at: row.get("created_at")?,
         message_id: row.get("message_id")?,
@@ -251,8 +107,37 @@ pub fn send_now(db: &Connection, id: i64, now: i64) -> Result<bool> {
     Ok(changed > 0)
 }
 
+/// Mails that wait and were not queued in this run of the app are due only
+/// once the user has seen them: [`resume_overdue`] gives them a new time.
+pub fn hold_waiting_outbox(db: &Connection) -> Result<usize> {
+    Ok(db.execute("UPDATE outbox SET send_at = 0 WHERE state = 'pending'", [])?)
+}
+
+/// Mails that missed their time, oldest first.
+pub fn overdue_outbox(db: &Connection, now: i64) -> Result<Vec<OutboxRecord>> {
+    let rows = db
+        .prepare(&format!(
+            "SELECT {OUTBOX_COLS} FROM outbox
+             WHERE state = 'pending' AND send_at <= ?1 ORDER BY id"
+        ))?
+        .query_map([now.saturating_sub(LATEST_START_MS)], row_to_outbox)?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+/// Gives a mail that missed its time a new one. `false` when it no longer
+/// waits for that.
+pub fn resume_overdue(db: &Connection, id: i64, now: i64, send_at: i64) -> Result<bool> {
+    let changed = db.execute(
+        "UPDATE outbox SET send_at = ?1 WHERE id = ?2 AND state = 'pending' AND send_at <= ?3",
+        params![send_at, id, now.saturating_sub(LATEST_START_MS)],
+    )?;
+    Ok(changed > 0)
+}
+
 /// Claim up to `limit` due outbox rows atomically: transition
 /// `pending → sending` and increment `attempts`. Returns the claimed rows.
+/// A row that missed its time by [`LATEST_START_MS`] is not claimed.
 ///
 /// Each claim is a SINGLE due-guarded statement: the candidate subquery and
 /// the `state`/`send_at` guards are evaluated atomically, so a stale
@@ -266,13 +151,13 @@ pub fn claim_due_outbox(db: &Connection, now: i64, limit: usize) -> Result<Vec<O
                 "UPDATE outbox SET state = 'sending', attempts = attempts + 1
                  WHERE id = (
                    SELECT id FROM outbox
-                   WHERE state = 'pending' AND send_at <= ?1
+                   WHERE state = 'pending' AND send_at <= ?1 AND send_at > ?2
                    ORDER BY send_at ASC, id ASC LIMIT 1
                  )
-                 AND state = 'pending' AND send_at <= ?1
+                 AND state = 'pending' AND send_at <= ?1 AND send_at > ?2
                  RETURNING id, account_id, payload_json, send_at, state, last_error,
                            created_at, message_id, attempts",
-                params![now],
+                params![now, now.saturating_sub(LATEST_START_MS)],
                 row_to_outbox,
             )
             .optional()?;
@@ -284,84 +169,107 @@ pub fn claim_due_outbox(db: &Connection, now: i64, limit: usize) -> Result<Vec<O
     Ok(claimed)
 }
 
-/// Mark an outbox row as sent.
-pub fn mark_outbox_sent(db: &Connection, id: i64) -> Result<()> {
-    db.execute(
-        "UPDATE outbox SET state = 'sent' WHERE id = ?1",
+/// Mark an outbox row as sent. Like all changes to a claimed row it has no
+/// effect, and returns `false`, when the row is in no state for it.
+pub fn mark_outbox_sent(db: &Connection, id: i64) -> Result<bool> {
+    let changed = db.execute(
+        "UPDATE outbox SET state = 'sent' WHERE id = ?1 AND state IN ('sending', 'unknown')",
         params![id],
     )?;
-    Ok(())
+    Ok(changed > 0)
 }
 
 /// Mark an outbox row for retry with exponential backoff: back to
 /// `pending` with `send_at = now + delay_ms`.
-pub fn retry_outbox(db: &Connection, id: i64, now: i64, delay_ms: i64, error: &str) -> Result<()> {
-    db.execute(
-        "UPDATE outbox SET state = 'pending', send_at = ?1, last_error = ?2 WHERE id = ?3",
+pub fn retry_outbox(
+    db: &Connection,
+    id: i64,
+    now: i64,
+    delay_ms: i64,
+    error: &str,
+) -> Result<bool> {
+    let changed = db.execute(
+        "UPDATE outbox SET state = 'pending', send_at = ?1, last_error = ?2
+         WHERE id = ?3 AND state = 'sending'",
         params![now + delay_ms, error, id],
     )?;
-    Ok(())
+    Ok(changed > 0)
 }
 
 /// Mark an outbox row as permanently failed.
-pub fn fail_outbox(db: &Connection, id: i64, error: &str) -> Result<()> {
-    db.execute(
-        "UPDATE outbox SET state = 'error', last_error = ?1 WHERE id = ?2",
+pub fn fail_outbox(db: &Connection, id: i64, error: &str) -> Result<bool> {
+    let changed = db.execute(
+        "UPDATE outbox SET state = 'error', last_error = ?1 WHERE id = ?2 AND state = 'sending'",
         params![error, id],
     )?;
-    Ok(())
+    Ok(changed > 0)
 }
 
 /// Mark an outbox row as `unknown` (send interrupted, outcome uncertain —
 /// never blindly resend).
-pub fn mark_outbox_unknown(db: &Connection, id: i64, error: &str) -> Result<()> {
-    db.execute(
-        "UPDATE outbox SET state = 'unknown', last_error = ?1 WHERE id = ?2",
+pub fn mark_outbox_unknown(db: &Connection, id: i64, error: &str) -> Result<bool> {
+    let changed = db.execute(
+        "UPDATE outbox SET state = 'unknown', last_error = ?1 WHERE id = ?2 AND state = 'sending'",
         params![error, id],
     )?;
-    Ok(())
+    Ok(changed > 0)
 }
 
-/// The next `send_at` timestamp among pending rows, for event-driven wake
-/// instead of 1s polling. Returns `None` when nothing is pending.
-pub fn next_due_timestamp(db: &Connection) -> Result<Option<i64>> {
-    let row = db
+/// The user makes a draft of a mail of unknown fate. Returns its account and
+/// payload, once.
+pub fn take_unknown_outbox(db: &Connection, id: i64) -> Result<Option<(i64, String)>> {
+    Ok(db
         .query_row(
-            "SELECT min(send_at) FROM outbox WHERE state = 'pending'",
-            [],
-            |r| r.get::<_, Option<i64>>(0),
+            "UPDATE outbox SET state = 'error' WHERE id = ?1 AND state = 'unknown'
+             RETURNING account_id, payload_json",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional()?;
-    Ok(row.flatten())
+        .optional()?)
 }
 
-/// Settles rows that were `sending` at shutdown: `sent` when the Message-ID
-/// is in the local Sent folder, otherwise `unknown`. A row that is already
-/// `unknown` turns to `sent` once its copy shows up there. Returns the rows
-/// that changed, each with whether the copy was found.
-pub fn recover_interrupted_outbox(db: &Connection) -> Result<Vec<(OutboxRecord, bool)>> {
+/// Mails of unknown fate, newest first.
+pub fn unknown_outbox(db: &Connection) -> Result<Vec<OutboxRecord>> {
+    let rows = db
+        .prepare(&format!(
+            "SELECT {OUTBOX_COLS} FROM outbox WHERE state = 'unknown' ORDER BY id DESC"
+        ))?
+        .query_map([], row_to_outbox)?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+/// The next `send_at` timestamp among waiting rows, for event-driven wake
+/// instead of 1s polling. Returns `None` when nothing goes out on its own.
+pub fn next_due_timestamp(db: &Connection, now: i64) -> Result<Option<i64>> {
+    Ok(db.query_row(
+        "SELECT min(send_at) FROM outbox WHERE state = 'pending' AND send_at > ?1",
+        [now.saturating_sub(LATEST_START_MS)],
+        |r| r.get(0),
+    )?)
+}
+
+/// The rows whose fate must be settled, each with whether its Message-ID is in
+/// the local Sent folder: those that were `sending` at shutdown, and `unknown`
+/// ones whose copy has shown up.
+pub fn interrupted_outbox(db: &Connection) -> Result<Vec<(OutboxRecord, bool)>> {
     let rows = db
         .prepare(&format!(
             "SELECT {OUTBOX_COLS} FROM outbox WHERE state IN ('sending', 'unknown')"
         ))?
         .query_map([], row_to_outbox)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut settled = Vec::new();
+    let mut open = Vec::new();
     for row in rows {
         let in_sent = match &row.message_id {
             Some(id) => is_in_sent_folder(db, row.account_id, id)?,
             None => false,
         };
-        if in_sent {
-            mark_outbox_sent(db, row.id)?;
-        } else if row.state == OutboxState::Sending {
-            mark_outbox_unknown(db, row.id, "interrupted while sending")?;
-        } else {
-            continue;
+        if in_sent || row.state == OutboxState::Sending {
+            open.push((row, in_sent));
         }
-        settled.push((row, in_sent));
     }
-    Ok(settled)
+    Ok(open)
 }
 
 fn is_in_sent_folder(db: &Connection, account_id: i64, message_id: &str) -> Result<bool> {
@@ -443,6 +351,9 @@ const OP_COLS: &str =
 
 /// Maximum op attempts before dead-lettering.
 pub const MAX_OP_ATTEMPTS: i64 = 10;
+/// A copy of a sent mail exists nowhere else, so it is tried until it is
+/// stored, in the end every six hours.
+const APPEND_RETRY_MAX_MS: i64 = 6 * 3_600_000;
 const DEAD_OP_RETENTION_MS: i64 = 14 * 24 * 3_600_000;
 
 /// Base delay for the persisted op backoff (doubles per attempt).
@@ -615,25 +526,27 @@ pub fn list_ready_ops(db: &Connection, account_id: i64, now_ms: i64) -> Result<V
 /// was dead-lettered.
 pub fn record_op_failure(db: &Connection, id: i64, error: &str, now_ms: i64) -> Result<bool> {
     let truncated: String = error.chars().take(500).collect();
-    let row: Option<(i64, String, String)> = db
+    let row: Option<(i64, String, String, bool)> = db
         .query_row(
             "UPDATE op_queue SET
                attempts = attempts + 1,
                last_error = ?2,
-               status = CASE WHEN attempts + 1 >= ?3 THEN 'dead' ELSE status END
+               status = CASE WHEN attempts + 1 >= ?3 AND kind != 'append'
+                             THEN 'dead' ELSE status END
              WHERE id = ?1
-             RETURNING attempts, status, payload_json",
+             RETURNING attempts, status, payload_json, kind = 'append'",
             params![id, truncated, MAX_OP_ATTEMPTS],
             |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
+                    r.get(3)?,
                 ))
             },
         )
         .optional()?;
-    let Some((attempts, status, payload_json)) = row else {
+    let Some((attempts, status, payload_json, append)) = row else {
         return Ok(false);
     };
     if status == "dead" {
@@ -645,7 +558,11 @@ pub fn record_op_failure(db: &Connection, id: i64, error: &str, now_ms: i64) -> 
     let exponent = attempts.saturating_sub(1).clamp(0, 20);
     let delay_ms = OP_RETRY_BASE_MS
         .saturating_mul(1i64 << exponent)
-        .min(OP_RETRY_MAX_MS);
+        .min(if append {
+            APPEND_RETRY_MAX_MS
+        } else {
+            OP_RETRY_MAX_MS
+        });
     if let Ok(mut payload) = serde_json::from_str::<serde_json::Value>(&payload_json)
         && let Some(obj) = payload.as_object_mut()
     {
@@ -737,11 +654,20 @@ pub fn list_dead_ops(db: &Connection, account_id: i64) -> Result<Vec<OpQueueReco
 }
 
 /// Marks changes that can never be sent as dead, and forgets dead ones after
-/// two weeks.
+/// two weeks. The copy of a sent mail is never forgotten: one that found no
+/// Sent folder is filed as soon as there is one.
 pub fn bury_undeliverable_ops(db: &Connection, account_id: i64, now_ms: i64) -> Result<()> {
     db.execute(
-        "DELETE FROM op_queue WHERE status = 'dead' AND created_at < ?1",
+        "DELETE FROM op_queue WHERE status = 'dead' AND kind != 'append' AND created_at < ?1",
         params![now_ms - DEAD_OP_RETENTION_MS],
+    )?;
+    db.execute(
+        "UPDATE op_queue SET status = 'pending', attempts = 0
+         WHERE account_id = ?1 AND status = 'dead' AND kind = 'append'
+           AND last_error LIKE 'no-target%'
+           AND EXISTS (SELECT 1 FROM folders
+                       WHERE account_id = ?1 AND special_use = '\\Sent')",
+        [account_id],
     )?;
     let lost = db
         .prepare(

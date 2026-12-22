@@ -26,8 +26,8 @@
 use ferripost_dav::calendar::{join_link, own_hosts};
 use std::time::Duration;
 
-use ferripost_core::AppEvent;
 use ferripost_core::i18n::{StringKey, t};
+use ferripost_core::{AppEvent, Language};
 use ferripost_db::DbError;
 use ferripost_db::repos;
 use gpui::{Context, Entity};
@@ -79,6 +79,28 @@ struct WaitingHit {
     subject: Option<String>,
     days_waiting: u32,
     nudged_today: bool,
+}
+
+/// Names the person of a draft, or its subject as long as there is none.
+fn draft_title(
+    language: Language,
+    reply: bool,
+    name: Option<&str>,
+    subject: Option<&str>,
+) -> String {
+    let text = |value: Option<&str>| {
+        let value = value.map(str::trim).filter(|value| !value.is_empty());
+        value.map(str::to_owned)
+    };
+    let to = if reply {
+        StringKey::RailReplyTo
+    } else {
+        StringKey::RailNewMailTo
+    };
+    text(name)
+        .map(|name| t(language, to).replace("{name}", &name))
+        .or_else(|| text(subject))
+        .unwrap_or_else(|| t(language, StringKey::FrameNewEmail).to_owned())
 }
 
 /// The first recipient address of a `to_json` column (JSON `[{name, address}]`).
@@ -276,13 +298,14 @@ impl Shell {
     /// Populates the rail's data from the DB and the live compose buffer.
     pub(crate) fn refresh_rail(&mut self, cx: &mut Context<Self>) {
         let now_ms = chrono::Local::now().timestamp_millis();
-        let (phase, live_text, subject) = {
+        let (phase, live_text, subject, recipient) = {
             let sheet = self.compose_sheet.read(cx);
             let editor = sheet.editor();
             (
                 sheet.phase(),
                 editor.read(cx).document().to_plain_text().to_owned(),
                 sheet.subject().to_owned(),
+                sheet.to_addresses(cx).into_iter().next(),
             )
         };
         let composing = !matches!(phase, ComposerPhase::Idle | ComposerPhase::Sending);
@@ -307,7 +330,6 @@ impl Shell {
         };
         let account_id = account.as_ref().map(|(id, _)| *id);
         let db = self.services.db().clone();
-        let live_key_read = live_key.clone();
         let read = db.read(|conn| {
             let drafts = repos::list_drafts(conn).map_err(DbError::into_rusqlite)?;
             let tasks = repos::list_tasks(conn, repos::TaskStatus::Open, 1000)
@@ -329,27 +351,10 @@ impl Shell {
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            // The live draft's thread name (latest message of the thread).
-            let live_name = match &live_key_read {
-                Some(key) => conn
-                    .query_row(
-                        "SELECT from_name, subject FROM messages WHERE thread_key = ?1
-                         ORDER BY date DESC LIMIT 1",
-                        [key],
-                        |row| {
-                            Ok((
-                                row.get::<_, Option<String>>(0)?,
-                                row.get::<_, Option<String>>(1)?,
-                            ))
-                        },
-                    )
-                    .ok(),
-                None => None,
-            };
             let style = account_id.and_then(|id| ferripost_ai::drafts::stored_profile(conn, id));
-            Ok((drafts, tasks, waiting, live_name, style))
+            Ok((drafts, tasks, waiting, style))
         });
-        let (drafts, tasks, waiting, live_name, style) = match read {
+        let (drafts, tasks, waiting, style) = match read {
             Ok(tuple) => tuple,
             Err(_) => {
                 self.read_failed(cx);
@@ -359,25 +364,13 @@ impl Shell {
 
         // Drafts: the live buffer first, then the saved drafts (newest
         // first), skipping the live thread's saved copy.
+        let language = self.state.read(cx).language;
         let mut rail_drafts: Vec<RailDraft> = Vec::new();
         let mut draft_keys: Vec<String> = Vec::new();
         if let Some(key) = &live_key {
-            let name = live_name
-                .and_then(|(from_name, thread_subject)| {
-                    from_name.filter(|name| !name.is_empty()).or(thread_subject)
-                })
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| {
-                    if subject.is_empty() {
-                        "?".to_owned()
-                    } else {
-                        subject.clone()
-                    }
-                });
             rail_drafts.push(RailDraft {
-                name,
+                title: draft_title(language, false, recipient.as_deref(), Some(&subject)),
                 excerpt: draft_excerpt_of(&live_text),
-                live: true,
             });
             draft_keys.push(key.clone());
         }
@@ -386,14 +379,13 @@ impl Shell {
                 continue;
             }
             rail_drafts.push(RailDraft {
-                name: draft
-                    .display_name
-                    .clone()
-                    .or_else(|| draft.subject.clone())
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or_else(|| "?".to_owned()),
+                title: draft_title(
+                    language,
+                    !draft.is_new_mail() || super::draft_store::answers(draft).is_some(),
+                    draft.display_name.as_deref(),
+                    draft.subject.as_deref(),
+                ),
                 excerpt: draft_excerpt_of(&draft.text),
-                live: false,
             });
             draft_keys.push(draft.thread_key.clone());
         }
@@ -565,44 +557,17 @@ impl Shell {
     // Rail callbacks
     // ------------------------------------------------------------------
 
-    /// Review a rail draft: the live buffer reviews into the composer, a
-    /// saved draft jumps to its thread.
     fn review_rail_draft(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(key) = self.rail_draft_keys.get(index).cloned() else {
             return;
         };
-        if key == crate::composer::NEW_MESSAGE_SLOT {
-            self.new_compose(cx);
-        } else {
-            self.jump_to_thread(&key, cx);
-        }
+        self.open_draft(&key, cx);
     }
 
-    /// Deletes a rail draft's saved row and confirms with a toast. The live
-    /// compose buffer is the editor's content, not a saved row — it stays
-    /// until the text changes (the composer owns it).
     fn delete_rail_draft(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(key) = self.rail_draft_keys.get(index).cloned() else {
-            return;
-        };
-        let deleted = self
-            .services
-            .db()
-            .write(move |tx| repos::delete_draft(tx, &key).map_err(DbError::into_rusqlite));
-        match deleted {
-            Ok(true) => {
-                let lang = self.state.read(cx).language;
-                let now = chrono::Local::now().timestamp_millis();
-                self.push_info_toast(t(lang, StringKey::ToastDraftDeleted).to_owned(), now, cx);
-            }
-            Ok(false) => {}
-            Err(_) => {
-                self.read_failed(cx);
-                return;
-            }
+        if let Some(key) = self.rail_draft_keys.get(index).cloned() {
+            self.discard_draft(&key, cx);
         }
-        self.refresh_rail(cx);
-        cx.notify();
     }
 
     /// Completes a rail task (`tasks:update {status: 'done'}`), then reloads.
@@ -769,8 +734,18 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::voice_note;
+    use super::{draft_title, voice_note};
     use ferripost_ai::drafts::StyleProfile;
+    use ferripost_core::Language;
+
+    #[test]
+    fn a_draft_is_named_after_its_recipient_or_its_subject() {
+        let title = |reply, name, subject| draft_title(Language::En, reply, name, subject);
+        assert_eq!(title(false, Some("Anna"), Some("Plan")), "To Anna");
+        assert_eq!(title(true, Some("Anna"), Some("Plan")), "Reply to Anna");
+        assert_eq!(title(false, Some(" "), Some("Plan")), "Plan");
+        assert_eq!(title(false, None, None), "New email");
+    }
 
     #[test]
     fn voice_note_names_the_account_and_its_learned_style() {

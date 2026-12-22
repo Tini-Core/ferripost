@@ -2668,6 +2668,7 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "rustls",
+ "serde",
  "serde_json",
  "spellbook",
  "tempfile",
@@ -2675,6 +2676,7 @@ dependencies = [
  "tokio-util",
  "unicode-segmentation",
  "url",
+ "uuid",
  "zeroize",
 ]
 

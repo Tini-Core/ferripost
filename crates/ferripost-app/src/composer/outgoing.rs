@@ -20,6 +20,10 @@ use super::signature_view::{SignatureConfig, append_signature_text, render_signa
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SendBlocker {
     NoRecipient,
+    HalfTypedAddress,
+    StillWriting,
+    EmptyText,
+    EmptySubject,
     AttachmentMentioned,
     UnusedFerrisNote,
     EncryptionBlocked,
@@ -27,6 +31,19 @@ pub enum SendBlocker {
     AttachmentTooLarge,
     SendFailed,
     DeliveryUnavailable,
+}
+
+impl SendBlocker {
+    /// Whether the user may send the mail all the same.
+    pub fn is_question(self) -> bool {
+        matches!(
+            self,
+            Self::EmptyText
+                | Self::EmptySubject
+                | Self::AttachmentMentioned
+                | Self::UnusedFerrisNote
+        )
+    }
 }
 
 /// A ready-to-send mail (handed to the mail crate by the composition root).
@@ -44,7 +61,6 @@ pub struct OutgoingDraft {
     /// The text as typed, without signature.
     pub typed_text: String,
     pub typed_html: String,
-    /// Metadata only — content is read from disk at send time.
     pub attachments: Vec<OutgoingAttachment>,
     pub planned_security: PlannedSecurity,
     pub encrypt: Option<bool>,
@@ -55,13 +71,14 @@ pub struct OutgoingDraft {
 
 /// The bilingual warning text for a send blocker.
 pub fn warning_text(env: &ComposerEnv, blocker: SendBlocker) -> String {
+    let ask = |question| format!("{} {}", env.t(question), env.t(StringKey::ComposeAskAgain));
     match blocker {
         SendBlocker::NoRecipient => env.t(StringKey::ToastNoRecipient).to_owned(),
-        SendBlocker::AttachmentMentioned => format!(
-            "{} {}",
-            env.t(StringKey::ComposeForgotAttachment),
-            env.label("Erneut senden zum Bestätigen.", "Send again to confirm.")
-        ),
+        SendBlocker::HalfTypedAddress => env.t(StringKey::ComposeHalfTyped).to_owned(),
+        SendBlocker::StillWriting => env.t(StringKey::ComposeStillWriting).to_owned(),
+        SendBlocker::EmptyText => ask(StringKey::ComposeEmptyText),
+        SendBlocker::EmptySubject => ask(StringKey::ComposeEmptySubject),
+        SendBlocker::AttachmentMentioned => ask(StringKey::ComposeForgotAttachment),
         SendBlocker::UnusedFerrisNote => env
             .label(
                 "Ferris hat eine Notiz, die sie nicht benutzt hat. Erneut senden zum Bestätigen.",

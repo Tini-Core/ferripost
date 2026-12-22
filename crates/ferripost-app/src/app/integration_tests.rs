@@ -214,7 +214,11 @@ fn harness_db_applies_all_migrations_and_seeds() -> Result<(), AppError> {
         .conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|_| AppError::Unavailable)?;
-    assert_eq!(version, 58, "all migrations applied");
+    assert_eq!(
+        version,
+        ferripost_db::LATEST_VERSION,
+        "all migrations applied"
+    );
     let account = db
         .seed_account("synthetic")
         .map_err(|_| AppError::Unavailable)?;
@@ -855,7 +859,11 @@ fn app_runtime_persists_tofu_pins_pgp_and_smime_stores_across_restart() -> Resul
         .db()
         .read(|conn| conn.pragma_query_value(None, "user_version", |r| r.get(0)))
         .map_err(|_| AppError::Unavailable)?;
-    assert_eq!(version, 58, "SQLCipher user_version stays");
+    assert_eq!(
+        version,
+        ferripost_db::LATEST_VERSION,
+        "SQLCipher user_version stays"
+    );
     Ok(())
 }
 
@@ -936,6 +944,9 @@ fn live_shell_keyboard_and_data_in_both_themes(cx: &mut TestAppContext) {
                 .update(cx, |field, cx| {
                     field.add_chip("recipient@example.invalid", cx)
                 });
+            sheet
+                .editor()
+                .update(cx, |editor, cx| editor.insert_text("Hello", cx));
             sheet.send(cx);
         });
         cx.run_until_parked();
@@ -1132,6 +1143,9 @@ fn undo_send_countdown_lives_in_the_toast_host(cx: &mut TestAppContext) {
             .update(cx, |field, cx| {
                 field.add_chip("recipient@example.invalid", cx)
             });
+        sheet
+            .editor()
+            .update(cx, |editor, cx| editor.insert_text("Hello", cx));
         sheet.send(cx);
     });
     cx.run_until_parked();

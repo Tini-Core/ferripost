@@ -4,7 +4,10 @@ pub mod aux_tables;
 #[allow(unsafe_code)]
 mod cipher;
 mod migrate;
+pub use migrate::LATEST_VERSION;
 pub mod repos;
+mod safety_copy;
+pub use safety_copy::{Restored, has_safety_copy};
 pub mod vault;
 
 use rusqlite::{Connection, OpenFlags, Transaction};
@@ -12,7 +15,7 @@ use std::fs::{OpenOptions, Permissions};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, MutexGuard, PoisonError,
     atomic::{AtomicUsize, Ordering},
 };
 use thiserror::Error;
@@ -31,10 +34,10 @@ pub enum DbError {
     Backup,
     #[error("could not initialize SQLCipher or sqlite-vec (SQLite code {0})")]
     Initialization(i32),
+    #[error("the database file is damaged")]
+    Damaged,
     #[error("WAL mode unavailable")]
     WalUnavailable,
-    #[error("database lock poisoned")]
-    Poisoned,
     #[error("blocking database task cancelled or panicked")]
     TaskJoin,
     #[error("invalid input: {0}")]
@@ -72,14 +75,45 @@ impl From<DbError> for rusqlite::Error {
     }
 }
 
+/// `synchronous=FULL` puts every commit on the disk before it returns, and on
+/// macOS only `fullfsync` makes the drive write out its own cache. With less, a
+/// power cut undoes the last commits: a draft would be gone, and a mail that is
+/// already with the server would wait in the outbox again and go out twice.
 fn configure(db: &Connection) -> Result<()> {
     db.execute_batch(
         "PRAGMA temp_store=MEMORY;
-        PRAGMA synchronous=NORMAL;
+        PRAGMA synchronous=FULL;
+        PRAGMA fullfsync=ON;
+        PRAGMA checkpoint_fullfsync=ON;
         PRAGMA foreign_keys=ON;
         PRAGMA cache_size=-32000;",
     )?;
     Ok(())
+}
+
+/// A panic inside a transaction rolls it back, so the connection is sound
+/// afterwards. Refusing it would block every later save until a restart.
+fn lock(connection: &Mutex<Connection>) -> MutexGuard<'_, Connection> {
+    connection.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Commits without waiting for the disk until it is dropped.
+struct Relaxed<'a>(MutexGuard<'a, Connection>);
+
+impl<'a> Relaxed<'a> {
+    fn new(db: MutexGuard<'a, Connection>) -> Result<Self> {
+        let relaxed = Self(db);
+        relaxed.0.pragma_update(None, "synchronous", "NORMAL")?;
+        Ok(relaxed)
+    }
+}
+
+impl Drop for Relaxed<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.pragma_update(None, "synchronous", "FULL") {
+            eprintln!("ferripost: durable commits are off: {error}");
+        }
+    }
 }
 
 /// Synthetic fixtures only. Uses the same SQLCipher library and schema as disk.
@@ -93,8 +127,10 @@ pub fn open_in_memory() -> Result<Connection> {
 
 enum DbPool {
     Wal {
-        writer: Mutex<Connection>,
         readers: Box<[Mutex<Connection>; 2]>,
+        /// After the readers, because fields are dropped in this order: only a
+        /// writer that closes last moves the log into the database file.
+        writer: Mutex<Connection>,
         next_reader: AtomicUsize,
         /// Path and key retained so background async stages can open their
         /// own dedicated connection (ferripost-mail's `sync_folder_list` /
@@ -204,25 +240,42 @@ impl DbHandle {
                 ..
             } => {
                 let i = next_reader.fetch_add(1, Ordering::Relaxed) % readers.len();
-                let db = readers[i].lock().map_err(|_| DbError::Poisoned)?;
+                let db = lock(&readers[i]);
                 Ok(f(&db)?)
             }
             DbPool::InMemory(conn) => {
-                let db = conn.lock().map_err(|_| DbError::Poisoned)?;
+                let db = lock(conn);
                 Ok(f(&db)?)
             }
         }
     }
 
     pub fn write<T>(&self, f: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>) -> Result<T> {
-        let mut db = match &self.pool {
-            DbPool::Wal { writer, .. } => writer.lock().map_err(|_| DbError::Poisoned)?,
-            DbPool::InMemory(conn) => conn.lock().map_err(|_| DbError::Poisoned)?,
-        };
+        let mut db = self.writer();
         let tx = db.transaction()?;
         let result = f(&tx)?;
         tx.commit()?;
         Ok(result)
+    }
+
+    /// Like [`Self::write_err`], but a power cut may undo the last ones. Only
+    /// for content that the next sync fetches again; it saves the wait for the
+    /// disk on each of thousands of mails.
+    pub fn write_refetchable<T, E>(
+        &self,
+        f: impl FnOnce(&Transaction<'_>) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E>
+    where
+        E: From<DbError>,
+    {
+        transact(&mut Relaxed::new(self.writer())?.0, f)
+    }
+
+    fn writer(&self) -> MutexGuard<'_, Connection> {
+        match &self.pool {
+            DbPool::Wal { writer, .. } => lock(writer),
+            DbPool::InMemory(conn) => lock(conn),
+        }
     }
 
     /// Synchronous read closure returning a custom domain error type (no error
@@ -241,11 +294,11 @@ impl DbHandle {
                 ..
             } => {
                 let i = next_reader.fetch_add(1, Ordering::Relaxed) % readers.len();
-                let db = readers[i].lock().map_err(|_| DbError::Poisoned)?;
+                let db = lock(&readers[i]);
                 f(&db)
             }
             DbPool::InMemory(conn) => {
-                let db = conn.lock().map_err(|_| DbError::Poisoned)?;
+                let db = lock(conn);
                 f(&db)
             }
         }
@@ -260,14 +313,7 @@ impl DbHandle {
     where
         E: From<DbError>,
     {
-        let mut db = match &self.pool {
-            DbPool::Wal { writer, .. } => writer.lock().map_err(|_| DbError::Poisoned)?,
-            DbPool::InMemory(conn) => conn.lock().map_err(|_| DbError::Poisoned)?,
-        };
-        let tx = db.transaction().map_err(DbError::from)?;
-        let result = f(&tx)?;
-        tx.commit().map_err(DbError::from)?;
-        Ok(result)
+        transact(&mut self.writer(), f)
     }
 
     /// Canonical async-to-sync SQLite read bridge: runs `f` on Tokio's
@@ -321,6 +367,16 @@ impl DbHandle {
             .await
             .map_err(|_| DbError::TaskJoin)?
     }
+}
+
+fn transact<T, E: From<DbError>>(
+    db: &mut Connection,
+    f: impl FnOnce(&Transaction<'_>) -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
+    let tx = db.transaction().map_err(DbError::from)?;
+    let result = f(&tx)?;
+    tx.commit().map_err(DbError::from)?;
+    Ok(result)
 }
 
 #[cfg(test)]
