@@ -1,30 +1,26 @@
 //! Settings › Accounts: every connected address with its colour, signature,
 //! writing style, sync range, credentials and the 2-step armed disconnect.
-//!
-//! . The shell has no account
-//! service yet, so the page renders the synthetic fixture accounts of
-//! [`SettingsState`]; the interaction shapes (inline name edit, pastel color
-//! picker, expandable signature, armed disconnect) mirror the renderer.
 
 use crate::type_scale::TypeScale as _;
-use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px, relative, rgb};
 
-use ferripost_core::i18n::{StringKey, t};
+use ferripost_core::i18n::{self, StringKey, t};
 
+use crate::chrome::control_radius;
+use crate::one_line::one_line;
 use crate::text_edit::TextField;
 use crate::theme::Palette;
 
 use super::events::SettingsAction;
-use super::rows::{
-    NoteTone, avatar, color_dot, link_text, note_line, page_head, section_header, setting_row,
-};
+use super::rows::{NoteTone, avatar, color_dot, link_text, note_line, page_head, setting_row};
 use super::signature_editor::render_signature_editor;
 use super::writing_style::render_writing_style_rows;
 use super::{AccountEntry, ConfirmEvent, SettingsView, SyncState};
 
 /// The pastel account colors.
-pub const PASTEL_COLORS: [u32; 8] = [
-    0xf5c6aa, 0xf5e0aa, 0xd4f5aa, 0xaaf5d4, 0xaad4f5, 0xc6aaf5, 0xf5aac6, 0xd4d4d4,
+pub const PASTEL_COLORS: [u32; 10] = [
+    0xe8b4b8, 0xb5c9a8, 0xc3b8e0, 0xe6cf9f, 0xa8c5d8, 0xe8c4a8, 0xa8d8c5, 0xd8a8c9, 0xd9d3a7,
+    0xb8c4e0,
 ];
 
 /// The sync ranges (`SYNC_RANGES`): empty = server default, 0 = all.
@@ -50,6 +46,38 @@ fn sync_range_label(days: Option<u32>, lang: ferripost_core::Language) -> String
             ferripost_core::i18n::fmt(lang, StringKey::SyncRangeDays, &[("n", &n.to_string())])
         }
     }
+}
+
+/// A count with the thousands separator of the language.
+fn grouped(lang: ferripost_core::Language, n: u64) -> String {
+    let digits = n.to_string();
+    let mark = match lang {
+        ferripost_core::Language::En => ',',
+        ferripost_core::Language::De => '.',
+    };
+    let mut out = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(mark);
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// A clock time, with the date when it was not today.
+pub(crate) fn short_time(lang: ferripost_core::Language, at: i64) -> String {
+    let time = chrono::DateTime::from_timestamp_millis(at)
+        .unwrap_or_default()
+        .with_timezone(&chrono::Local);
+    if time.date_naive() == chrono::Local::now().date_naive() {
+        return time.format("%H:%M").to_string();
+    }
+    let format = match lang {
+        ferripost_core::Language::En => "%-d/%-m, %H:%M",
+        ferripost_core::Language::De => "%-d.%-m., %H:%M",
+    };
+    time.format(format).to_string()
 }
 
 /// The first letter of the account name, as the avatar shows it.
@@ -79,105 +107,126 @@ fn account_section(
         account.sync_state,
         SyncState::Failed | SyncState::NeedsReauth
     );
-    let renaming = view.rename_account_id == Some(id);
-    let rename_val = if renaming {
-        view.rename_draft.clone()
+    let typed = view.account_name.as_ref().filter(|edit| edit.account == id);
+    let name = typed.map_or(account.name.as_str(), |edit| edit.text.as_str());
+    let name_state = typed.map(|edit| match edit.saved {
+        true => (StringKey::AccountNameSaved, p.success),
+        false => (StringKey::AccountNameSaving, p.text3),
+    });
+    let count = grouped(lang, account.message_count);
+    let meta = i18n::fmt(lang, StringKey::MailCount, &[("n", &count)]);
+    let (dot, state_color) = if failed {
+        (p.danger, p.danger)
     } else {
-        account.name.clone()
+        (p.success, p.text2)
     };
-    let mut section = div()
-        .debug_selector(move || format!("account-{id}"))
-        .flex()
-        .flex_col()
-        .w_full()
-        .mb_4();
 
-    // ── Head: avatar, inline rename + real message count, sync state pill ──
-    let pill_color = if failed { p.danger } else { p.success };
-    section = section.child(
-        div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .w_full()
-            .py_2()
-            .child(avatar(p, account.color, &initial(account), 40.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap_1()
-                    .child(
-                        div()
-                            .id(("account-name", id))
-                            .debug_selector(move || format!("account-name-{id}"))
-                            .fs_md()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.text))
-                            .cursor_text()
-                            .map(|el| {
-                                if !renaming {
-                                    return el
-                                        .on_click(cx.listener(move |v, _, window, cx| {
-                                            v.start_rename_account(id, window, cx);
-                                        }))
-                                        .child(rename_val);
-                                }
-                                el.on_key_down(cx.listener(
-                                    move |v, ev: &gpui::KeyDownEvent, _, cx| {
-                                        v.handle_rename_key(id, ev, cx);
+    let head = div()
+        .flex()
+        .items_center()
+        .gap(px(14.))
+        .w_full()
+        .pb(px(12.))
+        .child(avatar(account.color, &initial(account), 40.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .debug_selector(move || format!("account-name-{id}"))
+                                .w(px(260.))
+                                .ml(px(-4.))
+                                .px(px(4.))
+                                .py(px(1.))
+                                .rounded(px(control_radius(s.theme)))
+                                .hover(|el| el.bg(rgb(p.hover)))
+                                .fs_lg()
+                                .line_height(relative(1.3))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .on_key_down(cx.listener(
+                                    move |v, ev: &gpui::KeyDownEvent, window, cx| {
+                                        v.account_name_key(ev, window, cx);
                                     },
                                 ))
                                 .child(
                                     TextField::bound(
-                                        &view.rename_focus,
-                                        &view.rename_draft,
+                                        &view.field(format!("account-name-{id}"), cx),
+                                        name,
                                         p,
                                         cx,
-                                        |v, text, _| v.rename_draft = text.to_owned(),
+                                        move |v, text, cx| v.type_account_name(id, text, cx),
                                     )
-                                    .max_chars(40)
-                                    .boxed(),
-                                )
-                            }),
+                                    .max_chars(40),
+                                ),
+                        )
+                        .children(name_state.map(|(key, color)| {
+                            div().fs_sm().text_color(rgb(color)).child(t(lang, key))
+                        })),
+                )
+                .child(
+                    div()
+                        .fs_md()
+                        .line_height(relative(1.45))
+                        .text_color(rgb(p.text2))
+                        .child(one_line(format!("{} · {meta}", account.email))),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(10.))
+                .fs_md()
+                .text_color(rgb(state_color))
+                .child(div().size(px(8.)).rounded_full().bg(rgb(dot)))
+                .child(sync_state_label(account.sync_state, lang))
+                .when(failed, |el| {
+                    el.child(
+                        link_text(p, t(lang, StringKey::SetRetry), false, false)
+                            .id(("account-retry", id))
+                            .debug_selector(move || format!("account-retry-{id}"))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(SettingsAction::SyncAccount {
+                                    account_id: id as i64,
+                                });
+                            })),
                     )
-                    .child(div().fs_sm().text_color(rgb(p.text3)).child(format!(
-                        "{} · {} {}",
-                        account.email,
-                        account.message_count,
-                        t(lang, StringKey::MailCount)
-                    ))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .py_1()
-                    .rounded_full()
-                    .bg(rgb(if failed {
-                        p.danger_subtle
-                    } else {
-                        p.success_subtle
-                    }))
-                    .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(rgb(pill_color)))
-                    .child(
-                        div()
-                            .fs_sm()
-                            .text_color(rgb(pill_color))
-                            .child(sync_state_label(account.sync_state, lang)),
-                    ),
-            ),
-    );
+                }),
+        );
+    let section = div()
+        .debug_selector(move || format!("account-{id}"))
+        .flex()
+        .flex_col()
+        .w_full()
+        .mt(px(36.))
+        .mb(px(8.))
+        .child(head)
+        .children(
+            account
+                .error
+                .as_deref()
+                .filter(|_| failed)
+                .map(|error| note_line(p, error, NoteTone::Danger).mt_0().mb(px(10.))),
+        );
 
     // ── Rows ────────────────────────────────────────────────────
-    let mut rows = div().flex().flex_col().w_full();
+    let mut rows = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .border_t_1()
+        .border_color(rgb(p.border));
 
     // Color picker (persists to DB).
-    let mut dots = div().flex().items_center().gap_2();
+    let mut dots = div().flex().items_center().gap(px(8.));
     for color in PASTEL_COLORS {
         let selected = account.color == color;
         dots = dots.child(
@@ -267,12 +316,30 @@ fn account_section(
 
     // Sync range (expert, interactive selector).
     if s.expert {
-        let range_label = sync_range_label(account.sync_days, lang);
-        let cur_idx = SYNC_RANGES
-            .iter()
-            .position(|r| *r == account.sync_days)
-            .unwrap_or(0);
-        let next_days = SYNC_RANGES[(cur_idx + 1) % SYNC_RANGES.len()];
+        // A range set elsewhere stays in the list.
+        let mut ranges = SYNC_RANGES.to_vec();
+        if !ranges.contains(&account.sync_days) {
+            ranges.insert(0, account.sync_days);
+        }
+        let choice = view.select(
+            format!("sync-range-{id}"),
+            p,
+            ranges
+                .iter()
+                .map(|days| sync_range_label(*days, lang).into())
+                .collect(),
+            ranges.iter().position(|days| *days == account.sync_days),
+            cx,
+            move |v, i, cx| {
+                if let Some(a) = v.state.accounts.iter_mut().find(|a| a.id == id) {
+                    a.sync_days = ranges[i];
+                }
+                cx.emit(SettingsAction::SetAccountSyncDays {
+                    account_id: id as i64,
+                    sync_days: ranges[i],
+                });
+            },
+        );
         rows = rows.child(
             setting_row(
                 p,
@@ -282,32 +349,7 @@ fn account_section(
                 Some(t(lang, StringKey::SetSyncRangeDesc)),
                 true,
                 s.focused_setting == "syncRange",
-                Some(
-                    div()
-                        .id(SharedString::from(format!("sync-range-{id}")))
-                        .debug_selector(move || format!("sync-range-{id}"))
-                        .cursor_pointer()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .bg(rgb(p.raised))
-                        .fs_sm()
-                        .text_color(rgb(p.text))
-                        .on_click(cx.listener(move |v, _, _, cx| {
-                            if let Some(a) = v.state.accounts.iter_mut().find(|a| a.id == id) {
-                                a.sync_days = next_days;
-                            }
-                            cx.emit(SettingsAction::SetAccountSyncDays {
-                                account_id: id as i64,
-                                sync_days: next_days,
-                            });
-                            cx.notify();
-                        }))
-                        .child(range_label)
-                        .into_any_element(),
-                ),
+                Some(choice.into_any_element()),
                 None,
             )
             .into_any_element(),
@@ -501,15 +543,13 @@ fn account_section(
         .into_any_element(),
     );
 
-    section = section.child(rows);
-    section.into_any_element()
+    section.child(rows).into_any_element()
 }
 
 /// Render the Accounts page.
 pub fn render(
     view: &SettingsView,
     p: &'static Palette,
-    _window: &mut Window,
     cx: &mut Context<SettingsView>,
 ) -> AnyElement {
     let s = &view.state;
@@ -532,14 +572,17 @@ pub fn render(
         }
     }
 
-    // Add account button.
-    page = page.child(
+    page.child(
         div()
             .debug_selector(|| "setting-accounts".into())
             .flex()
             .items_center()
-            .gap_2()
-            .py(px(super::rows::ROW_PY))
+            .gap(px(12.))
+            // Covers the line of the last account.
+            .mt(px(-9.))
+            .pt(px(52. + super::rows::ROW_PY))
+            .pb(px(super::rows::ROW_PY))
+            .bg(rgb(p.content))
             .child(
                 div()
                     .id("add-account")
@@ -556,12 +599,10 @@ pub fn render(
             )
             .child(
                 div()
-                    .fs_sm()
-                    .text_color(rgb(p.text3))
+                    .fs_md()
+                    .text_color(rgb(p.text2))
                     .child(t(lang, StringKey::SetAddAccountDesc)),
             ),
-    );
-
-    let _ = section_header; // used by sibling pages
-    page.into_any_element()
+    )
+    .into_any_element()
 }

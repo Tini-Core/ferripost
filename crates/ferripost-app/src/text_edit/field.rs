@@ -28,6 +28,7 @@ pub struct TextField {
     multiline: bool,
     boxed: bool,
     compact: bool,
+    filled: bool,
     max_chars: usize,
     on_change: Option<OnChange>,
 }
@@ -44,6 +45,7 @@ impl TextField {
             multiline: false,
             boxed: false,
             compact: false,
+            filled: false,
             max_chars: 4096,
             on_change: None,
         }
@@ -103,6 +105,13 @@ impl TextField {
         self
     }
 
+    /// A tinted box without a line, as on the settings pages.
+    pub fn filled(mut self) -> Self {
+        self.boxed = true;
+        self.filled = true;
+        self
+    }
+
     pub fn max_chars(mut self, max: usize) -> Self {
         self.max_chars = max;
         self
@@ -149,14 +158,22 @@ impl RenderOnce for TextField {
         let focused = focus.is_focused(window);
         div()
             .id(self.id)
+            .flex()
+            .flex_col()
             .w_full()
             .px_2p5()
             .py_1p5()
-            .when(self.multiline, |el| el.min_h(px(64.)))
+            .when(self.multiline, |el| {
+                el.min_h(px(if self.filled { 84. } else { 64. }))
+            })
             .rounded_md()
             .border_1()
-            .border_color(rgb(if focused { p.accent } else { p.border }))
-            .bg(rgb(p.raised))
+            .border_color(rgb(match (focused, self.filled) {
+                (true, _) => p.accent,
+                (_, true) => p.hover,
+                _ => p.border,
+            }))
+            .bg(rgb(if self.filled { p.hover } else { p.raised }))
             .map(|el| if self.compact { el.fs_xs() } else { el.fs_md() })
             .cursor_text()
             // The rest of the box is part of the field.

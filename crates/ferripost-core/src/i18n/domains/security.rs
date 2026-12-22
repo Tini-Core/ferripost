@@ -29,6 +29,7 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::PgpPastePlaceholder, "-----BEGIN PGP … KEY BLOCK----- (paste, or pick a file below)", "-----BEGIN PGP … KEY BLOCK----- (einfügen oder unten eine Datei wählen)"),
     (StringKey::PgpFileLabel, "Key file", "Schlüsseldatei"),
     (StringKey::PgpPassphrasePlaceholder, "Password of the key (if it has one)", "Passwort des Schlüssels (falls vorhanden)"),
+    (StringKey::KeyActionFailed, "That did not work. Nothing was changed.", "Das hat nicht geklappt. Es wurde nichts geändert."),
     (StringKey::PgpImportSubmit, "Import", "Importieren"),
     (StringKey::PgpSourceWkd, "from their domain (WKD)", "von ihrer Domain (WKD)"),
     (StringKey::PgpSourceKeyserver, "from keys.openpgp.org", "von keys.openpgp.org"),

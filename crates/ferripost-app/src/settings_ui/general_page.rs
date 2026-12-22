@@ -2,7 +2,9 @@
 //! size, density), updates, keyboard and the expert switch.
 
 use crate::type_scale::TypeScale as _;
-use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, px, rgb};
+use gpui::{
+    AnyElement, Context, Div, IntoElement, SharedString, div, prelude::*, px, relative, rgb,
+};
 
 use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, t};
@@ -43,89 +45,102 @@ fn theme_name(theme: Theme) -> StringKey {
     }
 }
 
-/// One theme as a small live picture of the window (`ThemeSwatch`): the app
-/// background, the pane strip, and the content area with text and accent bars
-/// — all painted from that theme's own palette in the current mode.
-fn theme_swatch(theme: Theme, mode: Mode) -> AnyElement {
+/// One theme as a small live picture of the window (`ThemeSwatch`), painted
+/// from that theme's own palette in the current mode.
+fn theme_swatch(theme: Theme, mode: Mode) -> Div {
     let c = theme.palette(mode);
+    let frame = |color| {
+        div()
+            .rounded(px(3.))
+            .border_1()
+            .border_color(rgb(c.border))
+            .bg(rgb(color))
+    };
+    let bar = |share, height, color| {
+        div()
+            .w(relative(share))
+            .h(px(height))
+            .rounded(px(2.))
+            .bg(rgb(color))
+    };
     div()
         .flex()
-        .w(px(64.))
-        .h(px(42.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(rgb(c.border))
+        .h(px(56.))
+        .gap(px(3.))
+        .p(px(5.))
         .bg(rgb(c.app))
-        .overflow_hidden()
-        // The pane strip on the left.
+        .child(frame(c.pane).w(relative(0.3)))
         .child(
-            div()
-                .w(px(18.))
-                .h_full()
-                .border_r_1()
-                .border_color(rgb(c.border))
-                .bg(rgb(c.pane)),
-        )
-        // The content area with three bars: text, text3, accent.
-        .child(
-            div()
+            frame(c.content)
                 .flex()
                 .flex_col()
                 .flex_1()
-                .gap_1()
-                .p_1()
-                .bg(rgb(c.content))
-                .child(div().w(px(28.)).h(px(3.)).rounded_full().bg(rgb(c.text)))
-                .child(div().w(px(20.)).h(px(3.)).rounded_full().bg(rgb(c.text3)))
-                .child(div().w(px(14.)).h(px(5.)).rounded_full().bg(rgb(c.accent))),
+                .gap(px(4.))
+                .p(px(6.))
+                .child(bar(0.8, 3., c.text))
+                .child(bar(0.55, 3., c.text3))
+                .child(div().flex_1())
+                .child(bar(0.34, 7., c.accent)),
         )
-        .into_any_element()
 }
 
-/// The theme picker: 5 live window-miniature swatches (`ThemePicker`).
+/// The theme picker: 5 live window miniatures over the whole width.
 fn theme_picker(
     s: &SettingsState,
     p: &'static Palette,
     cx: &mut Context<SettingsView>,
 ) -> AnyElement {
-    let lang = s.language;
-    let current_mode = s.resolved_mode();
-    let mut row = div().flex().w_full().flex_row().flex_wrap().gap_3();
-    for theme in Theme::ALL {
+    let mode = s.resolved_mode();
+    let radius = (crate::chrome::card_radius(s.theme) - 4.).max(0.);
+    let options = Theme::ALL.map(|theme| {
         let selected = s.theme == theme;
-        let name = t(lang, theme_name(theme));
-        row = row.child(
-            div()
-                .id(SharedString::from(
-                    format!("theme-{theme:?}").to_lowercase(),
-                ))
-                .debug_selector(move || format!("theme-swatch-{theme:?}"))
-                .flex_none()
-                .w(px(96.))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_1()
-                .cursor_pointer()
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.state.theme = theme;
-                    cx.notify();
-                }))
-                .child(theme_swatch(theme, current_mode))
-                .child(
-                    div()
-                        .fs_sm()
-                        .font_weight(if selected {
-                            gpui::FontWeight::SEMIBOLD
-                        } else {
-                            gpui::FontWeight::NORMAL
-                        })
-                        .text_color(rgb(if selected { p.accent } else { p.text2 }))
-                        .child(name),
-                ),
-        );
-    }
-    row.into_any_element()
+        // The ring is always there, so nothing moves when it shows.
+        let ring = if selected { p.accent } else { p.content };
+        div()
+            .id(SharedString::from(
+                format!("theme-{theme:?}").to_lowercase(),
+            ))
+            .debug_selector(move || format!("theme-swatch-{theme:?}"))
+            .flex_1()
+            .min_w_0()
+            .cursor_pointer()
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.state.theme = theme;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .p(px(1.))
+                    .rounded(px(radius + 4.))
+                    .border_2()
+                    .border_color(rgb(ring))
+                    .child(
+                        div()
+                            .rounded(px(radius + 1.))
+                            .border_1()
+                            .border_color(rgb(if selected { p.content } else { p.border }))
+                            .overflow_hidden()
+                            .child(theme_swatch(theme, mode).rounded(px(radius))),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(2.))
+                    .ml(px(4.))
+                    .fs_sm()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(rgb(if selected { p.accent } else { p.text }))
+                    .child(t(s.language, theme_name(theme))),
+            )
+    });
+    div()
+        .flex()
+        .gap(px(8.))
+        .mt(px(-5.))
+        .mb(px(-2.))
+        .mx(px(-4.))
+        .children(options)
+        .into_any_element()
 }
 
 /// A segmented control row: label left, segments right.
@@ -185,7 +200,6 @@ fn toggle_row(
     on_toggle: impl Fn(&mut SettingsView) + 'static + Clone,
     cx: &mut Context<SettingsView>,
 ) -> AnyElement {
-    let theme = s.theme;
     let control = div()
         .id(SharedString::from(format!("toggle-{id}")))
         .cursor_pointer()
@@ -195,7 +209,7 @@ fn toggle_row(
                 cx.notify();
             }))
         })
-        .child(switch_track(p, theme, checked, disabled))
+        .child(switch_track(p, checked, disabled))
         .into_any_element();
     setting_row(
         p,
@@ -213,11 +227,11 @@ fn toggle_row(
 
 /// Render the General page.
 pub fn render(
-    s: &SettingsState,
+    view: &SettingsView,
     p: &'static Palette,
-    _window: &mut Window,
     cx: &mut Context<SettingsView>,
 ) -> AnyElement {
+    let s = &view.state;
     let lang = s.language;
     let expert = s.expert;
     let mut page = div().flex().flex_col().w_full().child(page_head(
@@ -233,25 +247,15 @@ pub fn render(
         t(lang, StringKey::SetLanguageHead),
         false,
     ));
-    let lang_options: Vec<AnyElement> = [(Language::En, "English"), (Language::De, "Deutsch")]
-        .into_iter()
-        .map(|(l, name)| {
-            let selected = s.language == l;
-            div()
-                .id(if l == Language::En {
-                    "lang-en"
-                } else {
-                    "lang-de"
-                })
-                .cursor_pointer()
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.state.language = l;
-                    cx.notify();
-                }))
-                .child(segment(p, s.theme, name, selected, false))
-                .into_any_element()
-        })
-        .collect();
+    const LANGUAGES: [Language; 2] = [Language::En, Language::De];
+    let language = view.select(
+        "lang",
+        p,
+        vec!["English".into(), "Deutsch".into()],
+        LANGUAGES.iter().position(|l| *l == lang),
+        cx,
+        |view, i, _| view.state.language = LANGUAGES[i],
+    );
     page = page.child(
         setting_row(
             p,
@@ -261,7 +265,7 @@ pub fn render(
             None,
             false,
             s.focused_setting == "language",
-            Some(segmented_track(p, s.theme, lang_options).into_any_element()),
+            Some(language.into_any_element()),
             None,
         )
         .into_any_element(),

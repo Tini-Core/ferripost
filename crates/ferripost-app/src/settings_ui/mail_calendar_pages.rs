@@ -1,6 +1,6 @@
 //! Settings › Mail and Settings › Calendar.
 
-use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*};
 
 use ferripost_core::i18n::{StringKey, t};
 
@@ -8,7 +8,7 @@ use crate::theme::Palette;
 
 use super::FerrisMode;
 use super::rows::{
-    NoteTone, block_row, link_text, note_line, page_head, section_header, setting_row, switch_track,
+    NoteTone, block_row, note_line, page_head, section_header, setting_row, switch_track,
 };
 use super::{SettingsState, SettingsView};
 
@@ -31,7 +31,7 @@ fn toggle_row(
             on_toggle(view);
             cx.notify();
         }))
-        .child(switch_track(p, s.theme, checked, false))
+        .child(switch_track(p, checked, false))
         .into_any_element();
     setting_row(
         p,
@@ -121,9 +121,6 @@ pub fn render_mail(
         );
     }
 
-    let _ = link_text;
-    let _ = px;
-    let _ = rgb;
     page.into_any_element()
 }
 
@@ -158,21 +155,20 @@ pub fn render_calendar(
         .into_any_element(),
     );
 
-    // ── Tasks sync ──────────────────────────────────────────────
-    page = page.child(
-        setting_row(
+    // Without a calendar that keeps tasks there is nothing to choose.
+    if !view.vtodo_calendars.is_empty() || view.tasks_sync_calendar.is_some() {
+        page = page.child(setting_row(
             p,
             lang,
             "tasksSync",
             t(lang, StringKey::TaskSyncHead),
-            None,
+            Some(t(lang, StringKey::TaskSyncNote)),
             false,
             s.focused_setting == "tasksSync",
-            Some(super::invitations::render_tasks_sync_control(view, p, cx).into_any_element()),
+            Some(super::invitations::tasks_sync_choice(view, p, cx).into_any_element()),
             None,
-        )
-        .into_any_element(),
-    );
+        ));
+    }
 
     // ── Invitations ─────────────────────────────────────────────
     page = page.child(section_header(

@@ -12,6 +12,8 @@ use ferripost_db::repos::{self, CredentialType, NewAccount, Provider};
 use gpui::Context;
 use zeroize::Zeroizing;
 
+use super::services::LiveAppServices;
+use crate::settings_ui::AccountEntry;
 use crate::shell::Shell;
 use crate::views::{
     AccountProvider, AddAccountEvent, OnboardingAccount, OnboardingEvent, SyncProgress,
@@ -90,16 +92,12 @@ pub(crate) fn create_imap_account(
 /// onboarding wizard, compose picker and settings accounts page.
 pub(crate) fn reload_accounts(shell: &mut Shell, cx: &mut Context<Shell>) {
     let accounts = shell.services.account_records().unwrap_or_default();
-    let counts = shell
-        .services
-        .db()
-        .read(|conn| {
-            repos::message_counts_by_account(conn).map_err(ferripost_db::DbError::into_rusqlite)
-        })
-        .unwrap_or_default();
+    let language = shell.state.read(cx).language;
+    let entries = account_entries(&shell.services, &accounts, language);
     let onboarding: Vec<OnboardingAccount> = accounts
         .iter()
-        .map(|a| OnboardingAccount {
+        .zip(&entries)
+        .map(|(a, entry)| OnboardingAccount {
             id: a.id,
             name: a.account_name.clone(),
             email: a.email.clone(),
@@ -110,7 +108,7 @@ pub(crate) fn reload_accounts(shell: &mut Shell, cx: &mut Context<Shell>) {
                 Provider::Imap => AccountProvider::Imap,
             },
             sync: SyncProgress::Ready,
-            message_count: counts.get(&a.id).copied().unwrap_or(0),
+            message_count: entry.message_count,
         })
         .collect();
     let senders = accounts
@@ -130,30 +128,47 @@ pub(crate) fn reload_accounts(shell: &mut Shell, cx: &mut Context<Shell>) {
     shell
         .onboarding
         .update(cx, |w, cx| w.set_accounts(onboarding, cx));
-    let entries: Vec<crate::settings_ui::AccountEntry> = shell
-        .accounts
-        .iter()
-        .enumerate()
-        .map(|(i, a)| crate::settings_ui::AccountEntry {
-            id: a.id.unsigned_abs(),
-            name: a.account_name.clone(),
-            email: a.email.clone(),
-            color: crate::calendar_ui::calendar_color(a.color.as_deref(), i),
-            sync_state: crate::settings_ui::SyncState::Synced,
-            message_count: counts.get(&a.id).copied().unwrap_or(0),
-            signature: a.signature.clone().unwrap_or_default(),
-            sync_days: a.sync_days.and_then(|d| d.try_into().ok()),
-            oauth: matches!(
-                a.credential_type,
-                CredentialType::OauthGoogle | CredentialType::OauthMs
-            ),
-        })
-        .collect();
     shell.settings.update(cx, |s, cx| {
         s.state.accounts = entries;
         cx.notify();
     });
     cx.notify();
+}
+
+/// The accounts as the settings page shows them.
+pub(super) fn account_entries(
+    services: &LiveAppServices,
+    accounts: &[repos::AccountRecord],
+    language: ferripost_core::Language,
+) -> Vec<AccountEntry> {
+    let counts = services
+        .db()
+        .read(|conn| {
+            repos::message_counts_by_account(conn).map_err(ferripost_db::DbError::into_rusqlite)
+        })
+        .unwrap_or_default();
+    accounts
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let (sync_state, error) = services.mail_sync.shown(a.id, language);
+            AccountEntry {
+                id: a.id.unsigned_abs(),
+                name: a.account_name.clone(),
+                email: a.email.clone(),
+                color: crate::calendar_ui::calendar_color(a.color.as_deref(), i),
+                sync_state,
+                error,
+                message_count: counts.get(&a.id).copied().unwrap_or(0),
+                signature: a.signature.clone().unwrap_or_default(),
+                sync_days: a.sync_days.and_then(|d| d.try_into().ok()),
+                oauth: matches!(
+                    a.credential_type,
+                    CredentialType::OauthGoogle | CredentialType::OauthMs
+                ),
+            }
+        })
+        .collect()
 }
 
 /// Publishes `AccountChanged` for the account id when it is a valid row id.

@@ -1,6 +1,6 @@
 //! The composition root's service layer: [`LiveAppServices`] implements
 //! `ferripost_core::AppServices` backed by the real crates — one shared
-//! `Arc<DbHandle>` (SQLCipher, all 56 migrations), the `Arc<EventBus>`, the
+//! `Arc<DbHandle>` (SQLCipher, all migrations), the `Arc<EventBus>`, the
 //! `SecretVault` (Keychain on disk, `MemoryVault` in tests), the hardened
 //! `AppLockManager`, the `HybridSearchEngine` and the mail/Dav/AI domain
 //! engines. The shell shares the same handle for local view queries.
@@ -227,6 +227,7 @@ pub struct LiveAppServices {
     notification_sink: Arc<dyn NotificationSink>,
     file_picker: Arc<dyn FilePicker>,
     mail_sessions: super::intake::MailSessions,
+    pub(super) mail_sync: super::mail_sync_state::MailSyncStates,
     pub(super) key_discovery: super::encryption::KeyDiscovery,
     /// The shared Tokio runtime for spawning reqwest-based AI chat streams
     /// (P1-6 — GPUI's foreground executor has no Tokio reactor). `None` in
@@ -315,12 +316,13 @@ impl LiveAppServices {
             notification_sink,
             file_picker,
             mail_sessions: super::intake::MailSessions::default(),
+            mail_sync: Default::default(),
             key_discovery: super::encryption::KeyDiscovery::default(),
             tokio: std::sync::Mutex::new(None),
         })
     }
 
-    /// The one shared database handle (SQLCipher, WAL, all 56 migrations).
+    /// The one shared database handle (SQLCipher, WAL, all migrations).
     pub fn db(&self) -> &Arc<DbHandle> {
         &self.db
     }

@@ -305,6 +305,8 @@ pub trait TextHost: 'static + Sized {
 pub fn text_area<V: TextHost>(host: &V, cx: &mut Context<V>) -> gpui::Div {
     let core = host.text_core();
     div()
+        .flex()
+        .flex_col()
         .track_focus(&core.focus)
         .cursor(CursorStyle::IBeam)
         .on_mouse_down(MouseButton::Left, cx.listener(mouse_down))
@@ -600,7 +602,7 @@ impl<V: TextHost> Element for TextElement<V> {
                     &text,
                     &runs,
                     (size, line_height),
-                    None,
+                    core.multiline.then_some(bounds.size.width),
                     window,
                 ))
             });

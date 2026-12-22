@@ -18,7 +18,7 @@ use ferripost_core::{AccountId, AppError};
 use pgp::{
     composed::{
         Deserializable, EncryptionCaps, KeyType, SecretKeyParamsBuilder, SignedPublicKey,
-        SignedSecretKey, SubkeyParamsBuilder,
+        SignedPublicSubKey, SignedSecretKey, SubkeyParamsBuilder,
     },
     crypto::ecc_curve::ECCCurve,
     types::{KeyDetails, KeyVersion, Password, SecretParams},
@@ -30,7 +30,8 @@ use crate::vault::SecretVault;
 #[path = "keystore_backup.rs"]
 mod backup;
 pub use backup::{
-    export_own_key_backup, extend_own_key, extend_own_key_with_duration, import_own_key_backup,
+    add_post_quantum_subkey, export_own_key_backup, extend_own_key, extend_own_key_with_duration,
+    import_own_key_backup,
 };
 
 /// Own-key sealing, versioned vault labels and the crash-safe commit
@@ -407,13 +408,23 @@ pub fn has_post_quantum_subkey(armored_public: &str) -> bool {
     let Ok((key, _)) = SignedPublicKey::from_string(armored_public) else {
         return false;
     };
-    key.public_subkeys.iter().any(|sk| {
-        matches!(
-            sk.key.algorithm(),
-            pgp::crypto::public_key::PublicKeyAlgorithm::MlKem768X25519
-                | pgp::crypto::public_key::PublicKeyAlgorithm::MlKem1024X448
-        )
-    })
+    key.public_subkeys.iter().any(is_post_quantum)
+}
+
+fn is_post_quantum(subkey: &SignedPublicSubKey) -> bool {
+    matches!(
+        subkey.key.algorithm(),
+        pgp::crypto::public_key::PublicKeyAlgorithm::MlKem768X25519
+            | pgp::crypto::public_key::PublicKeyAlgorithm::MlKem1024X448
+    )
+}
+
+/// The key for a file that may end up in another program: without the
+/// post-quantum part, which GnuPG 2.4 can't read.
+pub fn classic_public_key(armored_public: &str) -> Result<String, AppError> {
+    let mut key = parse_public_key(armored_public.as_bytes())?;
+    key.public_subkeys.retain(|subkey| !is_post_quantum(subkey));
+    armor_public_key(&key)
 }
 
 /// Generates a v4 own key pair (Ed25519Legacy + Curve25519Legacy), the
@@ -495,6 +506,7 @@ pub fn generate_own_key_with_version(
 /// Imports an existing armored private key. The old passphrase is needed once
 /// for locked packets; every primary/subkey packet is then re-locked with a
 /// fresh random per-key passphrase and sealed with a fresh vault seal key.
+/// A saved backup is accepted too; its password is the recovery code.
 pub fn import_own_key(
     store: &dyn PgpKeyStore,
     vault: &dyn SecretVault,
@@ -503,6 +515,10 @@ pub fn import_own_key(
     passphrase: Option<&str>,
     now: SystemTime,
 ) -> Result<OwnKeyInfo, AppError> {
+    if armored.contains("-----BEGIN PGP MESSAGE-----") {
+        let code = passphrase.unwrap_or_default().trim();
+        return import_own_key_backup(store, vault, account_id, armored, code, now);
+    }
     let key = parse_secret_key(armored.as_bytes()).map_err(|_| invalid_key_error())?;
     let old_passphrase = if is_locked(&key) {
         let Some(passphrase) = passphrase else {

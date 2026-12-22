@@ -223,11 +223,20 @@ impl Shell {
         }
     }
 
+    /// Writes with the chosen model, or says why it can't.
+    pub(super) fn draft_engine(&mut self, cx: &mut Context<Self>) -> Option<DraftEngine> {
+        let model = self.drafting_model(cx)?;
+        Some(DraftEngine::new(
+            self.services.db().clone(),
+            model,
+            self.services.ai_registry().ai_policy_gate(),
+            Arc::new(busy_times),
+        ))
+    }
+
     fn ferris_write(&mut self, parts: DeskParts, request: DraftRequest, cx: &mut Context<Self>) {
-        let Some(model) = self.drafting_model(cx) else {
-            return;
-        };
-        let Some(runtime) = self.services.tokio() else {
+        let engine = self.draft_engine(cx).zip(self.services.tokio());
+        let Some((engine, runtime)) = engine else {
             return;
         };
         // Only one text at a time: an unfinished one elsewhere stops.
@@ -235,12 +244,6 @@ impl Shell {
         let bar = parts.bar;
         bar.update(cx, |bar, cx| bar.begin(cx));
 
-        let engine = DraftEngine::new(
-            self.services.db().clone(),
-            model,
-            self.services.ai_registry().ai_policy_gate(),
-            Arc::new(busy_times),
-        );
         let cancel = CancellationToken::new();
         let guard = cancel.clone().drop_guard();
         let (tx, mut rx) = mpsc::unbounded_channel();

@@ -130,7 +130,7 @@ fn store(
             params![user,info.server,info.home,info.principal,addresses,info.auto_schedule,chrono::Utc::now().timestamp_millis(),name],|r|r.get(0))?;
         let account = repo::get_cal_account(tx,id).map_err(dav_sq)?.ok_or(rusqlite::Error::InvalidQuery)?;
         sync::apply_calendar_list(tx,&account,&info.calendars).map_err(dav_sq)?;
-        let label = format!("cal-account:{id}:password");
+        let label = password_label(id);
         services.vault().put(&label,Zeroizing::new(input.password.as_bytes().to_vec())).map_err(|_|rusqlite::Error::InvalidQuery)?;
         stored=Some(label);
         stored_id=Some(id);
@@ -145,33 +145,63 @@ fn store(
     stored_id.ok_or(AppError::Unavailable)
 }
 
-/// Sync a single freshly-connected account immediately (push pending ops,
-/// then pull), so a new connection shows its events without waiting for the
-/// background tick. Mirrors the per-account step of the background sync.
+/// Vault label of the password of a calendar account.
+pub(super) fn password_label(account_id: i64) -> String {
+    format!("cal-account:{account_id}:password")
+}
+
+fn client_for(
+    services: &LiveAppServices,
+    account: &repo::CalAccountRow,
+) -> Result<dav::DavHttpClient, AppError> {
+    let password = super::background::vault_string(services, &password_label(account.id))?;
+    let opts = dav::DavClientOptions::new(account.username.clone(), password, &account.server_url)
+        .map_err(|_| AppError::Unavailable)?;
+    dav::DavHttpClient::new(opts).map_err(|_| AppError::Unavailable)
+}
+
+fn stored_account(
+    services: &LiveAppServices,
+    account_id: i64,
+) -> Result<repo::CalAccountRow, AppError> {
+    services
+        .db()
+        .read(|conn| repo::get_cal_account(conn, account_id).map_err(dav_sq))
+        .map_err(|_| AppError::Unavailable)?
+        .ok_or(AppError::Unavailable)
+}
+
+/// Sends what is waiting for this account and then fetches what is new.
 pub(super) async fn sync_account_now(
     services: &LiveAppServices,
     account_id: i64,
 ) -> Result<(), AppError> {
-    let account = services
-        .db()
-        .read(|conn| repo::get_cal_account(conn, account_id).map_err(dav_sq))
-        .map_err(|_| AppError::Unavailable)?
-        .ok_or(AppError::Unavailable)?;
-    let label = format!("cal-account:{account_id}:password");
-    let password = super::background::vault_string(services, &label)?;
-    let opts = dav::DavClientOptions::new(account.username.clone(), password, &account.server_url)
-        .map_err(|_| AppError::Unavailable)?;
-    let client = dav::DavHttpClient::new(opts).map_err(|_| AppError::Unavailable)?;
+    let account = stored_account(services, account_id)?;
+    // Without a password there is nothing to try.
+    let Ok(client) = client_for(services, &account) else {
+        return Ok(());
+    };
     let conn = services
         .db()
         .dedicated_connection()
         .map_err(|_| AppError::Unavailable)?;
     let now_ms = chrono::Local::now().timestamp_millis();
-    sync::sync_account(&conn, &client, &account, false, now_ms)
-        .await
-        .map_err(|_| AppError::Unavailable)?;
+    let result = sync::sync_account(&conn, &client, &account, false, now_ms).await;
     services.events().publish(AppEvent::CalendarsRefreshed);
-    Ok(())
+    result.map(|_| ()).map_err(|_| AppError::Unavailable)
+}
+
+/// Signs in and counts the calendars; the reason when that fails.
+pub(super) async fn test_account(
+    services: &LiveAppServices,
+    account_id: i64,
+) -> Result<usize, String> {
+    let account = stored_account(services, account_id).map_err(|e| e.to_string())?;
+    let client = client_for(services, &account).map_err(|e| e.to_string())?;
+    let found = sync::list_calendars(&client, &account.home_url)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(found.calendars().len())
 }
 
 /// Maps a CalDAV discovery/store `AppError` to a descriptive localized message.
@@ -347,71 +377,6 @@ pub(super) fn own_address(account: &repo::CalAccountRow) -> Option<String> {
 fn valid_address(email: &str) -> bool {
     ferripost_core::EmailAddress::parse(email).is_ok()
         && !email.contains(['?', '#', ':', '\\', '%', '"'])
-}
-
-/// Add guests to a fresh event. When `organizer` is `Some`, it is set as the
-/// ORGANIZER (server scheduling / Ferripost iMIP send as that address); when
-/// `None`, only the ATTENDEE properties are added. Rejects duplicate or
-/// injected addresses and events that already carry ORGANIZER/ATTENDEE.
-pub(super) fn invite(ics: &str, organizer: Option<&str>, guests: &str) -> Result<String, AppError> {
-    use ferripost_dav::calendar::{Property, parse_calendar, serialize_calendar};
-    let mut root = parse_calendar(ics).map_err(|_| AppError::InvalidInput)?;
-    let event = root
-        .children_named_mut("VEVENT")
-        .next()
-        .ok_or(AppError::InvalidInput)?;
-    if event.has_prop("ORGANIZER") || event.has_prop("ATTENDEE") {
-        return Err(AppError::InvalidInput);
-    }
-    let mut seen = std::collections::HashSet::new();
-    if let Some(org) = organizer {
-        if !valid_address(org) {
-            return Err(AppError::InvalidInput);
-        }
-        event.set_prop("ORGANIZER", &format!("mailto:{org}"));
-        seen.insert(org.to_ascii_lowercase());
-    }
-    for address in guests.split([',', ';']).map(str::trim) {
-        if address.is_empty() {
-            continue;
-        }
-        if !valid_address(address) || !seen.insert(address.to_ascii_lowercase()) || seen.len() > 101
-        {
-            return Err(AppError::InvalidInput);
-        }
-        let mut prop = Property::new("ATTENDEE", &format!("mailto:{address}"));
-        prop.set_param("PARTSTAT", "NEEDS-ACTION");
-        prop.set_param("RSVP", "TRUE");
-        event.add_prop(prop);
-    }
-    Ok(serialize_calendar(&root))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn invitations_use_server_scheduling_and_reject_duplicates_and_injection() {
-        let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-        let owner = "owner@example.invalid";
-        let out =
-            invite(ics, Some(owner), "one@example.invalid, two@example.invalid").expect("invite");
-        assert_eq!(ferripost_dav::itip::attendee_addresses(&out).len(), 2);
-        assert!(out.contains("RSVP=TRUE"));
-        assert!(out.contains("ORGANIZER"));
-        // Without an organizer (Ferripost iMIP), only attendees are added.
-        let no_org = invite(ics, None, "one@example.invalid").expect("invite w/o organizer");
-        assert_eq!(ferripost_dav::itip::attendee_addresses(&no_org).len(), 1);
-        assert!(!no_org.contains("ORGANIZER"));
-        for bad in [
-            owner,
-            "one@example.invalid, ONE@example.invalid",
-            "one@example.invalid\r\nX:bad",
-            "a@b?cc=x",
-        ] {
-            assert!(invite(ics, Some(owner), bad).is_err());
-        }
-    }
 }
 
 #[cfg(test)]

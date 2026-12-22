@@ -40,6 +40,20 @@ impl Shell {
         self.spawn_ai_probe(cx);
     }
 
+    fn show_ai_health(&mut self, health: AiHealth, cx: &mut Context<Self>) {
+        self.ai_health = Some(health.clone());
+        self.settings.update(cx, |view, cx| {
+            view.state.ferris_testing = false;
+            view.state.ferris_health = Some(health.clone());
+            cx.notify();
+        });
+        self.top_bar.update(cx, |bar, cx| {
+            bar.ai.health = Some(health);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
     /// Probes only the AI profiles currently assigned to active tasks on the
     /// shared Tokio runtime. When a local server (e.g. Ollama) responds and no
     /// triage/draft models have been selected yet, picks installed local models
@@ -89,12 +103,7 @@ impl Shell {
                     providers: Vec::new(),
                 };
                 let _ = shell.update(cx, |shell, cx| {
-                    shell.ai_health = Some(off.clone());
-                    shell.top_bar.update(cx, |bar, cx| {
-                        bar.ai.health = Some(off);
-                        cx.notify();
-                    });
-                    cx.notify();
+                    shell.show_ai_health(off, cx);
                 });
                 return;
             }
@@ -141,11 +150,10 @@ impl Shell {
             }
 
             let _ = shell.update(cx, |shell, cx| {
-                shell.ai_health = Some(health.clone());
-                shell.top_bar.update(cx, |bar, cx| {
-                    bar.ai.health = Some(health);
-                    cx.notify();
+                shell.settings.update(cx, |view, _| {
+                    view.profile_models.extend(discovered_local_models);
                 });
+                shell.show_ai_health(health, cx);
                 if auto_filled {
                     shell.hydrate_settings_panels(cx);
                 }

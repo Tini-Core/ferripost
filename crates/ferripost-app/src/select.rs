@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, SharedString, Window, anchored, deferred, div, px, rgb};
+use gpui::{AnyElement, App, FontWeight, SharedString, Window, anchored, deferred, div, px, rgb};
 
 use crate::icons::{IconKind, icon};
 use crate::one_line::one_line;
@@ -15,25 +15,27 @@ type Toggle = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 /// The view around it keeps whether the list is open.
 pub struct Select {
-    id: &'static str,
+    id: SharedString,
     look: Look,
     options: Vec<SharedString>,
     chosen: Option<usize>,
     open: bool,
     enabled: bool,
+    plain: bool,
     on_toggle: Option<Toggle>,
     on_pick: Option<Pick>,
 }
 
 impl Select {
-    pub fn new(id: &'static str, look: Look, options: Vec<SharedString>) -> Self {
+    pub fn new(id: impl Into<SharedString>, look: Look, options: Vec<SharedString>) -> Self {
         Self {
-            id,
+            id: id.into(),
             look,
             options,
             chosen: None,
             open: false,
             enabled: true,
+            plain: false,
             on_toggle: None,
             on_pick: None,
         }
@@ -54,6 +56,12 @@ impl Select {
         self
     }
 
+    /// Only the text and the arrow, for the right side of a settings row.
+    pub fn plain(mut self) -> Self {
+        self.plain = true;
+        self
+    }
+
     /// Called with whether the list should be open from now on.
     pub fn on_toggle(mut self, f: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_toggle = Some(Rc::new(f));
@@ -68,12 +76,15 @@ impl Select {
 
     fn menu(&self) -> AnyElement {
         let p = self.look.palette;
-        let id = self.id;
+        let id = self.id.clone();
         let rows = self.options.iter().enumerate().map(|(i, label)| {
             let on_pick = self.on_pick.clone();
             div()
-                .id((id, i))
-                .debug_selector(move || format!("{id}-{i}"))
+                .id((id.clone(), i))
+                .debug_selector({
+                    let id = id.clone();
+                    move || format!("{id}-{i}")
+                })
                 .flex_none()
                 .px(px(10.))
                 .py(px(5.))
@@ -101,7 +112,7 @@ impl Select {
             })
             .child(
                 div()
-                    .id((id, usize::MAX))
+                    .id((self.id.clone(), usize::MAX))
                     .flex()
                     .flex_col()
                     .max_h(px(260.))
@@ -125,29 +136,41 @@ impl Select {
 impl RenderOnce for Select {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let p = self.look.palette;
-        let id = self.id;
+        let id = self.id.clone();
         let on_toggle = self.on_toggle.clone();
         let label = self
             .chosen
             .and_then(|i| self.options.get(i).cloned())
             .unwrap_or_default();
         div()
-            .id(id)
-            .debug_selector(move || id.into())
+            .id(id.clone())
+            .debug_selector(move || id.to_string())
             .relative()
             .flex()
             .items_center()
             .gap(px(6.))
-            .w_full()
-            .min_w_0()
-            .px(px(10.))
-            .py(px(7.))
             .rounded(self.look.control())
-            .border_1()
-            .border_color(rgb(if self.open { p.border_strong } else { p.border }))
-            .bg(rgb(if self.enabled { p.content } else { p.pane }))
-            .fs_xs()
             .line_tight()
+            .map(|el| {
+                if self.plain {
+                    return el
+                        .max_w(px(280.))
+                        .px(px(8.))
+                        .py(px(5.))
+                        .fs_md()
+                        .font_weight(FontWeight::MEDIUM)
+                        .when(self.enabled, |el| el.hover(|el| el.bg(rgb(p.hover))))
+                        .when(self.open, |el| el.bg(rgb(p.hover)));
+                }
+                el.w_full()
+                    .min_w_0()
+                    .px(px(10.))
+                    .py(px(7.))
+                    .border_1()
+                    .border_color(rgb(if self.open { p.border_strong } else { p.border }))
+                    .bg(rgb(if self.enabled { p.content } else { p.pane }))
+                    .fs_xs()
+            })
             .text_color(rgb(if self.enabled { p.text } else { p.text2 }))
             // While it is open, the press beside the list closes it already.
             .when(self.enabled && !self.open, |el| {
@@ -157,8 +180,14 @@ impl RenderOnce for Select {
                     }
                 })
             })
-            .child(div().flex_1().min_w_0().child(one_line(label)))
-            .child(icon(IconKind::Down, 11., rgb(p.text2)))
+            .map(|el| {
+                if self.plain {
+                    el.child(div().min_w_0().child(one_line(label)))
+                } else {
+                    el.child(div().flex_1().min_w_0().child(one_line(label)))
+                }
+            })
+            .child(icon(IconKind::Down, 14., rgb(p.text2)))
             .when(self.open, |el| el.child(self.menu()))
     }
 }

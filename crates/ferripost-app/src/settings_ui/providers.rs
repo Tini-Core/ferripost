@@ -367,12 +367,7 @@ pub fn render_providers_card(
                 .on_click(cx.listener(|v, _, window, cx| {
                     v.open_profile_editor(None, window, cx);
                 }))
-                .child(link_text(
-                    p,
-                    &format!("+ {}", t(lang, StringKey::ProfileAdd)),
-                    false,
-                    false,
-                )),
+                .child(link_text(p, t(lang, StringKey::ProfileAdd), false, false)),
         );
     }
 

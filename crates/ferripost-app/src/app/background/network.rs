@@ -25,7 +25,10 @@ use zeroize::Zeroizing;
 use super::super::accounts::password_label;
 use super::super::intake::store_raw_mail;
 use super::super::services::LiveAppServices;
-use super::{IMAP_SYNC_INTERVAL, SUPERVISE_MIN_BACKOFF, is_oauth, supervise, vault_string};
+use super::{
+    IMAP_SYNC_INTERVAL, SUPERVISE_MAX_BACKOFF, SUPERVISE_MIN_BACKOFF, is_oauth, supervise,
+    vault_string,
+};
 
 /// Mail texts fetched in one request.
 const BODY_BATCH: usize = 10;
@@ -367,6 +370,8 @@ async fn watch_inbox(
         match &result {
             AppError::Cancelled => return,
             AppError::PolicyDenied => backoff = POLL_INTERVAL,
+            // The next full pass reports this.
+            error if *error == ferripost_mail::imap::sign_in_rejected() => return,
             _ => {}
         }
         tokio::select! {
@@ -436,8 +441,15 @@ async fn sync_everything(
                 own.0.insert(account.id, session);
             }
             async move {
+                if services.mail_sync.sign_in_needed(account.id) {
+                    return (own, Err(ferripost_mail::imap::sign_in_rejected()));
+                }
+                services.mail_sync.started(account.id, services.events());
                 let result =
                     sync_with_retry(services, account, &mut own, Scope::Everything, cancel).await;
+                services
+                    .mail_sync
+                    .ended(account.id, &result, services.events());
                 (own, result)
             }
         })
@@ -461,8 +473,10 @@ async fn sync_everything(
 /// Why the loop goes on.
 enum Wake {
     Stop,
-    /// The time for a full pass has come, or the accounts changed.
+    /// The time for a full pass has come.
     Everything,
+    /// The user asked for one.
+    Requested,
     AccountsChanged,
     Inbox(i64),
     /// The user moved or marked mail.
@@ -482,7 +496,7 @@ async fn next_wake(
             event = events.recv() => match event {
                 Ok(AppEvent::AccountChanged(_)) => return Wake::AccountsChanged,
                 Ok(AppEvent::MessageChanged(_)) => return Wake::Changes,
-                Ok(AppEvent::SyncRequested) => return Wake::Everything,
+                Ok(AppEvent::SyncRequested) => return Wake::Requested,
                 Ok(_) => {}
                 Err(broadcast::error::RecvError::Lagged(_)) => return Wake::Changes,
                 Err(broadcast::error::RecvError::Closed) => return Wake::Stop,
@@ -515,8 +529,12 @@ pub(crate) async fn run_network_loop(services: Arc<LiveAppServices>, cancel: Can
         loop {
             let result = sync_everything(&services, &accounts, &mut connections, &cancel).await;
             if result.is_err() {
-                if !supervise(&cancel, &mut backoff, "network", result).await {
-                    return;
+                let deadline = tokio::time::Instant::now() + backoff;
+                backoff = (backoff * 2).min(SUPERVISE_MAX_BACKOFF);
+                match next_wake(&mut events, &mut inboxes, deadline, &cancel).await {
+                    Wake::Stop => return,
+                    Wake::AccountsChanged | Wake::Requested => services.mail_sync.retry(),
+                    _ => {}
                 }
                 break;
             }
@@ -546,7 +564,11 @@ pub(crate) async fn run_network_loop(services: Arc<LiveAppServices>, cancel: Can
             .await
             {
                 Wake::Stop => return,
-                Wake::AccountsChanged => break,
+                Wake::AccountsChanged => {
+                    services.mail_sync.retry();
+                    break;
+                }
+                Wake::Requested => services.mail_sync.retry(),
                 _ => {}
             }
         }

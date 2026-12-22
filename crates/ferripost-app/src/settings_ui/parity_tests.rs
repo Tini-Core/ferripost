@@ -137,6 +137,7 @@ fn accounts_page_renders_signature_editor_and_style_controls(cx: &mut TestAppCon
             email: "studio@example.com".into(),
             color: 0xf5c6aa,
             sync_state: SyncState::Synced,
+            error: None,
             message_count: 142,
             signature: "Jane Doe".into(),
             sync_days: Some(90),

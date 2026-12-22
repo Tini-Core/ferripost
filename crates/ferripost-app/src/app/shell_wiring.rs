@@ -62,6 +62,7 @@ impl Shell {
                         shell.load_waiting(cx);
                         shell.load_tasks(cx);
                     }
+                    AppEvent::SyncStateChanged(_) => shell.show_sync_states(cx),
                     AppEvent::AnnotationsChanged => {
                         shell.load_mailbox(cx);
                         shell.load_waiting(cx);
@@ -79,6 +80,20 @@ impl Shell {
                 });
             }
         }));
+    }
+
+    fn show_sync_states(&mut self, cx: &mut Context<Self>) {
+        let language = self.state.read(cx).language;
+        let services = self.services.clone();
+        self.settings.update(cx, |settings, cx| {
+            for account in &mut settings.state.accounts {
+                let Ok(id) = i64::try_from(account.id) else {
+                    continue;
+                };
+                (account.sync_state, account.error) = services.mail_sync.shown(id, language);
+            }
+            cx.notify();
+        });
     }
 
     /// Reloads the settings view state from the DB and pushes the kill

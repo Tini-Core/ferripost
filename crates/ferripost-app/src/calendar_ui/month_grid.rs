@@ -133,7 +133,7 @@ impl MonthGrid {
             .py(px(3.))
             .overflow_hidden()
             .border_t_1()
-            .when(index % 7 > 0, |el| el.border_l_1())
+            .when(!index.is_multiple_of(7), |el| el.border_l_1())
             .border_color(rgb(p.border))
             .when(outside, |el| el.bg(rgba((p.pane << 8) | 0xb3)))
             .when(is_today, |el| el.bg(rgba((p.selected << 8) | 0x73)))

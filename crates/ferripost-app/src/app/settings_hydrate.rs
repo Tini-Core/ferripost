@@ -4,6 +4,7 @@
 use std::time::SystemTime;
 
 use ferripost_ai::providers::ProfilePreset;
+use ferripost_core::i18n::StringKey;
 use ferripost_core::{
     AiConnectionInput, CalendarConnectionInput, MailConnectionInput, NetworkConnectionsInput,
     ORG_CONFIG, Updates, build_network_connections, parse_meeting_rooms, parse_signature_config,
@@ -11,7 +12,9 @@ use ferripost_core::{
 use ferripost_dav::calendar::repo as cal_repo;
 use ferripost_dav::contacts as card_repo;
 use ferripost_db::repos;
-use ferripost_security::pgp::keystore::{PgpKeyStore, has_post_quantum_subkey};
+use ferripost_security::pgp::keystore::{
+    KeyOrigin, PeerKeySource, PgpKeyStore, has_post_quantum_subkey,
+};
 use ferripost_security::smime::certstore::CertStore;
 use gpui::Context;
 
@@ -64,32 +67,20 @@ impl Shell {
                     let instr =
                         repos::get_setting(conn, &format!("ai.styleInstructions.{}", a.id))?
                             .unwrap_or_default();
-                    let traits: Vec<String> =
-                        repos::get_setting(conn, &format!("ai.styleProfile.{}", a.id))?
-                            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-                            .and_then(|v| {
-                                v.get("traits").and_then(|t| t.as_array()).map(|arr| {
-                                    arr.iter()
-                                        .filter_map(|x| x.as_str().map(str::to_owned))
-                                        .collect()
-                                })
-                            })
-                            .unwrap_or_default();
-                    let sample_count = repos::get_setting(conn, &format!("ai.styleMeta.{}", a.id))?
+                    let traits = ferripost_ai::drafts::stored_profile(conn, a.id)
+                        .map(style_traits)
+                        .unwrap_or_default();
+                    let learned = repos::get_setting(conn, &format!("ai.styleMeta.{}", a.id))?
                         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-                        .and_then(|v| v.get("sampleCount").and_then(|n| n.as_u64()))
-                        .unwrap_or(0);
+                        .and_then(|v| Some((v["replies"].as_u64()?, v["updatedAt"].as_i64()?)));
                     styles.insert(
                         uid,
                         WritingStyleView {
                             learn_enabled: learn,
-                            sample_count,
-                            updated_at: None,
+                            learned,
                             traits,
                             instructions: instr,
-                            preview_reply: None,
-                            relearning: false,
-                            status_note: None,
+                            ..WritingStyleView::default()
                         },
                     );
                 }
@@ -179,7 +170,8 @@ impl Shell {
                         carddav_error: card_acc.as_ref().and_then(|c| c.error.clone()),
                         carddav_last_sync: card_acc.and_then(|c| c.last_sync),
                         address_books: books,
-                        test_status: None,
+                        busy: false,
+                        problem: None,
                     });
                 }
 
@@ -257,10 +249,10 @@ impl Shell {
                 OwnPgpKeyView {
                     fingerprint: k.fingerprint,
                     account_id: k.account_id.map(|id| id.0.get()),
-                    user_id: k.user_ids.first().cloned().unwrap_or_default(),
                     backed_up: k.backed_up_at.is_some(),
                     expired,
-                    expires_label: k.expires_at.map(|_| "Expires".into()),
+                    expires: k.expires_at.map(local_day),
+                    imported: k.origin == KeyOrigin::Imported,
                     has_pq,
                 }
             })
@@ -273,7 +265,12 @@ impl Shell {
             .map(|k| PeerPgpKeyView {
                 address: k.address,
                 fingerprint: k.fingerprint,
-                source: format!("{:?}", k.source),
+                source: match k.source {
+                    PeerKeySource::Autocrypt => StringKey::PgpSourceAutocrypt,
+                    PeerKeySource::Manual => StringKey::PgpSourceManual,
+                    PeerKeySource::Wkd => StringKey::PgpSourceWkd,
+                    PeerKeySource::Keyserver => StringKey::PgpSourceKeyserver,
+                },
             })
             .collect();
         let smime_certs: Vec<SmimeCertView> = self
@@ -283,9 +280,13 @@ impl Shell {
             .into_iter()
             .map(|c| SmimeCertView {
                 fingerprint: c.fingerprint,
-                subject: c.subject,
-                issuer: c.issuer,
-                valid_until: format!("{:?}", c.not_after),
+                name: if c.addresses.is_empty() {
+                    c.subject
+                } else {
+                    c.addresses.join(", ")
+                },
+                issuer: common_name(&c.issuer).to_owned(),
+                valid_until: local_day(c.not_after),
             })
             .collect();
 
@@ -374,7 +375,10 @@ impl Shell {
             crate::settings_ui::FerrisMode::Local
         };
 
+        let ferris_block = self.resolve_drafting().err();
+
         self.settings.update(cx, |v, cx| {
+            v.state.ferris_block = ferris_block;
             v.signature_configs = sigs;
             v.writing_styles = styles;
             v.ai_profiles = ai_profiles;
@@ -389,8 +393,11 @@ impl Shell {
             v.smime_certs = smime_certs;
             v.diagnostics = diag_snap;
             v.state.guest_updates = guest_updates;
-            v.state.jitsi_server = jitsi_server;
-            v.state.meeting_rooms = meeting_rooms;
+            // Not over something that is being typed.
+            if !v.timers.contains_key("calls") && !v.rooms_error {
+                v.state.jitsi_server = jitsi_server;
+                v.state.meeting_rooms = meeting_rooms;
+            }
             v.state.diagnostics_enabled = diag_enabled;
             v.state.app_lock_biometrics = biometrics;
             v.state.app_lock_has_password = has_pw;
@@ -400,4 +407,32 @@ impl Shell {
             cx.notify();
         });
     }
+}
+
+fn local_day(time: SystemTime) -> chrono::NaiveDate {
+    chrono::DateTime::<chrono::Local>::from(time).date_naive()
+}
+
+/// The `CN` of a certificate name, or all of it.
+fn common_name(name: &str) -> &str {
+    let part = name
+        .split("CN=")
+        .nth(1)
+        .and_then(|rest| rest.split(',').next());
+    part.unwrap_or(name)
+}
+
+/// What the settings page tells about a learned style.
+fn style_traits(profile: ferripost_ai::drafts::StyleProfile) -> Vec<String> {
+    let mut traits: Vec<String> = profile
+        .style_notes
+        .into_iter()
+        .map(|note| note.trim_end_matches('.').to_owned())
+        .collect();
+    if profile.formality != "unknown" {
+        traits.push(profile.formality);
+    }
+    traits.push(profile.languages.join("/"));
+    traits.retain(|text| !text.is_empty());
+    traits
 }

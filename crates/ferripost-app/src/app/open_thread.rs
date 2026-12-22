@@ -2,7 +2,6 @@
 //! server, and answers clicks inside the mail.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ferripost_core::i18n::{StringKey, fmt};
@@ -292,7 +291,8 @@ impl Shell {
             return;
         };
         let name = ferripost_mail::mime::sanitize_filename(name.as_deref(), "attachment");
-        let target = cx.prompt_for_new_path(&downloads_folder(), Some(&name));
+        let target =
+            cx.prompt_for_new_path(&super::keys_wire::home_folder("Downloads"), Some(&name));
         let services = Arc::clone(&self.services);
         let sheet = self.email_sheet.downgrade();
         cx.spawn(async move |shell, cx| {
@@ -449,14 +449,6 @@ impl Shell {
 }
 
 /// Where a saved attachment goes unless the user picks another place.
-fn downloads_folder() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    let downloads = home.join("Downloads");
-    if downloads.is_dir() { downloads } else { home }
-}
-
 /// Reads a thread with everything the reader shows.
 fn load_thread(
     conn: &Connection,

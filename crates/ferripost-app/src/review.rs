@@ -350,10 +350,6 @@ fn main() {
                         view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
                     }
                     Some("settings") => {
-                        view.read(cx).settings.clone().update(cx, |v, cx| {
-                            v.state.expert = true;
-                            cx.notify();
-                        });
                         view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
                     }
                     _ => {}

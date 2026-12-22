@@ -2,13 +2,15 @@
 
 use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::{StringKey, t};
-use gpui::{Context, Div, FontWeight, div, prelude::*, rgb};
+use gpui::{Context, Div, FontWeight, div, prelude::*, px, relative, rgb};
 
 use super::SettingsView;
 use super::events::SettingsAction;
-use super::rows::{link_text, switch_track};
+use super::rows::small_switch;
+use crate::one_line::one_line;
 use crate::text_edit::TextField;
 use crate::theme::Palette;
+use crate::ui_kit::Look;
 
 pub fn render_rules_section(
     view: &SettingsView,
@@ -16,6 +18,7 @@ pub fn render_rules_section(
     cx: &mut Context<SettingsView>,
 ) -> Div {
     let lang = view.state.language;
+    let look = Look::new(view.state.theme, p);
     let prompt_val = view.rule_prompt.clone();
     let drafting = view.rule_drafting;
     let can_draft = !drafting && !prompt_val.trim().is_empty();
@@ -25,20 +28,22 @@ pub fn render_rules_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap_2()
-        .mt_1();
+        .mt(px(-4.));
 
     // Natural-language input + Draft button
     sec = sec.child(
         div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(8.))
             .child(
                 div()
+                    .flex()
+                    .flex_col()
                     .id("rule-prompt-input")
                     .debug_selector(|| "rule-prompt-input".into())
                     .flex_1()
+                    .min_w_0()
                     .on_key_down(cx.listener(|v, ev: &gpui::KeyDownEvent, _, cx| {
                         if ev.keystroke.key == "enter" {
                             cx.stop_propagation();
@@ -60,31 +65,34 @@ pub fn render_rules_section(
                     ),
             )
             .child(
-                div()
-                    .id("rule-draft-btn")
-                    .debug_selector(|| "rule-draft-btn".into())
-                    .px_3()
-                    .py_1p5()
-                    .rounded_md()
-                    .bg(rgb(if can_draft { p.accent } else { p.border }))
-                    .fs_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(if can_draft { p.on_accent } else { p.text3 }))
-                    .when(can_draft, |el| {
-                        el.cursor_pointer().on_click(cx.listener(|v, _, _, cx| {
-                            v.trigger_draft_rule(cx);
-                        }))
-                    })
-                    .child(if drafting {
-                        t(lang, StringKey::RulesDrafting)
-                    } else {
-                        t(lang, StringKey::RulesDraftBtn)
-                    }),
+                look.small_outline(
+                    "rule-draft-btn",
+                    t(
+                        lang,
+                        if drafting {
+                            StringKey::RulesDrafting
+                        } else {
+                            StringKey::RulesDraftBtn
+                        },
+                    ),
+                )
+                .py(px(8.))
+                .px(px(14.))
+                .text_color(rgb(if can_draft { p.text } else { p.text2 }))
+                .when(can_draft, |el| {
+                    el.on_click(cx.listener(|v, _, _, cx| v.trigger_draft_rule(cx)))
+                }),
             ),
     );
 
     if let Some(err) = &view.rule_error {
-        sec = sec.child(div().fs_sm().text_color(rgb(p.danger)).child(err.clone()));
+        sec = sec.child(
+            div()
+                .mt(px(8.))
+                .fs_sm()
+                .text_color(rgb(p.danger))
+                .child(err.clone()),
+        );
     }
 
     // Draft preview card (name, description, collapsible JSON, Activate / Discard)
@@ -96,57 +104,82 @@ pub fn render_rules_section(
         sec = sec.child(
             div()
                 .debug_selector(|| "rule-draft-card".into())
-                .p_3()
-                .rounded_md()
+                .mt(px(12.))
+                .px(px(14.))
+                .py(px(12.))
+                .rounded(look.control())
                 .border_1()
-                .border_color(rgb(p.accent))
-                .bg(rgb(p.raised))
-                .flex()
-                .flex_col()
-                .gap_1p5()
+                .border_color(rgb(p.border))
+                .bg(rgb(p.content))
                 .child(
                     div()
-                        .fs_sm()
+                        .fs_md()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.text))
                         .child(name.clone()),
                 )
                 .child(
                     div()
+                        .mt(px(4.))
                         .fs_sm()
+                        .line_height(relative(1.5))
                         .italic()
                         .text_color(rgb(p.text2))
                         .child(desc.clone()),
                 )
+                .child(
+                    div()
+                        .id("rule-toggle-json")
+                        .debug_selector(|| "rule-toggle-json".into())
+                        .mt(px(9.))
+                        .fs_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.text2))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.rule_draft_show_json = !v.rule_draft_show_json;
+                            cx.notify();
+                        }))
+                        .child(t(
+                            lang,
+                            if show_json {
+                                StringKey::RulesHideJson
+                            } else {
+                                StringKey::RulesShowJson
+                            },
+                        )),
+                )
                 .when(show_json, |el| {
                     el.child(
                         div()
-                            .p_2()
-                            .rounded_sm()
-                            .bg(rgb(p.content))
+                            .id("rule-json")
+                            .mt(px(8.))
+                            .px(px(10.))
+                            .py(px(8.))
+                            .max_h(px(160.))
+                            .overflow_y_scroll()
+                            .border_1()
+                            .border_color(rgb(p.border))
+                            .bg(rgb(p.pane))
                             .fs_sm()
+                            .line_height(relative(1.5))
                             .text_color(rgb(p.text2))
-                            .child(json.clone()),
+                            .child(pretty(&json)),
                     )
                 })
                 .child(
                     div()
                         .flex()
-                        .items_center()
-                        .gap_3()
-                        .pt_1()
+                        .gap(px(8.))
+                        .mt(px(10.))
                         .child(
-                            div()
-                                .id("rule-activate")
-                                .debug_selector(|| "rule-activate".into())
-                                .cursor_pointer()
-                                .px_2p5()
-                                .py_1()
-                                .rounded_md()
-                                .bg(rgb(p.accent))
-                                .fs_sm()
-                                .text_color(rgb(p.on_accent))
-                                .on_click(cx.listener(move |v, _, _, cx| {
+                            look.small_primary(
+                                "rule-activate",
+                                t(lang, StringKey::RulesActivate),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |v, _, _, cx| {
                                     cx.emit(SettingsAction::SaveRule {
                                         name: name.clone(),
                                         description: desc.clone(),
@@ -155,162 +188,133 @@ pub fn render_rules_section(
                                     v.rule_draft = None;
                                     v.rule_prompt.clear();
                                     cx.notify();
-                                }))
-                                .child(t(lang, StringKey::RulesActivate)),
+                                },
+                            )),
                         )
                         .child(
-                            div()
-                                .id("rule-toggle-json")
-                                .cursor_pointer()
-                                .on_click(cx.listener(|v, _, _, cx| {
-                                    v.rule_draft_show_json = !v.rule_draft_show_json;
-                                    cx.notify();
-                                }))
-                                .child(link_text(
-                                    p,
-                                    t(
-                                        lang,
-                                        if show_json {
-                                            StringKey::RulesHideJson
-                                        } else {
-                                            StringKey::RulesShowJson
-                                        },
-                                    ),
-                                    false,
-                                    false,
-                                )),
-                        )
-                        .child(
-                            div()
-                                .id("rule-discard")
-                                .cursor_pointer()
+                            look.small_outline("rule-discard", t(lang, StringKey::RulesDiscard))
                                 .on_click(cx.listener(|v, _, _, cx| {
                                     v.rule_draft = None;
+                                    v.rule_error = None;
                                     cx.notify();
-                                }))
-                                .child(link_text(
-                                    p,
-                                    t(lang, StringKey::RulesDiscard),
-                                    false,
-                                    false,
-                                )),
+                                })),
                         ),
                 ),
         );
     }
 
-    // Existing rules list
-    if view.rules.is_empty() {
-        sec = sec.child(
+    let count = view.rules.len();
+    let needs_model = view.task_models.decision_model.is_empty();
+    let chip = |text: String, color: u32| {
+        div()
+            .flex_none()
+            .px(px(6.))
+            .py(px(1.))
+            .rounded(look.small())
+            .border_1()
+            .border_color(rgb(p.border))
+            .fs_xs()
+            .text_color(rgb(color))
+            .child(text)
+    };
+    let mut list = div().mt(px(12.)).border_t_1().border_color(rgb(p.border));
+    for (i, rule) in view.rules.iter().enumerate() {
+        let id = rule.id;
+        let enabled = rule.enabled;
+        let ai_color = if needs_model { p.danger } else { p.text2 };
+        list = list.child(
             div()
+                .debug_selector(move || format!("rule-row-{i}"))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .px(px(2.))
+                .py(px(9.))
+                .when(i + 1 < count, |el| {
+                    el.border_b_1().border_color(rgb(p.border))
+                })
+                .child(
+                    small_switch(p, enabled)
+                        .id(("rule-en", id as u64))
+                        .debug_selector(move || format!("rule-en-{id}"))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            if let Some(r) = v.rules.iter_mut().find(|r| r.id == id) {
+                                r.enabled = !enabled;
+                            }
+                            cx.emit(SettingsAction::ToggleRule {
+                                id,
+                                enabled: !enabled,
+                            });
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .fs_md()
+                        .text_color(rgb(if enabled { p.text } else { p.text2 }))
+                        .child(one_line(rule.name.clone())),
+                )
+                .when(rule.has_ai_condition, |el| {
+                    el.child(chip(
+                        t(lang, StringKey::RuleAiCondition).to_owned(),
+                        ai_color,
+                    ))
+                })
+                .when(rule.hit_count > 0, |el| {
+                    el.child(chip(format!("{}×", rule.hit_count), p.text2))
+                })
+                .child(
+                    div()
+                        .id(("rule-del", id as u64))
+                        .debug_selector(move || format!("rule-del-{id}"))
+                        .flex_none()
+                        .px(px(6.))
+                        .py(px(4.))
+                        .rounded(look.small())
+                        .fs_sm()
+                        .text_color(rgb(p.text3))
+                        .hover(|el| el.bg(rgb(p.hover)))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.rules.retain(|r| r.id != id);
+                            cx.emit(SettingsAction::DeleteRule { id });
+                            cx.notify();
+                        }))
+                        .child("×"),
+                ),
+        );
+    }
+    if needs_model && view.rules.iter().any(|rule| rule.has_ai_condition) {
+        list = list.child(
+            div()
+                .px(px(2.))
+                .pt(px(6.))
                 .fs_sm()
+                .text_color(rgb(p.danger))
+                .child(t(lang, StringKey::RuleAiNeedsModel)),
+        );
+    }
+    if view.rules.is_empty() {
+        list = list.child(
+            div()
+                .px(px(2.))
+                .pt(px(9.))
+                .fs_sm()
+                .line_height(relative(1.55))
                 .italic()
                 .text_color(rgb(p.text3))
                 .child(t(lang, StringKey::RulesEmpty)),
         );
-    } else {
-        for (i, rule) in view.rules.iter().enumerate() {
-            let id = rule.id;
-            let enabled = rule.enabled;
-            let needs_model = rule.has_ai_condition && view.task_models.decision_model.is_empty();
-            sec = sec.child(
-                div()
-                    .debug_selector(move || format!("rule-row-{i}"))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .py_1p5()
-                    .border_b_1()
-                    .border_color(rgb(p.border))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .flex_1()
-                            .child(
-                                switch_track(p, view.state.theme, enabled, false)
-                                    .id(("rule-en", id as u64))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |v, _, _, cx| {
-                                        if let Some(r) = v.rules.iter_mut().find(|r| r.id == id) {
-                                            r.enabled = !enabled;
-                                        }
-                                        cx.emit(SettingsAction::ToggleRule {
-                                            id,
-                                            enabled: !enabled,
-                                        });
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .fs_sm()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(p.text))
-                                            .child(rule.name.clone()),
-                                    )
-                                    .when(!rule.description.is_empty(), |el| {
-                                        el.child(
-                                            div()
-                                                .fs_sm()
-                                                .text_color(rgb(p.text3))
-                                                .child(rule.description.clone()),
-                                        )
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .when(rule.has_ai_condition, |el| {
-                                el.child(
-                                    div()
-                                        .fs_sm()
-                                        .text_color(rgb(if needs_model {
-                                            p.warning
-                                        } else {
-                                            p.accent
-                                        }))
-                                        .child(if needs_model {
-                                            t(lang, StringKey::RuleAiNeedsModel)
-                                        } else {
-                                            t(lang, StringKey::RuleAiCondition)
-                                        }),
-                                )
-                            })
-                            .when(rule.hit_count > 0, |el| {
-                                el.child(
-                                    div()
-                                        .fs_sm()
-                                        .text_color(rgb(p.text3))
-                                        .child(format!("{}×", rule.hit_count)),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .id(("rule-del", id as u64))
-                                    .cursor_pointer()
-                                    .fs_sm()
-                                    .text_color(rgb(p.danger))
-                                    .on_click(cx.listener(move |v, _, _, cx| {
-                                        v.rules.retain(|r| r.id != id);
-                                        cx.emit(SettingsAction::DeleteRule { id });
-                                        cx.notify();
-                                    }))
-                                    .child("×"),
-                            ),
-                    ),
-            );
-        }
     }
+    sec.child(list)
+}
 
-    sec
+/// The rule in several lines.
+fn pretty(json: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(json)
+        .and_then(|value| serde_json::to_string_pretty(&value))
+        .unwrap_or_else(|_| json.to_owned())
 }

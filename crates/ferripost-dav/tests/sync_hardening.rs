@@ -594,3 +594,39 @@ async fn complete_calendar_list_preserves_unsynced_edits_and_is_bound_to_home() 
     assert!(refresh_calendar_list(&db.conn, &account, &outcome).is_err());
     server.abort();
 }
+
+/// The settings show how the last sync of an account ended.
+#[tokio::test]
+async fn a_sync_records_the_state_of_the_account() {
+    let status = Arc::new(Mutex::new(401));
+    let answer = Arc::clone(&status);
+    let (base, _log, server) = spawn_dav_server(move |_, _, _| ScriptedResponse {
+        status: *answer.lock().expect("status"),
+        content_type: "application/xml; charset=utf-8",
+        body: r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"/>"#.to_owned(),
+    })
+    .await;
+    let db = TestDb::open_in_memory().expect("db");
+    let account = seed_account(&db, &base);
+    let client = loopback_client(&base);
+    let state = || {
+        let sql = "SELECT state, last_error IS NOT NULL FROM cal_accounts WHERE id = ?1";
+        db.conn
+            .query_row(sql, [account.id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+            })
+            .expect("state")
+    };
+
+    for (code, expected) in [
+        (401, ("needs-reauth", true)),
+        (500, ("error", true)),
+        (207, ("idle", false)),
+    ] {
+        *status.lock().expect("status") = code;
+        let result = sync_account(&db.conn, &client, &account, false, 1000).await;
+        assert_eq!(result.is_ok(), code == 207);
+        assert_eq!(state(), (expected.0.to_owned(), expected.1), "HTTP {code}");
+    }
+    server.abort();
+}

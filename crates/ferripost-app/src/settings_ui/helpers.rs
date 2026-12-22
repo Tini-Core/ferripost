@@ -3,65 +3,139 @@
 
 use ferripost_ai::providers::registry::is_loopback_url;
 use ferripost_core::{MeetingRoom, SignatureConfig, https_address, render_signature_text};
-use gpui::{Context, Window};
+use gpui::{App, Context, FocusHandle, SharedString, Window};
 use zeroize::Zeroizing;
 
-use super::SettingsView;
 use super::events::SettingsAction;
 use super::providers::ProfileDraft;
+use super::task_models::ModelTask;
+use super::{AccountNameEdit, SettingsView};
+use crate::select::Select;
+use crate::theme::Palette;
+use crate::ui_kit::Look;
+
+/// How long typing has to rest before a field is saved.
+const SAVE_PAUSE: std::time::Duration = std::time::Duration::from_millis(400);
 
 impl SettingsView {
-    // --- Account inline rename ------------------------------------------------
+    /// The focus handle of a field that belongs to an entry of a list.
+    pub(super) fn field(&self, id: impl Into<SharedString>, cx: &App) -> FocusHandle {
+        self.fields
+            .borrow_mut()
+            .entry(id.into())
+            .or_insert_with(|| cx.focus_handle())
+            .clone()
+    }
 
-    pub(super) fn start_rename_account(
+    /// Runs `save` once the user stopped typing for a moment.
+    pub(super) fn save_soon(
         &mut self,
-        id: u64,
+        id: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+        save: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        self.run_after(SAVE_PAUSE, id, cx, save);
+    }
+
+    /// Runs `then` after a while. The next call with the same `id` replaces it.
+    pub(super) fn run_after(
+        &mut self,
+        pause: std::time::Duration,
+        id: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        let task = cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(pause).await;
+            let _ = view.update(cx, |view, cx| {
+                then(view, cx);
+                cx.notify();
+            });
+        });
+        self.timers.insert(id.into(), task);
+    }
+
+    /// A list of choices at the right of a row. `pick` gets the position.
+    pub(super) fn select(
+        &self,
+        id: impl Into<SharedString>,
+        p: &'static Palette,
+        options: Vec<SharedString>,
+        chosen: Option<usize>,
+        cx: &Context<Self>,
+        pick: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static,
+    ) -> Select {
+        let id: SharedString = id.into();
+        let (toggle, picked) = (cx.weak_entity(), cx.weak_entity());
+        Select::new(id.clone(), Look::new(self.state.theme, p), options)
+            .plain()
+            .chosen(chosen)
+            .open(self.state.open_select.as_ref() == Some(&id))
+            .on_toggle(move |open, _, cx| {
+                let id = id.clone();
+                let _ = toggle.update(cx, |view, cx| {
+                    view.state.open_select = open.then_some(id);
+                    cx.notify();
+                });
+            })
+            .on_pick(move |i, _, cx| {
+                let _ = picked.update(cx, |view, cx| {
+                    view.state.open_select = None;
+                    pick(view, i, cx);
+                    cx.notify();
+                });
+            })
+    }
+
+    // --- Account name ----------------------------------------------------------
+
+    pub(super) fn type_account_name(&mut self, id: u64, text: &str, cx: &mut Context<Self>) {
+        self.account_name = Some(AccountNameEdit {
+            account: id,
+            text: text.to_owned(),
+            saved: false,
+        });
+        let name = text.trim().to_owned();
+        self.save_soon("account-name", cx, move |view, cx| {
+            if name.is_empty() {
+                return;
+            }
+            if let Some(edit) = &mut view.account_name {
+                edit.saved = true;
+            }
+            if let Some(account) = view.state.accounts.iter_mut().find(|a| a.id == id) {
+                account.name = name.clone();
+            }
+            cx.emit(SettingsAction::RenameAccount {
+                account_id: id as i64,
+                name,
+            });
+            cx.notify();
+        });
+    }
+
+    /// Enter and Escape leave the name field; without a name the old one stays.
+    pub(super) fn account_name_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(a) = self.state.accounts.iter().find(|a| a.id == id) {
-            self.rename_account_id = Some(id);
-            self.rename_draft = a.name.clone();
-            window.focus(&self.rename_focus);
-            cx.notify();
+        let key = event.keystroke.key.as_str();
+        if key != "escape" && key != "enter" {
+            return;
         }
-    }
-
-    pub(super) fn handle_rename_key(
-        &mut self,
-        id: u64,
-        event: &gpui::KeyDownEvent,
-        cx: &mut Context<Self>,
-    ) {
-        match event.keystroke.key.as_str() {
-            "escape" => {
-                cx.stop_propagation();
-                self.rename_account_id = None;
-                self.rename_draft.clear();
-                cx.notify();
-            }
-            "enter" => {
-                cx.stop_propagation();
-                let next = self
-                    .rename_draft
-                    .trim()
-                    .chars()
-                    .take(40)
-                    .collect::<String>();
-                self.rename_account_id = None;
-                if !next.is_empty() {
-                    if let Some(a) = self.state.accounts.iter_mut().find(|a| a.id == id) {
-                        a.name = next.clone();
-                    }
-                    cx.emit(SettingsAction::RenameAccount {
-                        account_id: id as i64,
-                        name: next,
-                    });
-                }
-                cx.notify();
-            }
-            _ => {}
+        cx.stop_propagation();
+        let unsaved = self
+            .account_name
+            .as_ref()
+            .is_some_and(|edit| !edit.saved && (key == "escape" || edit.text.trim().is_empty()));
+        if unsaved {
+            self.timers.remove("account-name");
+            self.account_name = None;
         }
+        window.focus(&self.focus);
+        cx.notify();
     }
 
     // --- SignatureEditor helpers ---------------------------------------------
@@ -180,52 +254,21 @@ impl SettingsView {
         }
     }
 
-    // --- Writing style instructions ------------------------------------------
+    // --- Writing style rules ---------------------------------------------------
 
-    pub(super) fn toggle_style_instructions(
-        &mut self,
-        account_id: u64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.style_instr_editing == Some(account_id) {
-            self.style_instr_editing = None;
-            let instr = self
-                .writing_styles
-                .get(&account_id)
-                .map(|w| w.instructions.clone())
-                .unwrap_or_default();
+    pub(super) fn type_style_rules(&mut self, id: u64, text: &str, cx: &mut Context<Self>) {
+        let style = self.writing_styles.entry(id).or_default();
+        style.instructions = text.to_owned();
+        self.rules_saved = None;
+        let instructions = text.trim().to_owned();
+        self.save_soon(format!("style-rules-{id}"), cx, move |view, cx| {
+            view.rules_saved = Some(id);
             cx.emit(SettingsAction::SaveStyleInstructions {
-                account_id: account_id as i64,
-                instructions: instr,
-            });
-        } else {
-            self.style_instr_editing = Some(account_id);
-            window.focus(&self.style_instr_focus);
-        }
-        cx.notify();
-    }
-
-    pub(super) fn handle_style_instr_key(
-        &mut self,
-        account_id: u64,
-        event: &gpui::KeyDownEvent,
-        cx: &mut Context<Self>,
-    ) {
-        if event.keystroke.key == "escape" || event.keystroke.key == "enter" {
-            cx.stop_propagation();
-            self.style_instr_editing = None;
-            let instr = self
-                .writing_styles
-                .get(&account_id)
-                .map(|w| w.instructions.clone())
-                .unwrap_or_default();
-            cx.emit(SettingsAction::SaveStyleInstructions {
-                account_id: account_id as i64,
-                instructions: instr,
+                account_id: id as i64,
+                instructions,
             });
             cx.notify();
-        }
+        });
     }
 
     // --- Re-auth IMAP password -----------------------------------------------
@@ -359,41 +402,30 @@ impl SettingsView {
         }
     }
 
-    pub(super) fn handle_task_model_key(
+    pub(super) fn assign_model(
         &mut self,
-        task: &'static str,
-        profile_id: &str,
-        event: &gpui::KeyDownEvent,
+        task: ModelTask,
+        profile: &str,
+        model: &str,
         cx: &mut Context<Self>,
     ) {
-        if event.keystroke.key == "escape" || event.keystroke.key == "enter" {
-            cx.stop_propagation();
-            self.task_model_editing = None;
-            let model = match task {
-                "triage" => self.task_models.triage_model.clone(),
-                "draft" => self.task_models.draft_model.clone(),
-                "decision" => self.task_models.decision_model.clone(),
-                "stt" => self.task_models.stt_model.clone(),
-                _ => String::new(),
-            };
-            cx.emit(SettingsAction::SetTaskModel {
-                task: task.to_owned(),
-                profile_id: profile_id.to_owned(),
-                model,
-            });
-            cx.notify();
-        }
+        self.set_task_assignment_local(task.key(), profile, model);
+        cx.emit(SettingsAction::SetTaskModel {
+            task: task.key().to_owned(),
+            profile_id: profile.to_owned(),
+            model: model.to_owned(),
+        });
+        self.load_models(profile, cx);
     }
 
-    pub(super) fn set_task_model(&mut self, task: &str, model: &str) {
-        let field = match task {
-            "triage" => &mut self.task_models.triage_model,
-            "draft" => &mut self.task_models.draft_model,
-            "decision" => &mut self.task_models.decision_model,
-            "stt" => &mut self.task_models.stt_model,
-            _ => return,
-        };
-        *field = model.to_owned();
+    /// Asks for the models of a provider unless they are known.
+    pub(super) fn load_models(&self, profile: &str, cx: &mut Context<Self>) {
+        let known = self.ai_profiles.iter().any(|p| p.id == profile);
+        if known && !self.profile_models.contains_key(profile) {
+            cx.emit(SettingsAction::LoadModels {
+                profile_id: profile.to_owned(),
+            });
+        }
     }
 
     // --- Rules helpers -------------------------------------------------------
@@ -411,33 +443,46 @@ impl SettingsView {
 
     // --- Invitations helpers -------------------------------------------------
 
-    pub(super) fn add_meeting_room_draft(&mut self, cx: &mut Context<Self>) {
-        let name = self.room_draft_name.trim().to_owned();
-        let Some(url) = https_address(Some(&self.room_draft_url)) else {
-            return;
-        };
-        if name.is_empty() || self.state.meeting_rooms.len() >= ferripost_core::MAX_MEETING_ROOMS {
-            return;
-        }
-        self.state.meeting_rooms.push(MeetingRoom { name, url });
-        self.room_draft_name.clear();
-        self.room_draft_url.clear();
-        self.emit_invite_prefs(cx);
+    /// Changes a video call setting and saves it after a pause.
+    pub(super) fn edit_calls(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut super::SettingsState),
+    ) {
+        edit(&mut self.state);
+        self.save_soon("calls", cx, |view, cx| {
+            view.timers.remove("calls");
+            view.emit_invite_prefs(cx);
+            cx.notify();
+        });
         cx.notify();
     }
 
-    pub(super) fn emit_invite_prefs(&self, cx: &mut Context<Self>) {
-        let jitsi = if self.state.jitsi_server.trim().is_empty() {
-            String::new()
+    /// Saves the invitation settings, but no address that is not https and no
+    /// room that is only half filled in.
+    pub(super) fn emit_invite_prefs(&mut self, cx: &mut Context<Self>) {
+        let jitsi = self.state.jitsi_server.trim();
+        let jitsi_server = if jitsi.is_empty() {
+            Some(String::new())
         } else {
-            https_address(Some(&self.state.jitsi_server)).unwrap_or_default()
+            https_address(Some(jitsi))
         };
-        let rooms_json =
-            serde_json::to_string(&self.state.meeting_rooms).unwrap_or_else(|_| "[]".into());
+        let rooms: Option<Vec<MeetingRoom>> = self
+            .state
+            .meeting_rooms
+            .iter()
+            .filter(|room| !(room.name.trim().is_empty() && room.url.trim().is_empty()))
+            .map(|room| {
+                let name = room.name.trim().to_owned();
+                let url = https_address(Some(&room.url))?;
+                (!name.is_empty()).then_some(MeetingRoom { name, url })
+            })
+            .collect();
+        self.rooms_error = rooms.is_none();
         cx.emit(SettingsAction::SaveInvitePrefs {
             guest_updates: self.state.guest_updates.clone(),
-            jitsi_server: jitsi,
-            rooms_json,
+            jitsi_server,
+            rooms_json: rooms.and_then(|rooms| serde_json::to_string(&rooms).ok()),
         });
     }
 }

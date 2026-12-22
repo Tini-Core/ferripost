@@ -47,7 +47,14 @@ impl MailSessions {
         account: &repos::AccountRecord,
         cancel: &CancellationToken,
     ) -> Result<Arc<dyn ImapSession>, AppError> {
-        services.oauth.refresh(account).await?;
+        services
+            .oauth
+            .refresh(account)
+            .await
+            .map_err(|error| match error {
+                AppError::PolicyDenied => ferripost_mail::imap::sign_in_rejected(),
+                error => error,
+            })?;
         let mode = self.tls_mode(account, cancel).await;
         let config = resolve_imap_config(services, account, mode)?;
         Ok(Arc::new(WireImapSession::new(config)))

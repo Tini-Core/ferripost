@@ -22,64 +22,12 @@ async fn sync_calendar_accounts(
 ) -> Result<(), AppError> {
     let mut failed = false;
     for (id, _) in services.calendar_accounts()? {
-        let Some(account) = services
-            .db()
-            .read(|conn| {
-                ferripost_dav::calendar::repo::get_cal_account(conn, id)
-                    .map_err(super::super::services::dav_sq)
-            })
-            .map_err(|_| AppError::Unavailable)?
-        else {
-            continue;
-        };
         if cancel.is_cancelled() {
             return Err(AppError::Cancelled);
         }
-        // The DAV password lives in the vault under the cal-account label.
-        let label = format!("cal-account:{}:password", account.id);
-        let Ok(password) = super::vault_string(services, &label) else {
-            continue;
-        };
-        let opts = match ferripost_dav::dav::DavClientOptions::new(
-            account.username.clone(),
-            password,
-            &account.server_url,
-        ) {
-            Ok(opts) => opts,
-            Err(_) => {
-                failed = true;
-                continue;
-            }
-        };
-        let client = match ferripost_dav::dav::DavHttpClient::new(opts) {
-            Ok(client) => client,
-            Err(_) => {
-                failed = true;
-                continue;
-            }
-        };
-        let now_ms = chrono::Local::now().timestamp_millis();
-        // sync_account holds &Connection across network awaits — use the
-        // dedicated connection (same pattern as the network stage).
-        match services.db().dedicated_connection() {
-            Ok(conn) => {
-                if ferripost_dav::calendar::sync::sync_account(
-                    &conn, &client, &account, false, now_ms,
-                )
-                .await
-                .is_err()
-                {
-                    failed = true;
-                    eprintln!("ferripost caldav sync failed for account {}", account.id);
-                } else {
-                    services
-                        .events()
-                        .publish(ferripost_core::AppEvent::CalendarsRefreshed);
-                }
-            }
-            Err(_) => {
-                failed = true;
-            }
+        if let Err(error) = super::super::caldav::sync_account_now(services, id).await {
+            failed = true;
+            eprintln!("ferripost caldav sync failed for account {id}: {error:?}");
         }
     }
     if failed {

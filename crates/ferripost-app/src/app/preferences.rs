@@ -1,9 +1,9 @@
 //! Keep the workspace, settings controls and durable preferences in sync.
-use crate::settings_ui::{AccountEntry, ColorMode, SettingsState, SyncState};
+use crate::settings_ui::{ColorMode, SettingsState};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use ferripost_core::{AiPolicy, AppError, KeyLookup, ORG_CONFIG, SettingsValue};
-use ferripost_db::repos::{self, CredentialType};
+use ferripost_db::repos;
 use ferripost_security::{LockChanges, Reauth};
 use gpui::Context;
 use std::sync::Arc;
@@ -222,32 +222,9 @@ impl Shell {
                 let lock = services.lock_manager();
                 state.app_lock = lock.is_enabled();
                 state.app_lock_minutes = lock.idle_minutes();
-                let counts = services
-                    .db()
-                    .read(|conn| {
-                        repos::message_counts_by_account(conn)
-                            .map_err(ferripost_db::DbError::into_rusqlite)
-                    })
-                    .unwrap_or_default();
-                state.accounts = self
-                    .accounts
-                    .iter()
-                    .enumerate()
-                    .map(|(index, a)| AccountEntry {
-                        id: a.id.unsigned_abs(),
-                        name: a.account_name.clone(),
-                        email: a.email.clone(),
-                        color: crate::calendar_ui::calendar_color(a.color.as_deref(), index),
-                        sync_state: SyncState::Synced,
-                        message_count: counts.get(&a.id).copied().unwrap_or(0),
-                        signature: a.signature.clone().unwrap_or_default(),
-                        sync_days: a.sync_days.and_then(|days| days.try_into().ok()),
-                        oauth: matches!(
-                            a.credential_type,
-                            CredentialType::OauthGoogle | CredentialType::OauthMs
-                        ),
-                    })
-                    .collect();
+                let language = state.language;
+                state.accounts =
+                    super::accounts::account_entries(services, &self.accounts, language);
                 let loaded = services.db().read_err(|conn| {
                     for (key, _) in preferences(state) {
                         if let Some(value) = repos::get_setting(conn, key)? {

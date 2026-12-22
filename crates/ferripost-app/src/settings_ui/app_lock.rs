@@ -173,7 +173,7 @@ pub fn render_app_lock_rows(
         false,
         s.focused_setting == "appLock",
         Some(
-            switch_track(p, s.theme, enabled, false)
+            switch_track(p, enabled, false)
                 .id("app-lock-switch")
                 .cursor_pointer()
                 .debug_selector(|| "app-lock-switch".into())

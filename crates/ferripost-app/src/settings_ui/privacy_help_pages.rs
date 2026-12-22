@@ -1,7 +1,7 @@
 //! Settings › Privacy & security and Settings › Help.
 
 use crate::type_scale::TypeScale as _;
-use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, rgb};
 
 use ferripost_core::i18n::{StringKey, fmt, t};
 
@@ -9,12 +9,62 @@ use crate::theme::Palette;
 
 use super::rows::{
     NoteTone, block_row, link_text, note_line, org_locked_badge, page_head, section_header,
-    segment, segmented_track, setting_row, switch_track,
+    segment, segmented_track, setting_row, sub_row, switch_track,
 };
 use super::{SettingsState, SettingsView};
 
 /// The app-lock idle timeout choices in minutes (`APP_LOCK_MINUTES`).
 pub const APP_LOCK_MINUTES: [u32; 5] = [0, 1, 5, 15, 60];
+
+/// A setting with a few named choices, or the badge of the organization that
+/// decides it.
+#[allow(clippy::too_many_arguments)]
+fn choice_row<T: Copy + PartialEq + 'static>(
+    s: &SettingsState,
+    p: &'static Palette,
+    (id, expert): (&'static str, bool),
+    (label, note): (StringKey, StringKey),
+    choices: &[(T, StringKey)],
+    current: T,
+    set: fn(&mut SettingsState, T),
+    cx: &mut Context<SettingsView>,
+) -> AnyElement {
+    let lang = s.language;
+    let control = if s.is_locked(id) {
+        org_locked_badge(p, lang).into_any_element()
+    } else {
+        let choices = choices
+            .iter()
+            .enumerate()
+            .map(|(i, &(value, label))| {
+                let name = SharedString::from(format!("{id}-{i}"));
+                div()
+                    .id(name.clone())
+                    .debug_selector(move || name.to_string())
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        set(&mut view.state, value);
+                        cx.notify();
+                    }))
+                    .child(segment(p, s.theme, t(lang, label), value == current, false))
+                    .into_any_element()
+            })
+            .collect();
+        segmented_track(p, s.theme, choices).into_any_element()
+    };
+    setting_row(
+        p,
+        lang,
+        id,
+        t(lang, label),
+        Some(t(lang, note)),
+        expert,
+        s.focused_setting == id,
+        Some(control),
+        None,
+    )
+    .into_any_element()
+}
 
 /// A toggle row: label left, switch right.
 #[allow(clippy::too_many_arguments)]
@@ -44,7 +94,7 @@ fn toggle_row(
                     cx.notify();
                 }))
             })
-            .child(switch_track(p, s.theme, checked, disabled))
+            .child(switch_track(p, checked, disabled))
             .into_any_element()
     };
     setting_row(
@@ -119,7 +169,7 @@ pub fn render_privacy(
         cx,
     ));
     if s.block_images {
-        page = page.child(toggle_row(
+        page = page.child(sub_row(toggle_row(
             s,
             p,
             "verifiedOnly",
@@ -131,7 +181,7 @@ pub fn render_privacy(
             false,
             |view| view.state.verified_only = !view.state.verified_only,
             cx,
-        ));
+        )));
     }
     page = page.child(toggle_row(
         s,
@@ -167,210 +217,93 @@ pub fn render_privacy(
         t(lang, StringKey::SetEncryption),
         false,
     ));
-    // OpenPGP own keys & peer keys with interactive actions + PQ badge.
-    page = page.child(
-        block_row(
-            p,
-            "pgpKeys",
-            s.focused_setting == "pgpKeys",
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .fs_sm()
-                                .text_color(rgb(p.text2))
-                                .child(t(lang, StringKey::PgpIntro)),
-                        )
-                        .child(
-                            div()
-                                .px_1()
-                                .rounded(px(3.))
-                                .bg(rgb(p.accent_subtle))
-                                .fs_sm()
-                                .text_color(rgb(p.accent))
-                                .child(t(lang, StringKey::PgpPqBadge)),
-                        ),
-                )
-                .child(super::encryption::render_pgp_keys_panel(view, p, cx))
-                .into_any_element(),
-        )
-        .into_any_element(),
-    );
-    // Encrypt-by-default: org-policy lockable.
-    let encrypt_locked = s.is_locked("pgp.encryptDefault");
-    page = page.child(toggle_row(
+    page = page.child(block_row(
+        p,
+        "pgpKeys",
+        s.focused_setting == "pgpKeys",
+        view.pgp_keys(p, cx).into_any_element(),
+    ));
+    page = page.child(choice_row(
         s,
         p,
-        "pgp.encryptDefault",
-        t(lang, StringKey::PgpEncryptHead),
-        None,
-        false,
+        ("pgp.encryptDefault", false),
+        (StringKey::PgpEncryptHead, StringKey::PgpEncryptNote),
+        &[
+            (true, StringKey::PgpEncryptAuto),
+            (false, StringKey::PgpEncryptAsk),
+        ],
         s.pgp_encrypt_default,
-        encrypt_locked,
-        encrypt_locked,
-        |view| view.state.pgp_encrypt_default = !view.state.pgp_encrypt_default,
+        |s, value| s.pgp_encrypt_default = value,
         cx,
     ));
-    if expert {
-        let autocrypt_locked = s.is_locked("pgp.autocrypt");
-        page = page.child(toggle_row(
+    const ON_OFF: [(bool, StringKey); 2] = [(true, StringKey::PgpOn), (false, StringKey::PgpOff)];
+    if expert && !view.own_pgp_keys.is_empty() {
+        page = page.child(choice_row(
             s,
             p,
-            "pgp.autocrypt",
-            t(lang, StringKey::PgpAutocryptHead),
-            Some(t(lang, StringKey::PgpAutocryptNote)),
-            true,
+            ("pgp.autocrypt", true),
+            (StringKey::PgpAutocryptHead, StringKey::PgpAutocryptNote),
+            &ON_OFF,
             s.pgp_autocrypt,
-            autocrypt_locked,
-            autocrypt_locked,
-            |view| view.state.pgp_autocrypt = !view.state.pgp_autocrypt,
+            |s, value| s.pgp_autocrypt = value,
             cx,
         ));
-        let pq_locked = s.is_locked("pgp.postQuantum");
-        page = page.child(toggle_row(
+        page = page.child(choice_row(
             s,
             p,
-            "pgp.postQuantum",
-            t(lang, StringKey::PgpPqHead),
-            Some(t(lang, StringKey::PgpPqNote)),
-            true,
+            ("pgp.postQuantum", true),
+            (StringKey::PgpPqHead, StringKey::PgpPqNote),
+            &ON_OFF,
             s.pgp_post_quantum,
-            pq_locked,
-            pq_locked,
-            |view| view.state.pgp_post_quantum = !view.state.pgp_post_quantum,
+            |s, value| s.pgp_post_quantum = value,
             cx,
         ));
-        // OpenPGP key lookup (WKD/keyserver): org-policy lockable enum.
-        let lookup_locked = s.is_locked("pgp.keyLookup");
-        let lookup_options: Vec<AnyElement> = [
-            (2u8, StringKey::PgpLookupAll),
-            (1u8, StringKey::PgpLookupWkd),
-            (0u8, StringKey::PgpLookupOff),
-        ]
-        .into_iter()
-        .map(|(value, label_key)| {
-            let selected = s.pgp_key_lookup == value;
-            div()
-                .id(SharedString::from(format!("lookup-{value}")))
-                .cursor_pointer()
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.state.pgp_key_lookup = value;
-                    cx.notify();
-                }))
-                .child(segment(
-                    p,
-                    s.theme,
-                    t(lang, label_key),
-                    selected,
-                    lookup_locked,
-                ))
-                .into_any_element()
-        })
-        .collect();
-        page = page.child(
-            setting_row(
-                p,
-                lang,
-                "pgp.keyLookup",
-                t(lang, StringKey::PgpLookupHead),
-                Some(t(lang, StringKey::PgpLookupNote)),
-                true,
-                s.focused_setting == "pgp.keyLookup",
-                if lookup_locked {
-                    Some(org_locked_badge(p, lang).into_any_element())
-                } else {
-                    Some(segmented_track(p, s.theme, lookup_options).into_any_element())
-                },
-                None,
-            )
-            .into_any_element(),
-        );
-        // AI policy for encrypted mail (Off / Local / All): org-policy lockable.
-        let ai_policy_locked = s.is_locked("pgp.aiPolicy");
-        let ai_policy_options: Vec<AnyElement> = [
-            (0u8, StringKey::PgpAiOff),
-            (1u8, StringKey::PgpAiLocal),
-            (2u8, StringKey::PgpAiAll),
-        ]
-        .into_iter()
-        .map(|(value, label_key)| {
-            let selected = s.pgp_ai_policy == value;
-            div()
-                .id(SharedString::from(format!("ai-policy-{value}")))
-                .cursor_pointer()
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.state.pgp_ai_policy = value;
-                    cx.notify();
-                }))
-                .child(segment(
-                    p,
-                    s.theme,
-                    t(lang, label_key),
-                    selected,
-                    ai_policy_locked,
-                ))
-                .into_any_element()
-        })
-        .collect();
-        page = page.child(
-            setting_row(
-                p,
-                lang,
-                "pgp.aiPolicy",
-                t(lang, StringKey::PgpAiHead),
-                Some(t(lang, StringKey::PgpAiNote)),
-                true,
-                s.focused_setting == "pgp.aiPolicy",
-                if ai_policy_locked {
-                    Some(org_locked_badge(p, lang).into_any_element())
-                } else {
-                    Some(segmented_track(p, s.theme, ai_policy_options).into_any_element())
-                },
-                None,
-            )
-            .into_any_element(),
-        );
-        page = page.child(toggle_row(
+    }
+    if expert {
+        page = page.child(choice_row(
             s,
             p,
-            "smime.sign",
-            t(lang, StringKey::SmimeSignHead),
-            Some(t(lang, StringKey::SmimeSignNote)),
-            true,
-            s.smime_sign,
-            false,
-            false,
-            |view| view.state.smime_sign = !view.state.smime_sign,
+            ("pgp.keyLookup", true),
+            (StringKey::PgpLookupHead, StringKey::PgpLookupNote),
+            &[
+                (2, StringKey::PgpLookupAll),
+                (1, StringKey::PgpLookupWkd),
+                (0, StringKey::PgpLookupOff),
+            ],
+            s.pgp_key_lookup,
+            |s, value| s.pgp_key_lookup = value,
             cx,
         ));
-        // S/MIME certificates.
-        page = page.child(
-            block_row(
-                p,
-                "smime",
-                s.focused_setting == "smime",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .fs_sm()
-                            .text_color(rgb(p.text2))
-                            .child(t(lang, StringKey::SmimeCertsHead)),
-                    )
-                    .child(super::encryption::render_smime_certs_panel(view, p, cx))
-                    .into_any_element(),
-            )
-            .into_any_element(),
-        );
+        page = page.child(choice_row(
+            s,
+            p,
+            ("pgp.aiPolicy", true),
+            (StringKey::PgpAiHead, StringKey::PgpAiNote),
+            &[
+                (1, StringKey::PgpAiLocal),
+                (0, StringKey::PgpAiOff),
+                (2, StringKey::PgpAiAll),
+            ],
+            s.pgp_ai_policy,
+            |s, value| s.pgp_ai_policy = value,
+            cx,
+        ));
+        page = page.child(choice_row(
+            s,
+            p,
+            ("smime.sign", true),
+            (StringKey::SmimeSignHead, StringKey::SmimeSignNote),
+            &ON_OFF,
+            s.smime_sign,
+            |s, value| s.smime_sign = value,
+            cx,
+        ));
+        page = page.child(block_row(
+            p,
+            "smime",
+            s.focused_setting == "smime",
+            view.smime_certificates(p, cx).into_any_element(),
+        ));
     }
 
     // ── App lock ────────────────────────────────────────────────

@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::providers::{LlmRequest, ProfilePreset, message_protection_class};
 use crate::tasks::ResolvedTask;
-use crate::triage::input::local_stamp;
+use crate::triage::input::{OutputLanguage, local_stamp};
 use crate::untrusted::{
     UNTRUSTED_SYSTEM_NOTE, sanitize_untrusted, sanitize_untrusted_line, wrap_untrusted,
 };
@@ -54,6 +54,10 @@ pub enum DraftTask {
         account_id: i64,
         to: Vec<String>,
         subject: String,
+    },
+    /// A reply to a made-up mail that shows the style of an account.
+    Sample {
+        account_id: i64,
     },
 }
 
@@ -188,7 +192,9 @@ impl DraftEngine {
                 )
                 .optional()
             })?,
-            DraftTask::New { account_id, .. } => Some(*account_id),
+            DraftTask::New { account_id, .. } | DraftTask::Sample { account_id } => {
+                Some(*account_id)
+            }
         }
         .ok_or(AppError::InvalidInput)?;
         // Without a profile the style is learned now; it takes milliseconds.
@@ -208,6 +214,7 @@ impl DraftEngine {
                 }
                 DraftTask::FollowUp { message_id } => writer.follow_up(*message_id, request),
                 DraftTask::New { to, subject, .. } => writer.new_mail(to, subject, request),
+                DraftTask::Sample { .. } => writer.sample().map(Some),
             }
         })?;
         prompt.ok_or(AppError::InvalidInput)
@@ -612,6 +619,41 @@ impl<'a> Writer<'a> {
             signature: self.signature.clone(),
             wants_subject,
         }))
+    }
+
+    /// The made-up mail is in the language of the app.
+    fn sample(&self) -> ferripost_db::Result<Prompt> {
+        let mail = match OutputLanguage::from_settings(self.conn)? {
+            OutputLanguage::English => {
+                "Hi,\ncould you let me know by Friday whether the meeting on Tuesday at 3 pm \
+                 works for you?\nBest regards\nAlex"
+            }
+            OutputLanguage::German => {
+                "Hallo,\nkönntest du mir bis Freitag kurz Rückmeldung geben, ob der Termin am \
+                 Dienstag um 15 Uhr für dich klappt?\nViele Grüße\nAlex"
+            }
+        };
+        let system = format!(
+            "{}\nYou draft email replies for {}.\n{UNTRUSTED_SYSTEM_NOTE}\nRules:\n\
+             - Output ONLY the email text.\n{BASE_STYLE_RULES}{}{}{}",
+            current_date_line(),
+            self.owner,
+            self.profile_block(),
+            self.instructions_block(),
+            self.examples_block(None)?,
+        );
+        Ok(Prompt {
+            system,
+            user: format!(
+                "Test message:\n---\n{mail}\n---\n\
+                 Write a reply accepting it, in the language of the test message."
+            ),
+            temperature: 0.7,
+            max_tokens: 400,
+            protection: ProtectedMailClass::Plain,
+            signature: self.signature.clone(),
+            wants_subject: false,
+        })
     }
 
     fn profile_block(&self) -> String {

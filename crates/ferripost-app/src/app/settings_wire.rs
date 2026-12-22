@@ -4,26 +4,21 @@
 //! models, Mail rules, Calendar/CardDAV/Tasks/Invitations, Privacy PGP/S/MIME,
 //! NetworkConnections, and DiagnosticsPanel.
 
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
+use ferripost_ai::drafts::{DraftEvent, DraftRequest, DraftTask};
 use ferripost_ai::providers::registry::{ProfileInput, ProfilePatch, ProfileRegistry};
 use ferripost_ai::providers::{ChatCompletionsProvider, ResponsesProvider};
 use ferripost_core::i18n::{self, StringKey, t};
-use ferripost_core::{AccountId, AppEvent, encode_data_uri};
+use ferripost_core::{AppError, encode_data_uri};
 use ferripost_dav::calendar::repo as cal_repo;
 use ferripost_dav::contacts as card_repo;
 use ferripost_db::repos::{self, AccountUpdate};
-use ferripost_security::pgp::keystore::{
-    PgpKeyStore, delete_own_key, export_own_key_backup, extend_own_key, generate_own_key,
-    import_own_key, import_peer_key,
-};
-use ferripost_security::smime::certstore::{CertStore, import_p12};
 use gpui::Context;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-use crate::chrome::ai_status::AiHealthState;
-use crate::settings_ui::{DraftRulePreview, SettingsAction};
+use crate::settings_ui::{DraftRulePreview, SettingsAction, WritingStyleView};
 use crate::shell::Shell;
 
 use super::accounts::{publish_account_changed, reload_accounts};
@@ -218,54 +213,32 @@ impl Shell {
                     repos::set_setting(tx, &key, &instructions)
                         .map_err(ferripost_db::DbError::into_rusqlite)
                 });
-                let msg = t(self.state.read(cx).language, StringKey::VoiceRulesSaved).to_owned();
-                self.push_info_toast(msg, now_ms, cx);
             }
 
             SettingsAction::RelearnStyle { account_id } => {
                 let db = self.services.db().clone();
-                let uid = account_id.unsigned_abs();
-                let count = super::ai_setup::train_account_style(&db, account_id);
-                self.settings.update(cx, |v, cx| {
-                    let st = v.writing_styles.entry(uid).or_default();
-                    st.relearning = false;
-                    match count {
-                        Some(n) => {
-                            st.sample_count = n as u64;
-                            st.status_note = Some("✓ Updated".into());
+                let work = cx
+                    .background_executor()
+                    .spawn(async move { ferripost_ai::drafts::learn_profile(&db, account_id) });
+                cx.spawn(async move |shell, cx| {
+                    let learned = matches!(work.await, Ok(Some(_)));
+                    let _ = shell.update(cx, |shell, cx| {
+                        let lang = shell.state.read(cx).language;
+                        shell.set_style_view(account_id, cx, |style| {
+                            style.relearning = false;
+                            style.failure =
+                                (!learned).then(|| t(lang, StringKey::VoiceNoSent).to_owned());
+                        });
+                        if learned {
+                            shell.toast_key(StringKey::ToastVoiceRefreshed, cx);
+                            shell.hydrate_settings_panels(cx);
                         }
-                        None => {
-                            st.status_note =
-                                Some(t(v.state.language, StringKey::NoProfileYet).into());
-                        }
-                    }
-                    cx.notify();
-                });
-                if count.is_some() {
-                    self.hydrate_settings_panels(cx);
-                }
+                    });
+                })
+                .detach();
             }
 
-            SettingsAction::PreviewStyle { account_id } => {
-                let uid = account_id.unsigned_abs();
-                let instr = self
-                    .settings
-                    .read(cx)
-                    .writing_styles
-                    .get(&uid)
-                    .map(|s| s.instructions.clone())
-                    .unwrap_or_default();
-                let preview = if instr.trim().is_empty() {
-                    "Thanks for reaching out — sounds great, I'll follow up tomorrow morning."
-                        .to_owned()
-                } else {
-                    format!("Sample reply ({instr}): Thanks for the note — happy to proceed!")
-                };
-                self.settings.update(cx, |v, cx| {
-                    v.writing_styles.entry(uid).or_default().preview_reply = Some(preview);
-                    cx.notify();
-                });
-            }
+            SettingsAction::PreviewStyle { account_id } => self.sample_reply(account_id, cx),
 
             SettingsAction::ReauthOAuth { account_id } => {
                 let Some(acc) = self.accounts.iter().find(|a| a.id == account_id).cloned() else {
@@ -373,38 +346,6 @@ impl Shell {
 
             SettingsAction::TestFerrisHealth => {
                 self.refresh_ai_status(cx);
-                let health_ok = self
-                    .ai_health
-                    .as_ref()
-                    .map(|h| h.state == AiHealthState::Ok);
-                let health_detail = self.ai_health.as_ref().map(|h| match h.state {
-                    AiHealthState::Ok => {
-                        t(self.state.read(cx).language, StringKey::AiStatusReady).to_owned()
-                    }
-                    AiHealthState::Unreachable => {
-                        let names = h
-                            .providers
-                            .iter()
-                            .filter(|p| !p.ok)
-                            .map(|p| p.name.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        i18n::fmt(
-                            self.state.read(cx).language,
-                            StringKey::AiStatusUnreachable,
-                            &[("names", &names)],
-                        )
-                    }
-                    AiHealthState::Off => {
-                        t(self.state.read(cx).language, StringKey::AiStatusOff).to_owned()
-                    }
-                });
-                self.settings.update(cx, |v, cx| {
-                    v.state.ferris_testing = false;
-                    v.state.ferris_health_ok = health_ok;
-                    v.state.ferris_health_detail = health_detail;
-                    cx.notify();
-                });
             }
 
             SettingsAction::SaveAiProfile {
@@ -467,6 +408,25 @@ impl Shell {
                     let _ = reg.clear_profile_key(&id);
                     self.hydrate_settings_panels(cx);
                 }
+            }
+
+            SettingsAction::LoadModels { profile_id } => {
+                let registry = self.services.ai_registry().clone();
+                let Some(runtime) = self.services.tokio() else {
+                    return;
+                };
+                let settings = self.settings.clone();
+                let id = profile_id.clone();
+                let work = runtime.spawn(async move { profile_models(&registry, &id).await });
+                cx.spawn(async move |_, cx| {
+                    if let Ok(Some(models)) = work.await {
+                        let _ = settings.update(cx, |view, cx| {
+                            view.profile_models.insert(profile_id, models);
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
             }
 
             SettingsAction::TestAiProfile { id } => {
@@ -566,54 +526,94 @@ impl Shell {
 
             SettingsAction::RefreshCalAccount { account_id } => {
                 let services = self.services.clone();
+                // Shows when it ended through `CalendarsRefreshed`.
                 super::background::spawn_dedicated(
                     "ferripost-caldav-refresh",
                     move || async move {
                         let _ = super::caldav::sync_account_now(&services, account_id).await;
                     },
                 );
-                self.reload_calendars(cx);
-            }
-
-            SettingsAction::TestCalAccount { account_id } => {
-                let services = self.services.clone();
-                let settings = self.settings.clone();
-                super::background::spawn_dedicated(
-                    "ferripost-caldav-test-acc",
-                    move || async move {
-                        let res = super::caldav::sync_account_now(&services, account_id).await;
-                        let _ = res;
-                    },
-                );
-                settings.update(cx, |v, cx| {
-                    if let Some(a) = v.cal_account_cards.iter_mut().find(|a| a.id == account_id) {
-                        a.test_status = Some("✓ Sync triggered".into());
+                self.settings.update(cx, |view, cx| {
+                    for account in &mut view.cal_account_cards {
+                        if account.id == account_id {
+                            account.state = "syncing".into();
+                        }
                     }
                     cx.notify();
                 });
+            }
+
+            SettingsAction::SyncAccount { .. } => {
+                self.sync_now(cx);
+            }
+
+            SettingsAction::TestCalAccount { account_id } => {
+                let Some(runtime) = self.services.tokio() else {
+                    return;
+                };
+                let services = self.services.clone();
+                let work = runtime
+                    .spawn(async move { super::caldav::test_account(&services, account_id).await });
+                cx.spawn(async move |shell, cx| {
+                    let result = work.await;
+                    let _ = shell.update(cx, |shell, cx| {
+                        let lang = shell.state.read(cx).language;
+                        let problem = match result {
+                            Ok(Ok(count)) => {
+                                let n = count.to_string();
+                                let text = i18n::fmt(lang, StringKey::CalTestOk, &[("n", &n)]);
+                                let now = chrono::Local::now().timestamp_millis();
+                                shell.push_info_toast(text, now, cx);
+                                None
+                            }
+                            Ok(Err(problem)) => Some(problem),
+                            Err(_) => Some(t(lang, StringKey::SyncFailed).to_owned()),
+                        };
+                        shell.settings.update(cx, |view, cx| {
+                            let account = view
+                                .cal_account_cards
+                                .iter_mut()
+                                .find(|account| account.id == account_id);
+                            if let Some(account) = account {
+                                account.busy = false;
+                                account.problem = problem;
+                            }
+                            cx.notify();
+                        });
+                    });
+                })
+                .detach();
             }
 
             SettingsAction::UpdateCalPassword {
                 account_id,
                 password,
             } => {
-                let label = format!("cal:{account_id}:password");
-                let _ = self
-                    .services
-                    .vault()
-                    .put(&label, Zeroizing::new(password.as_bytes().to_vec()));
-                let _ = self.services.db().write(|tx| {
-                    cal_repo::set_account_state(tx, account_id, "ok", None)
-                        .map_err(super::services::dav_sq)
-                });
+                let label = super::caldav::password_label(account_id);
+                let secret = Zeroizing::new(password.as_bytes().to_vec());
+                let saved = self.services.vault().put(&label, secret).is_ok()
+                    && self
+                        .services
+                        .db()
+                        .write(|tx| {
+                            cal_repo::set_account_state(tx, account_id, "idle", None)
+                                .map_err(super::services::dav_sq)
+                        })
+                        .is_ok();
+                if !saved {
+                    self.read_failed(cx);
+                    return;
+                }
+                self.toast_key(StringKey::ToastCredUpdated, cx);
                 self.hydrate_settings_panels(cx);
+                self.handle_settings_action(SettingsAction::RefreshCalAccount { account_id }, cx);
             }
 
             SettingsAction::RemoveCalAccount { account_id } => {
                 let _ = self
                     .services
                     .vault()
-                    .remove(&format!("cal:{account_id}:password"));
+                    .remove(&super::caldav::password_label(account_id));
                 let _ = self.services.db().write(|tx| {
                     cal_repo::delete_cal_account(tx, account_id).map_err(super::services::dav_sq)
                 });
@@ -665,154 +665,20 @@ impl Shell {
                 let _ = self.services.db().write(|tx| {
                     repos::set_setting(tx, "calendar.guestUpdates", &guest_updates)
                         .map_err(ferripost_db::DbError::into_rusqlite)?;
-                    repos::set_setting(tx, "meetings.jitsiServer", &jitsi_server)
-                        .map_err(ferripost_db::DbError::into_rusqlite)?;
-                    repos::set_setting(tx, "meetings.rooms", &rooms_json)
-                        .map_err(ferripost_db::DbError::into_rusqlite)?;
+                    for (key, value) in [
+                        ("meetings.jitsiServer", &jitsi_server),
+                        ("meetings.rooms", &rooms_json),
+                    ] {
+                        if let Some(value) = value {
+                            repos::set_setting(tx, key, value)
+                                .map_err(ferripost_db::DbError::into_rusqlite)?;
+                        }
+                    }
                     Ok(())
                 });
             }
 
-            SettingsAction::PgpGenerate { account_id } => {
-                let Some(acc) = self.accounts.iter().find(|a| a.id == account_id).cloned() else {
-                    return;
-                };
-                let aid = AccountId::try_from(account_id).ok();
-                let res = generate_own_key(
-                    self.services.pgp_key_store().as_ref(),
-                    self.services.vault().as_ref(),
-                    aid,
-                    Some(&acc.account_name),
-                    &acc.email,
-                    SystemTime::now(),
-                );
-                if res.is_ok() {
-                    self.hydrate_settings_panels(cx);
-                } else {
-                    self.read_failed(cx);
-                }
-            }
-
-            SettingsAction::PgpImportOwn {
-                account_id,
-                armored,
-                passphrase,
-            } => {
-                let aid = AccountId::try_from(account_id).ok();
-                let res = import_own_key(
-                    self.services.pgp_key_store().as_ref(),
-                    self.services.vault().as_ref(),
-                    aid,
-                    &armored,
-                    passphrase.as_deref().map(String::as_str),
-                    SystemTime::now(),
-                );
-                if res.is_ok() {
-                    self.retry_undecrypted_mail(cx);
-                    self.hydrate_settings_panels(cx);
-                } else {
-                    self.read_failed(cx);
-                }
-            }
-
-            SettingsAction::PgpExportBackup { fingerprint } => {
-                match export_own_key_backup(
-                    self.services.pgp_key_store().as_ref(),
-                    self.services.vault().as_ref(),
-                    &fingerprint,
-                    SystemTime::now(),
-                ) {
-                    Ok((armored, recovery_code)) => {
-                        let dir = std::env::temp_dir().join("ferripost-pgp-backups");
-                        let _ = std::fs::create_dir_all(&dir);
-                        let path = dir.join(format!("ferripost-key-{fingerprint}.asc"));
-                        let _ = std::fs::write(&path, armored.as_bytes());
-                        self.settings.update(cx, |v, cx| {
-                            v.pgp_recovery_code = Some(format!(
-                                "Recovery code: {} (saved to {})",
-                                recovery_code.as_str(),
-                                path.display()
-                            ));
-                            cx.notify();
-                        });
-                        self.hydrate_settings_panels(cx);
-                    }
-                    Err(_) => self.read_failed(cx),
-                }
-            }
-
-            SettingsAction::PgpExportPublic { fingerprint } => {
-                if let Some(info) = self
-                    .services
-                    .pgp_key_store()
-                    .list_own()
-                    .into_iter()
-                    .find(|k| k.fingerprint == fingerprint)
-                {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(info.armored_public));
-                    self.push_info_toast("Public key copied to clipboard".into(), now_ms, cx);
-                }
-            }
-
-            SettingsAction::PgpExtend { fingerprint } => {
-                let res = extend_own_key(
-                    self.services.pgp_key_store().as_ref(),
-                    self.services.vault().as_ref(),
-                    &fingerprint,
-                );
-                if res.is_ok() {
-                    self.hydrate_settings_panels(cx);
-                } else {
-                    self.read_failed(cx);
-                }
-            }
-
-            SettingsAction::PgpDeleteOwn { fingerprint } => {
-                let _ = delete_own_key(
-                    self.services.pgp_key_store().as_ref(),
-                    self.services.vault().as_ref(),
-                    &fingerprint,
-                );
-                self.hydrate_settings_panels(cx);
-            }
-
-            SettingsAction::PgpImportPeer { armored } => {
-                let res = import_peer_key(
-                    self.services.pgp_key_store().as_ref(),
-                    &armored,
-                    SystemTime::now(),
-                );
-                if res.is_ok() {
-                    self.hydrate_settings_panels(cx);
-                } else {
-                    self.read_failed(cx);
-                }
-            }
-
-            SettingsAction::SmimeImportP12 { password } => {
-                if let Ok(picked_list) = self.services.file_picker().pick_attachments(0, 0)
-                    && let Some(picked) = picked_list.into_iter().next()
-                {
-                    let res = import_p12(
-                        self.services.cert_store().as_ref(),
-                        self.services.vault().as_ref(),
-                        &picked.bytes,
-                        password.as_str(),
-                        None,
-                    );
-                    if res.is_ok() {
-                        self.retry_undecrypted_mail(cx);
-                        self.hydrate_settings_panels(cx);
-                    } else {
-                        self.read_failed(cx);
-                    }
-                }
-            }
-
-            SettingsAction::SmimeDelete { fingerprint } => {
-                let _ = self.services.cert_store().delete_own(&fingerprint);
-                self.hydrate_settings_panels(cx);
-            }
+            SettingsAction::Keys(action) => self.handle_key_action(action, cx),
 
             SettingsAction::DiagnosticsSetEnabled { enabled } => {
                 let _ = self.services.db().write(|tx| {
@@ -863,7 +729,64 @@ impl Shell {
                 });
             }
         }
-        let _ = AppEvent::SettingsChanged;
+    }
+
+    fn set_style_view(
+        &self,
+        account_id: i64,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut WritingStyleView),
+    ) {
+        self.settings.update(cx, |view, cx| {
+            change(
+                view.writing_styles
+                    .entry(account_id.unsigned_abs())
+                    .or_default(),
+            );
+            cx.notify();
+        });
+    }
+
+    /// Lets the writing model answer a made-up mail in the user's style.
+    fn sample_reply(&mut self, account_id: i64, cx: &mut Context<Self>) {
+        let engine = self.draft_engine(cx).zip(self.services.tokio());
+        let Some((engine, runtime)) = engine else {
+            self.set_style_view(account_id, cx, |style| style.previewing = false);
+            return;
+        };
+        let work = runtime.spawn(async move {
+            let mut text = String::new();
+            let request = DraftRequest {
+                task: DraftTask::Sample { account_id },
+                note: String::new(),
+                draft: String::new(),
+            };
+            let mut collect = |event| {
+                if let DraftEvent::Text(part) = event {
+                    text.push_str(&part);
+                }
+            };
+            let cancel = CancellationToken::new();
+            engine.write(&request, &mut collect, &cancel).await?;
+            Ok::<_, AppError>(text.trim().to_owned())
+        });
+        cx.spawn(async move |shell, cx| {
+            let result = work.await;
+            let _ = shell.update(cx, |shell, cx| {
+                let lang = shell.state.read(cx).language;
+                shell.set_style_view(account_id, cx, |style| {
+                    style.previewing = false;
+                    match result {
+                        Ok(Ok(text)) => style.preview_reply = Some(text),
+                        Ok(Err(AppError::User(error))) => {
+                            style.failure = Some(error.localized(lang).to_owned());
+                        }
+                        _ => style.failure = Some(t(lang, StringKey::StyleSampleFailed).to_owned()),
+                    }
+                });
+            });
+        })
+        .detach();
     }
 
     fn draft_mail_rule(&mut self, prompt: String, cx: &mut Context<Self>) {
@@ -916,27 +839,33 @@ impl Shell {
     }
 }
 
+/// Counts the models of a provider and how long the answer took.
 async fn test_profile_connection(
     registry: &ProfileRegistry,
     profile_id: &str,
 ) -> Option<(usize, u128)> {
+    let t0 = Instant::now();
+    let models = profile_models(registry, profile_id).await?;
+    Some((models.len(), t0.elapsed().as_millis()))
+}
+
+async fn profile_models(registry: &ProfileRegistry, profile_id: &str) -> Option<Vec<String>> {
     let profile = registry.get_profile(profile_id).ok()??;
     let key = registry.api_key_for(profile_id).ok()?;
-    let t0 = Instant::now();
     let cancel = CancellationToken::new();
-    let count = match profile.api_style {
+    let models = match profile.api_style {
         ferripost_ai::providers::ApiStyle::Chat => {
             let client = ChatCompletionsProvider::new(profile, key, registry.local_only_gate())
                 .ok()?
                 .with_ai_policy(registry.ai_policy_gate());
-            client.list_models(&cancel).await.ok()?.len()
+            client.list_models(&cancel).await
         }
         ferripost_ai::providers::ApiStyle::Responses => {
             let client = ResponsesProvider::new(profile, key, registry.local_only_gate())
                 .ok()?
                 .with_ai_policy(registry.ai_policy_gate());
-            client.list_models(&cancel).await.ok()?.len()
+            client.list_models(&cancel).await
         }
     };
-    Some((count, t0.elapsed().as_millis()))
+    Some(models.ok()?.into_iter().map(|model| model.id).collect())
 }

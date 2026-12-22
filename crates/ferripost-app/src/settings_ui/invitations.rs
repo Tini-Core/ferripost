@@ -1,62 +1,36 @@
-//! InvitationsSection and TasksSyncRow for Settings › Calendar
+//! Who sends invitations, video calls, and the task list that is kept in sync.
 
+use crate::select::Select;
 use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::{self, StringKey, t};
-use ferripost_core::{MAX_MEETING_ROOMS, https_address};
-use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
+use ferripost_core::{MAX_MEETING_ROOMS, MeetingRoom, https_address};
+use gpui::{Context, Div, SharedString, div, prelude::*, px, rgb};
 
 use super::SettingsView;
 use super::events::SettingsAction;
-use super::rows::{link_text, segment, segmented_track};
+use super::rows::{block_help, block_label, radio_row, stack};
 use crate::text_edit::TextField;
 use crate::theme::Palette;
+use crate::ui_kit::Look;
 
-pub fn render_tasks_sync_control(
+pub fn tasks_sync_choice(
     view: &SettingsView,
     p: &'static Palette,
     cx: &mut Context<SettingsView>,
-) -> gpui::AnyElement {
-    let lang = view.state.language;
-    let selected = view.tasks_sync_calendar;
-    let current_label = match selected {
-        None => t(lang, StringKey::TechNetOff).to_owned(),
-        Some(id) => view
-            .vtodo_calendars
-            .iter()
-            .find(|c| c.id == id)
-            .map(|c| c.label.clone())
-            .unwrap_or_else(|| format!("#{id}")),
-    };
-
-    let mut choices: Vec<Option<i64>> = vec![None];
-    for c in &view.vtodo_calendars {
-        choices.push(Some(c.id));
+) -> Select {
+    let mut ids = vec![None];
+    let mut names: Vec<SharedString> = vec![t(view.state.language, StringKey::TaskSyncOff).into()];
+    for calendar in &view.vtodo_calendars {
+        ids.push(Some(calendar.id));
+        names.push(calendar.label.clone().into());
     }
-    let pos = choices.iter().position(|c| *c == selected).unwrap_or(0);
-    let next = choices[(pos + 1) % choices.len()];
-    let clickable = choices.len() > 1;
-
-    div()
-        .id("tasks-sync-picker")
-        .debug_selector(|| "tasks-sync-picker".into())
-        .px_2p5()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(p.border))
-        .bg(rgb(p.raised))
-        .fs_sm()
-        .text_color(rgb(if clickable { p.text } else { p.text3 }))
-        .when(clickable, |el| {
-            el.cursor_pointer()
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    v.tasks_sync_calendar = next;
-                    cx.emit(SettingsAction::SetTasksSyncCalendar { calendar_id: next });
-                    cx.notify();
-                }))
-        })
-        .child(current_label)
-        .into_any_element()
+    let chosen = ids.iter().position(|id| *id == view.tasks_sync_calendar);
+    view.select("tasks-sync", p, names, chosen, cx, move |v, i, cx| {
+        v.tasks_sync_calendar = ids[i];
+        cx.emit(SettingsAction::SetTasksSyncCalendar {
+            calendar_id: ids[i],
+        });
+    })
 }
 
 pub fn render_invitations_section(
@@ -64,352 +38,223 @@ pub fn render_invitations_section(
     p: &'static Palette,
     cx: &mut Context<SettingsView>,
 ) -> Div {
-    let lang = view.state.language;
-    let mut sec = div()
+    div()
         .debug_selector(|| "invitations-section".into())
+        .flex()
+        .flex_col()
+        .gap(px(22.))
         .w_full()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .mt_1();
+        .mt(px(14.))
+        .child(sender(view, p, cx))
+        .child(guest_updates(view, p, cx))
+        .child(jitsi(view, p, cx))
+        .child(rooms(view, p, cx))
+}
 
-    // 1. Per-account sender preference (server vs Ferripost email)
+fn sender(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsView>) -> Div {
+    let lang = view.state.language;
+    let part = div().child(block_label(p, t(lang, StringKey::IvSetSender)));
     if view.cal_account_cards.is_empty() {
-        sec = sec.child(
-            div()
-                .fs_sm()
-                .italic()
-                .text_color(rgb(p.text3))
-                .child(t(lang, StringKey::IvSetNoAccounts)),
-        );
-    } else {
-        for acc in &view.cal_account_cards {
-            let acc_id = acc.id;
-            let auto_sched = acc.auto_schedule;
-            let is_server = acc.itip_sender != "ferripost" && auto_sched;
-            sec = sec.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .fs_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(p.text))
-                                    .child(format!(
-                                        "{} — {}",
-                                        acc.name,
-                                        t(lang, StringKey::IvSetSender)
-                                    )),
-                            )
-                            .when(!auto_sched, |el| {
-                                el.child(
-                                    div()
-                                        .fs_sm()
-                                        .text_color(rgb(p.text3))
-                                        .child(t(lang, StringKey::IvSetSenderServerOff)),
-                                )
-                            }),
-                    )
-                    .child(segmented_track(
-                        p,
-                        view.state.theme,
-                        vec![
-                            segment(
-                                p,
-                                view.state.theme,
-                                t(lang, StringKey::IvSetSenderServer),
-                                is_server,
-                                !auto_sched,
-                            )
-                            .id(("inv-sender-srv", acc_id as u64))
-                            .when(auto_sched, |el| {
-                                el.cursor_pointer()
-                                    .on_click(cx.listener(move |v, _, _, cx| {
-                                        if let Some(a) =
-                                            v.cal_account_cards.iter_mut().find(|a| a.id == acc_id)
-                                        {
-                                            a.itip_sender = "server".into();
-                                        }
-                                        cx.emit(SettingsAction::SetInvitationSender {
-                                            account_id: acc_id,
-                                            sender: "server".into(),
-                                        });
-                                        cx.notify();
-                                    }))
-                            })
-                            .into_any_element(),
-                            segment(
-                                p,
-                                view.state.theme,
-                                t(lang, StringKey::IvSetSenderFerripost),
-                                !is_server,
-                                false,
-                            )
-                            .id(("inv-sender-noc", acc_id as u64))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                if let Some(a) =
-                                    v.cal_account_cards.iter_mut().find(|a| a.id == acc_id)
-                                {
-                                    a.itip_sender = "ferripost".into();
-                                }
-                                cx.emit(SettingsAction::SetInvitationSender {
-                                    account_id: acc_id,
-                                    sender: "ferripost".into(),
-                                });
-                                cx.notify();
-                            }))
-                            .into_any_element(),
-                        ],
-                    )),
-            );
-        }
+        return part.child(block_help(p, t(lang, StringKey::IvSetNoAccounts)));
     }
-
-    // 2. Changes to events with guests (ask vs auto)
-    let is_ask = view.state.guest_updates != "auto";
-    sec = sec.child(
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .child(
-                        div()
-                            .fs_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(p.text))
-                            .child(t(lang, StringKey::IvSetChanges)),
-                    )
-                    .child(
-                        div()
-                            .fs_sm()
-                            .text_color(rgb(p.text3))
-                            .child(t(lang, StringKey::IvSetChangesNote)),
-                    ),
-            )
-            .child(segmented_track(
-                p,
-                view.state.theme,
-                vec![
-                    segment(
-                        p,
-                        view.state.theme,
-                        t(lang, StringKey::IvSetAsk),
-                        is_ask,
-                        false,
-                    )
-                    .id("inv-updates-ask")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.state.guest_updates = "ask".into();
-                        v.emit_invite_prefs(cx);
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-                    segment(
-                        p,
-                        view.state.theme,
-                        t(lang, StringKey::IvSetAuto),
-                        !is_ask,
-                        false,
-                    )
-                    .id("inv-updates-auto")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.state.guest_updates = "auto".into();
-                        v.emit_invite_prefs(cx);
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-                ],
-            )),
-    );
-
-    // 3. Jitsi server URL (HTTPS validated)
-    let jitsi_val = view.state.jitsi_server.clone();
-    let jitsi_bad = !jitsi_val.trim().is_empty() && https_address(Some(&jitsi_val)).is_none();
-    sec = sec.child(
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .fs_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(p.text))
-                    .child(t(lang, StringKey::IvSetJitsi)),
-            )
-            .child(
-                div()
-                    .id("inv-jitsi-input")
-                    .debug_selector(|| "inv-jitsi-input".into())
-                    .on_key_down(cx.listener(|v, ev: &gpui::KeyDownEvent, _, cx| {
-                        if ev.keystroke.key == "enter" {
-                            cx.stop_propagation();
-                            v.emit_invite_prefs(cx);
-                        }
-                    }))
-                    .child(
-                        TextField::bound(&view.jitsi_focus, &jitsi_val, p, cx, |v, text, cx| {
-                            v.state.jitsi_server = text.to_owned();
-                            v.emit_invite_prefs(cx);
-                        })
-                        .placeholder(t(lang, StringKey::IvSetJitsiPh))
-                        .boxed(),
-                    ),
-            )
-            .when(jitsi_bad, |el| {
-                el.child(
-                    div()
-                        .fs_sm()
-                        .text_color(rgb(p.danger))
-                        .child(t(lang, StringKey::IvCallHttpsOnly)),
-                )
-            }),
-    );
-
-    // 4. Personal meeting rooms (up to MAX_MEETING_ROOMS)
-    let rooms = view.state.meeting_rooms.clone();
-    let mut rooms_box = div()
-        .flex()
-        .flex_col()
-        .gap_1p5()
-        .child(
-            div()
-                .fs_sm()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(p.text))
-                .child(t(lang, StringKey::IvSetRooms)),
-        )
-        .child(div().fs_sm().text_color(rgb(p.text3)).child(i18n::fmt(
-            lang,
-            StringKey::IvSetRoomsSub,
-            &[("n", &MAX_MEETING_ROOMS.to_string())],
-        )));
-
-    for (ri, room) in rooms.iter().enumerate() {
-        rooms_box = rooms_box.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .px_2()
-                .py_1()
-                .rounded_sm()
-                .border_1()
-                .border_color(rgb(p.border))
-                .bg(rgb(p.raised))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .fs_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(p.text))
-                                .child(room.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .fs_sm()
-                                .text_color(rgb(p.text3))
-                                .child(room.url.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .id(("inv-room-rm", ri))
-                        .cursor_pointer()
-                        .fs_sm()
-                        .text_color(rgb(p.danger))
+    let mut accounts = Vec::new();
+    for account in &view.cal_account_cards {
+        let id = account.id;
+        let can_server = account.auto_schedule;
+        let server = can_server && account.itip_sender != "ferripost";
+        let server_note = if can_server {
+            StringKey::IvSetSenderServerSub
+        } else {
+            StringKey::IvSetSenderServerOff
+        };
+        let choices = [
+            (
+                "server",
+                StringKey::IvSetSenderServer,
+                server_note,
+                server,
+                can_server,
+            ),
+            (
+                "ferripost",
+                StringKey::IvSetSenderFerripost,
+                StringKey::IvSetSenderFerripostSub,
+                !server,
+                true,
+            ),
+        ];
+        let choices = choices.map(|(sender, label, note, on, enabled)| {
+            radio_row(p, t(lang, label), t(lang, note), on, enabled)
+                .id(SharedString::from(format!("inv-sender-{sender}-{id}")))
+                .debug_selector(move || format!("inv-sender-{sender}-{id}"))
+                .when(enabled, |el| {
+                    el.cursor_pointer()
                         .on_click(cx.listener(move |v, _, _, cx| {
-                            if ri < v.state.meeting_rooms.len() {
-                                v.state.meeting_rooms.remove(ri);
-                                v.emit_invite_prefs(cx);
-                                cx.notify();
+                            if let Some(account) =
+                                v.cal_account_cards.iter_mut().find(|a| a.id == id)
+                            {
+                                account.itip_sender = sender.into();
                             }
+                            cx.emit(SettingsAction::SetInvitationSender {
+                                account_id: id,
+                                sender: sender.into(),
+                            });
+                            cx.notify();
                         }))
-                        .child("×"),
-                ),
+                })
+        });
+        accounts.push(
+            div()
+                .mb(px(10.))
+                .child(block_label(p, &account.name))
+                .children(choices),
         );
     }
+    part.children(accounts)
+}
 
-    if rooms.len() < MAX_MEETING_ROOMS {
-        let draft_name = view.room_draft_name.clone();
-        let draft_url = view.room_draft_url.clone();
-        let can_add = !draft_name.trim().is_empty() && https_address(Some(&draft_url)).is_some();
-        rooms_box = rooms_box.child(
+fn guest_updates(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsView>) -> Div {
+    let lang = view.state.language;
+    let auto = view.state.guest_updates == "auto";
+    let choices = [
+        ("ask", StringKey::IvSetAsk, StringKey::IvSetAskSub, !auto),
+        ("auto", StringKey::IvSetAuto, StringKey::IvSetAutoSub, auto),
+    ]
+    .map(|(value, label, note, on)| {
+        radio_row(p, t(lang, label), t(lang, note), on, true)
+            .id(value)
+            .debug_selector(move || format!("inv-updates-{value}"))
+            .cursor_pointer()
+            .on_click(cx.listener(move |v, _, _, cx| {
+                v.state.guest_updates = value.into();
+                v.emit_invite_prefs(cx);
+                cx.notify();
+            }))
+    });
+    stack()
+        .child(block_label(p, t(lang, StringKey::IvSetChanges)))
+        .children(choices)
+        .child(block_help(p, t(lang, StringKey::IvSetChangesNote)))
+}
+
+fn https_only(view: &SettingsView, p: &'static Palette) -> Div {
+    div()
+        .mt(px(4.))
+        .fs_sm()
+        .text_color(rgb(p.danger))
+        .child(t(view.state.language, StringKey::IvCallHttpsOnly))
+}
+
+fn jitsi(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsView>) -> Div {
+    let lang = view.state.language;
+    let value = &view.state.jitsi_server;
+    // Not while the address is still being typed.
+    let wrong = !view.timers.contains_key("calls")
+        && !value.trim().is_empty()
+        && https_address(Some(value)).is_none();
+    stack()
+        .child(block_label(p, t(lang, StringKey::IvSetJitsi)))
+        .child(
+            stack().debug_selector(|| "inv-jitsi-input".into()).child(
+                TextField::bound(&view.jitsi_focus, value, p, cx, |v, text, cx| {
+                    let text = text.to_owned();
+                    v.edit_calls(cx, |state| state.jitsi_server = text);
+                })
+                .placeholder(t(lang, StringKey::IvSetJitsiPh))
+                .boxed(),
+            ),
+        )
+        .when(wrong, |el| el.child(https_only(view, p)))
+        .child(block_help(p, t(lang, StringKey::IvSetJitsiSub)))
+}
+
+fn rooms(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsView>) -> Div {
+    let lang = view.state.language;
+    let look = Look::new(view.state.theme, p);
+    let mut part = div().child(block_label(p, t(lang, StringKey::IvSetRooms)));
+    for (i, room) in view.state.meeting_rooms.iter().enumerate() {
+        let name = TextField::bound(
+            &view.field(format!("room-name-{i}"), cx),
+            &room.name,
+            p,
+            cx,
+            move |v, text, cx| {
+                let text = text.to_owned();
+                v.edit_calls(cx, |state| state.meeting_rooms[i].name = text);
+            },
+        )
+        .max_chars(80)
+        .placeholder(t(lang, StringKey::IvSetRoomName))
+        .boxed();
+        let url = TextField::bound(
+            &view.field(format!("room-url-{i}"), cx),
+            &room.url,
+            p,
+            cx,
+            move |v, text, cx| {
+                let text = text.to_owned();
+                v.edit_calls(cx, |state| state.meeting_rooms[i].url = text);
+            },
+        )
+        .max_chars(2000)
+        .placeholder(t(lang, StringKey::IvSetRoomUrl))
+        .boxed();
+        part = part.child(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(px(6.))
+                .mb(px(6.))
                 .child(
-                    div().id("inv-room-name").w(px(140.)).child(
-                        TextField::bound(
-                            &view.room_draft_focus[0],
-                            &draft_name,
-                            p,
-                            cx,
-                            |v, text, _| v.room_draft_name = text.to_owned(),
-                        )
-                        .placeholder(t(lang, StringKey::IvSetRoomName))
-                        .boxed(),
-                    ),
+                    div()
+                        .debug_selector(move || format!("inv-room-name-{i}"))
+                        .w(px(200.))
+                        .child(name),
                 )
                 .child(
                     div()
-                        .id("inv-room-url")
+                        .debug_selector(move || format!("inv-room-url-{i}"))
                         .flex_1()
-                        .on_key_down(cx.listener(|v, ev: &gpui::KeyDownEvent, _, cx| {
-                            if ev.keystroke.key == "enter" {
-                                cx.stop_propagation();
-                                v.add_meeting_room_draft(cx);
-                            }
-                        }))
-                        .child(
-                            TextField::bound(
-                                &view.room_draft_focus[1],
-                                &draft_url,
-                                p,
-                                cx,
-                                |v, text, _| v.room_draft_url = text.to_owned(),
-                            )
-                            .placeholder(t(lang, StringKey::IvSetRoomUrl))
-                            .boxed(),
-                        ),
+                        .min_w_0()
+                        .child(url),
                 )
                 .child(
-                    div()
-                        .id("inv-room-add")
-                        .debug_selector(|| "inv-room-add".into())
-                        .when(can_add, |el| {
-                            el.cursor_pointer().on_click(cx.listener(|v, _, _, cx| {
-                                v.add_meeting_room_draft(cx);
-                            }))
-                        })
-                        .child(link_text(
-                            p,
-                            t(lang, StringKey::IvSetRoomAdd),
-                            false,
-                            !can_add,
-                        )),
+                    look.text_button("inv-room-remove", t(lang, StringKey::IvCallRemove))
+                        .id(("inv-room-remove", i))
+                        .debug_selector(move || format!("inv-room-remove-{i}"))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.edit_calls(cx, |state| {
+                                state.meeting_rooms.remove(i);
+                            });
+                        })),
                 ),
         );
     }
-
-    sec.child(rooms_box)
+    let wrong = view.rooms_error && !view.timers.contains_key("calls");
+    part.when(wrong, |el| el.child(https_only(view, p)))
+        .when(view.state.meeting_rooms.len() < MAX_MEETING_ROOMS, |el| {
+            let label = format!("+ {}", t(lang, StringKey::IvSetRoomAdd));
+            el.child(
+                div().flex().child(
+                    look.text_button("inv-room-add", &label)
+                        .on_click(cx.listener(|v, _, window, cx| {
+                            let i = v.state.meeting_rooms.len();
+                            v.state.meeting_rooms.push(MeetingRoom {
+                                name: String::new(),
+                                url: String::new(),
+                            });
+                            window.focus(&v.field(format!("room-name-{i}"), cx));
+                            cx.notify();
+                        })),
+                ),
+            )
+        })
+        .child(block_help(
+            p,
+            &i18n::fmt(
+                lang,
+                StringKey::IvSetRoomsSub,
+                &[("n", &MAX_MEETING_ROOMS.to_string())],
+            ),
+        ))
 }

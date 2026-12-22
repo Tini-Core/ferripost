@@ -163,7 +163,7 @@ pub fn render_diagnostics_panel(
                         .child(t(lang, StringKey::DiagToggle)),
                 )
                 .child(
-                    switch_track(p, view.state.theme, enabled, false)
+                    switch_track(p, enabled, false)
                         .id("diag-toggle")
                         .cursor_pointer()
                         .debug_selector(|| "diag-toggle".into())

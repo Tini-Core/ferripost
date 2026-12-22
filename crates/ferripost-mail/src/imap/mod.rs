@@ -20,7 +20,9 @@ pub use op_executor::*;
 pub use scheduler::*;
 pub use sync::*;
 pub use wire::*;
-pub use wire_transport::{probe_loopback_smtp_implicit_tls, probe_loopback_tls_mode};
+pub use wire_transport::{
+    probe_loopback_smtp_implicit_tls, probe_loopback_tls_mode, sign_in_rejected,
+};
 
 use std::collections::HashMap;
 use std::sync::Arc;

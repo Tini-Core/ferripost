@@ -1,8 +1,10 @@
 //! Events and view models shared between `SettingsView` sub-pages and the
 //! Shell wiring (`app/settings_wire.rs`, `app/accounts.rs`, `app/caldav.rs`).
 
+use chrono::NaiveDate;
 use ferripost_ai::providers::ApiStyle;
 use ferripost_core::NetworkConnection;
+use ferripost_core::i18n::StringKey;
 use zeroize::Zeroizing;
 
 /// All user-initiated actions emitted by `SettingsView` to the Shell.
@@ -11,6 +13,9 @@ pub enum SettingsAction {
     // General
     CheckUpdatesNow,
     // Accounts
+    SyncAccount {
+        account_id: i64,
+    },
     RenameAccount {
         account_id: i64,
         name: String,
@@ -73,6 +78,10 @@ pub enum SettingsAction {
     TestAiProfile {
         id: String,
     },
+    /// Asks a provider which models it has.
+    LoadModels {
+        profile_id: String,
+    },
     SetTaskModel {
         task: String,
         profile_id: String,
@@ -129,39 +138,11 @@ pub enum SettingsAction {
     },
     SaveInvitePrefs {
         guest_updates: String,
-        jitsi_server: String,
-        rooms_json: String,
+        /// Only what is valid is saved.
+        jitsi_server: Option<String>,
+        rooms_json: Option<String>,
     },
-    // Privacy: Encryption
-    PgpGenerate {
-        account_id: i64,
-    },
-    PgpImportOwn {
-        account_id: i64,
-        armored: Zeroizing<String>,
-        passphrase: Option<Zeroizing<String>>,
-    },
-    PgpExportBackup {
-        fingerprint: String,
-    },
-    PgpExportPublic {
-        fingerprint: String,
-    },
-    PgpExtend {
-        fingerprint: String,
-    },
-    PgpDeleteOwn {
-        fingerprint: String,
-    },
-    PgpImportPeer {
-        armored: String,
-    },
-    SmimeImportP12 {
-        password: Zeroizing<String>,
-    },
-    SmimeDelete {
-        fingerprint: String,
-    },
+    Keys(KeyAction),
     // Help / Diagnostics
     DiagnosticsSetEnabled {
         enabled: bool,
@@ -173,29 +154,64 @@ pub enum SettingsAction {
     DiagnosticsClear,
 }
 
+/// What the user does with keys and certificates. The strings are fingerprints.
+#[derive(Clone)]
+pub enum KeyAction {
+    Generate {
+        account: i64,
+    },
+    ImportOwn {
+        account: i64,
+        armored: Zeroizing<String>,
+        password: Zeroizing<String>,
+    },
+    ImportContact {
+        armored: Zeroizing<String>,
+    },
+    SaveBackup(String),
+    SavePublic(String),
+    Extend(String),
+    AddPostQuantum(String),
+    Delete(String),
+    ImportCertificate {
+        data: Zeroizing<Vec<u8>>,
+        password: Zeroizing<String>,
+    },
+    DeleteCertificate(String),
+}
+
+impl std::fmt::Debug for KeyAction {
+    /// Keys and passwords stay out of logs.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeyAction")
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct WritingStyleView {
     pub learn_enabled: bool,
-    pub sample_count: u64,
-    pub updated_at: Option<i64>,
+    /// How many replies it was learned from and when.
+    pub learned: Option<(u64, i64)>,
     pub traits: Vec<String>,
     pub instructions: String,
     pub preview_reply: Option<String>,
+    pub previewing: bool,
     pub relearning: bool,
-    pub status_note: Option<String>,
+    /// Why learning or the sample did not work.
+    pub failure: Option<String>,
 }
 
 impl Default for WritingStyleView {
     fn default() -> Self {
         Self {
             learn_enabled: true,
-            sample_count: 0,
-            updated_at: None,
+            learned: None,
             traits: Vec::new(),
             instructions: String::new(),
             preview_reply: None,
+            previewing: false,
             relearning: false,
-            status_note: None,
+            failure: None,
         }
     }
 }
@@ -224,6 +240,18 @@ pub struct TaskModelAssignments {
     pub stt_profile: String,
     pub stt_model: String,
     pub embeddings_ready: bool,
+}
+
+impl TaskModelAssignments {
+    /// The provider and the model of a task.
+    pub fn of(&self, task: &str) -> (&String, &String) {
+        match task {
+            "draft" => (&self.draft_profile, &self.draft_model),
+            "decision" => (&self.decision_profile, &self.decision_model),
+            "stt" => (&self.stt_profile, &self.stt_model),
+            _ => (&self.triage_profile, &self.triage_model),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -278,7 +306,10 @@ pub struct CalAccountCardView {
     pub carddav_error: Option<String>,
     pub carddav_last_sync: Option<i64>,
     pub address_books: Vec<AddressBookView>,
-    pub test_status: Option<String>,
+    /// A connection test runs.
+    pub busy: bool,
+    /// Why the last test or change did not work.
+    pub problem: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -291,26 +322,27 @@ pub struct VtodoCalendarChoice {
 pub struct OwnPgpKeyView {
     pub fingerprint: String,
     pub account_id: Option<i64>,
-    pub user_id: String,
     pub backed_up: bool,
+    pub expires: Option<NaiveDate>,
     pub expired: bool,
-    pub expires_label: Option<String>,
     pub has_pq: bool,
+    pub imported: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct PeerPgpKeyView {
     pub address: String,
     pub fingerprint: String,
-    pub source: String,
+    pub source: StringKey,
 }
 
 #[derive(Clone, Debug)]
 pub struct SmimeCertView {
     pub fingerprint: String,
-    pub subject: String,
+    /// Its addresses, or its subject if it has none.
+    pub name: String,
     pub issuer: String,
-    pub valid_until: String,
+    pub valid_until: NaiveDate,
 }
 
 #[derive(Clone, Debug, Default)]

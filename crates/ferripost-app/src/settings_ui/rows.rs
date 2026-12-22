@@ -7,7 +7,7 @@
 //! `cx.listener(...)`, so the whole module stays unit-testable without GPUI.
 
 use crate::type_scale::TypeScale as _;
-use gpui::{AnyElement, Div, IntoElement, div, prelude::*, px, rgb};
+use gpui::{AnyElement, Div, IntoElement, div, prelude::*, px, relative, rgb};
 
 use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, t};
@@ -75,18 +75,16 @@ pub const PAD_TOP: f32 = 36.;
 pub const PAD_X: f32 = 56.;
 pub const PAD_BOTTOM: f32 = 96.;
 /// Hairline row split color role is `border`; row vertical padding.
-pub const ROW_PY: f32 = 10.;
+pub const ROW_PY: f32 = 14.;
 
 /// The small "Expert" tag next to expert row labels and group heads.
 pub fn expert_tag(p: &'static Palette, lang: Language) -> impl IntoElement {
     div()
-        .ml_2()
-        .px_1()
-        .rounded(px(3.))
-        .bg(rgb(p.accent_subtle))
+        .ml(px(8.))
+        .flex_none()
         .text_color(rgb(p.accent))
         .fs_sm()
-        .font_weight(gpui::FontWeight::MEDIUM)
+        .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(t(lang, StringKey::SetExpertTag))
 }
 
@@ -112,32 +110,32 @@ pub fn row_text(
     desc: Option<&str>,
     expert: bool,
 ) -> Div {
-    let mut col = div()
+    div()
         .flex()
         .flex_col()
         .flex_1()
-        .min_w(px(0.))
-        .gap_1()
+        .min_w_0()
         .child(
             div()
                 .flex()
                 .items_center()
                 .flex_wrap()
-                .fs_md()
+                .fs_base()
+                .line_height(relative(1.4))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(rgb(p.text))
                 .child(label.to_owned())
                 .when(expert, |el| el.child(expert_tag(p, lang))),
-        );
-    if let Some(desc) = desc {
-        col = col.child(
+        )
+        .children(desc.map(|desc| {
             div()
-                .fs_sm()
-                .text_color(rgb(p.text3))
-                .child(desc.to_owned()),
-        );
-    }
-    col
+                .mt(px(3.))
+                .max_w(px(540.))
+                .fs_md()
+                .line_height(relative(1.45))
+                .text_color(rgb(p.text2))
+                .child(desc.to_owned())
+        }))
 }
 
 /// One uniform settings row: text left, control right, hairline bottom border.
@@ -168,7 +166,8 @@ pub fn setting_row(
     let mut main = div()
         .flex()
         .items_center()
-        .gap_4()
+        .gap(px(20.))
+        .min_h(px(32.))
         .w_full()
         .child(row_text(p, lang, label, desc, expert));
     if let Some(control) = control {
@@ -178,7 +177,7 @@ pub fn setting_row(
     if let Some(below) = below {
         row = row.child(
             div()
-                .mt_2()
+                .mt(px(12.))
                 .flex_none()
                 .flex()
                 .flex_col()
@@ -187,6 +186,17 @@ pub fn setting_row(
         );
     }
     row
+}
+
+/// A row that belongs to the switch above it.
+pub fn sub_row(row: impl IntoElement) -> Div {
+    stack().pl(px(28.)).child(row)
+}
+
+/// A column over the whole width. Text in it wraps at that width, which it
+/// doesn't do in a plain `div` that is nested in other columns.
+pub fn stack() -> Div {
+    div().flex().flex_col().flex_none().w_full()
 }
 
 /// A full-width block inside a group (a list of accounts, keys, rules),
@@ -201,6 +211,8 @@ pub fn block_row(p: &'static Palette, id: &str, focused: bool, content: AnyEleme
         .py(px(ROW_PY))
         .border_b_1()
         .border_color(rgb(p.border))
+        .fs_md()
+        .line_height(relative(1.45))
         .when(focused, |el| el.bg(rgb(p.accent_subtle)))
         .child(content)
 }
@@ -210,13 +222,17 @@ pub fn block_row(p: &'static Palette, id: &str, focused: bool, content: AnyEleme
 /// caller decides by not calling this at all.
 pub fn section_header(p: &'static Palette, lang: Language, title: &str, expert: bool) -> Div {
     div()
-        .mt_6()
-        .mb_1()
+        // Lines stand only between rows, so this covers the one of the last row.
+        .mt(px(-1.))
+        .pt(px(45.))
+        .pb(px(4.))
+        .bg(rgb(p.content))
         .flex()
         .items_center()
-        .fs_sm()
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(rgb(p.text2))
+        .fs_lg()
+        .line_height(relative(1.3))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(rgb(p.text))
         .child(title.to_owned())
         .when(expert, |el| el.child(expert_tag(p, lang)))
 }
@@ -227,48 +243,145 @@ pub fn page_head(p: &'static Palette, title: &str, sub: &str) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap_1()
-        .mb_2()
         .child(
             div()
-                .fs_xl()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .fs_2xl()
+                .line_height(relative(1.2))
+                .font_weight(gpui::FontWeight::BOLD)
                 .text_color(rgb(p.text))
                 .child(title.to_owned()),
         )
-        .child(div().fs_sm().text_color(rgb(p.text3)).child(sub.to_owned()))
+        .when(!sub.is_empty(), |el| {
+            el.child(
+                div()
+                    .mt(px(6.))
+                    .fs_base()
+                    .text_color(rgb(p.text2))
+                    .child(sub.to_owned()),
+            )
+        })
 }
 
-/// The on/off switch track (`Switch` in `SettingsUi`): a 36×20 px pill with a
-/// 16 px knob. Square corners in the Paper theme. Pure visual — the caller
+/// The on/off switch track (`Switch` in `SettingsUi`): a 42×25 px pill with a
+/// 19 px knob. Pure visual — the caller
 /// wraps it in a clickable div.
-pub fn switch_track(p: &'static Palette, theme: Theme, checked: bool, disabled: bool) -> Div {
-    let radius = control_radius(theme);
-    let track_color = if disabled {
-        p.border
-    } else if checked {
-        p.accent
-    } else {
-        p.border_strong
-    };
-    let knob_color = if disabled { p.text3 } else { p.content };
+pub fn switch_track(p: &'static Palette, checked: bool, disabled: bool) -> Div {
+    let track = if checked { p.accent } else { p.border_strong };
     div()
         .flex()
+        .flex_none()
         .items_center()
-        .w(px(36.))
-        .h(px(20.))
-        .px(px(2.))
-        .rounded(px(radius.max(10.)))
-        .bg(rgb(track_color))
+        .w(px(42.))
+        .h(px(25.))
+        .pl(px(if checked { 20. } else { 3. }))
+        .rounded_full()
+        .bg(rgb(track))
+        .when(disabled, |el| el.opacity(0.45))
         .child(
             div()
-                .w(px(16.))
-                .h(px(16.))
-                .rounded(px(radius.max(8.)))
-                .bg(rgb(knob_color))
-                .when(checked, |el| el.ml_auto())
-                .when(!checked, |el| el.mr_auto()),
+                .size(px(19.))
+                .rounded_full()
+                .bg(gpui::white())
+                .shadow(knob_shadow(0.25)),
         )
+}
+
+/// The small switch before an entry of a list.
+pub fn small_switch(p: &'static Palette, on: bool) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .w(px(26.))
+        .h(px(14.))
+        .pl(px(if on { 14. } else { 2. }))
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(p.border_strong))
+        .when(on, |el| el.bg(rgb(p.accent)))
+        .child(
+            div()
+                .size(px(8.))
+                .rounded_full()
+                .bg(rgb(if on { p.on_accent } else { p.text2 })),
+        )
+}
+
+/// One of several choices with a line that explains it.
+pub fn radio_row(p: &'static Palette, label: &str, sub: &str, on: bool, enabled: bool) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .gap(px(8.))
+        .py(px(4.))
+        .fs_sm()
+        .line_height(relative(1.45))
+        .text_color(rgb(if enabled { p.text } else { p.text3 }))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .mt(px(3.))
+                .size(px(13.))
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(if on { p.accent } else { p.border_strong }))
+                .when(on, |el| {
+                    el.child(div().size(px(7.)).rounded_full().bg(rgb(p.accent)))
+                }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(label.to_owned())
+                .child(div().text_color(rgb(p.text2)).child(sub.to_owned())),
+        )
+}
+
+/// The heading of a part inside a block.
+pub fn block_label(p: &'static Palette, label: &str) -> Div {
+    div()
+        .mb(px(6.))
+        .fs_sm()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(rgb(p.text))
+        .child(label.to_owned())
+}
+
+/// Quiet help below a control inside a block.
+pub fn block_help(p: &'static Palette, text: &str) -> Div {
+    div()
+        .mt(px(4.))
+        .fs_sm()
+        .line_height(relative(1.45))
+        .text_color(rgb(p.text3))
+        .child(text.to_owned())
+}
+
+/// A sample of text with an accent line beside it.
+pub fn example(p: &'static Palette, text: &str) -> Div {
+    div()
+        .mt(px(10.))
+        .pl(px(14.))
+        .py(px(2.))
+        .border_l_2()
+        .border_color(rgb(p.accent))
+        .fs_md()
+        .line_height(relative(1.55))
+        .text_color(rgb(p.text))
+        .child(text.to_owned())
+}
+
+fn knob_shadow(strength: f32) -> Vec<gpui::BoxShadow> {
+    vec![gpui::BoxShadow {
+        color: gpui::black().opacity(strength),
+        offset: gpui::point(px(0.), px(1.)),
+        blur_radius: px(2.),
+        spread_radius: px(0.),
+    }]
 }
 
 /// One segment of a `Segmented` control. Pure visual; the caller wraps each
@@ -280,58 +393,59 @@ pub fn segment(
     selected: bool,
     disabled: bool,
 ) -> Div {
-    let radius = control_radius(theme);
+    let color = match (disabled, selected) {
+        (true, _) => p.text3,
+        (_, true) => p.text,
+        _ => p.text2,
+    };
     div()
-        .px_3()
-        .py_1()
-        .rounded(px(radius))
-        .fs_sm()
-        .font_weight(if selected {
-            gpui::FontWeight::SEMIBOLD
-        } else {
-            gpui::FontWeight::NORMAL
+        .flex()
+        .items_center()
+        .min_h(px(28.))
+        .px(px(12.))
+        .rounded(px((control_radius(theme) - 2.).max(0.)))
+        .fs_md()
+        .line_tight()
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .text_color(rgb(color))
+        .when(selected, |el| {
+            el.bg(rgb(p.raised)).shadow(knob_shadow(0.15))
         })
-        .text_color(rgb(if disabled {
-            p.text3
-        } else if selected {
-            p.on_accent
-        } else {
-            p.text2
-        }))
-        .when(selected, |el| el.bg(rgb(p.accent)))
-        .when(!selected, |el| el.bg(rgb(p.raised)))
         .child(label.to_owned())
 }
 
 /// The segmented control container (`Segmented` in `SettingsUi`): a row of
 /// segments with a hairline border. Pure visual.
 pub fn segmented_track(p: &'static Palette, theme: Theme, segments: Vec<AnyElement>) -> Div {
-    let radius = control_radius(theme);
     div()
         .flex()
+        .flex_none()
         .items_center()
-        .gap_1()
-        .p_1()
-        .rounded(px(radius))
-        .border_1()
-        .border_color(rgb(p.border))
-        .bg(rgb(p.pane))
+        .p(px(2.))
+        .rounded(px(control_radius(theme)))
+        .bg(rgb(p.hover))
         .children(segments)
 }
 
 /// An accent (or danger) text button (`LinkButton` in `SettingsUi`). Pure
 /// visual; the caller wraps it in a clickable div.
 pub fn link_text(p: &'static Palette, label: &str, danger: bool, disabled: bool) -> Div {
+    let color = match (disabled, danger) {
+        (true, _) => p.text3,
+        (_, true) => p.danger,
+        _ => p.accent,
+    };
     div()
-        .fs_sm()
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(rgb(if disabled {
-            p.text3
-        } else if danger {
-            p.danger
-        } else {
-            p.accent
-        }))
+        .px(px(8.))
+        .py(px(5.))
+        .rounded(px(6.))
+        .fs_md()
+        .line_tight()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
+        .text_color(rgb(color))
+        .when(!disabled, |el| el.hover(|el| el.bg(rgb(p.hover))))
         .child(label.to_owned())
 }
 
@@ -345,13 +459,16 @@ pub enum NoteTone {
 
 pub fn note_line(p: &'static Palette, text: &str, tone: NoteTone) -> Div {
     let color = match tone {
-        NoteTone::Plain => p.text3,
+        NoteTone::Plain => p.text2,
         NoteTone::Danger => p.danger,
         NoteTone::Success => p.success,
     };
     div()
-        .py_1()
-        .fs_sm()
+        // Covers the line of the row above.
+        .mt(px(-1.))
+        .pt(px(12.))
+        .bg(rgb(p.content))
+        .fs_md()
         .text_color(rgb(color))
         .child(text.to_owned())
 }
@@ -366,12 +483,13 @@ pub enum StatusTone {
 }
 
 impl StatusTone {
-    fn color(self, p: &'static Palette) -> u32 {
+    /// The dot and the ring around it.
+    fn colors(self, p: &'static Palette) -> (u32, u32) {
         match self {
-            Self::Ok => p.success,
-            Self::Cloud => p.accent,
-            Self::Down => p.danger,
-            Self::Off => p.text3,
+            Self::Ok => (p.success, p.success_subtle),
+            Self::Cloud => (p.ferris, p.ferris_bg),
+            Self::Down => (p.danger, p.danger_subtle),
+            Self::Off => (p.text3, p.hover),
         }
     }
 }
@@ -385,53 +503,49 @@ pub fn status_line(
     detail: Option<&str>,
     action: Option<AnyElement>,
 ) -> Div {
-    let mut row = div()
+    let (dot, ring) = tone.colors(p);
+    div()
         .flex()
         .items_center()
-        .gap_3()
+        .gap(px(10.))
         .w_full()
         .py(px(ROW_PY))
-        .border_b_1()
-        .border_color(rgb(p.border))
-        .child(
-            div()
-                .w(px(8.))
-                .h(px(8.))
-                .flex_none()
-                .rounded_full()
-                .bg(rgb(tone.color(p))),
-        )
         .child(
             div()
                 .flex()
-                .flex_col()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(18.))
+                .rounded_full()
+                .bg(rgb(ring))
+                .child(div().size(px(10.)).rounded_full().bg(rgb(dot))),
+        )
+        .child(
+            div()
                 .flex_1()
-                .min_w(px(0.))
-                .gap_1()
+                .min_w_0()
                 .child(
                     div()
-                        .fs_md()
-                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .fs_base()
+                        .line_height(relative(1.4))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(p.text))
                         .child(title.to_owned()),
-                ),
-        );
-    if let Some(detail) = detail {
-        row = row.child(
-            div()
-                .fs_sm()
-                .text_color(rgb(p.text3))
-                .child(detail.to_owned()),
-        );
-    }
-    if let Some(action) = action {
-        row = row.child(div().flex_none().child(action));
-    }
-    row
+                )
+                .children(detail.map(|detail| {
+                    div()
+                        .fs_md()
+                        .line_height(relative(1.45))
+                        .text_color(rgb(p.text2))
+                        .child(detail.to_owned())
+                })),
+        )
+        .children(action.map(|action| div().flex_none().child(action)))
 }
 
 /// A small circular avatar with the account's initial (`acct__avatar`).
-pub fn avatar(p: &'static Palette, color: u32, initial: &str, size: f32) -> Div {
+pub fn avatar(color: u32, initial: &str, size: f32) -> Div {
     div()
         .flex()
         .items_center()
@@ -441,20 +555,26 @@ pub fn avatar(p: &'static Palette, color: u32, initial: &str, size: f32) -> Div 
         .flex_none()
         .rounded_full()
         .bg(rgb(color))
-        .text_color(rgb(p.content))
+        .text_color(rgb(crate::lists::contrast_on(color)))
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_size(px(size * 0.44))
+        .fs_lg()
         .child(initial.to_owned())
 }
 
 /// A pastel color dot of the account color picker (`ColorChoice`). Pure
 /// visual; the caller wraps each dot in a clickable div.
 pub fn color_dot(color: u32, selected: bool, p: &'static Palette) -> Div {
-    div()
-        .w(px(20.))
-        .h(px(20.))
-        .rounded_full()
-        .bg(rgb(color))
-        .when(selected, |el| el.border_2().border_color(rgb(p.text)))
-        .when(!selected, |el| el.border_1().border_color(rgb(p.border)))
+    let dot = div().size(px(22.)).rounded_full().bg(rgb(color));
+    dot.when(selected, |el| {
+        el.shadow(
+            [(p.text, 4.), (p.content, 2.)]
+                .map(|(color, width)| gpui::BoxShadow {
+                    color: rgb(color).into(),
+                    offset: gpui::point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(width),
+                })
+                .to_vec(),
+        )
+    })
 }

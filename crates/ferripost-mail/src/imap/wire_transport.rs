@@ -61,16 +61,26 @@ pub enum WireError {
     Protocol(AppError),
 }
 
+/// The server refused the password or token. Only the user can fix that.
+pub fn sign_in_rejected() -> AppError {
+    use ferripost_core::Language;
+    use ferripost_core::i18n::{StringKey::SyncNeedsReauthHint, t};
+    AppError::User(ferripost_core::UserFacingError {
+        de: t(Language::De, SyncNeedsReauthHint).to_owned(),
+        en: t(Language::En, SyncNeedsReauthHint).to_owned(),
+    })
+}
+
 impl WireError {
     /// Convert to the public `AppError`. `Protocol` violations map to
     /// `Unavailable` so the connection is dropped (a hostile or malformed
-    /// frame poisons the stream); `Rejected` maps to `PolicyDenied` (the
+    /// frame poisons the stream); `Rejected` keeps its error (the
     /// connection stays alive); `Transport` passes through unchanged.
     pub fn into_app_error(self) -> AppError {
         match self {
             Self::Transport(e) => e,
             Self::Protocol(_) => AppError::Unavailable,
-            Self::Rejected(_) => AppError::PolicyDenied,
+            Self::Rejected(e) => e,
         }
     }
 
@@ -767,9 +777,7 @@ impl SecuredImapStream {
                 let response = wire_parse::parse_frame(&frame).map_err(WireError::Protocol)?;
                 return match wire_parse::tagged_status(&response) {
                     Some(imap_proto::Status::Ok) => Ok(()),
-                    Some(imap_proto::Status::No) => {
-                        Err(WireError::Rejected(AppError::PolicyDenied))
-                    }
+                    Some(imap_proto::Status::No) => Err(WireError::Rejected(sign_in_rejected())),
                     _ => Err(WireError::Protocol(AppError::Unavailable)),
                 };
             }
@@ -818,9 +826,7 @@ impl SecuredImapStream {
                 let response = wire_parse::parse_frame(&frame).map_err(WireError::Protocol)?;
                 return match wire_parse::tagged_status(&response) {
                     Some(imap_proto::Status::Ok) => Ok(()),
-                    Some(imap_proto::Status::No) => {
-                        Err(WireError::Rejected(AppError::PolicyDenied))
-                    }
+                    Some(imap_proto::Status::No) => Err(WireError::Rejected(sign_in_rejected())),
                     _ => Err(WireError::Protocol(AppError::Unavailable)),
                 };
             }
