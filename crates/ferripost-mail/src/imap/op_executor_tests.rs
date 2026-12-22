@@ -297,7 +297,7 @@ async fn server_side_epoch_change_quarantines_op() {
 
     assert_eq!(
         outcome,
-        OpOutcome::Dead,
+        OpOutcome::Dead(outbox_repo::DeadReason::Uidvalidity),
         "stale-UID op must be quarantined, not executed"
     );
     let stored = session.stored_flags.lock().expect("lock");
@@ -347,7 +347,11 @@ async fn foreign_folder_rejected() {
     .await
     .expect("execute");
 
-    assert_eq!(outcome, OpOutcome::Dead, "foreign folder must be rejected");
+    assert_eq!(
+        outcome,
+        OpOutcome::Dead(outbox_repo::DeadReason::FolderGone),
+        "foreign folder must be rejected"
+    );
     let stored = session.stored_flags.lock().expect("lock");
     assert!(stored.is_empty());
 }

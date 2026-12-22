@@ -3,11 +3,11 @@
 //! converts), a sentence for the recurrence, guests by name, and what changed
 //! between two versions.
 
+use crate::calendar::conference_fields;
 use chrono::{NaiveDate, TimeZone, Utc};
 use ferripost_core::i18n::{format_full_date, format_long_date, weekday_name};
 use ferripost_core::{
-    ConferenceFields, ConferenceSource, Language, VENDOR_CONFERENCE_PROPS, extract_conference_link,
-    without_conference_text,
+    ConferenceSource, Language, extract_conference_link, without_conference_text,
 };
 
 use super::invite_mail::{MailChanges, MailEvent, MailWhen, join_words};
@@ -168,26 +168,6 @@ fn describe_simple_rule(rrule: &str, lang: Language) -> Option<String> {
         };
     }
     Some(text)
-}
-
-/// The places a component can carry a meeting address.
-pub fn conference_fields(comp: &Component) -> ConferenceFields {
-    let values = |name: &str| -> Vec<String> {
-        comp.props_named(name)
-            .map(|p| crate::calendar::ics::unescape_text(&p.value))
-            .filter(|v| !v.is_empty())
-            .collect()
-    };
-    ConferenceFields {
-        conference: values("CONFERENCE"),
-        vendor: VENDOR_CONFERENCE_PROPS
-            .iter()
-            .flat_map(|name| values(name))
-            .collect(),
-        location: comp.prop_text("LOCATION"),
-        url: comp.prop_text("URL"),
-        description: comp.prop_text("DESCRIPTION"),
-    }
 }
 
 /// An event in the words of the mail.

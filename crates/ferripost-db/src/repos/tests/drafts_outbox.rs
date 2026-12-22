@@ -365,7 +365,7 @@ fn opqueue_manual_dead_letter() {
     let acc = make_account(&db, "alice@example.com", "Personal");
 
     let id = enqueue_op(&db, acc, OpKind::Move, "{}").expect("enqueue");
-    dead_letter_op(&db, id, "uidvalidity: folder reset").expect("dead letter");
+    dead_letter_op(&db, id, DeadReason::Uidvalidity, "folder reset").expect("dead letter");
 
     let dead = list_dead_ops(&db, acc).expect("dead");
     assert_eq!(dead.len(), 1);
@@ -376,16 +376,63 @@ fn opqueue_manual_dead_letter() {
 }
 
 #[test]
-fn opqueue_purge_old_dead_ops() {
+fn changes_that_can_never_be_sent_are_buried_with_a_reason() {
     let db = open_in_memory().expect("open db");
     let acc = make_account(&db, "alice@example.com", "Personal");
+    let folder = make_folder(&db, acc, "INBOX", Some("\\Inbox"));
+    let set_uidvalidity = |value| {
+        let cursors = SyncCursors {
+            uidvalidity: Some(Some(value)),
+            ..Default::default()
+        };
+        update_sync_cursors(&db, folder, &cursors).expect("uidvalidity");
+    };
+    set_uidvalidity(1);
+    let enqueue = |payload: serde_json::Value| {
+        enqueue_op(&db, acc, OpKind::SetFlags, &payload.to_string()).expect("enqueue")
+    };
+    let stale = enqueue(serde_json::json!({"folderId": folder, "uids": [1]}));
+    let gone = enqueue(serde_json::json!({"folderId": 999, "uids": [1]}));
+    set_uidvalidity(2);
+    let good = enqueue(serde_json::json!({"folderId": folder, "uids": [1]}));
 
-    let id = enqueue_op(&db, acc, OpKind::Move, "{}").expect("enqueue");
-    dead_letter_op(&db, id, "old").expect("dead letter");
+    bury_undeliverable_ops(&db, acc, now()).expect("bury");
+    let dead: Vec<_> = list_dead_ops(&db, acc)
+        .expect("dead")
+        .into_iter()
+        .map(|op| (op.id, DeadReason::of(&op.last_error.expect("reason"))))
+        .collect();
+    assert_eq!(
+        dead,
+        [
+            (stale, DeadReason::Uidvalidity),
+            (gone, DeadReason::FolderGone)
+        ]
+    );
+    let ready = list_ready_ops(&db, acc, now()).expect("ready");
+    assert_eq!(ready.iter().map(|op| op.id).collect::<Vec<_>>(), [good]);
 
-    // Not yet older than the cutoff.
-    assert_eq!(purge_old_dead_ops(&db, now() - 1000).expect("purge"), 0);
-    // Older than the cutoff.
-    assert_eq!(purge_old_dead_ops(&db, now() + 1000).expect("purge 2"), 1);
+    // Two weeks later they are forgotten.
+    let later = now() + 15 * 24 * 3_600_000;
+    bury_undeliverable_ops(&db, acc, later).expect("bury");
     assert!(list_dead_ops(&db, acc).expect("dead").is_empty());
+}
+
+#[test]
+fn a_later_change_waits_for_an_earlier_one_to_the_same_message() {
+    let db = open_in_memory().expect("open db");
+    let acc = make_account(&db, "alice@example.com", "Personal");
+    let folder = make_folder(&db, acc, "INBOX", Some("\\Inbox"));
+    db.execute("UPDATE folders SET uidvalidity = 1", [])
+        .expect("uidvalidity");
+    let enqueue = |uids: &[i64]| {
+        let payload = serde_json::json!({"folderId": folder, "uids": uids}).to_string();
+        enqueue_op(&db, acc, OpKind::Move, &payload).expect("enqueue")
+    };
+    let first = enqueue(&[1, 2]);
+    enqueue(&[2]);
+    let other = enqueue(&[3]);
+    record_op_failure(&db, first, "refused", now()).expect("fail");
+    let ready = list_ready_ops(&db, acc, now()).expect("ready");
+    assert_eq!(ready.iter().map(|op| op.id).collect::<Vec<_>>(), [other]);
 }

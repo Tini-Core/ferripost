@@ -115,6 +115,16 @@ pub fn format_long_date(lang: Language, day: NaiveDate) -> String {
     }
 }
 
+/// "Mon, 5 Jan" / "Mo., 5. Jan."
+pub fn format_short_day(lang: Language, day: NaiveDate) -> String {
+    let weekday = weekday_short(lang, day.weekday());
+    let month = month_short(lang, day.month());
+    match lang {
+        Language::En => format!("{weekday}, {} {month}", day.day()),
+        Language::De => format!("{weekday}, {}. {month}", day.day()),
+    }
+}
+
 /// Name of a weekday, counted from Monday = 0.
 pub fn weekday_name(lang: Language, from_monday: u8) -> &'static str {
     weekday_long(

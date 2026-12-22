@@ -51,6 +51,7 @@ impl Shell {
                     AppEvent::CalendarsRefreshed => {
                         shell.reload_calendars(cx);
                         shell.refresh_mail_cards(cx);
+                        shell.report_dropped_changes(cx);
                     }
                     AppEvent::CalendarChanged(_) => {
                         shell.load_calendar(cx);
@@ -73,7 +74,10 @@ impl Shell {
                         shell.load_waiting(cx);
                         shell.load_tasks(cx);
                     }
-                    AppEvent::SyncStateChanged(_) => shell.show_sync_states(cx),
+                    AppEvent::SyncStateChanged(_) => {
+                        shell.show_sync_states(cx);
+                        shell.report_dropped_changes(cx);
+                    }
                     AppEvent::AnnotationsChanged => {
                         shell.load_mailbox(cx);
                         shell.load_waiting(cx);
@@ -84,6 +88,11 @@ impl Shell {
                         outcome,
                         invitation,
                     } => shell.mail_finished(outbox_id, outcome, invitation, cx),
+                    AppEvent::OpenEvent {
+                        object_id,
+                        recurrence_id,
+                        join,
+                    } => shell.open_reminded_event(object_id, recurrence_id.as_deref(), join, cx),
                     AppEvent::OpenThread(key) => {
                         cx.activate(true);
                         shell.jump_to_thread(&key, cx);

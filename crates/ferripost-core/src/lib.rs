@@ -48,6 +48,13 @@ pub enum AppEvent {
     SyncRequested,
     /// The user clicked the notification of this thread.
     OpenThread(String),
+    /// The user clicked a calendar reminder.
+    OpenEvent {
+        object_id: i64,
+        recurrence_id: Option<String>,
+        /// The "Join" button, not the reminder itself.
+        join: bool,
+    },
     CalendarChanged(CalendarId),
     /// A sync may also create or remove entire calendar collections.
     CalendarsRefreshed,

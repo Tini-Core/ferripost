@@ -447,6 +447,7 @@ impl LiveAppServices {
             title: gated.title.clone(),
             body: gated.body.clone(),
             subtitle: notification.subtitle.filter(|_| !gated.masked),
+            button: notification.button.filter(|_| !gated.masked),
             ..notification
         })?;
         Ok(gated)

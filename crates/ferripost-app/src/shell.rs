@@ -293,6 +293,7 @@ pub struct Shell {
     pub(crate) pending_removal: Option<crate::app::mail_actions::PendingRemoval>,
     /// Messages the decision model was already asked about.
     pub(crate) threat_checks: std::collections::HashSet<i64>,
+    pub(crate) dropped_changes: crate::app::dropped_changes::DroppedChanges,
     pub(crate) inline_reply_thread: Option<String>,
     pub(crate) inline_reply_account: Option<i64>,
     pub(crate) inline_reply_subscription: Option<Vec<gpui::Subscription>>,
@@ -365,6 +366,10 @@ impl Shell {
         let theme = Theme::Ferripost;
         let env = ComposerEnv::new(theme, mode, language);
         let reader_env = ReaderEnv::new(theme, mode, language);
+        let dropped_changes = services
+            .db()
+            .read(crate::app::dropped_changes::DroppedChanges::known)
+            .unwrap_or_default();
         let account_result = services.account_records();
         let calendar_result = services.calendar_summaries();
         let account_names = services.calendar_accounts();
@@ -467,6 +472,7 @@ impl Shell {
             inline_images: Arc::default(),
             pending_removal: None,
             threat_checks: std::collections::HashSet::new(),
+            dropped_changes,
             inline_reply_thread: None,
             inline_reply_account: None,
             inline_reply_subscription: None,

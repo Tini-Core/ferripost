@@ -37,10 +37,13 @@ pub struct NativeNotification {
     pub body: String,
     /// Play the default sound. Without it the notification is silent.
     pub sound: bool,
+    /// The text of a button on the notification.
+    pub button: Option<String>,
 }
 
-/// Receives the id of a notification that the user clicked, on any thread.
-pub type ClickHandler = Box<dyn Fn(&str) + Send + Sync>;
+/// Receives the id of a notification that the user clicked and whether it was
+/// its button, on any thread.
+pub type ClickHandler = Box<dyn Fn(&str, bool) + Send + Sync>;
 
 /// A destination for native notifications.
 pub trait NotificationSink: Send + Sync {
@@ -166,9 +169,10 @@ mod imp {
     use objc2::rc::Retained;
     use objc2::runtime::{Bool, NSObjectProtocol, ProtocolObject};
     use objc2::{AnyThread, define_class, msg_send};
-    use objc2_foundation::{NSBundle, NSError, NSObject, NSString};
+    use objc2_foundation::{NSArray, NSBundle, NSError, NSObject, NSSet, NSString};
     use objc2_user_notifications::{
-        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
+        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationAction,
+        UNNotificationActionOptions, UNNotificationCategory, UNNotificationCategoryOptions,
         UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
         UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
     };
@@ -232,7 +236,8 @@ mod imp {
             ) {
                 if let Some(handler) = CLICK_HANDLER.get() {
                     let id = response.notification().request().identifier();
-                    handler(&id.to_string());
+                    let button = response.actionIdentifier().to_string() == BUTTON;
+                    handler(&id.to_string(), button);
                 }
                 completion_handler.call(());
             }
@@ -247,6 +252,29 @@ mod imp {
             // override `init`.
             unsafe { msg_send![Self::alloc(), init] }
         }
+    }
+
+    /// Identifies the button in the answer and its category.
+    const BUTTON: &str = "ferripost.button";
+
+    /// macOS takes the buttons of a notification from a registered category.
+    fn add_button(content: &UNMutableNotificationContent, title: &str) {
+        let id = NSString::from_str(BUTTON);
+        let action = UNNotificationAction::actionWithIdentifier_title_options(
+            &id,
+            &NSString::from_str(title),
+            UNNotificationActionOptions::Foreground,
+        );
+        let category =
+            UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+                &id,
+                &NSArray::from_retained_slice(&[action]),
+                &NSArray::new(),
+                UNNotificationCategoryOptions::empty(),
+            );
+        UNUserNotificationCenter::currentNotificationCenter()
+            .setNotificationCategories(&NSSet::from_retained_slice(&[category]));
+        content.setCategoryIdentifier(&id);
     }
 
     static CLICK_HANDLER: OnceLock<ClickHandler> = OnceLock::new();
@@ -331,6 +359,9 @@ mod imp {
         if let Some(subtitle) = &notification.subtitle {
             content.setSubtitle(&NSString::from_str(subtitle));
         }
+        if let Some(title) = &notification.button {
+            add_button(&content, title);
+        }
         if notification.sound {
             content.setSound(Some(&UNNotificationSound::defaultSound()));
         }
@@ -401,6 +432,7 @@ mod tests {
             title: "Ferripost".to_string(),
             sound: true,
             subtitle: None,
+            button: None,
             body: "New mail arrived".to_string(),
         }
     }

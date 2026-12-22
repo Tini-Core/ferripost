@@ -14,7 +14,7 @@
 use std::num::NonZeroU32;
 
 use ferripost_core::{AccountId, AppError};
-use ferripost_db::repos::drafts_outbox as outbox_repo;
+use ferripost_db::repos::drafts_outbox::{self as outbox_repo, DeadReason};
 use rusqlite::{Connection, OptionalExtension};
 use tokio_util::sync::CancellationToken;
 
@@ -133,59 +133,64 @@ fn resolve_special_use(
 pub enum OpOutcome {
     Done,
     Retry,
-    Dead,
+    Dead(DeadReason),
 }
 
-/// Verify the folder belongs to the account AND the live session's current
-/// UIDVALIDITY matches the op's stamp. This is the critical guard against
-/// executing UID-based ops against a rebuilt mailbox.
-async fn verify_op_target(
+/// Why an op was not carried out.
+enum Halt {
+    Dead(DeadReason),
+    Failed(AppError),
+}
+
+impl From<AppError> for Halt {
+    fn from(error: AppError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+/// A refused command is tried again later; only a cancellation ends the run.
+fn settled(sent: Result<(), AppError>) -> Result<OpOutcome, Halt> {
+    match sent {
+        Ok(()) => Ok(OpOutcome::Done),
+        Err(AppError::Cancelled) => Err(AppError::Cancelled.into()),
+        Err(_) => Ok(OpOutcome::Retry),
+    }
+}
+
+/// The path of the folder with the op's messages. It must belong to the
+/// account, and the UIDVALIDITY of the live session must match the op's stamp:
+/// after a rebuild on the server the UIDs belong to other messages.
+async fn source_folder(
     session: &dyn ImapSession,
     db: &Connection,
     account_id: i64,
     payload: &OpPayload,
     cancel: &CancellationToken,
-) -> Result<bool, AppError> {
-    let Some(folder_id) = payload.folder_id else {
-        return Ok(false);
+) -> Result<String, Halt> {
+    if payload.uids.is_empty() {
+        return Err(Halt::Dead(DeadReason::Attempts));
+    }
+    let (Some(folder_id), Some(stamped)) = (payload.folder_id, payload.uid_validity) else {
+        return Err(Halt::Dead(DeadReason::Uidvalidity));
     };
-    let Some(stamped) = payload.uid_validity else {
-        return Ok(false);
-    };
-
-    // 1. Folder must belong to this account.
-    let folder: Option<(i64, String, Option<i64>)> = db
+    let path = db
         .query_row(
-            "SELECT account_id, path, uidvalidity FROM folders WHERE id = ?1",
-            rusqlite::params![folder_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            "SELECT path FROM folders WHERE id = ?1 AND account_id = ?2",
+            rusqlite::params![folder_id, account_id],
+            |r| r.get::<_, String>(0),
         )
         .optional()
-        .map_err(|_| AppError::Unavailable)?;
-
-    let Some((owner_account, path, _stored_uv)) = folder else {
-        return Ok(false);
-    };
-    if owner_account != account_id {
-        return Ok(false);
+        .map_err(|_| AppError::Unavailable)?
+        .ok_or(Halt::Dead(DeadReason::FolderGone))?;
+    let live = session.current_uidvalidity(&path, cancel).await?;
+    if i64::try_from(live) != Ok(stamped) {
+        return Err(Halt::Dead(DeadReason::Uidvalidity));
     }
-
-    // 2. LIVE session UIDVALIDITY must match the op's stamp — not just the
-    //    local DB record. A server-side mailbox rebuild invalidates the op.
-    let live_uidvalidity = session.current_uidvalidity(&path, cancel).await?;
-    Ok(live_uidvalidity as i64 == stamped)
+    Ok(path)
 }
 
-/// Resolve the folder path for an op (account-scoped).
-fn folder_path(db: &Connection, account_id: i64, folder_id: i64) -> Result<String, AppError> {
-    db.query_row(
-        "SELECT path FROM folders WHERE id = ?1 AND account_id = ?2",
-        rusqlite::params![folder_id, account_id],
-        |r| r.get(0),
-    )
-    .optional()
-    .map_err(|_| AppError::Unavailable)?
-    .ok_or(AppError::InvalidInput)
+fn target_folder(db: &Connection, account_id: i64, special_use: &str) -> Result<String, Halt> {
+    resolve_special_use(db, account_id, special_use)?.ok_or(Halt::Dead(DeadReason::NoTarget))
 }
 
 /// Convert validated `NonZeroU32` UIDs to the `u32` slice the session API
@@ -203,12 +208,10 @@ pub async fn execute_op(
     cancel: &CancellationToken,
 ) -> Result<OpOutcome, AppError> {
     let account_id = account.0.get();
-    let payload = match parse_op_payload(&op.payload_json) {
-        Ok(p) => p,
-        Err(_) => return Ok(OpOutcome::Dead),
+    let Ok(payload) = parse_op_payload(&op.payload_json) else {
+        return Ok(OpOutcome::Dead(DeadReason::Attempts));
     };
-
-    match op.kind {
+    let outcome = match op.kind {
         outbox_repo::OpKind::SetFlags => {
             execute_set_flags(session, db, account_id, &payload, cancel).await
         }
@@ -219,6 +222,11 @@ pub async fn execute_op(
         outbox_repo::OpKind::Append => {
             execute_append(session, db, account_id, &payload, cancel).await
         }
+    };
+    match outcome {
+        Ok(outcome) => Ok(outcome),
+        Err(Halt::Dead(reason)) => Ok(OpOutcome::Dead(reason)),
+        Err(Halt::Failed(error)) => Err(error),
     }
 }
 
@@ -228,30 +236,14 @@ async fn execute_set_flags(
     account_id: i64,
     payload: &OpPayload,
     cancel: &CancellationToken,
-) -> Result<OpOutcome, AppError> {
-    if payload.uids.is_empty() {
-        return Ok(OpOutcome::Dead);
-    }
-    // Verify account + folder + LIVE uidvalidity BEFORE any destructive op.
-    if !verify_op_target(session, db, account_id, payload, cancel).await? {
-        return Ok(OpOutcome::Dead); // quarantine stale op
-    }
-    let Some(folder_id) = payload.folder_id else {
-        return Ok(OpOutcome::Dead);
-    };
-    let path = match folder_path(db, account_id, folder_id) {
-        Ok(p) => p,
-        Err(_) => return Ok(OpOutcome::Dead),
-    };
+) -> Result<OpOutcome, Halt> {
+    let path = source_folder(session, db, account_id, payload, cancel).await?;
     let uids = uids_to_u32(&payload.uids);
-    match session
-        .store_flags(&path, &uids, &payload.add, &payload.remove, cancel)
-        .await
-    {
-        Ok(()) => Ok(OpOutcome::Done),
-        Err(AppError::Cancelled) => Err(AppError::Cancelled),
-        Err(_) => Ok(OpOutcome::Retry),
-    }
+    settled(
+        session
+            .store_flags(&path, &uids, &payload.add, &payload.remove, cancel)
+            .await,
+    )
 }
 
 async fn execute_move(
@@ -260,37 +252,12 @@ async fn execute_move(
     account_id: i64,
     payload: &OpPayload,
     cancel: &CancellationToken,
-) -> Result<OpOutcome, AppError> {
-    if payload.uids.is_empty() {
-        return Ok(OpOutcome::Dead);
-    }
-    if !verify_op_target(session, db, account_id, payload, cancel).await? {
-        return Ok(OpOutcome::Dead);
-    }
-    let Some(target_special) = &payload.target_special_use else {
-        return Ok(OpOutcome::Dead);
-    };
-    let target_path = match resolve_special_use(db, account_id, target_special) {
-        Ok(Some(p)) => p,
-        Ok(None) => return Ok(OpOutcome::Dead),
-        Err(e) => return Err(e),
-    };
-    let Some(folder_id) = payload.folder_id else {
-        return Ok(OpOutcome::Dead);
-    };
-    let path = match folder_path(db, account_id, folder_id) {
-        Ok(p) => p,
-        Err(_) => return Ok(OpOutcome::Dead),
-    };
+) -> Result<OpOutcome, Halt> {
+    let path = source_folder(session, db, account_id, payload, cancel).await?;
+    let special = payload.target_special_use.as_deref().unwrap_or_default();
+    let target = target_folder(db, account_id, special)?;
     let uids = uids_to_u32(&payload.uids);
-    match session
-        .move_messages(&path, &uids, &target_path, cancel)
-        .await
-    {
-        Ok(()) => Ok(OpOutcome::Done),
-        Err(AppError::Cancelled) => Err(AppError::Cancelled),
-        Err(_) => Ok(OpOutcome::Retry),
-    }
+    settled(session.move_messages(&path, &uids, &target, cancel).await)
 }
 
 async fn execute_delete(
@@ -299,50 +266,22 @@ async fn execute_delete(
     account_id: i64,
     payload: &OpPayload,
     cancel: &CancellationToken,
-) -> Result<OpOutcome, AppError> {
-    if payload.uids.is_empty() {
-        return Ok(OpOutcome::Dead);
-    }
-    if !verify_op_target(session, db, account_id, payload, cancel).await? {
-        return Ok(OpOutcome::Dead);
-    }
-    let Some(folder_id) = payload.folder_id else {
-        return Ok(OpOutcome::Dead);
-    };
-    let path = match folder_path(db, account_id, folder_id) {
-        Ok(p) => p,
-        Err(_) => return Ok(OpOutcome::Dead),
-    };
+) -> Result<OpOutcome, Halt> {
+    let path = source_folder(session, db, account_id, payload, cancel).await?;
     let uids = uids_to_u32(&payload.uids);
-
-    let provider: String = db
+    let provider: Option<String> = db
         .query_row(
             "SELECT provider FROM accounts WHERE id = ?1",
             rusqlite::params![account_id],
             |r| r.get(0),
         )
         .optional()
-        .map_err(|_| AppError::Unavailable)?
-        .unwrap_or_else(|| "imap".to_owned());
-
-    if provider == "gmail" {
-        match session.delete_messages(&path, &uids, cancel).await {
-            Ok(()) => Ok(OpOutcome::Done),
-            Err(AppError::Cancelled) => Err(AppError::Cancelled),
-            Err(_) => Ok(OpOutcome::Retry),
-        }
-    } else {
-        let trash = match resolve_special_use(db, account_id, "\\Trash") {
-            Ok(Some(p)) => p,
-            Ok(None) => return Ok(OpOutcome::Dead),
-            Err(e) => return Err(e),
-        };
-        match session.move_messages(&path, &uids, &trash, cancel).await {
-            Ok(()) => Ok(OpOutcome::Done),
-            Err(AppError::Cancelled) => Err(AppError::Cancelled),
-            Err(_) => Ok(OpOutcome::Retry),
-        }
+        .map_err(|_| AppError::Unavailable)?;
+    if provider.as_deref() == Some("gmail") {
+        return settled(session.delete_messages(&path, &uids, cancel).await);
     }
+    let trash = target_folder(db, account_id, "\\Trash")?;
+    settled(session.move_messages(&path, &uids, &trash, cancel).await)
 }
 
 /// Execute an APPEND op with exclusive claim + Message-ID reconciliation.
@@ -356,14 +295,14 @@ async fn execute_append(
     account_id: i64,
     payload: &OpPayload,
     cancel: &CancellationToken,
-) -> Result<OpOutcome, AppError> {
+) -> Result<OpOutcome, Halt> {
     let Some(raw_base64) = &payload.raw_base64 else {
-        return Ok(OpOutcome::Dead);
+        return Err(Halt::Dead(DeadReason::Attempts));
     };
     use base64::Engine;
     let raw = match base64::engine::general_purpose::STANDARD.decode(raw_base64) {
         Ok(r) => r,
-        Err(_) => return Ok(OpOutcome::Dead),
+        Err(_) => return Err(Halt::Dead(DeadReason::Attempts)),
     };
 
     // Extract the Message-ID from the raw message for reconciliation.
@@ -373,11 +312,7 @@ async fn execute_append(
         path.clone()
     } else {
         let special = payload.target_special_use.as_deref().unwrap_or("\\Sent");
-        match resolve_special_use(db, account_id, special) {
-            Ok(Some(p)) => p,
-            Ok(None) => return Ok(OpOutcome::Dead),
-            Err(e) => return Err(e),
-        }
+        target_folder(db, account_id, special)?
     };
 
     match session
@@ -385,7 +320,7 @@ async fn execute_append(
         .await
     {
         Ok(()) => Ok(OpOutcome::Done),
-        Err(AppError::Cancelled) => Err(AppError::Cancelled),
+        Err(AppError::Cancelled) => Err(AppError::Cancelled.into()),
         Err(_) => {
             // Ambiguous acknowledgement: check whether the message already
             // landed in the Sent folder before retrying (duplicate prevention).
@@ -466,13 +401,20 @@ pub async fn process_op_queue(
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
 
+    outbox_repo::bury_undeliverable_ops(db, account_id, now_ms)
+        .map_err(|_| AppError::Unavailable)?;
     let ready =
         outbox_repo::list_ready_ops(db, account_id, now_ms).map_err(|_| AppError::Unavailable)?;
 
     let mut executed = 0;
+    // Later changes to a message wait for the earlier ones.
+    let mut blocked = std::collections::HashSet::new();
     for op in &ready {
         if cancel.is_cancelled() {
             return Err(AppError::Cancelled);
+        }
+        if op.targets().iter().any(|target| blocked.contains(target)) {
+            continue;
         }
         match execute_op(session, db, account, op, cancel).await? {
             OpOutcome::Done => {
@@ -480,12 +422,12 @@ pub async fn process_op_queue(
                 executed += 1;
             }
             OpOutcome::Retry => {
-                let _dead =
-                    outbox_repo::record_op_failure(db, op.id, "transient IMAP error", now_ms)
-                        .map_err(|_| AppError::Unavailable)?;
+                outbox_repo::record_op_failure(db, op.id, "transient IMAP error", now_ms)
+                    .map_err(|_| AppError::Unavailable)?;
+                blocked.extend(op.targets());
             }
-            OpOutcome::Dead => {
-                outbox_repo::dead_letter_op(db, op.id, "permanent failure")
+            OpOutcome::Dead(reason) => {
+                outbox_repo::dead_letter_op(db, op.id, reason, "refused")
                     .map_err(|_| AppError::Unavailable)?;
             }
         }

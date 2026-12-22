@@ -152,7 +152,7 @@ fn a_move_that_never_succeeds_brings_the_mail_back() {
         .db
         .query_row("SELECT id FROM op_queue", [], |row| row.get(0))
         .expect("op");
-    dead_letter_op(&mail.db, op, "gone").expect("dead");
+    dead_letter_op(&mail.db, op, DeadReason::NoTarget, "gone").expect("dead");
     let next = |folder: i64| -> i64 {
         mail.db
             .query_row("SELECT uidnext FROM folders WHERE id = ?1", [folder], |r| {

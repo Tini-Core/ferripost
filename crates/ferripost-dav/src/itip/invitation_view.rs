@@ -3,13 +3,11 @@
 //! where the answer stands. Reading only.
 
 use chrono::{Datelike, Days, NaiveDate};
-use ferripost_core::{
-    ConferenceLink, ConferenceSource, extract_conference_link, own_meeting_hosts,
-};
+use ferripost_core::ConferenceSource;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::answer_as::answer_as_of;
-use super::mailer::{SchedulingError, setting};
+use super::mailer::SchedulingError;
 use super::occurrence::{next_occurrence, occurrence_answers};
 use super::proposals::{can_propose, counter_of, kept_of, my_proposal, with_event_details};
 use super::respond::{organizes, reply_failure};
@@ -18,12 +16,13 @@ use super::{
     InvitationConference, InvitationPending, InvitationState, InvitationView, ItipMethod,
     LocalEventRef, NewerInvite, PreviousValues, ReplyInfo, RsvpPartstat, StoredInvitation,
     WeekStripData, WeekStripDay, WeekStripEvent, client_schedules, compare_revision,
-    conference_fields, find_event_by_uid, get_invitation, is_outdated, list_delivery, my_addresses,
-    my_partstat_in, pick_component, suggest_calendar_id,
+    find_event_by_uid, get_invitation, is_outdated, list_delivery, my_addresses, my_partstat_in,
+    suggest_calendar_id,
 };
 use crate::calendar::ics::{parse_calendar, recurrence_id_to_utc_ms};
 use crate::calendar::repo;
 use crate::calendar::tz::{DAY_MS, Wall, Zone, find_zone};
+use crate::calendar::{conference_link, own_hosts};
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
 /// The day strip shows two hours before the event to five after its start.
@@ -232,15 +231,17 @@ fn view_of(
                 name: guest.name.clone(),
                 partstat: guest.partstat.clone(),
             }),
-        conference: conference_link(&invitation.ics, &hosts).map(|link| InvitationConference {
-            provider: link
-                .provider
-                .map(|provider| provider.name().unwrap_or_default().to_owned()),
-            from_text: !matches!(
-                link.source,
-                ConferenceSource::Conference | ConferenceSource::Vendor
-            ),
-            url: link.url,
+        conference: conference_link(&invitation.ics, None, &hosts).map(|link| {
+            InvitationConference {
+                provider: link
+                    .provider
+                    .map(|provider| provider.name().unwrap_or_default().to_owned()),
+                from_text: !matches!(
+                    link.source,
+                    ConferenceSource::Conference | ConferenceSource::Vendor
+                ),
+                url: link.url,
+            }
         }),
         previous: previous
             .as_ref()
@@ -365,18 +366,6 @@ fn time_zone_known(invitation: &StoredInvitation) -> bool {
             .is_some_and(|tzid| find_zone(tzid).is_some())
 }
 
-fn own_hosts(db: &Connection) -> rusqlite::Result<Vec<String>> {
-    Ok(own_meeting_hosts(
-        setting(db, "meetings.jitsiServer")?.as_deref(),
-        setting(db, "meetings.rooms")?.as_deref(),
-    ))
-}
-
-fn conference_link(ics: &str, own_hosts: &[String]) -> Option<ConferenceLink> {
-    let root = parse_calendar(ics).ok()?;
-    extract_conference_link(&conference_fields(pick_component(&root, None)?), own_hosts)
-}
-
 /// The version of this invitation that came before it.
 fn previous_version(
     db: &Connection,
@@ -487,7 +476,7 @@ fn changes_between(
         a.as_deref().unwrap_or_default().trim() != b.as_deref().unwrap_or_default().trim()
     };
     let link = |invitation: &StoredInvitation| {
-        conference_link(&invitation.ics, own_hosts).map(|link| link.url)
+        conference_link(&invitation.ics, None, own_hosts).map(|link| link.url)
     };
     [
         (Field::Time, time),

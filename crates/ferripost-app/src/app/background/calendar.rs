@@ -1,17 +1,12 @@
-//! The Calendar stage loop: reminder ticks over materialized instances
-//! (through the lock-gated notification sink) plus CalDAV sync/push for
-//! configured `cal_accounts` (P1-16 — previously zero production callers of
-//! `ferripost_dav::calendar::sync::sync_account`). Supervised (P1-14): a
-//! transient error backs off and re-enters.
+//! Keeps the calendar accounts in sync and shows reminders.
 
 use std::sync::Arc;
 
 use ferripost_core::AppError;
 use tokio_util::sync::CancellationToken;
 
-use super::super::services::{LiveAppServices, NotificationKind};
-use super::{REMINDER_TICK_INTERVAL, SUPERVISE_MIN_BACKOFF, notify, supervise};
-use ferripost_macos::notifications::NativeNotification;
+use super::super::services::LiveAppServices;
+use super::{CALENDAR_SYNC_INTERVAL, REMINDER_TICK_INTERVAL, SUPERVISE_MIN_BACKOFF, notify};
 
 /// Syncs all configured CalDAV accounts: push pending ops, then pull
 /// changes (P1-16). Accounts without stored credentials are skipped
@@ -36,65 +31,41 @@ async fn sync_calendar_accounts(
     Ok(())
 }
 
-/// The Calendar stage loop: reminder ticks over materialized instances,
-/// every due notice routed through the lock-gated delivery, plus a CalDAV
-/// sync pass (P1-16). Skips cleanly when no calendar accounts exist.
-/// Supervised (P1-14).
+/// Sends local calendar changes and fetches what is new, every few minutes and
+/// whenever something asks for it.
 pub(crate) async fn run_calendar_loop(services: Arc<LiveAppServices>, cancel: CancellationToken) {
-    let scheduler = ferripost_dav::calendar::ReminderScheduler::new();
-
     let mut backoff = SUPERVISE_MIN_BACKOFF;
-    loop {
-        if cancel.is_cancelled() {
-            return;
-        }
-        let now_ms = chrono::Local::now().timestamp_millis();
-        let enabled = services.calendar_accounts().is_ok_and(|a| !a.is_empty());
-        let tick_result = services.db().write(|conn| {
-            scheduler.tick(conn, now_ms, enabled).map_err(|e| match e {
-                ferripost_dav::calendar::RepoError::Sql(inner) => inner,
-                _ => rusqlite::Error::InvalidQuery,
-            })
-        });
-        let tick_failed = tick_result.is_err();
-        if let Ok(notices) = tick_result {
-            for notice in &notices {
-                // Ignore an unavailable sink (unbundled dev run).
-                let _ = services.deliver_notification(
-                    NotificationKind::Calendar,
-                    notify::hides_content(&services),
-                    NativeNotification {
-                        id: format!("ferripost-reminder-{}", notice.object_id),
-                        title: notice.title.clone(),
-                        body: notice.body.clone(),
-                        sound: true,
-                        ..NativeNotification::default()
-                    },
-                );
-            }
-        }
-        // P1-16: CalDAV sync + push for configured accounts.
-        let sync_result = tokio::select! {
+    while !cancel.is_cancelled() {
+        let result = tokio::select! {
             _ = cancel.cancelled() => return,
             result = sync_calendar_accounts(&services, &cancel) => result,
         };
-        scheduler.invalidate_all();
-        let result = if tick_failed {
-            Err(AppError::Unavailable)
+        let wait = if result.is_ok() {
+            backoff = SUPERVISE_MIN_BACKOFF;
+            CALENDAR_SYNC_INTERVAL
         } else {
-            sync_result
+            let wait = backoff;
+            backoff = (backoff * 2).min(CALENDAR_SYNC_INTERVAL);
+            wait
         };
-        let retry = result.is_err();
-        if !supervise(&cancel, &mut backoff, "calendar", result).await {
-            return;
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = tokio::time::sleep(wait) => {}
+            _ = services.calendar_sync.requested() => {}
         }
-        if retry {
-            continue;
+    }
+}
+
+/// Reminders do not wait for a slow calendar server.
+pub(crate) async fn run_reminder_loop(services: Arc<LiveAppServices>, cancel: CancellationToken) {
+    loop {
+        let now = chrono::Local::now().timestamp_millis();
+        if let Err(error) = notify::remind(&services, now) {
+            eprintln!("ferripost: reminders failed: {error}");
         }
         tokio::select! {
             _ = cancel.cancelled() => return,
             _ = tokio::time::sleep(REMINDER_TICK_INTERVAL) => {}
-            _ = services.calendar_sync.requested() => {}
         }
     }
 }

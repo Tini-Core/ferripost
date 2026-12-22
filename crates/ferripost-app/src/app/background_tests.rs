@@ -187,6 +187,7 @@ fn note(id: &str, title: &str, body: &str) -> ferripost_macos::notifications::Na
         body: body.to_owned(),
         subtitle: Some("Secret second line".to_owned()),
         sound: false,
+        button: None,
     }
 }
 

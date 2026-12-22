@@ -50,8 +50,10 @@ use super::startup::{BackgroundStage, BackgroundStageId};
 
 /// How often every folder is read. New mail in the inbox does not wait for it.
 pub(crate) const IMAP_SYNC_INTERVAL: Duration = Duration::from_secs(600);
-/// How often the reminder scheduler ticks over due alarms.
-pub(crate) const REMINDER_TICK_INTERVAL: Duration = Duration::from_secs(60);
+/// How often calendars are read when nothing asks for it.
+pub(crate) const CALENDAR_SYNC_INTERVAL: Duration = Duration::from_secs(300);
+/// How often due reminders are looked up.
+pub(crate) const REMINDER_TICK_INTERVAL: Duration = Duration::from_secs(30);
 /// How often the AI queue looks for new mail without being woken.
 pub(crate) const AI_POLL_INTERVAL: Duration = Duration::from_secs(20);
 /// How often sent mail is checked for missing answers.
@@ -239,6 +241,16 @@ pub fn live_stages(
                         // CalDAV sync holds &Connection across awaits and uses
                         // non-Send internal futures → dedicated thread.
                         let cal_services = Arc::clone(&services);
+                        let reminder_cancel = cancel.clone();
+                        handle.spawn(async move {
+                            supervise_stage(
+                                "reminders",
+                                services,
+                                reminder_cancel,
+                                calendar::run_reminder_loop,
+                            )
+                            .await;
+                        });
                         spawn_dedicated("ferripost-calendar", move || async move {
                             supervise_stage(
                                 "calendar",

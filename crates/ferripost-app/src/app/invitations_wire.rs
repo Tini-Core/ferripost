@@ -364,6 +364,27 @@ impl Shell {
     }
 
     /// Jumps to an event: its day in the calendar, with the editor open.
+    /// After a click on a reminder or its "Join" button.
+    pub(super) fn open_reminded_event(
+        &mut self,
+        object_id: i64,
+        recurrence_id: Option<&str>,
+        join: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if join {
+            let link = self.services.db().read(|conn| {
+                ferripost_dav::calendar::stored_join_link(conn, object_id, recurrence_id)
+            });
+            if let Ok(Some(url)) = link {
+                self.open_join_url(&url, cx);
+                return;
+            }
+        }
+        cx.activate(true);
+        self.focus_event(object_id, recurrence_id, cx);
+    }
+
     pub(crate) fn focus_event(
         &mut self,
         object_id: i64,

@@ -23,6 +23,7 @@
 //!   profiles (HTTPS, or plain HTTP to loopback hosts only; no probe result,
 //!   no green dot).
 
+use ferripost_dav::calendar::{join_link, own_hosts};
 use std::time::Duration;
 
 use ferripost_core::AppEvent;
@@ -93,47 +94,6 @@ fn first_recipient(to_json: Option<String>) -> String {
         .and_then(serde_json::Value::as_str)
         .unwrap_or("")
         .to_owned()
-}
-
-/// The HTTPS URL regex for the LOCATION/DESCRIPTION join-link fallback.
-fn url_regex() -> &'static regex::Regex {
-    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| regex::Regex::new(r#"https://[^\s<>"'\])]+"#).expect("valid url regex"))
-}
-
-/// The address "Join" opens for an event: the conference URL of its
-/// VEVENT — RFC 7986 CONFERENCE or URL first (`ferripost_dav`'s HTTPS-only
-/// extraction), then an HTTPS address in LOCATION or DESCRIPTION. Anything
-/// that is not a valid HTTPS address is never returned.
-fn join_link_of(ics: &str, recurrence_id: Option<&str>) -> Option<String> {
-    let root = ferripost_dav::calendar::parse_calendar(ics).ok()?;
-    let vevents: Vec<&ferripost_dav::calendar::Component> = root.children_named("VEVENT").collect();
-    let comp = recurrence_id
-        .and_then(|rid| {
-            vevents
-                .iter()
-                .find(|comp| {
-                    comp.prop_value("RECURRENCE-ID")
-                        .is_some_and(|value| value == rid)
-                })
-                .copied()
-        })
-        .or_else(|| vevents.first().copied())?;
-    if let Some(url) = ferripost_dav::calendar::reminders::extract_join_url(comp) {
-        return Some(url);
-    }
-    for prop in ["LOCATION", "DESCRIPTION"] {
-        let Some(text) = comp.prop_value(prop) else {
-            continue;
-        };
-        for found in url_regex().find_iter(text) {
-            let candidate = found.as_str().trim_end_matches(['.', ',', ';', ':']);
-            if let Some(safe) = ferripost_dav::calendar::https_address(candidate) {
-                return Some(safe);
-            }
-        }
-    }
-    None
 }
 
 /// Whose style Ferris writes in, with what is known about it.
@@ -580,6 +540,7 @@ impl Shell {
             }
         };
         let calendars = self.services.calendar_summaries().unwrap_or_default();
+        let hosts = self.services.db().read(own_hosts).unwrap_or_default();
         let mut events: Vec<CalendarInstance> = Vec::new();
         let mut join_links: std::collections::HashMap<String, Option<String>> =
             std::collections::HashMap::new();
@@ -589,7 +550,7 @@ impl Shell {
             }
             join_links.insert(
                 instance.key.clone(),
-                join_link_of(&ics, instance.recurrence_id.as_deref()),
+                join_link(&ics, instance.recurrence_id.as_deref(), &hosts),
             );
             events.push(instance);
         }
@@ -686,7 +647,7 @@ impl Shell {
 
     /// Opens a join link after a scheme check — HTTPS addresses only, the
     /// same rule the extraction applies (`app:openExternal`).
-    fn open_join_url(&mut self, url: &str, cx: &mut Context<Self>) {
+    pub(super) fn open_join_url(&mut self, url: &str, cx: &mut Context<Self>) {
         let Ok(parsed) = url::Url::parse(url) else {
             return;
         };

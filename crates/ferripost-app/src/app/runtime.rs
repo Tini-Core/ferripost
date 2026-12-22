@@ -369,11 +369,13 @@ impl AppRuntime {
         // can spawn reqwest streams onto it (GPUI's executor has no reactor).
         services.set_tokio(tokio.handle().clone());
         let events = Arc::clone(services.events());
-        services.notification_sink().on_click(Box::new(move |id| {
-            if let Some(key) = id.strip_prefix(background::notify::MAIL_ID_PREFIX) {
-                events.publish(ferripost_core::AppEvent::OpenThread(key.to_owned()));
-            }
-        }));
+        services
+            .notification_sink()
+            .on_click(Box::new(move |id, button| {
+                if let Some(event) = background::notify::clicked(id, button) {
+                    events.publish(event);
+                }
+            }));
         let stages = background::live_stages(Arc::clone(&services), Arc::clone(&tokio));
         let scheduler = StartupBackgroundScheduler::new(stages, STARTUP_FALLBACK);
         Ok(Self {

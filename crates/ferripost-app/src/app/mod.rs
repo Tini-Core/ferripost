@@ -20,6 +20,7 @@ mod compose_assist;
 mod compose_wire;
 mod diagnostics;
 mod dictation;
+pub(crate) mod dropped_changes;
 mod encryption;
 mod ferris_wire;
 pub(crate) mod ferris_writes;
