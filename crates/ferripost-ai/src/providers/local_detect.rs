@@ -340,6 +340,17 @@ mod tests {
         ];
         let picked = pick_local_models(&models.map(str::to_owned)).expect("models");
         assert_eq!(picked.triage, "bonsai-2:9b");
+        let larger = ["qwen4:35b-a3b-dflash2-nvfp4", "muse-glimmer-1.5:30b"];
+        let models = [&models[..], &larger].concat();
+        let picked = pick_local_models(
+            &models
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>(),
+        )
+        .expect("models");
+        assert_eq!(picked.triage, "bonsai-2:9b");
+        assert_eq!(picked.draft, "qwen4:35b-a3b-dflash2-nvfp4");
     }
 
     #[test]

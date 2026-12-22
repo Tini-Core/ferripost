@@ -28,7 +28,7 @@ mod style;
 pub use availability::BusyTimes;
 pub use style::{Formality, StyleProfile, detect_formality, learn_profile, stored_profile};
 
-use protocol::{SignatureFilter, SubjectParser, TextKind, request_prompt};
+use protocol::{PlaceholderFilter, SignatureFilter, SubjectParser, TextKind, request_prompt};
 use style::MailAccess;
 
 /// Messages of a conversation the model gets to see.
@@ -143,6 +143,7 @@ impl DraftEngine {
             on_event,
             subject: prompt.wants_subject.then(SubjectParser::default),
             signature: prompt.signature.map(SignatureFilter::new),
+            placeholder: PlaceholderFilter::default(),
             wrote: false,
         };
         let result = self
@@ -226,6 +227,7 @@ struct Output<'a> {
     on_event: &'a mut (dyn FnMut(DraftEvent) + Send),
     subject: Option<SubjectParser>,
     signature: Option<SignatureFilter>,
+    placeholder: PlaceholderFilter,
     /// Any text arrived.
     wrote: bool,
 }
@@ -244,6 +246,7 @@ impl Output<'_> {
             Some(filter) => filter.feed(&text),
             None => text,
         };
+        let text = self.placeholder.feed(&text);
         self.emit(subject, text);
     }
 
@@ -256,6 +259,7 @@ impl Output<'_> {
         if let Some(filter) = &mut self.signature {
             text = filter.feed(&text) + &filter.finish();
         }
+        text = self.placeholder.feed(&text) + &self.placeholder.finish();
         self.emit(subject, text);
         self.wrote
     }
@@ -325,6 +329,8 @@ struct Writer<'a> {
     email: String,
     /// `Name <address>`
     owner: String,
+    /// Whether the user has a name that a mail can end with.
+    named: bool,
     signature: Option<String>,
     profile: Option<StyleProfile>,
     instructions: String,
@@ -363,6 +369,7 @@ impl<'a> Writer<'a> {
             conn,
             access,
             account_id,
+            named: shown.is_some(),
             owner: format!("{} <{email}>", shown.as_deref().unwrap_or(&email)),
             email,
             signature: signature(conn, account_id, legacy)?,
@@ -420,8 +427,10 @@ impl<'a> Writer<'a> {
             "- A separate signature is set up for this mailbox. End right after the last sentence \
              of content. Write NO sign-off, NO name and NO signature, title, organisation or \
              contact line."
-        } else {
+        } else if self.named {
             "- End with the user's sign-off and at most their first name."
+        } else {
+            "- End with the user's sign-off alone. Their name is not known, so write NO name after it."
         };
         let (own, foreign): (Vec<_>, Vec<_>) = messages
             .iter()
@@ -514,8 +523,10 @@ impl<'a> Writer<'a> {
             "a separate signature is set up for this mailbox: end right after the last sentence of \
              content and write NO sign-off, NO name and NO signature, title, organisation or \
              contact line"
-        } else {
+        } else if self.named {
             "the user's sign-off, NO signature"
+        } else {
+            "the user's sign-off without a name, because it is not known, NO signature"
         };
         let system = format!(
             "{}\nYou write a very short, friendly follow-up (\"nudge\") on behalf of {}.\n\
@@ -577,8 +588,11 @@ impl<'a> Writer<'a> {
              NO sign-off, NO name, NO initials, NO role/function and NO organisation or contact \
              line. Remove such closing lines even if they appear in the draft or in the style \
              examples."
-        } else {
+        } else if self.named {
             "- No separate signature is set up for this mailbox. A short sign-off is allowed."
+        } else {
+            "- No separate signature is set up for this mailbox. A short sign-off is allowed, but \
+             NO name after it, because it is not known."
         };
         let system = format!(
             "{}\nYou compose a new email on behalf of {}.\n\
