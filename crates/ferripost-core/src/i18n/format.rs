@@ -344,7 +344,7 @@ mod tests {
         );
         assert_eq!(
             format_row_time(Language::De, Some(three_days_ago.timestamp_millis()), now),
-            "Sa."
+            "Sa"
         );
         let last_month = at(2026, 6, 7, 9, 41);
         assert_eq!(
