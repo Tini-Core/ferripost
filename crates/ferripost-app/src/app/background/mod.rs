@@ -12,7 +12,7 @@
 //!
 //! Threading model: stages whose futures hold `&rusqlite::Connection` across
 //! network awaits (the IMAP loop via ferripost-mail's `sync_folder_list` /
-//! `process_op_queue` / `backfill_body`, and the CalDAV sync via
+//! `process_op_queue`, and the CalDAV sync via
 //! `ferripost_dav::calendar::sync::sync_account`) run on **dedicated OS threads
 //! with current-thread Tokio runtimes** — `rusqlite::Connection` is `Send`
 //! but not `Sync`, so `&Connection` futures cannot spawn on the shared
@@ -48,8 +48,8 @@ use ferripost_db::repos;
 use super::services::LiveAppServices;
 use super::startup::{BackgroundStage, BackgroundStageId};
 
-/// How often the IMAP loop re-syncs every account without an event wake.
-pub(crate) const IMAP_SYNC_INTERVAL: Duration = Duration::from_secs(120);
+/// How often every folder is read. New mail in the inbox does not wait for it.
+pub(crate) const IMAP_SYNC_INTERVAL: Duration = Duration::from_secs(600);
 /// How often the reminder scheduler ticks over due alarms.
 pub(crate) const REMINDER_TICK_INTERVAL: Duration = Duration::from_secs(60);
 /// How often the AI queue looks for new mail without being woken.

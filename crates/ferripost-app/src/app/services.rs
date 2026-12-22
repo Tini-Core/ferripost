@@ -226,6 +226,7 @@ pub struct LiveAppServices {
     ai_queue: Arc<AiQueue>,
     notification_sink: Arc<dyn NotificationSink>,
     file_picker: Arc<dyn FilePicker>,
+    mail_sessions: super::intake::MailSessions,
     /// The shared Tokio runtime for spawning reqwest-based AI chat streams
     /// (P1-6 — GPUI's foreground executor has no Tokio reactor). `None` in
     /// headless/test boots; set via [`Self::set_tokio`] after construction.
@@ -312,6 +313,7 @@ impl LiveAppServices {
             threading: JwzThreadingEngine::new(),
             notification_sink,
             file_picker,
+            mail_sessions: super::intake::MailSessions::default(),
             tokio: std::sync::Mutex::new(None),
         })
     }
@@ -323,6 +325,11 @@ impl LiveAppServices {
 
     pub fn ai_registry(&self) -> &Arc<ProfileRegistry> {
         &self.ai_registry
+    }
+
+    /// Connections for mail the user is waiting for.
+    pub(crate) fn mail_sessions(&self) -> &super::intake::MailSessions {
+        &self.mail_sessions
     }
 
     /// Sorts new mail in the background.

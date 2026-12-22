@@ -115,7 +115,8 @@ fn flag_int(flag: bool) -> i64 {
     if flag { 1 } else { 0 }
 }
 
-fn recipients_json(list: &[Recipient]) -> String {
+/// Recipients as stored in the `*_json` columns.
+pub fn recipients_json(list: &[Recipient]) -> String {
     serde_json::to_string(list).unwrap_or_else(|_| "[]".to_string())
 }
 
@@ -718,37 +719,59 @@ pub fn delete_messages_by_ids(tx: &Transaction<'_>, ids: &[i64]) -> Result<()> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingBodyBackfill {
     pub id: i64,
-    pub folder_id: i64,
     pub uid: i64,
-    pub eff_date: i64,
-    pub body_attempts: i64,
+    pub size: i64,
+}
+
+/// After this many failures a body is only fetched when the mail is opened.
+const MAX_BODY_ATTEMPTS: i64 = 3;
+const MAX_BACKFILL_BYTES: i64 = 64 * 1024 * 1024;
+
+/// Queues mail for another download that could not be decrypted so far, for
+/// after the user added a key.
+pub fn retry_undecrypted_mail(tx: &Transaction<'_>) -> Result<usize> {
+    Ok(tx.execute(
+        "UPDATE messages SET body_state = 'none', body_attempts = 0
+         WHERE id IN (SELECT message_id FROM message_security WHERE decryption = 'failed')",
+        [],
+    )?)
 }
 
 /// List messages of a folder that still need their body fetched, newest
 /// first. Uses the partial index `idx_msg_body_pending` (`body_state='none'`).
+/// Messages older than `since_ms` or larger than 64 MiB wait until opened.
 pub fn list_pending_body_backfill(
     db: &Connection,
     folder_id: i64,
+    since_ms: i64,
     limit: usize,
-    max_attempts: i64,
 ) -> Result<Vec<PendingBodyBackfill>> {
     let mut stmt = db.prepare(
-        "SELECT id, folder_id, uid, coalesce(date, internal_date, 0) AS eff_date, body_attempts
+        "SELECT id, uid, coalesce(size, 0)
          FROM messages
          WHERE folder_id = ?1 AND body_state = 'none' AND body_attempts < ?2
+           AND coalesce(date, internal_date, ?3) >= ?3
+           AND coalesce(size, 0) <= ?4
          ORDER BY coalesce(date, internal_date, 0) DESC
-         LIMIT ?3",
+         LIMIT ?5",
     )?;
     let rows = stmt
-        .query_map(params![folder_id, max_attempts, limit as i64], |r| {
-            Ok(PendingBodyBackfill {
-                id: r.get(0)?,
-                folder_id: r.get(1)?,
-                uid: r.get(2)?,
-                eff_date: r.get(3)?,
-                body_attempts: r.get(4)?,
-            })
-        })?
+        .query_map(
+            params![
+                folder_id,
+                MAX_BODY_ATTEMPTS,
+                since_ms,
+                MAX_BACKFILL_BYTES,
+                limit as i64
+            ],
+            |r| {
+                Ok(PendingBodyBackfill {
+                    id: r.get(0)?,
+                    uid: r.get(1)?,
+                    size: r.get(2)?,
+                })
+            },
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }

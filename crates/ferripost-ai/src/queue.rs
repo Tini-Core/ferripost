@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ferripost_core::{AppError, Lane, MessageId, is_ai_dispatch_allowed};
 use ferripost_db::repos::{
-    self, AiJobKind, AiJobRecord, AiJobResult, OpKind, claim_next_ai_job, finish_ai_job,
+    self, AiJobKind, AiJobRecord, AiJobResult, MailAction, claim_next_ai_job, finish_ai_job,
 };
 use ferripost_db::{DbError, DbHandle};
 use ferripost_security::threat_assessment;
@@ -485,33 +485,21 @@ fn file_as_spam(tx: &Transaction<'_>, message_id: i64) -> Result<bool, DbError> 
     if repos::get_setting(tx, AUTO_JUNK_KEY)?.as_deref() != Some("1") {
         return Ok(false);
     }
-    let mail = tx
-        .query_row(
-            "SELECT m.account_id, m.folder_id, m.uid
-             FROM messages m JOIN folders f ON f.id = m.folder_id
-             WHERE m.id = ?1 AND f.special_use = '\\Inbox'
-               AND NOT EXISTS (SELECT 1 FROM contact_stats c
-                               WHERE c.account_id = m.account_id
-                                 AND c.addr = lower(m.from_addr) AND c.sent_count > 0)",
-            [message_id],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            },
-        )
-        .optional()?;
-    let Some((account_id, folder_id, uid)) = mail else {
-        return Ok(false);
-    };
-    if !threat_assessment(tx, message_id)?.is_some_and(|found| found.confirmed_by_model()) {
+    let eligible: bool = tx.query_row(
+        "SELECT EXISTS(
+           SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id
+           WHERE m.id = ?1 AND f.special_use = '\\Inbox'
+             AND NOT EXISTS (SELECT 1 FROM contact_stats c
+                             WHERE c.account_id = m.account_id
+                               AND c.addr = lower(m.from_addr) AND c.sent_count > 0))",
+        [message_id],
+        |row| row.get(0),
+    )?;
+    if !eligible
+        || !threat_assessment(tx, message_id)?.is_some_and(|found| found.confirmed_by_model())
+    {
         return Ok(false);
     }
-    let payload = serde_json::json!({
-        "folderId": folder_id, "uids": [uid], "targetSpecialUse": "\\Junk",
-    });
-    repos::enqueue_op(tx, account_id, OpKind::Move, &payload.to_string())?;
+    repos::apply_mail_action(tx, &[message_id], MailAction::Spam)?;
     Ok(true)
 }

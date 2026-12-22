@@ -18,6 +18,7 @@ use rusqlite::params;
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
+use crate::app::mail_actions::REMOVAL_UNDO;
 use crate::app::runtime::{AppDataDirs, DB_KEY_LABEL, app_lock_manager};
 use crate::app::services::{LiveAppServices, load_or_create_db_key};
 use crate::app::startup::StartupBackgroundScheduler;
@@ -560,91 +561,146 @@ fn toggle_flagged_updates_messages_and_enqueues_op(cx: &mut TestAppContext) {
     );
 }
 
+/// Adds a folder with a special use to the seeded account.
+fn add_folder(db: &DbHandle, account_id: i64, path: &str, special_use: &str) {
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO folders(account_id,path,special_use) VALUES(?1,?2,?3)",
+            params![account_id, path, special_use],
+        )
+    })
+    .expect("folder");
+}
+
+/// `(messages of thread-1, queued operations)`.
+fn thread_and_ops(db: &DbHandle) -> (i64, i64) {
+    db.read(|conn| {
+        conn.query_row(
+            "SELECT (SELECT count(*) FROM messages WHERE thread_key = 'thread-1'),
+                    (SELECT count(*) FROM op_queue)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    })
+    .expect("counts")
+}
+
 #[gpui::test]
-fn archive_thread_preserves_source_uids_and_enqueues_move_op(cx: &mut TestAppContext) {
+fn archive_hides_the_thread_and_takes_effect_after_the_undo_time(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().expect("temp dir");
     let (services, _lock, db) = test_services(&dir).expect("services");
     let (account_id, _folder, _msg) = seed_mail(services.db()).expect("seed");
-    // Add an Archive folder so the local move has a target.
-    db.write(|tx| {
-        tx.execute(
-            "INSERT INTO folders(account_id,path,special_use) VALUES(?1,'Archive','\\Archive')",
-            [account_id],
-        )?;
-        Ok(())
-    })
-    .expect("archive folder");
+    add_folder(&db, account_id, "Archive", "\\Archive");
     let (shell, cx) = test_shell(cx, services.clone());
     cx.run_until_parked();
 
     shell.update(cx, |shell, cx| shell.archive_thread("thread-1", cx));
     cx.run_until_parked();
+    // Gone from the list, but nothing is final yet.
+    assert!(shell.read_with(cx, |shell, cx| shell.inbox_list.read(cx).rows.is_empty()));
+    assert_eq!(thread_and_ops(&db), (2, 0));
 
-    let op_count: i64 = db
+    // Undo brings the thread back and selects it.
+    shell.update(cx, |shell, cx| shell.undo_last(cx));
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, cx| {
+        let list = shell.inbox_list.read(cx);
+        assert_eq!(list.rows.len(), 1);
+        assert_eq!(list.selected_key.as_deref(), Some("thread-1"));
+    });
+    cx.executor().advance_clock(REMOVAL_UNDO * 2);
+    cx.run_until_parked();
+    assert_eq!(thread_and_ops(&db).0, 2);
+
+    shell.update(cx, |shell, cx| shell.archive_thread("thread-1", cx));
+    cx.executor().advance_clock(REMOVAL_UNDO);
+    cx.run_until_parked();
+    assert_eq!(thread_and_ops(&db).0, 0);
+    let payload: String = db
         .read(|conn| {
             conn.query_row(
-                "SELECT count(*) FROM op_queue WHERE kind = 'move'",
+                "SELECT payload_json FROM op_queue WHERE kind = 'move'",
                 [],
                 |row| row.get(0),
             )
         })
-        .expect("op count");
-    assert_eq!(op_count, 1, "move op enqueued");
-    let remaining: i64 = db
-        .read(|conn| {
-            conn.query_row(
-                "SELECT count(*) FROM messages WHERE folder_id=?1 AND thread_key='thread-1'",
-                [_folder],
-                |row| row.get(0),
-            )
-        })
-        .expect("source");
-    assert_eq!(remaining, 2);
-
-    let payload: String = db
-        .read(|conn| {
-            conn.query_row("SELECT payload_json FROM op_queue LIMIT 1", [], |row| {
-                row.get(0)
-            })
-        })
-        .expect("payload");
-    assert!(
-        payload.contains("\\Archive"),
-        "move targets \\Archive: {payload}"
-    );
+        .expect("move op");
+    assert!(payload.contains("\\Archive"), "{payload}");
 }
 
 #[gpui::test]
-fn delete_thread_enqueues_move_to_trash(cx: &mut TestAppContext) {
+fn a_second_delete_makes_the_first_one_final(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().expect("temp dir");
     let (services, _lock, db) = test_services(&dir).expect("services");
-    let (account_id, _folder, _msg) = seed_mail(services.db()).expect("seed");
-    // Add a Trash folder so the local move has a target.
+    let (account_id, folder, _msg) = seed_mail(services.db()).expect("seed");
+    add_folder(&db, account_id, "Trash", "\\Trash");
     db.write(|tx| {
         tx.execute(
-            "INSERT INTO folders(account_id,path,special_use) VALUES(?1,'Trash','\\Trash')",
-            [account_id],
-        )?;
-        Ok(())
+            "INSERT INTO messages(account_id,folder_id,uid,thread_key,subject,from_addr,date)
+             VALUES(?1,?2,3,'thread-2','Second','b@example.invalid',500)",
+            params![account_id, folder],
+        )
     })
-    .expect("trash folder");
+    .expect("second thread");
     let (shell, cx) = test_shell(cx, services.clone());
     cx.run_until_parked();
 
     shell.update(cx, |shell, cx| shell.delete_thread("thread-1", cx));
     cx.run_until_parked();
-
+    // The row below takes the selection.
+    shell.read_with(cx, |shell, cx| {
+        let selected = shell.inbox_list.read(cx).selected_key.clone();
+        assert_eq!(selected.as_deref(), Some("thread-2"));
+    });
+    shell.update(cx, |shell, cx| shell.delete_thread("thread-2", cx));
+    cx.run_until_parked();
+    assert_eq!(thread_and_ops(&db).0, 0, "the first delete is final");
     let payload: String = db
         .read(|conn| {
-            conn.query_row("SELECT payload_json FROM op_queue LIMIT 1", [], |row| {
+            conn.query_row(
+                "SELECT payload_json FROM op_queue WHERE kind = 'move'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .expect("one move");
+    assert!(payload.contains("\\Trash"), "{payload}");
+    shell.update(cx, |shell, cx| shell.undo_last(cx));
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, cx| {
+        assert_eq!(shell.inbox_list.read(cx).rows.len(), 1);
+    });
+}
+
+#[gpui::test]
+fn a_chosen_thread_is_read_but_the_first_one_stays_unread(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (services, _lock, db) = test_services(&dir).expect("services");
+    seed_mail(services.db()).expect("seed");
+    let unread = || -> i64 {
+        db.read(|conn| {
+            conn.query_row("SELECT count(*) FROM messages WHERE seen = 0", [], |row| {
                 row.get(0)
             })
         })
-        .expect("payload");
-    assert!(
-        payload.contains("\\Trash"),
-        "move targets \\Trash: {payload}"
-    );
+        .expect("unread")
+    };
+    let (shell, cx) = test_shell(cx, services.clone());
+    cx.run_until_parked();
+    assert_eq!(unread(), 2, "the app shows the newest thread by itself");
+
+    let list = shell.read_with(cx, |shell, _| shell.inbox_list.clone());
+    list.update(cx, |list, cx| list.select("thread-1".to_owned(), cx));
+    cx.run_until_parked();
+    assert_eq!(unread(), 0);
+
+    // Marked as unread, the open thread stays that way until it is chosen again.
+    shell.update(cx, |shell, cx| shell.toggle_read("thread-1", cx));
+    cx.run_until_parked();
+    assert_eq!(unread(), 2);
+    shell.update(cx, |shell, cx| shell.load_mailbox(cx));
+    cx.run_until_parked();
+    assert_eq!(unread(), 2);
 }
 
 #[gpui::test]

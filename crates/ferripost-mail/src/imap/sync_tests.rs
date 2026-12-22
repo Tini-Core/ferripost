@@ -16,6 +16,8 @@ struct MockSession {
     raw_messages: Mutex<std::collections::HashMap<u32, Vec<u8>>>,
     bodystructures: Mutex<std::collections::HashMap<u32, Vec<BodyStructurePart>>>,
     incomplete: bool,
+    /// The first UID inside the period the user keeps.
+    first_recent: Option<u32>,
     fetch_envelopes_calls: AtomicUsize,
     fetch_raw_calls: AtomicUsize,
     fetch_part_calls: AtomicUsize,
@@ -56,6 +58,7 @@ impl MockSession {
             raw_messages: Mutex::new(std::collections::HashMap::new()),
             bodystructures: Mutex::new(std::collections::HashMap::new()),
             incomplete: false,
+            first_recent: None,
             fetch_envelopes_calls: AtomicUsize::new(0),
             fetch_raw_calls: AtomicUsize::new(0),
             fetch_part_calls: AtomicUsize::new(0),
@@ -121,6 +124,16 @@ impl ImapSession for MockSession {
             })
         })
     }
+    fn first_uid_since(
+        &self,
+        _path: &str,
+        _since_ms: i64,
+        _cancel: &CancellationToken,
+    ) -> ferripost_core::ServiceFuture<'_, Option<u32>> {
+        let first = self.first_recent;
+        Box::pin(async move { Ok(first) })
+    }
+
     fn fetch_raw(
         &self,
         _path: &str,
@@ -298,6 +311,7 @@ async fn envelope_ingest_and_uidnext_advance() {
         &db,
         AccountId::try_from(account).expect("id"),
         FolderId::try_from(folder_id).expect("id"),
+        None,
         &cancel,
         &CancellationToken::new(),
     )
@@ -377,6 +391,7 @@ async fn uidvalidity_reset_relinks() {
         &db,
         AccountId::try_from(account).expect("id"),
         FolderId::try_from(folder_id).expect("id"),
+        None,
         &cancel,
         &CancellationToken::new(),
     )
@@ -616,81 +631,6 @@ async fn expunge_reconciliation_covers_uids_older_than_500() {
     assert_eq!(remaining, vec![700], "old expunged UID 5 must be removed");
 }
 
-/// P1-5: `backfill_body` on a `multipart/signed` message MUST NOT take the
-/// `text/plain` fast path; it must call `fetch_raw` for protected processing.
-#[tokio::test]
-async fn backfill_body_bypasses_fast_path_for_multipart_signed() {
-    let db = open_in_memory().expect("db");
-    let account = seed_account(&db);
-    db.execute(
-        "INSERT INTO folders(account_id,path,special_use,uidvalidity,uidnext,sync_mode)
-         VALUES(?1,'INBOX','\\Inbox',1,2,'full')",
-        rusqlite::params![account],
-    )
-    .expect("folder");
-    let folder_id = db.last_insert_rowid();
-    db.execute(
-        "INSERT INTO messages(account_id,folder_id,uid,message_id,thread_key,subject)
-         VALUES(?1,?2,1,'<signed@x>','t1','Signed')",
-        rusqlite::params![account, folder_id],
-    )
-    .expect("msg");
-    let msg_id = db.last_insert_rowid();
-
-    let session = MockSession::new();
-    session.bodystructures.lock().expect("lock").insert(
-        1,
-        vec![
-            BodyStructurePart {
-                part_id: "0".to_owned(),
-                mime_type: "multipart/signed".to_owned(),
-                filename: None,
-                content_id: None,
-                size: 512,
-                encoding: None,
-            },
-            BodyStructurePart {
-                part_id: "1".to_owned(),
-                mime_type: "text/plain".to_owned(),
-                filename: None,
-                content_id: None,
-                size: 100,
-                encoding: None,
-            },
-        ],
-    );
-    session.raw_messages.lock().expect("lock").insert(
-        1,
-        b"From: a@example.invalid\r\nSubject: Signed\r\nContent-Type: text/plain\r\n\r\nRaw body\r\n"
-            .to_vec(),
-    );
-
-    backfill_body(&session, &db, "INBOX", msg_id, 1, &CancellationToken::new())
-        .await
-        .expect("backfill");
-    assert_eq!(
-        session.fetch_part_calls.load(Ordering::SeqCst),
-        0,
-        "text/plain shortcut must not be taken for multipart/signed"
-    );
-    assert_eq!(
-        session.fetch_raw_calls.load(Ordering::SeqCst),
-        1,
-        "multipart/signed must fetch full raw message"
-    );
-}
-
-#[test]
-fn decode_mime_section_rejects_crlf_injection() {
-    assert!(decode_mime_section(b"hello", "text/plain\r\nX-Injected: evil").is_none());
-    assert!(decode_mime_section(b"hello", "text/plain\nX-Injected: evil").is_none());
-    assert!(decode_mime_section(b"hello", "text/plain\0evil").is_none());
-    assert_eq!(
-        decode_mime_section(b"hello", "text/plain; charset=utf-8").as_deref(),
-        Some("hello")
-    );
-}
-
 #[tokio::test]
 async fn incomplete_fetch_cannot_expunge_or_advance_uidnext() {
     let db = Arc::new(DbHandle::open_in_memory().expect("db"));
@@ -718,6 +658,7 @@ async fn incomplete_fetch_cannot_expunge_or_advance_uidnext() {
                 &db,
                 AccountId::try_from(a).expect("account"),
                 FolderId::try_from(f).expect("folder"),
+                None,
                 &cancel,
                 &cancel
             )
@@ -734,5 +675,60 @@ async fn incomplete_fetch_cannot_expunge_or_advance_uidnext() {
             })
             .expect("state");
         assert_eq!(state, (2, 1));
+    }
+}
+
+#[tokio::test]
+async fn first_sync_reads_only_the_chosen_period() {
+    let conn = open_in_memory().expect("db");
+    let account = seed_account(&conn);
+    conn.execute(
+        "INSERT INTO folders(account_id,path,special_use,sync_mode)
+         VALUES(?1,'INBOX','\\Inbox','full')",
+        [account],
+    )
+    .expect("folder");
+    let folder = conn.last_insert_rowid();
+    let mut session = MockSession::with_status(MailboxStatus {
+        uidvalidity: 1,
+        uidnext: 1_001,
+        highest_modseq: None,
+        exists: 1_000,
+        condstore: false,
+        qresync: false,
+    });
+    session.first_recent = Some(400);
+    for uid in 1..=1_000 {
+        session.add_envelope(ImapEnvelope {
+            uid,
+            message_id: Some(format!("<m{uid}@x>")),
+            ..Default::default()
+        });
+    }
+    let db = Arc::new(DbHandle::from_connection(conn));
+    let cancel = CancellationToken::new();
+    for _ in 0..2 {
+        sync_folder(
+            &session,
+            &db,
+            AccountId::try_from(account).expect("id"),
+            FolderId::try_from(folder).expect("id"),
+            Some(1_000),
+            &cancel,
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("sync");
+        let stored: (i64, i64, i64, i64) = db
+            .read(|conn| {
+                conn.query_row(
+                    "SELECT count(*), min(uid), max(uid), (SELECT uidnext FROM folders)
+                     FROM messages",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+            })
+            .expect("read");
+        assert_eq!(stored, (601, 400, 1_000, 1_001));
     }
 }

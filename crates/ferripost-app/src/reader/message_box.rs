@@ -6,6 +6,7 @@
 //! separation happens in the sheet.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use ferripost_core::i18n::StringKey;
 use ferripost_security::{InlineImage, ThreatAssessment};
@@ -13,7 +14,7 @@ use gpui::prelude::*;
 use gpui::{Entity, Window, div, rgb};
 
 use crate::reader::ReaderEnv;
-use crate::reader::attachments::{AttachmentInfo, MessageAttachments};
+use crate::reader::attachments::{AttachmentInfo, AttachmentSaveState, MessageAttachments};
 use crate::reader::header_details::MessageDetails;
 use crate::reader::mail_frame_view::{MailFrameInput, MailFrameView};
 use crate::reader::message_header::{EncryptionInfo, MessageHeader, Recipient};
@@ -71,7 +72,7 @@ pub struct MessageData {
     pub date: Option<i64>,
     pub body_text: Option<String>,
     pub body_html: Option<String>,
-    pub inline_cid_images: HashMap<String, InlineImage>,
+    pub inline_cid_images: Arc<HashMap<String, InlineImage>>,
     pub attachments: Vec<AttachmentInfo>,
     pub encryption: Option<EncryptionInfo>,
     pub threat: Option<ThreatAssessment>,
@@ -99,7 +100,7 @@ impl Default for MessageData {
             date: None,
             body_text: None,
             body_html: None,
-            inline_cid_images: HashMap::new(),
+            inline_cid_images: Arc::default(),
             attachments: Vec::new(),
             encryption: None,
             threat: None,
@@ -289,6 +290,16 @@ impl MessageBox {
                 });
             });
         }
+    }
+
+    pub fn set_attachment_state(
+        &mut self,
+        attachment: i64,
+        state: AttachmentSaveState,
+        cx: &mut Context<Self>,
+    ) {
+        self.attachments
+            .update(cx, |view, cx| view.set_save_state(attachment, state, cx));
     }
 
     pub fn latest(&self) -> bool {

@@ -692,7 +692,7 @@ pub fn read_alarms(comp: &Component) -> Vec<CalendarAlarm> {
 }
 
 /// An event attendee.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CalendarAttendee {
     pub email: String,
     pub name: Option<String>,

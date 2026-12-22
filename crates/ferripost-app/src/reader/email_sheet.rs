@@ -13,8 +13,8 @@ use gpui::prelude::*;
 use gpui::{Entity, FontWeight, Window, div, px, rgb};
 
 use crate::composer::ReplyComposerCard;
-use crate::reader::ReaderEnv;
 use crate::reader::message_box::{MessageBox, MessageBoxEvent, MessageData};
+use crate::reader::{AttachmentSaveState, ReaderEnv};
 
 /// `max-width: 76ch` at the reading font size is about 680px — the same
 /// measure the mail frame itself uses.
@@ -126,6 +126,21 @@ impl EmailSheet {
 
     pub fn is_empty(&self) -> bool {
         self.messages.is_empty()
+    }
+
+    /// Shows how far saving an attachment is.
+    pub fn set_attachment_state(
+        &mut self,
+        message: usize,
+        attachment: i64,
+        state: AttachmentSaveState,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(message) = self.messages.get(message) {
+            message.update(cx, |message, cx| {
+                message.set_attachment_state(attachment, state, cx);
+            });
+        }
     }
 
     pub fn message_count(&self) -> usize {

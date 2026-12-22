@@ -22,7 +22,7 @@ ferripost-macos = { path = "../ferripost-macos" }
 gpui.workspace = true
 rusqlite.workspace = true
 rustls = "=0.23.49"
-tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "net", "io-util", "process"] }
+tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "net", "io-util", "process", "fs"] }
 tokio-util = "=0.7.20"
 reqwest = { version = "=0.12.24", default-features = false, features = ["rustls-tls", "json"] }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }

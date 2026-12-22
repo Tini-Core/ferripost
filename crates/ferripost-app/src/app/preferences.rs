@@ -493,7 +493,7 @@ impl Shell {
                         self.inbox_list
                             .update(cx, |list, cx| list.move_selection(-1, cx));
                     }
-                    "z" => self.undo_send(cx),
+                    "z" => self.undo_last(cx),
                     "u" => {
                         if let Some(key) = selected {
                             self.toggle_read(&key, cx);

@@ -2,6 +2,8 @@
 //!
 //! Header storage, sender domain verification and remote-image policy.
 
+use std::collections::{HashMap, HashSet};
+
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Result;
@@ -463,6 +465,58 @@ pub fn received_checks(raw_headers: &str) -> ReceivedChecks {
         }
     }
     checks
+}
+
+/// How many recent messages [`own_authserv_ids`] looks at.
+const AUTHSERV_SAMPLE: i64 = 50;
+/// How many sender domains must share an id before it counts.
+const AUTHSERV_MIN_DOMAINS: usize = 3;
+
+/// The names under which the account's own mail server signs its
+/// `Authentication-Results`.
+///
+/// A provider stamps every message it delivers, so its id tops the headers of
+/// most mail from unrelated senders. A forged header only ever tops the mail
+/// of its own sender. Without enough mail to tell, the list is empty and no
+/// sender counts as verified.
+pub fn own_authserv_ids(db: &Connection, account_id: i64) -> Result<Vec<String>> {
+    let mut stmt = db.prepare_cached(
+        "SELECT m.from_addr, h.raw_headers
+         FROM messages m
+         JOIN folders f ON f.id = m.folder_id
+         JOIN message_header_details h ON h.message_id = m.id
+         WHERE m.account_id = ?1 AND m.from_addr IS NOT NULL
+           AND coalesce(f.special_use, '') NOT IN ('\\Sent', '\\Drafts', '\\Junk', '\\Trash')
+         ORDER BY m.id DESC LIMIT ?2",
+    )?;
+    let mut seen = 0usize;
+    let mut found: HashMap<String, (usize, HashSet<String>)> = HashMap::new();
+    let mut rows = stmt.query(params![account_id, AUTHSERV_SAMPLE])?;
+    while let Some(row) = rows.next()? {
+        seen += 1;
+        let Some(domain) = domain_from_address(&row.get::<_, String>(0)?) else {
+            continue;
+        };
+        let fields = parse_header_fields(&row.get::<_, String>(1)?);
+        let id = fields
+            .iter()
+            .find(|field| field.name.eq_ignore_ascii_case("authentication-results"))
+            .and_then(|field| parse_auth_results(&tokenize_auth_results(&field.value).0).0);
+        // Without an id the first token is already a result ("spf=pass").
+        if let Some(id) = id.filter(|id| !id.contains('=')) {
+            let entry = found.entry(id.to_lowercase()).or_default();
+            entry.0 += 1;
+            entry.1.insert(domain);
+        }
+    }
+    // Large providers spread one mailbox over several hosts.
+    Ok(found
+        .into_iter()
+        .filter(|(_, (count, domains))| {
+            domains.len() >= AUTHSERV_MIN_DOMAINS && count.saturating_mul(5) >= seen
+        })
+        .map(|(id, _)| id)
+        .collect())
 }
 
 /// Was the From domain of this message authenticated by the receiving

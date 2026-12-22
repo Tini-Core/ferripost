@@ -36,7 +36,7 @@ pub struct MailFrameInput {
     /// Raw quoted HTML, collapsed behind a toggle when present.
     pub quoted_html: Option<String>,
     /// Inline `cid:` images keyed by content id (raster only).
-    pub inline_cid_images: HashMap<String, InlineImage>,
+    pub inline_cid_images: Arc<HashMap<String, InlineImage>>,
     /// Sender address for the "Always allow" action.
     pub from_addr: Option<String>,
     /// The sender domain passed SPF/DKIM/DMARC — only then may the user

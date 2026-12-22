@@ -12,8 +12,7 @@
 
 use ferripost_core::{AppError, MessageId};
 use ferripost_db::DbHandle;
-use ferripost_db::repos::drafts_outbox::OpKind;
-use ferripost_db::repos::rules_followups;
+use ferripost_db::repos::{MailAction, apply_mail_action, rules_followups};
 use tokio_util::sync::CancellationToken;
 
 use crate::tasks::ResolvedTask;
@@ -548,53 +547,15 @@ fn execute_actions(
     }
     // Mailbox-identity actions go through the op queue (P0 #06): the server
     // owns destination identity, never a fabricated local (folder_id, uid).
-    if actions.flag || actions.mark_read {
-        let mut add: Vec<&str> = Vec::new();
-        if actions.flag {
-            add.push("\\Flagged");
+    for (wanted, action) in [
+        (actions.flag, MailAction::Flag),
+        (actions.mark_read, MailAction::MarkRead),
+        (actions.archive, MailAction::Archive),
+    ] {
+        if wanted {
+            apply_mail_action(tx, &[message_id], action).map_err(sq)?;
         }
-        if actions.mark_read {
-            add.push("\\Seen");
-        }
-        let payload = serde_json::json!({
-            "folderId": facts.folder_id,
-            "uids": [facts.uid],
-            "add": add,
-            "remove": [],
-        });
-        enqueue_op_tx(tx, facts.account_id, OpKind::SetFlags, &payload)?;
     }
-    if actions.archive {
-        // Enqueue a real IMAP move to the account's archive folder. The
-        // source (folder_id, uid) is the CURRENT mailbox identity; the
-        // destination is resolved by the op executor from the server.
-        let payload = serde_json::json!({
-            "folderId": facts.folder_id,
-            "uids": [facts.uid],
-            "targetSpecialUse": "\\Archive",
-        });
-        enqueue_op_tx(tx, facts.account_id, OpKind::Move, &payload)?;
-    }
-    Ok(())
-}
-
-/// Enqueues an op inside an existing transaction (P0 #06). Wraps
-/// `drafts_outbox::enqueue_op` so the op lands in the same transaction as
-/// the rule hit record — a failure rolls back both.
-fn enqueue_op_tx(
-    tx: &rusqlite::Transaction<'_>,
-    account_id: i64,
-    kind: OpKind,
-    payload: &serde_json::Value,
-) -> rusqlite::Result<()> {
-    let payload_json = serde_json::to_string(payload)
-        .map_err(|_| rusqlite::Error::InvalidParameterName("payload".to_owned()))?;
-    ferripost_db::repos::drafts_outbox::enqueue_op(tx, account_id, kind, &payload_json).map_err(
-        |e| match e {
-            ferripost_db::DbError::Sql(inner) => inner,
-            _ => rusqlite::Error::InvalidQuery,
-        },
-    )?;
     Ok(())
 }
 

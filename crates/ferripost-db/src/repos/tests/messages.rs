@@ -223,7 +223,7 @@ fn list_pending_body_backfill_uses_partial_index() {
         }
     }
 
-    let pending = list_pending_body_backfill(&db, folder, 10, 5).expect("pending");
+    let pending = list_pending_body_backfill(&db, folder, 0, 10).expect("pending");
     assert_eq!(pending.len(), 2); // uid 1 and 3 (uid 2 has body)
     assert_eq!(pending[0].uid, 1);
     assert_eq!(pending[1].uid, 3);

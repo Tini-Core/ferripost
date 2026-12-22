@@ -79,7 +79,7 @@ impl Fixture {
                 });
                 return ScriptedResponse::json(200, &response.to_string());
             }
-            let mut asked = asked.lock().unwrap();
+            let mut asked = asked.lock().expect("value");
             let text = answers.get(*asked).or(answers.last());
             *asked += 1;
             let response = json!({
@@ -163,7 +163,7 @@ impl Fixture {
     fn sent_to(&self, path: &str) -> Vec<Value> {
         self.requests
             .lock()
-            .unwrap()
+            .expect("value")
             .iter()
             .filter(|request| request.path.ends_with(path))
             .map(|request| serde_json::from_str(&request.body).expect("json"))
@@ -210,7 +210,9 @@ async fn a_text_model_sorts_alone() {
     // The first answer had no JSON, so the model was asked once more.
     let requests = fixture.sent_to("/chat/completions");
     assert_eq!(requests.len(), 2);
-    let retry = requests[1]["messages"][1]["content"].as_str().unwrap();
+    let retry = requests[1]["messages"][1]["content"]
+        .as_str()
+        .expect("value");
     assert!(retry.contains("Your last answer was invalid (no JSON)"));
     assert_eq!(
         fixture.text::<String>("SELECT model FROM ai_annotations"),
@@ -284,7 +286,7 @@ async fn encrypted_mail_respects_the_policy() {
     );
     fixture.set("pgp.aiPolicy", "off");
     assert_eq!(fixture.sort().await, Err(AppError::PolicyDenied));
-    assert!(fixture.requests.lock().unwrap().is_empty());
+    assert!(fixture.requests.lock().expect("value").is_empty());
 }
 
 #[tokio::test]
@@ -305,7 +307,12 @@ async fn appointments_are_suggested_once_per_conversation() {
     );
     assert_eq!(extract().await, Ok(true));
     let prompt = fixture.sent_to("/chat/completions")[0]["messages"][1]["content"].clone();
-    assert!(prompt.as_str().unwrap().contains("Tuesday 2026-10-06"));
+    assert!(
+        prompt
+            .as_str()
+            .expect("value")
+            .contains("Tuesday 2026-10-06")
+    );
     assert_eq!(extract().await, Ok(false));
     assert_eq!(
         fixture.text::<String>("SELECT kind || ' ' || end_local FROM event_suggestions"),

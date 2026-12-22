@@ -13,8 +13,6 @@ use ferripost_ai::providers::message_protection_class;
 use ferripost_core::i18n::StringKey;
 use ferripost_core::{AppError, ProtectedMailClass};
 use ferripost_db::{DbError, repos};
-use ferripost_mail::imap::{ImapSession, WireImapSession};
-use ferripost_mail::mime::RichMimeParser;
 use gpui::{AppContext, Context};
 use rusqlite::OptionalExtension;
 use tokio::sync::mpsc;
@@ -29,7 +27,6 @@ use crate::composer::{
 };
 use crate::shell::{Shell, ShellView};
 
-use super::background::network::resolve_imap_config;
 use super::services::LiveAppServices;
 
 /// Matches the allowlist in ferripost-core.
@@ -212,44 +209,6 @@ pub(crate) fn clear_new_compose_draft_json(db: &ferripost_db::DbHandle) -> Resul
 // Forward attachment resolution (local_path fast path + IMAP fetch_raw fallback)
 // ---------------------------------------------------------------------------
 
-struct ForwardAttachmentMeta {
-    account_id: i64,
-    folder_path: String,
-    uid: u32,
-    part_id: String,
-    filename: Option<String>,
-    local_path: Option<String>,
-}
-
-fn load_forward_meta(
-    db: &ferripost_db::DbHandle,
-    attachment_id: i64,
-) -> Option<ForwardAttachmentMeta> {
-    db.read(|conn| {
-        conn.query_row(
-            "SELECT m.account_id, f.path, m.uid, a.part_id, a.filename, a.local_path
-             FROM attachments a
-             JOIN messages m ON m.id = a.message_id
-             JOIN folders f ON f.id = m.folder_id
-             WHERE a.id = ?1",
-            [attachment_id],
-            |r| {
-                Ok(ForwardAttachmentMeta {
-                    account_id: r.get(0)?,
-                    folder_path: r.get(1)?,
-                    uid: r.get::<_, i64>(2)?.max(0) as u32,
-                    part_id: r.get(3)?,
-                    filename: r.get(4)?,
-                    local_path: r.get(5)?,
-                })
-            },
-        )
-        .optional()
-    })
-    .ok()
-    .flatten()
-}
-
 /// Resolves any `AttachmentSource::Forward` entries in `attachments` into
 /// `AttachmentSource::InMemory` bytes: tries `attachments.local_path` first,
 /// then falls back to fetching the raw message via IMAP `fetch_raw` and
@@ -265,33 +224,9 @@ pub(crate) async fn resolve_forward_attachments_async(
     for att in attachments {
         let out = match &att.source {
             AttachmentSource::Forward { attachment_id } => {
-                let meta = load_forward_meta(services.db(), *attachment_id)
-                    .ok_or(SendBlocker::SendFailed)?;
-                let local_bytes = meta
-                    .local_path
-                    .as_deref()
-                    .filter(|p| !p.trim().is_empty())
-                    .and_then(|p| std::fs::read(p).ok());
-                let bytes = if let Some(b) = local_bytes {
-                    b
-                } else {
-                    let account = services
-                        .db()
-                        .read_err(|conn| repos::get_account(conn, meta.account_id))
-                        .ok()
-                        .flatten()
-                        .ok_or(SendBlocker::SendFailed)?;
-                    let imap_cfg = resolve_imap_config(services, &account, None)
-                        .map_err(|_| SendBlocker::SendFailed)?;
-                    let session = WireImapSession::new(imap_cfg);
-                    let wire = session
-                        .fetch_raw(&meta.folder_path, meta.uid, &CancellationToken::new())
-                        .await
-                        .map_err(|_| SendBlocker::SendFailed)?;
-                    RichMimeParser::new()
-                        .extract_attachment(&wire, &meta.part_id, meta.filename.as_deref())
-                        .ok_or(SendBlocker::SendFailed)?
-                };
+                let (_, bytes) = super::intake::load_attachment(services, *attachment_id)
+                    .await
+                    .map_err(|_| SendBlocker::SendFailed)?;
                 total_bytes = total_bytes.saturating_add(bytes.len() as u64);
                 if total_bytes > MAX_OUTGOING_ATTACHMENT_BYTES {
                     return Err(SendBlocker::AttachmentTooLarge);

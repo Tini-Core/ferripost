@@ -269,7 +269,16 @@ pub struct Shell {
     pub(crate) email_sheet_subscription: Option<gpui::Subscription>,
     /// Active inline reply card metadata (`EmailSheet` reply slot).
     /// What the reader shows, so a background refresh leaves it alone.
-    pub(crate) shown_thread: Option<crate::app::mailbox::ShownThread>,
+    pub(crate) shown_thread: Option<crate::app::open_thread::ShownThread>,
+    /// The thread that the user chose, so it counts as read once it is open.
+    pub(crate) read_on_open: Option<String>,
+    /// The open thread that the user marked as unread again.
+    pub(crate) keep_unread: Option<String>,
+    /// What was already requested from the server for the open thread.
+    pub(crate) fetched_for: Option<(String, std::collections::HashSet<i64>)>,
+    pub(crate) inline_images: Arc<crate::app::open_thread::InlineImageCache>,
+    /// An archived or deleted thread that can still come back.
+    pub(crate) pending_removal: Option<crate::app::mail_actions::PendingRemoval>,
     /// Messages the decision model was already asked about.
     pub(crate) threat_checks: std::collections::HashSet<i64>,
     pub(crate) inline_reply_thread: Option<String>,
@@ -431,6 +440,11 @@ impl Shell {
             active_folder_id: None,
             email_sheet_subscription: None,
             shown_thread: None,
+            read_on_open: None,
+            keep_unread: None,
+            fetched_for: None,
+            inline_images: Arc::default(),
+            pending_removal: None,
             threat_checks: std::collections::HashSet::new(),
             inline_reply_thread: None,
             inline_reply_account: None,
@@ -579,6 +593,12 @@ impl Shell {
             });
         }
         shell.connect_mailbox(cx);
+        // An archive or delete still counts when the app quits right after it.
+        cx.on_app_quit(|shell, cx| {
+            shell.commit_removal(cx);
+            async {}
+        })
+        .detach();
         shell.connect_preferences(cx);
         shell.connect_calendar(cx);
         shell.connect_accounts(cx);
@@ -1195,7 +1215,7 @@ impl gpui::Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &UndoAction, _, cx| {
                 if this.view(cx) == ShellView::Inbox && !this.overlay_active(cx) {
-                    this.undo_send(cx);
+                    this.undo_last(cx);
                 } else {
                     cx.propagate();
                 }

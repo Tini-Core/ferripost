@@ -2678,6 +2678,7 @@ name = "ferripost-mail"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "ferripost-core",
  "ferripost-db",
  "ferripost-security",

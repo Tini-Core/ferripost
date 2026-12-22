@@ -536,6 +536,74 @@ impl ImapSession for WireImapSession {
         })
     }
 
+    fn fetch_raw_batch(
+        &self,
+        path: &str,
+        uids: &[u32],
+        cancel: &CancellationToken,
+    ) -> ServiceFuture<'_, Vec<(u32, Vec<u8>)>> {
+        let path = path.to_owned();
+        let uids = uids.to_vec();
+        let cancel = cancel.clone();
+        self.run_op(cancel.clone(), move |conn, selected| {
+            Box::pin(async move {
+                let set = format_uid_set(&uids)?;
+                ensure_selected(conn, selected, &path, &cancel).await?;
+                let (untagged, _) = conn
+                    .send_command(&format!("UID FETCH {set} (UID BODY.PEEK[])"), &cancel)
+                    .await?;
+                wire_parse::extract_raw_messages(&untagged)
+            })
+        })
+    }
+
+    fn first_uid_since(
+        &self,
+        path: &str,
+        since_ms: i64,
+        cancel: &CancellationToken,
+    ) -> ServiceFuture<'_, Option<u32>> {
+        let path = path.to_owned();
+        let cancel = cancel.clone();
+        self.run_op(cancel.clone(), move |conn, selected| {
+            Box::pin(async move {
+                let since = chrono::DateTime::from_timestamp_millis(since_ms)
+                    .ok_or(AppError::InvalidInput)?
+                    .format("%d-%b-%Y");
+                ensure_selected(conn, selected, &path, &cancel).await?;
+                // Only the lowest match matters; large mailboxes would
+                // otherwise list every UID.
+                let scope = if wire_parse::has_capability(&conn.capabilities, "ESEARCH") {
+                    "RETURN (MIN) "
+                } else {
+                    ""
+                };
+                let command = format!("UID SEARCH {scope}SINCE {since}");
+                let (untagged, _) = conn.send_command(&command, &cancel).await?;
+                Ok(wire_parse::lowest_search_uid(&untagged))
+            })
+        })
+    }
+
+    fn wait_for_change(
+        &self,
+        path: &str,
+        limit: Duration,
+        cancel: &CancellationToken,
+    ) -> ServiceFuture<'_, bool> {
+        let path = path.to_owned();
+        let cancel = cancel.clone();
+        self.run_op(cancel.clone(), move |conn, selected| {
+            Box::pin(async move {
+                if !wire_parse::has_capability(&conn.capabilities, "IDLE") {
+                    return Err(AppError::PolicyDenied);
+                }
+                ensure_selected(conn, selected, &path, &cancel).await?;
+                Ok(conn.idle(limit, &cancel).await?)
+            })
+        })
+    }
+
     fn fetch_bodystructure(
         &self,
         path: &str,

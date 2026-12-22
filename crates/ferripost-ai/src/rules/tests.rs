@@ -183,36 +183,27 @@ fn ingest_phase_applies_deterministic_rules_with_actions() {
     fixture
         .db
         .read(|conn| {
-            // P0 #06: mailbox-identity actions are enqueued as op_queue ops,
-            // NOT applied as direct messages table mutations. The local
-            // (folder_id, uid) pair is untouched.
-            let (folder_id, seen, flagged): (i64, i64, i64) = conn.query_row(
-                "SELECT folder_id, seen, flagged FROM messages WHERE id = ?1",
+            // The mail leaves the list at once; the server follows.
+            let left: i64 = conn.query_row(
+                "SELECT count(*) FROM messages WHERE id = ?1",
                 params![fixture.message],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| r.get(0),
             )?;
-            assert_eq!(folder_id, 1, "folder_id must NOT be fabricated locally");
-            assert_eq!(seen, 0, "seen must NOT be set locally");
-            assert_eq!(flagged, 0, "flagged must NOT be set locally");
+            assert_eq!(left, 0);
 
-            // The ops are in the queue: one setFlags (flag+read) + one move.
+            // The ops are in the queue: flag, read, move.
             let ops: Vec<(String, String)> = conn
                 .prepare("SELECT kind, payload_json FROM op_queue ORDER BY id")?
                 .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            assert_eq!(ops.len(), 2, "expected setFlags + move ops, got {ops:?}");
+            assert_eq!(ops.len(), 3, "got {ops:?}");
             assert_eq!(ops[0].0, "setFlags");
             assert!(ops[0].1.contains("\\Flagged"));
-            assert!(ops[0].1.contains("\\Seen"));
-            assert_eq!(ops[1].0, "move");
-            assert!(ops[1].1.contains("\\Archive"));
+            assert_eq!(ops[1].0, "setFlags");
+            assert!(ops[1].1.contains("\\Seen"));
+            assert_eq!(ops[2].0, "move");
+            assert!(ops[2].1.contains("\\Archive"));
 
-            let override_category: Option<String> = conn.query_row(
-                "SELECT user_override_category FROM ai_annotations WHERE message_id = ?1",
-                params![fixture.message],
-                |r| r.get(0),
-            )?;
-            assert_eq!(override_category.as_deref(), Some("promotions"));
             let task_count: i64 = conn.query_row(
                 "SELECT count(*) FROM tasks WHERE source_kind = 'mail' AND source_id = ?1",
                 params![fixture.message],
@@ -272,13 +263,13 @@ fn post_triage_phase_applies_ai_rules_at_threshold() {
     fixture
         .db
         .read(|conn| {
-            // P0 #06: flag is enqueued as a setFlags op, not a direct update.
+            // The flag is set locally and queued for the server.
             let flagged: i64 = conn.query_row(
                 "SELECT flagged FROM messages WHERE id = ?1",
                 params![fixture.message],
                 |r| r.get(0),
             )?;
-            assert_eq!(flagged, 0, "flagged must NOT be set locally");
+            assert_eq!(flagged, 1, "the list shows the flag at once");
             let op_count: i64 = conn.query_row(
                 "SELECT count(*) FROM op_queue WHERE kind = 'setFlags'",
                 [],
@@ -348,7 +339,7 @@ fn rules_service_trait_runs_ingest() {
                 params![fixture.message],
                 |r| r.get(0),
             )?;
-            assert_eq!(flagged, 0, "flagged must NOT be set locally (P0 #06)");
+            assert_eq!(flagged, 1, "the list shows the flag at once");
             let op_count: i64 = conn.query_row(
                 "SELECT count(*) FROM op_queue WHERE kind = 'setFlags'",
                 [],

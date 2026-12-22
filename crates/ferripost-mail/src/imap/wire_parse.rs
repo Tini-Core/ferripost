@@ -692,6 +692,52 @@ pub fn extract_section_data(frames: &[Vec<u8>]) -> Result<Vec<u8>, AppError> {
     Err(AppError::Unavailable)
 }
 
+/// The whole messages in a FETCH of `(UID BODY.PEEK[])`, by UID. A message
+/// that vanished in the meantime is simply not listed.
+pub fn extract_raw_messages(frames: &[Vec<u8>]) -> Result<Vec<(u32, Vec<u8>)>, AppError> {
+    let mut messages = Vec::new();
+    for frame in frames {
+        let Response::Fetch(_, attrs) = parse_frame(frame)? else {
+            continue;
+        };
+        let mut uid = None;
+        let mut source = None;
+        for attr in attrs {
+            match attr {
+                AttributeValue::Uid(value) => uid = Some(value),
+                AttributeValue::BodySection {
+                    data: Some(data), ..
+                } => source = Some(data.into_owned()),
+                _ => {}
+            }
+        }
+        if let (Some(uid), Some(source)) = (uid, source) {
+            messages.push((uid, source));
+        }
+    }
+    Ok(messages)
+}
+
+/// The lowest UID in the answer to a `UID SEARCH`, plain or extended.
+pub fn lowest_search_uid(frames: &[Vec<u8>]) -> Option<u32> {
+    frames
+        .iter()
+        .filter_map(|frame| {
+            let line = String::from_utf8_lossy(frame).to_ascii_uppercase();
+            if let Some(hits) = line.strip_prefix("* SEARCH") {
+                return hits
+                    .split_ascii_whitespace()
+                    .filter_map(|uid| uid.parse().ok())
+                    .min();
+            }
+            let hits = line.strip_prefix("* ESEARCH")?;
+            let mut words = hits.split_ascii_whitespace();
+            words.find(|word| *word == "MIN")?;
+            words.next()?.parse().ok()
+        })
+        .min()
+}
+
 /// Render a content-transfer encoding in its wire form.
 fn encoding_str(encoding: &ContentEncoding) -> String {
     match encoding {

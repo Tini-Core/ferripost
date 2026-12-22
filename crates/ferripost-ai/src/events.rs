@@ -399,7 +399,7 @@ mod tests {
     use serde_json::json;
 
     fn day(text: &str) -> NaiveDate {
-        text.parse().unwrap()
+        text.parse().expect("date")
     }
 
     fn resolve(raw: Value) -> Option<EventSuggestion> {
@@ -436,8 +436,8 @@ mod tests {
         ] {
             let mut raw = json!({ "title": "Call", "start": "2026-10-13T14:00" });
             raw.as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
+                .expect("object")
+                .extend(extra.as_object().expect("object").clone());
             assert_eq!(span(raw), pair(start, end), "{extra}");
         }
     }
@@ -475,7 +475,7 @@ mod tests {
                 "title": "Call", "start": "2026-10-13T14:00",
                 "timezone": zone, "online_link": link
             }))
-            .unwrap()
+            .expect("value")
         };
         let good = event("Europe/Berlin", "https://meet.example/abc");
         assert_eq!(good.tzid.as_deref(), Some("Europe/Berlin"));
@@ -490,7 +490,7 @@ mod tests {
             .iter()
             .map(|day| json!({ "title": "Call", "start": format!("2026-10-{day}T10:00") }))
             .collect();
-        let parsed = parse_events(&json!({ "events": events }), day("2026-10-05")).unwrap();
+        let parsed = parse_events(&json!({ "events": events }), day("2026-10-05")).expect("value");
         assert_eq!(parsed.len(), 3);
         assert_eq!(parsed[1].start_local, "2026-10-14T10:00:00");
         assert_eq!(parse_events(&json!({}), day("2026-10-05")), Ok(vec![]));

@@ -625,6 +625,7 @@ pub fn record_op_failure(db: &Connection, id: i64, error: &str, now_ms: i64) -> 
         return Ok(false);
     };
     if status == "dead" {
+        fetch_again_after_dead_op(db, id)?;
         return Ok(true);
     }
     // Persist the backoff into the payload JSON (only for object payloads).
@@ -661,6 +662,21 @@ pub fn dead_letter_op(db: &Connection, id: i64, reason: &str) -> Result<()> {
     db.execute(
         "UPDATE op_queue SET status = 'dead', last_error = ?1 WHERE id = ?2",
         params![truncated, id],
+    )?;
+    fetch_again_after_dead_op(db, id)
+}
+
+/// A move removes the local rows right away. When the server never carries it
+/// out, the folder is read again from there, so the mail shows up again.
+fn fetch_again_after_dead_op(db: &Connection, op_id: i64) -> Result<()> {
+    db.execute(
+        "UPDATE folders SET uidnext = min(uidnext, wanted.uid)
+         FROM (SELECT json_extract(o.payload_json, '$.folderId') AS folder_id,
+                      (SELECT min(value) FROM json_each(o.payload_json, '$.uids')) AS uid
+               FROM op_queue o
+               WHERE o.id = ?1 AND o.kind IN ('move', 'delete') AND json_valid(o.payload_json)) wanted
+         WHERE folders.id = wanted.folder_id AND wanted.uid > 0",
+        params![op_id],
     )?;
     Ok(())
 }

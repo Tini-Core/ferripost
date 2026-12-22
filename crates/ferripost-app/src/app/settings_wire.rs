@@ -708,6 +708,7 @@ impl Shell {
                     SystemTime::now(),
                 );
                 if res.is_ok() {
+                    self.retry_undecrypted_mail(cx);
                     self.hydrate_settings_panels(cx);
                 } else {
                     self.read_failed(cx);
@@ -800,6 +801,7 @@ impl Shell {
                         None,
                     );
                     if res.is_ok() {
+                        self.retry_undecrypted_mail(cx);
                         self.hydrate_settings_panels(cx);
                     } else {
                         self.read_failed(cx);

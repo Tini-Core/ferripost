@@ -575,13 +575,14 @@ impl Shell {
     /// Cancels the pending send inside the undo window: the outbox row is
     /// atomically marked canceled and the draft restored into the composer.
     ///
+    /// Returns whether there was a send to stop.
     /// Called from the undo toast button (wired in Wave 5D) and exercised by
     /// the wiring tests.
-    pub(crate) fn undo_send(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn undo_send(&mut self, cx: &mut Context<Self>) -> bool {
         let now = SystemTime::now();
         let queue = self.compose_sheet.read(cx).send_queue();
         let Some(pending) = queue.pending().filter(|p| now < p.send_at) else {
-            return;
+            return false;
         };
         let id = pending.outbox_id;
         let canceled = self.services.db().write(|tx| {
@@ -590,7 +591,7 @@ impl Shell {
         if !matches!(canceled, Ok(Some(_))) {
             // Never reopen a send that the worker has already claimed.
             self.read_failed(cx);
-            return;
+            return true;
         }
         if let CancelResult::Undone(_) = self
             .compose_sheet
@@ -599,6 +600,7 @@ impl Shell {
             self.set_view(ShellView::Compose, cx);
         }
         cx.notify();
+        true
     }
 
     /// Saves the active draft for a thread (autosave).

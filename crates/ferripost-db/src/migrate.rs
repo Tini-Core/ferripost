@@ -9,7 +9,7 @@ macro_rules! sql {
 }
 
 // The array position plus one is the schema version. Only append migrations.
-const MIGRATIONS: [&str; 57] = [
+const MIGRATIONS: [&str; 58] = [
     sql!("001_init.sql"),
     sql!("002_list_unsubscribe.sql"),
     sql!("003_tasks.sql"),
@@ -67,6 +67,7 @@ const MIGRATIONS: [&str; 57] = [
     sql!("055_organizer_tools.sql"),
     sql!("056_occurrence_replies.sql"),
     sql!("057_local_ollama_defaults.sql"),
+    sql!("058_contact_stats_triggers.sql"),
 ];
 
 pub(super) fn check_version(db: &Connection) -> Result<u32> {

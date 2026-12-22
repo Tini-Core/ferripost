@@ -819,8 +819,8 @@ impl Shell {
             .current
             .as_ref()
             .is_some_and(|toast| toast.id == UNDO_TOAST_ID && toast.countdown.is_some());
-        if is_undo {
-            self.undo_send(cx);
+        if is_undo || self.toast_undoes_removal() {
+            self.undo_last(cx);
         }
         self.dismiss_current_toast(cx);
     }

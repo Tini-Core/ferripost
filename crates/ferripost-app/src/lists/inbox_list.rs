@@ -107,6 +107,8 @@ pub struct InboxList {
 pub(crate) enum InboxEvent {
     Reload,
     Select(String),
+    /// Look for new mail on the server.
+    Refresh,
 }
 impl gpui::EventEmitter<InboxEvent> for InboxList {}
 impl gpui::EventEmitter<InboxActionEvent> for InboxList {}
@@ -319,7 +321,7 @@ impl InboxList {
                         .debug_selector(|| "refresh".into())
                         .on_click({
                             let entity = entity.clone();
-                            move |_, _, cx| entity.update(cx, |_, cx| cx.emit(InboxEvent::Reload))
+                            move |_, _, cx| entity.update(cx, |_, cx| cx.emit(InboxEvent::Refresh))
                         })
                         .p_1()
                         .rounded(px(radius))

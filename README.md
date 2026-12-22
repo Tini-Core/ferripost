@@ -36,7 +36,7 @@ Press `?` for shortcuts, `⌘K` for search and commands, or `⌘B` to toggle the
 
 ## Development
 
-The [workspace guide](crates/ARCHITECTURE.md) maps the ten crates and describes storage, runtime and UI responsibilities. The [macOS CI workflow](.github/ci.yml) is a template. To enable it, move it to `.github/workflows/ci.yml` in a commit with workflow permissions. S/MIME tests generate disposable fixtures using Homebrew OpenSSL with the legacy provider.
+The [workspace guide](crates/ARCHITECTURE.md) maps the ten crates and describes storage, runtime and UI responsibilities. The [macOS CI workflow](.github/workflows/ci.yml) checks formatting, lints, tests and the build on every pull request. S/MIME tests generate disposable fixtures using Homebrew OpenSSL with the legacy provider.
 
 ```sh
 brew install openssl
