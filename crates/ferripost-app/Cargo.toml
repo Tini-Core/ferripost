@@ -25,7 +25,7 @@ rustls = "=0.23.49"
 tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "net", "io-util", "process", "fs"] }
 tokio-util = "=0.7.20"
 reqwest = { version = "=0.12.24", default-features = false, features = ["rustls-tls", "json"] }
-chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
 iana-time-zone = "=0.1.65"
 futures-util = "=0.3.34"
 regex = "=1.13.2"
