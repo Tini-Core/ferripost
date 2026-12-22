@@ -661,6 +661,7 @@ impl Shell {
         shell.connect_ai_status(cx);
         shell.connect_work(cx);
         shell.pick_up_outbox(cx);
+        shell.show_storage_notice(cx);
         shell
     }
 

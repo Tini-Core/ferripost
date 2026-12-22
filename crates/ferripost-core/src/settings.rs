@@ -449,13 +449,13 @@ mod tests {
 
     #[test]
     fn allowlist_covers_exact_and_pattern_keys() {
-        // 43 writable + 11 readonly exact keys.
+        // 42 writable + 11 readonly exact keys.
         assert_eq!(
             SETTINGS
                 .iter()
                 .filter(|d| d.access == Access::Writable)
                 .count(),
-            43
+            42
         );
         assert_eq!(
             SETTINGS

@@ -43,6 +43,7 @@ impl Shell {
                             shell.reload_settings(cx);
                             shell.check_outgoing(cx);
                             shell.resume_overdue_mails(cx);
+                            shell.show_storage_notice(cx);
                         });
                         continue;
                     }
@@ -95,6 +96,7 @@ impl Shell {
                         shell.report_refused(&refused, cx);
                     }
                     AppEvent::MailOverdue => shell.resume_overdue_mails(cx),
+                    AppEvent::StorageDamaged => shell.show_storage_notice(cx),
                     AppEvent::OpenEvent {
                         object_id,
                         recurrence_id,

@@ -78,6 +78,8 @@ pub enum AppEvent {
     /// Mails wait that missed their time. They go out only once the user has
     /// seen them.
     MailOverdue,
+    /// The database is damaged. The next start repairs it.
+    StorageDamaged,
     /// The search model was fetched or failed, or the index has grown.
     SearchIndexChanged,
     /// A newer release is available; carries the latest version string.

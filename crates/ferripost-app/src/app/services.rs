@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::background::pace::Pace;
 use super::background::search_index::SearchIndex;
+use super::storage::StorageNotice;
 use ferripost_ai::apple_fm::AppleFmSidecar;
 use ferripost_ai::providers::registry::ProfileRegistry;
 use ferripost_ai::queue::AiQueue;
@@ -246,6 +247,7 @@ pub struct LiveAppServices {
     /// (P1-6 — GPUI's foreground executor has no Tokio reactor). `None` in
     /// headless/test boots; set via [`Self::set_tokio`] after construction.
     tokio: Mutex<Option<tokio::runtime::Handle>>,
+    storage_notice: Mutex<Option<StorageNotice>>,
 }
 
 impl LiveAppServices {
@@ -347,6 +349,7 @@ impl LiveAppServices {
             mail_sync: Default::default(),
             key_discovery: super::encryption::KeyDiscovery::default(),
             tokio: Mutex::new(None),
+            storage_notice: Mutex::new(None),
         })
     }
 
@@ -356,6 +359,21 @@ impl LiveAppServices {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .record(input, chrono::Local::now().timestamp_millis());
+    }
+
+    /// Kept until the window shows it. It may only open later.
+    pub(crate) fn set_storage_notice(&self, notice: StorageNotice) {
+        *self
+            .storage_notice
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(notice);
+    }
+
+    pub(crate) fn take_storage_notice(&self) -> Option<StorageNotice> {
+        self.storage_notice
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 
     /// The one shared database handle (SQLCipher, WAL, all migrations).
@@ -643,7 +661,10 @@ pub fn load_or_create_db_key(
             Ok(Zeroizing::new(bytes))
         }
         None => {
-            if database.try_exists().map_err(|_| AppError::Unavailable)? {
+            // A new key would make the copies unreadable too.
+            if database.try_exists().map_err(|_| AppError::Unavailable)?
+                || ferripost_db::has_safety_copy(database)
+            {
                 return Err(AppError::PolicyDenied);
             }
             let mut key = Zeroizing::new([0_u8; 32]);
