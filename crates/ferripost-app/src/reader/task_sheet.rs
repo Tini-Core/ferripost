@@ -4,6 +4,7 @@
 //! sync glyph, Complete/Reopen (`Space`) and Open Source Thread (`o`)
 //! controls, and the original mail behind the task.
 
+use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
 use ferripost_core::i18n::{DueWhen, StringKey, due_label};
@@ -106,7 +107,7 @@ pub fn render_due_badge(env: &ReaderEnv, due: &str, done: bool) -> impl IntoElem
     div()
         .debug_selector(|| "due-badge".into())
         .flex_none()
-        .text_sm()
+        .fs_md()
         .font_weight(FontWeight::MEDIUM)
         .text_color(color)
         .when(badge == DueBadge::Done, |el| el.line_through())
@@ -124,7 +125,7 @@ fn sync_glyph(env: &ReaderEnv, state: Option<TaskSyncState>) -> Option<impl Into
         div()
             .debug_selector(|| "task-sync-glyph".into())
             .flex_none()
-            .text_xs()
+            .fs_xs()
             .font_weight(FontWeight::MEDIUM)
             .text_color(color)
             .child(state.glyph()),
@@ -190,13 +191,13 @@ impl Render for TaskSheet {
                 .child(
                     div()
                         .debug_selector(|| "task-sheet-empty".into())
-                        .text_lg()
+                        .fs_lg()
                         .text_color(rgb(p.text2))
                         .child(self.env.t(StringKey::TasksEmpty)),
                 )
                 .child(
                     div()
-                        .text_sm()
+                        .fs_md()
                         .text_color(rgb(p.text3))
                         .child(self.env.t(StringKey::TasksEmptySub)),
                 );
@@ -240,7 +241,7 @@ impl Render for TaskSheet {
                     .pb_7()
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text3))
                             .child(self.env.t(StringKey::Task)),
@@ -249,7 +250,7 @@ impl Render for TaskSheet {
                         div()
                             .debug_selector(|| "task-sheet-title".into())
                             .mt_1()
-                            .text_xl()
+                            .fs_xl()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(title_color)
                             .when(done, |el| el.line_through())
@@ -266,7 +267,7 @@ impl Render for TaskSheet {
                             })
                             .child(
                                 div()
-                                    .text_xs()
+                                    .fs_xs()
                                     .text_color(rgb(p.text3))
                                     .child(self.env.t(StringKey::ExtractedAuto)),
                             )
@@ -276,7 +277,7 @@ impl Render for TaskSheet {
                     .when(has_source, |el| {
                         el.child(
                             div()
-                                .text_xs()
+                                .fs_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.text3))
                                 .child(self.env.t(StringKey::Source)),
@@ -291,7 +292,7 @@ impl Render for TaskSheet {
                                 .bg(rgb(p.raised))
                                 .child(
                                     div()
-                                        .text_sm()
+                                        .fs_md()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(p.text))
                                         .child(src_from),
@@ -300,7 +301,7 @@ impl Render for TaskSheet {
                                     el.child(
                                         div()
                                             .mt_1()
-                                            .text_sm()
+                                            .fs_md()
                                             .italic()
                                             .text_color(rgb(p.text2))
                                             .child(format!("↳ {rest}")),
@@ -330,7 +331,7 @@ impl Render for TaskSheet {
                                     .py_1()
                                     .rounded_md()
                                     .bg(rgb(p.accent))
-                                    .text_sm()
+                                    .fs_md()
                                     .text_color(rgb(p.on_accent))
                                     .on_click(cx.listener(
                                         move |_, _: &gpui::ClickEvent, window, cx| {
@@ -342,7 +343,7 @@ impl Render for TaskSheet {
                                     .child(toggle_label)
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .fs_xs()
                                             .border_1()
                                             .border_color(rgb(p.on_accent))
                                             .rounded_md()
@@ -357,7 +358,7 @@ impl Render for TaskSheet {
                                         .id("task-open-source")
                                         .debug_selector(|| "task-open-source".into())
                                         .cursor_pointer()
-                                        .text_sm()
+                                        .fs_md()
                                         .text_color(rgb(p.accent))
                                         .underline()
                                         .on_click(cx.listener(

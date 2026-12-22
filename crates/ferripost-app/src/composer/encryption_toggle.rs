@@ -6,21 +6,17 @@
 //! (`ORG_CONFIG.encryption.require_encryption`) the toggle is locked ON and
 //! sending unencrypted is refused.
 
-use std::rc::Rc;
+use crate::type_scale::TypeScale as _;
 
 use ferripost_core::i18n::{self, StringKey};
 use ferripost_core::{AppError, ORG_CONFIG};
 use ferripost_security::mail_security::{
     OutgoingSecuritySummary, RecipientKeyState, SecurityMethod,
 };
-use gpui::{App, Context, FocusHandle, Window, actions, div, prelude::*, px, rgb};
+use gpui::{Context, FocusHandle, Window, actions, div, prelude::*, px, rgb};
 
 use super::ComposerEnv;
 use crate::text_edit::TextField;
-
-/// Handler that imports an armored key block (the wiring layer performs the
-/// actual `ferripost_security` import; the toggle never touches key material).
-pub type AddKeyHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 /// The planned security the composer displays.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -134,6 +130,17 @@ pub fn encryption_toggle_state(
 
 actions!(ferripost, [EncryptionSwitchOn, EncryptionSwitchOff]);
 
+/// What the encryption line asks for.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum EncryptionEvent {
+    /// The user switched encryption on or off.
+    Changed,
+    /// An armored public key to store.
+    ImportKey(String),
+}
+
+impl gpui::EventEmitter<EncryptionEvent> for EncryptionToggle {}
+
 /// The encryption line of the composer.
 pub struct EncryptionToggle {
     pub(crate) env: ComposerEnv,
@@ -148,9 +155,8 @@ pub struct EncryptionToggle {
     add_key_open: bool,
     /// The armored key block being pasted into the import panel.
     armored_input: String,
-    /// Handed the armored key block on Import; the wiring layer performs the
-    /// actual `ferripost_security` import (the toggle never touches key material).
-    on_add_key: Option<AddKeyHandler>,
+    /// The answer to the last import.
+    import_note: Option<String>,
 }
 
 impl EncryptionToggle {
@@ -166,14 +172,8 @@ impl EncryptionToggle {
             required,
             add_key_open: false,
             armored_input: String::new(),
-            on_add_key: None,
+            import_note: None,
         }
-    }
-
-    /// Registers the handler that imports an armored key block.
-    pub fn on_add_key(mut self, f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
-        self.on_add_key = Some(Rc::new(f));
-        self
     }
 
     pub fn is_add_key_open(&self) -> bool {
@@ -192,6 +192,7 @@ impl EncryptionToggle {
     pub fn close_add_key(&mut self, cx: &mut Context<Self>) {
         self.add_key_open = false;
         self.armored_input.clear();
+        self.import_note = None;
         cx.notify();
     }
 
@@ -207,19 +208,29 @@ impl EncryptionToggle {
         block.contains("BEGIN PGP").then(|| block.to_owned())
     }
 
-    /// Imports the armored key block through the registered callback and
-    /// closes the panel. Called from the Import button (which has the
-    /// `&mut Window` the callback needs). Returns `false` when the input is
-    /// not a valid armor block.
-    pub fn submit_add_key(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Hands the key block over for import. The panel stays open until the
+    /// key is known to fit. Returns `false` when the input is no key.
+    pub fn submit_add_key(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(block) = self.armored_block() else {
             return false;
         };
-        if let Some(callback) = self.on_add_key.clone() {
-            callback(&block, window, cx);
-        }
-        self.close_add_key(cx);
+        cx.emit(EncryptionEvent::ImportKey(block));
         true
+    }
+
+    /// Why an imported key does not help, shown under the key field.
+    pub fn set_import_note(&mut self, note: Option<String>, cx: &mut Context<Self>) {
+        self.import_note = note;
+        cx.notify();
+    }
+
+    /// Whether one of these addresses was waiting for a key.
+    pub fn is_missing_any(&self, addresses: &[String]) -> bool {
+        self.plan.as_ref().is_some_and(|plan| {
+            plan.missing
+                .iter()
+                .any(|missing| addresses.iter().any(|a| a.eq_ignore_ascii_case(missing)))
+        })
     }
 
     /// Whether the process-wide organization configuration requires encryption.
@@ -276,6 +287,7 @@ impl EncryptionToggle {
             return Err(AppError::PolicyDenied);
         }
         self.encrypt = encrypt;
+        cx.emit(EncryptionEvent::Changed);
         cx.notify();
         Ok(())
     }
@@ -365,15 +377,34 @@ impl gpui::Render for EncryptionToggle {
         let blocked = matches!(state, Some(EncryptionToggleState::Blocked { .. }));
         let off = matches!(state, Some(EncryptionToggleState::Off));
         let checking = state.is_none();
+        // Unencrypted mail stands out, but only as a line, never as a dialog.
+        let (line, text) = if encrypted {
+            (p.success, p.success)
+        } else if checking {
+            (p.border_strong, p.text2)
+        } else {
+            (p.danger, p.danger)
+        };
+        let action = |id: &'static str, label: String, quiet: bool| {
+            div()
+                .debug_selector(move || id.into())
+                .id(id)
+                .cursor_pointer()
+                .font_weight(if quiet {
+                    gpui::FontWeight::MEDIUM
+                } else {
+                    gpui::FontWeight::SEMIBOLD
+                })
+                .underline()
+                .text_color(rgb(if quiet { p.text2 } else { p.accent }))
+                .child(label)
+        };
+        let missing = self.plan.as_ref().map_or(0, |plan| plan.missing.len());
         div()
             .debug_selector(|| "encryption-toggle".into())
             .track_focus(&self.focus)
             .flex_none()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .text_sm()
+            .fs_sm()
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if this.add_key_open && event.keystroke.key == "escape" {
                     this.close_add_key(cx);
@@ -389,95 +420,98 @@ impl gpui::Render for EncryptionToggle {
             }))
             .child(
                 div()
-                    .debug_selector(|| "encryption-status".into())
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap_1()
-                    .text_color(rgb(if encrypted {
-                        p.success
-                    } else if blocked {
-                        p.danger
-                    } else {
-                        p.text2
-                    }))
-                    .child(if encrypted { "🔒" } else { "🔓" }.to_owned())
-                    .child(self.status_label()),
+                    .gap_x(px(10.))
+                    .gap_y(px(4.))
+                    .px(px(14.))
+                    .py(px(8.))
+                    .border_l(px(3.))
+                    .border_color(rgb(line))
+                    .when(!encrypted && !checking, |el| el.bg(rgb(p.danger_subtle)))
+                    .child(
+                        div()
+                            .debug_selector(|| "encryption-status".into())
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(text))
+                            .when(encrypted, |el| {
+                                el.child(crate::icons::icon(
+                                    crate::icons::IconKind::Lock,
+                                    14.,
+                                    rgb(text),
+                                ))
+                            })
+                            .child(self.status_label()),
+                    )
+                    .when_some(self.reason(), |el, reason| {
+                        el.child(
+                            div()
+                                .debug_selector(|| "encryption-reason".into())
+                                .min_w_0()
+                                .text_color(rgb(p.text2))
+                                .child(reason),
+                        )
+                    })
+                    .when(locked && (encrypted || blocked), |el| {
+                        el.child(
+                            div()
+                                .debug_selector(|| "encryption-required".into())
+                                .text_color(rgb(p.text2))
+                                .child(self.env.t(StringKey::PgpComposeRequired)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .ml_auto()
+                            .flex()
+                            .flex_wrap()
+                            .gap_x(px(12.))
+                            .gap_y(px(4.))
+                            .when(self.show_add_key_button(), |el| {
+                                let label = if missing > 1 {
+                                    StringKey::PgpComposeAddKeys
+                                } else {
+                                    StringKey::PgpComposeAddKey
+                                };
+                                el.child(
+                                    action(
+                                        "encryption-add-key",
+                                        self.env.t(label).to_owned(),
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _: &gpui::ClickEvent, _, cx| {
+                                            if this.add_key_open {
+                                                this.close_add_key(cx);
+                                            } else {
+                                                this.open_add_key(cx);
+                                            }
+                                        },
+                                    )),
+                                )
+                            })
+                            .when(off, |el| {
+                                let label = self.env.t(StringKey::PgpComposeEncrypt).to_owned();
+                                el.child(action("encryption-switch-on", label, false).on_click(
+                                    cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                                        let _ = this.set_encrypt(Some(true), cx);
+                                    }),
+                                ))
+                            })
+                            .when((encrypted || blocked) && !locked, |el| {
+                                let label = self.env.t(StringKey::PgpComposeSendPlain).to_owned();
+                                el.child(action("encryption-switch-off", label, true).on_click(
+                                    cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                                        let _ = this.set_encrypt(Some(false), cx);
+                                    }),
+                                ))
+                            }),
+                    ),
             )
-            .when_some(self.reason(), |el, reason| {
-                el.child(
-                    div()
-                        .debug_selector(|| "encryption-reason".into())
-                        .text_color(rgb(p.text3))
-                        .child(reason),
-                )
-            })
-            .when(locked && (encrypted || blocked), |el| {
-                el.child(
-                    div()
-                        .debug_selector(|| "encryption-required".into())
-                        .text_color(rgb(p.warning))
-                        .child(self.env.t(StringKey::PgpComposeRequired)),
-                )
-            })
-            .when(off, |el| {
-                el.child(
-                    div()
-                        .debug_selector(|| "encryption-switch-on".into())
-                        .id("encryption-switch-on")
-                        .cursor_pointer()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .text_color(rgb(p.accent))
-                        .hover(|el| el.bg(rgb(p.accent_subtle)))
-                        .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                            let _ = this.set_encrypt(Some(true), cx);
-                        }))
-                        .child(self.env.t(StringKey::PgpComposeEncrypt)),
-                )
-            })
-            .when((encrypted || blocked) && !locked, |el| {
-                el.child(
-                    div()
-                        .debug_selector(|| "encryption-switch-off".into())
-                        .id("encryption-switch-off")
-                        .cursor_pointer()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .text_color(rgb(p.text3))
-                        .hover(|el| el.text_color(rgb(p.danger)))
-                        .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                            let _ = this.set_encrypt(Some(false), cx);
-                        }))
-                        .child(self.env.t(StringKey::PgpComposeSendPlain)),
-                )
-            })
-            .when(checking, |el| {
-                el.child(
-                    div()
-                        .debug_selector(|| "encryption-checking".into())
-                        .text_color(rgb(p.text3))
-                        .child(self.env.t(StringKey::PgpComposeChecking)),
-                )
-            })
-            .when(self.show_add_key_button(), |el| {
-                el.child(
-                    div()
-                        .debug_selector(|| "encryption-add-key".into())
-                        .id("encryption-add-key")
-                        .cursor_pointer()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .text_color(rgb(p.accent))
-                        .hover(|el| el.bg(rgb(p.accent_subtle)))
-                        .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                            this.open_add_key(cx);
-                        }))
-                        .child(self.env.label("Schlüssel hinzufügen", "Add key")),
-                )
-            })
             .when(self.add_key_open, |el| {
                 el.child(self.render_add_key_panel(p, cx))
             })
@@ -485,11 +519,12 @@ impl gpui::Render for EncryptionToggle {
 }
 
 impl EncryptionToggle {
-    /// The "Add key" action appears when a recipient or own key is missing.
+    /// The "Add key" action appears when only a recipient's key is missing.
     fn show_add_key_button(&self) -> bool {
         self.plan
             .as_ref()
-            .is_some_and(|plan| plan.missing_own_key || !plan.missing.is_empty())
+            .is_some_and(|plan| !plan.missing_own_key && !plan.missing.is_empty())
+            && !matches!(self.state(), Some(EncryptionToggleState::Off))
     }
 
     /// The inline armored-key import panel (ArmoredKeyInput).
@@ -511,15 +546,23 @@ impl EncryptionToggle {
             .border_color(rgb(p.border))
             .bg(rgb(p.raised))
             .child(
-                div().text_xs().text_color(rgb(p.text3)).child(
-                    self.env
-                        .label("Armored PGP-Block einfügen", "Paste an armored PGP block"),
-                ),
+                div().fs_xs().text_color(rgb(p.text3)).child(i18n::fmt(
+                    self.env.language,
+                    StringKey::PgpComposeAddKeyHead,
+                    &[(
+                        "addrs",
+                        &self
+                            .plan
+                            .as_ref()
+                            .map(|plan| plan.missing.join(", "))
+                            .unwrap_or_default(),
+                    )],
+                )),
             )
             .child(
                 div()
                     .debug_selector(|| "add-key-input".into())
-                    .text_sm()
+                    .fs_md()
                     .min_h(px(40.))
                     .border_b_1()
                     .border_color(rgb(p.accent))
@@ -539,6 +582,14 @@ impl EncryptionToggle {
                         .max_chars(usize::MAX),
                     ),
             )
+            .when_some(self.import_note.clone(), |el, note| {
+                el.child(
+                    div()
+                        .debug_selector(|| "add-key-note".into())
+                        .text_color(rgb(p.accent))
+                        .child(note),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -554,10 +605,10 @@ impl EncryptionToggle {
                             .rounded_md()
                             .bg(rgb(p.accent))
                             .text_color(rgb(p.on_accent))
-                            .on_click(cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
-                                this.submit_add_key(window, cx);
+                            .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                                this.submit_add_key(cx);
                             }))
-                            .child(self.env.label("Importieren", "Import")),
+                            .child(self.env.t(StringKey::PgpImportSubmit)),
                     )
                     .child(
                         div()
@@ -664,7 +715,7 @@ mod tests {
             let (view, cx) = cx.add_window_view(|_, cx| EncryptionToggle::new(env, true, cx));
             cx.run_until_parked();
             // Before the first plan answer: the checking line renders.
-            assert!(cx.debug_bounds("encryption-checking").is_some());
+            assert!(cx.debug_bounds("encryption-status").is_some());
 
             view.update(cx, |toggle, cx| {
                 assert!(toggle.blocks_send());

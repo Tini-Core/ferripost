@@ -11,6 +11,7 @@
 //! attempts, `lockout_remaining_ms`, biometrics availability) and pushes the
 //! results back through [`AppLockGate::unlock_result`].
 
+use crate::type_scale::TypeScale as _;
 use std::cell::Cell;
 
 use ferripost_core::AppError;
@@ -477,17 +478,20 @@ impl<V: gpui::Render> AppLockGate<V> {
                     .child(
                         div()
                             .debug_selector(|| "app-lock-title".into())
-                            .text_lg()
+                            .fs_lg()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(self.env.t(StringKey::AppLockTitle)),
                     )
-                    .child(div().text_sm().text_color(rgb(p.text2)).child(self.env.t(
-                        if touch_id {
-                            StringKey::AppLockScreenNote
-                        } else {
-                            StringKey::AppLockScreenNotePassword
-                        },
-                    )))
+                    .child(
+                        div()
+                            .fs_md()
+                            .text_color(rgb(p.text2))
+                            .child(self.env.t(if touch_id {
+                                StringKey::AppLockScreenNote
+                            } else {
+                                StringKey::AppLockScreenNotePassword
+                            })),
+                    )
                     .when(touch_id, |el| {
                         el.child(
                             div()
@@ -497,7 +501,7 @@ impl<V: gpui::Render> AppLockGate<V> {
                                 .px_3()
                                 .py_2()
                                 .rounded(px(control_r))
-                                .text_sm()
+                                .fs_md()
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .when(busy, |el| {
                                     el.border_1()
@@ -513,13 +517,16 @@ impl<V: gpui::Render> AppLockGate<V> {
                                 .child(self.env.t(StringKey::AppLockUnlock)),
                         )
                     })
-                    .child(div().text_xs().text_color(rgb(p.text3)).child(self.env.t(
-                        if touch_id {
-                            StringKey::AppLockOrPassword
-                        } else {
-                            StringKey::AppLockPassword
-                        },
-                    )))
+                    .child(
+                        div()
+                            .fs_xs()
+                            .text_color(rgb(p.text3))
+                            .child(self.env.t(if touch_id {
+                                StringKey::AppLockOrPassword
+                            } else {
+                                StringKey::AppLockPassword
+                            })),
+                    )
                     .child({
                         let pw_id = ids.get();
                         ids.set(pw_id + 1);
@@ -552,7 +559,7 @@ impl<V: gpui::Render> AppLockGate<V> {
                             .px_3()
                             .py_2()
                             .rounded(px(control_r))
-                            .text_sm()
+                            .fs_md()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .when(busy || password_empty || locked_out, |el| {
                                 el.border_1()
@@ -571,7 +578,7 @@ impl<V: gpui::Render> AppLockGate<V> {
                         el.child(
                             div()
                                 .debug_selector(|| "app-lock-error".into())
-                                .text_sm()
+                                .fs_md()
                                 .text_color(rgb(p.danger))
                                 .child(error.label(&self.env, self.lock.retry_after_secs)),
                         )

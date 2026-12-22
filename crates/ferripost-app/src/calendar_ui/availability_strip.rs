@@ -1,5 +1,6 @@
 //! AvailabilityStrip and free-slot finder.
 
+use crate::type_scale::TypeScale as _;
 use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone, Weekday};
 use ferripost_core::i18n::StringKey;
 use gpui::prelude::*;
@@ -266,13 +267,13 @@ pub fn render_availability_strip(
                 .child(
                     div()
                         .w(px(88.))
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text2))
                         .overflow_x_hidden()
                         .child(name),
                 )
                 .child(match note {
-                    Some(msg) => div().text_xs().text_color(rgb(p.text3)).child(msg),
+                    Some(msg) => div().fs_xs().text_color(rgb(p.text3)).child(msg),
                     None => track,
                 }),
         );
@@ -298,7 +299,7 @@ pub fn render_availability_strip(
                     .justify_between()
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text3))
                             .child(env.t(StringKey::CvFbHead)),
@@ -309,7 +310,7 @@ pub fn render_availability_strip(
                                 .id("fb-next-slot")
                                 .debug_selector(|| "fb-next-slot".into())
                                 .cursor_pointer()
-                                .text_xs()
+                                .fs_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.accent))
                                 .on_click(cx.listener(|ed, _, _, cx| {
@@ -330,7 +331,7 @@ pub fn render_availability_strip(
                             .w(px(bar_w))
                             .flex()
                             .justify_between()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .child("08")
                             .child("12")
@@ -343,7 +344,7 @@ pub fn render_availability_strip(
                 el.child(
                     div()
                         .debug_selector(|| "fb-no-slot".into())
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .child(env.t(StringKey::CvFbNone)),
                 )

@@ -1,13 +1,14 @@
 //! NetworkConnections live table (Settings › Privacy) and DiagnosticsPanel
 //! (Settings › Help, expert mode).
 
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::{StringKey, t};
 use ferripost_core::{ConnectionScope, ConnectionStatus};
-use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, div, prelude::*, rgb};
 
 use super::SettingsView;
 use super::events::SettingsAction;
-use super::rows::{MIN_FONT, link_text, switch_track};
+use super::rows::{link_text, switch_track};
 use crate::theme::Palette;
 
 pub fn render_network_connections_table(view: &SettingsView, p: &'static Palette) -> Div {
@@ -23,7 +24,7 @@ pub fn render_network_connections_table(view: &SettingsView, p: &'static Palette
         .gap_1p5()
         .child(
             div()
-                .text_size(px(MIN_FONT))
+                .fs_sm()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(if local_only { p.accent } else { p.text2 }))
                 .child(t(
@@ -66,14 +67,14 @@ pub fn render_network_connections_table(view: &SettingsView, p: &'static Palette
                         .flex_col()
                         .child(
                             div()
-                                .text_size(px(MIN_FONT))
+                                .fs_sm()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.text))
                                 .child(conn.label.clone()),
                         )
                         .child(
                             div()
-                                .text_size(px(MIN_FONT))
+                                .fs_sm()
                                 .text_color(rgb(p.text3))
                                 .child(format!("{} · {}", conn.host, conn.detail)),
                         ),
@@ -90,13 +91,13 @@ pub fn render_network_connections_table(view: &SettingsView, p: &'static Palette
                                 .rounded_sm()
                                 .border_1()
                                 .border_color(rgb(p.border))
-                                .text_size(px(MIN_FONT))
+                                .fs_sm()
                                 .text_color(rgb(p.text3))
                                 .child(scope_label),
                         )
                         .child(
                             div()
-                                .text_size(px(MIN_FONT))
+                                .fs_sm()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(status_color))
                                 .child(status_label),
@@ -131,13 +132,13 @@ pub fn render_diagnostics_panel(
             .gap_0p5()
             .child(
                 div()
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .text_color(rgb(p.text3))
                     .child(label.to_owned()),
             )
             .child(
                 div()
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
                     .child(value),
@@ -157,7 +158,7 @@ pub fn render_diagnostics_panel(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .text_color(rgb(p.text2))
                         .child(t(lang, StringKey::DiagToggle)),
                 )
@@ -241,12 +242,7 @@ pub fn render_diagnostics_panel(
         );
 
     if let Some(note) = &d.status_note {
-        panel = panel.child(
-            div()
-                .text_size(px(MIN_FONT))
-                .text_color(rgb(p.text2))
-                .child(note.clone()),
-        );
+        panel = panel.child(div().fs_sm().text_color(rgb(p.text2)).child(note.clone()));
     }
 
     if !d.benchmarks.is_empty() {
@@ -266,7 +262,7 @@ pub fn render_diagnostics_panel(
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .child(div().text_color(rgb(p.text)).child(row.name.clone()))
                     .child(
                         div()

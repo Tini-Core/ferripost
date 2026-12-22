@@ -6,6 +6,7 @@
 //! - Inline RSVP buttons for foreign events (when `!editable` and linked to an invitation)
 //! - `AvailabilityStrip` for timed events with guests
 
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::StringKey;
 use ferripost_dav::itip::EventSchedulingInfo;
 use gpui::prelude::*;
@@ -50,7 +51,7 @@ pub fn render_attendees_section(
     {
         content = content.child(
             div()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.text3))
                 .child(env.fmt(StringKey::IvOrganizerYou, &[("addr", own)])),
         );
@@ -117,12 +118,12 @@ pub fn render_attendees_section(
                             .items_center()
                             .gap_1p5()
                             .overflow_x_hidden()
-                            .child(div().text_sm().text_color(rgb(p.text)).child(if is_self {
+                            .child(div().fs_md().text_color(rgb(p.text)).child(if is_self {
                                 format!("{label} ({})", env.t(StringKey::CvYou))
                             } else {
                                 label
                             }))
-                            .child(div().text_xs().text_color(rgb(ps_color)).child(ps_text)),
+                            .child(div().fs_xs().text_color(rgb(ps_color)).child(ps_text)),
                     )
                     .child(
                         div()
@@ -138,7 +139,7 @@ pub fn render_attendees_section(
                                     .rounded_sm()
                                     .border_1()
                                     .border_color(rgb(p.border))
-                                    .text_xs()
+                                    .fs_xs()
                                     .text_color(rgb(if role_upper == "OPT-PARTICIPANT" {
                                         p.text3
                                     } else {
@@ -159,7 +160,7 @@ pub fn render_attendees_section(
                                         .id(("attendee-remove", idx))
                                         .debug_selector(move || format!("attendee-remove-{idx}"))
                                         .cursor_pointer()
-                                        .text_xs()
+                                        .fs_xs()
                                         .text_color(rgb(p.text3))
                                         .on_click(cx.listener(move |ed, _, window, cx| {
                                             ed.remove_attendee_clicked(
@@ -219,7 +220,7 @@ pub fn render_attendees_section(
                                 .rounded_md()
                                 .border_1()
                                 .border_color(rgb(p.border))
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(p.text))
                                 .on_click(cx.listener(|ed, _, window, cx| {
                                     ed.commit_attendee_draft(window, cx);
@@ -261,7 +262,7 @@ pub fn render_attendees_section(
                                     }))
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .fs_xs()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(rgb(p.text))
                                             .child(
@@ -271,7 +272,7 @@ pub fn render_attendees_section(
                                     .when(s.name.is_some(), |row| {
                                         row.child(
                                             div()
-                                                .text_xs()
+                                                .fs_xs()
                                                 .text_color(rgb(p.text3))
                                                 .child(s.email.clone()),
                                         )
@@ -283,7 +284,7 @@ pub fn render_attendees_section(
     } else if !editor.is_organizer() {
         content = content.child(
             div()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.text3))
                 .child(env.t(StringKey::CvOrganizerOnly)),
         );
@@ -319,7 +320,7 @@ fn render_inline_rsvp(
             .border_1()
             .border_color(rgb(if active { p.accent } else { p.border }))
             .bg(rgb(if active { p.accent_subtle } else { p.raised }))
-            .text_xs()
+            .fs_xs()
             .font_weight(if active {
                 FontWeight::SEMIBOLD
             } else {
@@ -346,7 +347,7 @@ fn render_inline_rsvp(
         .gap_1p5()
         .child(
             div()
-                .text_xs()
+                .fs_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.text3))
                 .child(env.t(StringKey::CvRsvpHead)),

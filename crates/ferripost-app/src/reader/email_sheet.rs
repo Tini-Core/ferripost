@@ -8,6 +8,7 @@
 //! the [`MessageBoxEvent`]s of its messages into [`EmailSheetEvent`] so the
 //! shell subscribes to one stream.
 
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::StringKey;
 use gpui::prelude::*;
 use gpui::{Entity, FontWeight, Window, div, px, rgb};
@@ -229,13 +230,13 @@ impl Render for EmailSheet {
                                 .py_10()
                                 .child(
                                     div()
-                                        .text_lg()
+                                        .fs_lg()
                                         .text_color(rgb(p.text2))
                                         .child(env.t(StringKey::InboxZero)),
                                 )
                                 .child(
                                     div()
-                                        .text_sm()
+                                        .fs_md()
                                         .text_color(rgb(p.text3))
                                         .child(env.t(StringKey::InboxZeroSub)),
                                 ),
@@ -245,7 +246,7 @@ impl Render for EmailSheet {
                         el.child(
                             div()
                                 .debug_selector(|| "email-sheet-subject".into())
-                                .text_xl()
+                                .fs_xl()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.text))
                                 .child(subject),
@@ -266,7 +267,7 @@ impl Render for EmailSheet {
                                 div()
                                     .debug_selector(|| "email-sheet-thread-below".into())
                                     .mt_4()
-                                    .text_xs()
+                                    .fs_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.text3))
                                     .child(env.t(StringKey::ReplyThreadBelow)),
@@ -332,14 +333,14 @@ fn render_task_suggestion_banner(
         .child(
             div()
                 .flex_none()
-                .text_xs()
+                .fs_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.text2))
                 .child(env.t(StringKey::FerrisFoundTask)),
         )
-        .child(div().flex_1().min_w(px(0.)).text_sm().child(label))
+        .child(div().flex_1().min_w(px(0.)).fs_md().child(label))
         .when_some(due, |el, due| {
-            el.child(div().text_xs().text_color(rgb(p.text3)).child(due))
+            el.child(div().fs_xs().text_color(rgb(p.text3)).child(due))
         })
         .child(
             div()
@@ -350,7 +351,7 @@ fn render_task_suggestion_banner(
                 .py_1()
                 .rounded_md()
                 .bg(rgb(p.accent))
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.on_accent))
                 .on_click(cx.listener(|_, _, _, cx| {
                     cx.emit(EmailSheetEvent::AddTask);
@@ -365,7 +366,7 @@ fn render_task_suggestion_banner(
                 .px_2()
                 .py_1()
                 .rounded_md()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.text3))
                 .hover(|el| el.text_color(rgb(p.danger)))
                 .on_click(cx.listener(|_, _, _, cx| {
@@ -395,14 +396,14 @@ fn render_task_accepted_banner(env: &ReaderEnv, task: &SuggestedTask) -> impl In
         .child(
             div()
                 .flex_none()
-                .text_xs()
+                .fs_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.text2))
                 .child(env.t(StringKey::InYourTasks)),
         )
-        .child(div().flex_1().min_w(px(0.)).text_sm().child(label))
+        .child(div().flex_1().min_w(px(0.)).fs_md().child(label))
         .when_some(due, |el, due| {
-            el.child(div().text_xs().text_color(rgb(p.text3)).child(due))
+            el.child(div().fs_xs().text_color(rgb(p.text3)).child(due))
         })
 }
 
@@ -432,7 +433,7 @@ fn render_mailbox_banner(
         .child(
             div()
                 .flex_none()
-                .text_xs()
+                .fs_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.text2))
                 .child(label),
@@ -441,7 +442,7 @@ fn render_mailbox_banner(
             div()
                 .flex_1()
                 .min_w(px(0.))
-                .text_sm()
+                .fs_md()
                 .italic()
                 .text_color(rgb(p.text3))
                 .child(note),
@@ -456,7 +457,7 @@ fn render_mailbox_banner(
                     .py_1()
                     .rounded_md()
                     .bg(rgb(p.accent))
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.on_accent))
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.emit(EmailSheetEvent::NotSpam);

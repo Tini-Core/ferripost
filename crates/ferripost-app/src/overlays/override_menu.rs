@@ -1,5 +1,6 @@
 //! Category override menu for the selected thread.
 
+use crate::type_scale::TypeScale as _;
 use gpui::{
     Context, FocusHandle, IntoElement, Render, SharedString, Window, div, prelude::*, px, rgb,
 };
@@ -211,14 +212,14 @@ impl Render for OverrideMenu {
                 .border_color(rgb(palette.border))
                 .child(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(rgb(palette.accent))
                         .child(t(self.lang, StringKey::OverrideTitle)),
                 )
                 .child(
                     div()
-                        .text_sm()
+                        .fs_md()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(rgb(palette.text))
                         .overflow_hidden()
@@ -264,7 +265,7 @@ impl Render for OverrideMenu {
                     .child(
                         div()
                             .flex_1()
-                            .text_sm()
+                            .fs_md()
                             .when(option.category.is_none(), |el| {
                                 el.text_color(rgb(palette.text3))
                             })
@@ -298,7 +299,7 @@ impl Render for OverrideMenu {
                 .py_2()
                 .border_t_1()
                 .border_color(rgb(palette.border))
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(palette.text3))
                 .child(t(self.lang, StringKey::OverrideFooterSet))
                 .child(t(self.lang, StringKey::PalChoose))

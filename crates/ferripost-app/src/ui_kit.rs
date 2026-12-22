@@ -1,0 +1,272 @@
+//! The small controls that every view shares: key hints, buttons, popups.
+
+use crate::chrome::{card_radius, control_radius};
+use crate::icons::{IconKind, icon_with_stroke};
+use crate::theme::{Palette, Theme};
+use crate::type_scale::{TypeScale as _, kbd_font};
+use gpui::{
+    AnyElement, App, BoxShadow, Div, ElementId, FontWeight, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, canvas, div, hsla, point, prelude::FluentBuilder as _, px, rgb,
+};
+use std::rc::Rc;
+
+/// Colors and shapes of the active theme.
+#[derive(Clone, Copy)]
+pub struct Look {
+    pub palette: &'static Palette,
+    pub theme: Theme,
+}
+
+impl Look {
+    pub fn new(theme: Theme, palette: &'static Palette) -> Self {
+        Self { palette, theme }
+    }
+
+    pub fn control(self) -> gpui::Pixels {
+        px(control_radius(self.theme))
+    }
+
+    pub fn card(self) -> gpui::Pixels {
+        px(card_radius(self.theme))
+    }
+
+    /// A 4 px corner for chips and key hints, square in the Paper theme.
+    pub fn small(self) -> gpui::Pixels {
+        px(if self.theme == Theme::Paper { 0. } else { 4. })
+    }
+
+    /// A key hint in its box.
+    pub fn kbd(self, label: impl Into<SharedString>) -> Div {
+        div()
+            .flex_none()
+            .px(px(5.))
+            .border_1()
+            .border_color(rgb(self.palette.border_strong))
+            .rounded(self.small())
+            .font_family(kbd_font(self.theme))
+            .font_weight(FontWeight::MEDIUM)
+            .fs_xs()
+            .line_height(px(18.))
+            .whitespace_nowrap()
+            .text_color(rgb(self.palette.text2))
+            .child(label.into())
+    }
+
+    /// The frame of a menu or suggestion list that floats above the view.
+    pub fn popup(self) -> Div {
+        div()
+            .rounded(self.control())
+            .border_1()
+            .border_color(rgb(self.palette.border))
+            .bg(rgb(self.palette.content))
+            .shadow(vec![BoxShadow {
+                color: hsla(0., 0., 0., 0.12),
+                offset: point(px(0.), px(2.)),
+                blur_radius: px(8.),
+                spread_radius: px(0.),
+            }])
+            .overflow_hidden()
+            .occlude()
+    }
+
+    /// A borderless square button with one icon.
+    pub fn icon_button(
+        self,
+        id: impl Into<ElementId>,
+        kind: IconKind,
+        icon_size: f32,
+        size: f32,
+        active: bool,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        div()
+            .id(id)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(size))
+            .rounded(self.control())
+            .cursor_pointer()
+            .hover(|el| el.bg(rgb(p.hover)))
+            .when(active, |el| el.bg(rgb(p.accent_subtle)))
+            .child(icon_with_stroke(
+                kind,
+                icon_size,
+                1.75,
+                rgb(if active { p.accent } else { p.text2 }),
+            ))
+    }
+}
+
+/// How prominent a labelled button is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ButtonKind {
+    /// The one main action of a view.
+    Primary,
+    /// Other actions with a border.
+    Outline,
+    /// Side actions without a frame.
+    Quiet,
+}
+
+/// A labelled button, 34 px high, with an optional icon and key hint.
+pub struct Button {
+    look: Look,
+    id: SharedString,
+    kind: ButtonKind,
+    label: SharedString,
+    icon: Option<IconKind>,
+    accent_icon: bool,
+    kbd: Option<SharedString>,
+    enabled: bool,
+}
+
+type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+impl Button {
+    pub fn new(
+        look: Look,
+        kind: ButtonKind,
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            look,
+            id: id.into(),
+            kind,
+            label: label.into(),
+            icon: None,
+            accent_icon: false,
+            kbd: None,
+            enabled: true,
+        }
+    }
+
+    pub fn icon(mut self, icon: IconKind) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Draws the icon in the accent color.
+    pub fn accent_icon(mut self) -> Self {
+        self.accent_icon = true;
+        self
+    }
+
+    pub fn kbd(mut self, kbd: impl Into<SharedString>) -> Self {
+        self.kbd = Some(kbd.into());
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub fn on_click(self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
+        let handler: ClickHandler = Rc::new(handler);
+        let (p, look) = (self.look.palette, self.look);
+        let text = match self.kind {
+            ButtonKind::Primary => p.on_accent,
+            ButtonKind::Outline => p.text,
+            ButtonKind::Quiet => p.text2,
+        };
+        let icon_color = if self.accent_icon { p.accent } else { text };
+        let quiet = self.kind == ButtonKind::Quiet;
+        let selector = self.id.clone();
+        div()
+            .id(self.id)
+            .debug_selector(move || selector.to_string())
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .h(px(if quiet { 30. } else { 34. }))
+            .px(px(match self.kind {
+                ButtonKind::Primary => 14.,
+                ButtonKind::Outline => 12.,
+                ButtonKind::Quiet => 7.,
+            }))
+            .rounded(look.control())
+            .fs_sm()
+            .font_weight(match self.kind {
+                ButtonKind::Primary => FontWeight::SEMIBOLD,
+                _ => FontWeight::MEDIUM,
+            })
+            .whitespace_nowrap()
+            .text_color(rgb(text))
+            .map(|el| match self.kind {
+                ButtonKind::Primary => el.bg(rgb(p.accent)),
+                ButtonKind::Outline => el
+                    .border_1()
+                    .border_color(rgb(p.border_strong))
+                    .bg(rgb(p.content)),
+                ButtonKind::Quiet => el,
+            })
+            .when(!self.enabled, |el| el.opacity(0.42))
+            .when(self.enabled, |el| {
+                el.cursor_pointer()
+                    .hover(|el| match self.kind {
+                        ButtonKind::Primary => el.bg(rgb(p.accent_hover)),
+                        _ => el.bg(rgb(p.hover)).text_color(rgb(p.text)),
+                    })
+                    .on_click(move |_, window, cx| handler(window, cx))
+            })
+            .when_some(self.icon, |el, kind| {
+                el.child(icon_with_stroke(kind, 16., 1.9, rgb(icon_color)))
+            })
+            .child(self.label)
+            .when_some(self.kbd, |el, kbd| {
+                el.child(
+                    div()
+                        .fs_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .font_family(kbd_font(look.theme))
+                        .opacity(0.8)
+                        .child(kbd),
+                )
+            })
+    }
+}
+
+/// Tells `report` how wide the parent is, for controls that drop their labels
+/// in narrow frames. `report` runs after layout, so it must only store the
+/// width when it matters.
+pub fn measure_width(report: impl FnOnce(f32, &mut App) + 'static) -> AnyElement {
+    canvas(
+        move |bounds, _, cx| {
+            let width = f32::from(bounds.size.width);
+            cx.defer(move |cx| report(width, cx));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
+/// Turns a view method into a click handler that also redraws the view.
+pub trait ListenerAction<V> {
+    fn listener_action(
+        &self,
+        act: impl Fn(&mut V, &mut gpui::Context<V>) + 'static,
+    ) -> impl Fn(&mut Window, &mut App) + 'static;
+}
+
+impl<V: 'static> ListenerAction<V> for gpui::Context<'_, V> {
+    fn listener_action(
+        &self,
+        act: impl Fn(&mut V, &mut gpui::Context<V>) + 'static,
+    ) -> impl Fn(&mut Window, &mut App) + 'static {
+        let view = self.weak_entity();
+        move |_, cx| {
+            // The view may be gone when its last click arrives.
+            let _ = view.update(cx, |view, cx| {
+                act(view, cx);
+                cx.notify();
+            });
+        }
+    }
+}

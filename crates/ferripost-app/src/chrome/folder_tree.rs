@@ -2,6 +2,7 @@
 //! them the folders per account. Spam is always last and dimmed — it never
 //! belongs to the shared inbox; only those who open it deliberately see it.
 
+use crate::type_scale::TypeScale as _;
 use gpui::{AnyElement, App, Entity, IntoElement, SharedString, div, prelude::*, px, rgb};
 
 use ferripost_core::Language;
@@ -193,13 +194,13 @@ fn folder_button(
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
-                .text_sm()
+                .fs_md()
                 .child(label.to_owned()),
         )
         .when_some(count.filter(|&c| c > 0), |el, count| {
             el.child(
                 div()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(palette.text3))
                     .child(count.to_string()),
             )
@@ -332,7 +333,7 @@ impl FolderTree {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(palette.text2))
                             .overflow_hidden()
@@ -385,7 +386,7 @@ impl FolderTree {
                 div()
                     .px_2()
                     .py_1()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(palette.text3))
                     .child(t(lang, StringKey::FoldersSyncing))
                     .into_any_element(),
@@ -395,7 +396,7 @@ impl FolderTree {
             div()
                 .px_2()
                 .py_1()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(palette.text3))
                 .child(t(lang, StringKey::FoldersJunkNote))
                 .into_any_element(),

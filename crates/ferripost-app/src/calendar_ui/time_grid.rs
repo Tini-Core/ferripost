@@ -2,6 +2,7 @@
 //! on top (bands), below it the hourly grid with overlap columns, working-hours
 //! shading (08–18) and the live current-time indicator line.
 
+use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
 use chrono::{Datelike, NaiveDate, Timelike};
@@ -278,14 +279,14 @@ impl TimeGrid {
                             }))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .fs_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(if is_today { p.accent } else { p.text3 }))
                                     .child(weekday_short_upper(env.lang, d)),
                             )
                             .child(
                                 div()
-                                    .text_sm()
+                                    .fs_md()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(if is_today { p.on_accent } else { p.text }))
                                     .when(is_today, |el| {
@@ -409,7 +410,7 @@ impl TimeGrid {
                 div()
                     .flex_none()
                     .w(px(GUTTER))
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.text3))
                     .px_1()
                     .py_1()
@@ -592,7 +593,7 @@ impl TimeGrid {
                     .absolute()
                     .top(px(h as f32 * HOUR_H - 10.))
                     .w_full()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.text3))
                     .pr_1()
                     .text_right()

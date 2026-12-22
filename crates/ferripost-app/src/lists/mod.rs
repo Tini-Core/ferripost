@@ -19,6 +19,7 @@ pub use waiting_list::{WaitingList, WaitingRow};
 
 pub use crate::chrome::command_bar::Mbox;
 
+use crate::type_scale::TypeScale as _;
 use gpui::{AnyElement, App, Entity, IntoElement, SharedString, div, prelude::*, px, rgb};
 
 use ferripost_core::Language;
@@ -40,7 +41,7 @@ pub fn list_header(left: &str, right: Option<AnyElement>, palette: &Palette) -> 
         .pb_1()
         .border_b_1()
         .border_color(rgb(palette.border))
-        .text_xs()
+        .fs_xs()
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(rgb(palette.text3))
         .child(div().flex_1().child(left.to_owned()))
@@ -61,14 +62,14 @@ pub fn empty_state(line: &str, sub: &str, palette: &Palette) -> AnyElement {
         .child(
             div()
                 .italic()
-                .text_lg()
+                .fs_lg()
                 .text_color(rgb(palette.text2))
                 .child(line.to_owned()),
         )
         .child(
             div()
                 .mt_2()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(palette.text3))
                 .child(sub.to_owned()),
         )
@@ -119,7 +120,7 @@ pub fn account_badge(initial: &str, color: u32, palette: &Palette) -> AnyElement
         .bg(rgb(color))
         .border_1()
         .border_color(rgb(palette.border_strong))
-        .text_xs()
+        .fs_xs()
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(rgb(contrast_on(color)))
         .child(initial.to_owned())
@@ -220,7 +221,7 @@ pub fn key_hints_footer(
         .border_color(rgb(palette.border))
         .px(px(18.))
         .py(px(10.))
-        .text_xs()
+        .fs_xs()
         .text_color(rgb(palette.text3))
         .children(
             footer_hints(kind, single_keys, lang)
@@ -279,7 +280,7 @@ impl InboxList {
             .child(icon(IconKind::Alert, 14., rgb(palette.text3)))
             .child(
                 div()
-                    .text_xs()
+                    .fs_xs()
                     .child(t(self.lang, StringKey::NeedsYouFilterLabel)),
             );
 
@@ -297,7 +298,7 @@ impl InboxList {
                 .border_1()
                 .border_color(rgb(palette.accent))
                 .bg(rgb(palette.accent_subtle))
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(palette.accent))
                 .cursor_pointer()
                 .on_click({
@@ -314,7 +315,7 @@ impl InboxList {
                 .into_any_element()
         } else {
             div()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(palette.text3))
                 .child(t(self.lang, StringKey::NeedsYouAll))
                 .into_any_element()
@@ -322,7 +323,7 @@ impl InboxList {
 
         let clear = div()
             .id("inbox-filter-clear")
-            .text_xs()
+            .fs_xs()
             .text_color(rgb(if any_active {
                 palette.accent
             } else {
@@ -420,17 +421,17 @@ impl InboxList {
                     div()
                         .flex_1()
                         .min_w(px(0.))
-                        .text_sm()
+                        .fs_md()
                         .text_color(rgb(palette.text))
                         .child(label)
                         .when_some(note, |el, note| {
-                            el.child(div().text_xs().text_color(rgb(palette.text3)).child(note))
+                            el.child(div().fs_xs().text_color(rgb(palette.text3)).child(note))
                         }),
                 )
                 .when_some(count, |el, count| {
                     el.child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(palette.text3))
                             .child(count.to_string()),
                     )
@@ -491,7 +492,7 @@ impl InboxList {
                 div()
                     .px_2()
                     .pt_1()
-                    .text_xs()
+                    .fs_xs()
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(rgb(palette.text3))
                     .child(t(self.lang, StringKey::FilterSectPriority)),
@@ -511,7 +512,7 @@ impl InboxList {
                     .child(
                         div()
                             .id("inbox-filter-clear-all")
-                            .text_xs()
+                            .fs_xs()
                             .when(any_active, |el| {
                                 el.text_color(rgb(palette.accent))
                                     .cursor_pointer()
@@ -528,7 +529,7 @@ impl InboxList {
                             .child(t(self.lang, StringKey::FilterClearAll)),
                     )
                     .child(div().flex_1())
-                    .child(div().text_xs().text_color(rgb(palette.text3)).child("ESC")),
+                    .child(div().fs_xs().text_color(rgb(palette.text3)).child("ESC")),
             )
             .into_any_element()
     }

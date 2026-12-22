@@ -2,6 +2,7 @@
 //! month grid (Mon–Sun weeks) with per-day event pills and a "+N more"
 //! overflow indicator that opens the day view.
 
+use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
 use chrono::{Datelike, NaiveDate};
@@ -172,7 +173,7 @@ impl MonthGrid {
                 .id(crate::calendar_ui::blocks::named_id("cal-more", index))
                 .debug_selector(|| format!("cal-more-{index}"))
                 .cursor_pointer()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.accent))
                 .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
                     if let Some(cb) = &on_day_click {
@@ -201,7 +202,7 @@ impl MonthGrid {
                         .id(crate::calendar_ui::blocks::named_id("cal-cell-num", index))
                         .debug_selector(|| format!("cal-cell-num-{index}"))
                         .cursor_pointer()
-                        .text_xs()
+                        .fs_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(if is_today {
                             p.on_accent
@@ -236,7 +237,7 @@ impl MonthGrid {
                         ))
                         .debug_selector(|| format!("cal-cell-create-{index}"))
                         .cursor_pointer()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .px_1()
                         .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
@@ -265,7 +266,7 @@ impl gpui::Render for MonthGrid {
                         div()
                             .flex_1()
                             .text_center()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text3))
                             .py_1()

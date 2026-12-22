@@ -7,6 +7,7 @@
 //! countdown progress rail, ferris eyes for model-origin text, and
 //! primary/secondary/dismiss buttons.
 
+use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
 use gpui::{
@@ -327,7 +328,7 @@ pub fn toast_host(
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
-                .text_sm()
+                .fs_md()
                 .text_color(colors.on_ink)
                 .child(text),
         );
@@ -445,7 +446,7 @@ fn toast_button(
         .rounded(px(radius))
         .px_2()
         .py_1()
-        .text_xs()
+        .fs_xs()
         .font_weight(gpui::FontWeight::MEDIUM)
         .whitespace_nowrap()
         .cursor_pointer()
@@ -475,7 +476,7 @@ fn toast_button(
                     .border_color(colors.on_ink_muted)
                     .rounded(px(radius))
                     .px_1()
-                    .text_xs()
+                    .fs_xs()
                     .child(kbd.to_owned()),
             )
         })

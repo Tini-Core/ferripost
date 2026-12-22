@@ -8,8 +8,7 @@ use crate::theme::Palette;
 
 use super::FerrisMode;
 use super::rows::{
-    MIN_FONT, NoteTone, block_row, link_text, note_line, page_head, section_header, setting_row,
-    switch_track,
+    NoteTone, block_row, link_text, note_line, page_head, section_header, setting_row, switch_track,
 };
 use super::{SettingsState, SettingsView};
 
@@ -123,7 +122,6 @@ pub fn render_mail(
     }
 
     let _ = link_text;
-    let _ = MIN_FONT;
     let _ = px;
     let _ = rgb;
     page.into_any_element()

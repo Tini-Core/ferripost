@@ -127,6 +127,21 @@ impl RichDocument {
         doc
     }
 
+    /// Adds text at the end, for loading a saved document.
+    pub(super) fn append(&mut self, text: &str, format: &Format) {
+        let start = self.len_chars();
+        self.text.push_str(text);
+        self.cursor = self.len_chars();
+        if !format.is_default() && self.cursor > start {
+            self.spans.push(Span {
+                start,
+                end: self.cursor,
+                format: format.clone(),
+            });
+            self.merge_spans();
+        }
+    }
+
     pub fn to_plain_text(&self) -> &str {
         &self.text
     }

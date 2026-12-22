@@ -1,5 +1,6 @@
 //! Keyboard shortcut help, grouped by action.
 
+use crate::type_scale::TypeScale as _;
 use gpui::{
     AnyElement, Context, FocusHandle, IntoElement, Render, Window, div, prelude::*, px, rgb,
 };
@@ -125,14 +126,14 @@ impl Render for HelpOverlay {
                 .gap_2()
                 .child(
                     div()
-                        .text_xl()
+                        .fs_xl()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(rgb(palette.text))
                         .child(t(self.lang, ferripost_core::i18n::StringKey::HelpTitle)),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(palette.text3))
                         .child(t(self.lang, ferripost_core::i18n::StringKey::HelpSub)),
                 ),
@@ -140,16 +141,10 @@ impl Render for HelpOverlay {
 
         // The WCAG note when single keys are off.
         if !self.single_keys {
-            card = card.child(
-                div()
-                    .mt_2()
-                    .text_sm()
-                    .text_color(rgb(palette.text2))
-                    .child(t(
-                        self.lang,
-                        ferripost_core::i18n::StringKey::HelpSingleKeysOff,
-                    )),
-            );
+            card = card.child(div().mt_2().fs_md().text_color(rgb(palette.text2)).child(t(
+                self.lang,
+                ferripost_core::i18n::StringKey::HelpSingleKeysOff,
+            )));
         }
 
         // The two-column group grid.
@@ -158,7 +153,7 @@ impl Render for HelpOverlay {
             let mut section = div().flex().flex_col().w(px(280.)).mb_2().child(
                 div()
                     .py_1()
-                    .text_xs()
+                    .fs_xs()
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(rgb(palette.text3))
                     .child(group.label.clone()),
@@ -180,7 +175,7 @@ impl Render for HelpOverlay {
                         )
                         .child(
                             div()
-                                .text_sm()
+                                .fs_md()
                                 .text_color(rgb(palette.text2))
                                 .child(row.label.clone()),
                         ),
@@ -214,7 +209,7 @@ impl Render for HelpOverlay {
             div()
                 .mt_3()
                 .italic()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(palette.text3))
                 .child(t(self.lang, ferripost_core::i18n::StringKey::HelpSignoff)),
         );
@@ -256,7 +251,7 @@ fn legend_row(color: u32, label: &str, palette: &Palette) -> AnyElement {
         .items_center()
         .gap_2()
         .py_1()
-        .text_xs()
+        .fs_xs()
         .text_color(rgb(palette.text3))
         .child(div().w(px(3.)).h(px(9.)).flex_none().bg(rgb(color)))
         .child(label.to_owned())

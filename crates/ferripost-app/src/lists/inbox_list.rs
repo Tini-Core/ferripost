@@ -13,6 +13,7 @@
 //! reload and thread selection stay on the original [`InboxEvent`] so existing
 //! subscribers keep compiling unchanged.
 
+use crate::type_scale::TypeScale as _;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -304,12 +305,12 @@ impl InboxList {
                         .text_ellipsis()
                         .whitespace_nowrap()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_sm()
+                        .fs_md()
                         .text_color(rgb(palette.text))
                         .child(header_label),
                 )
                 .when(unread > 0, |el| {
-                    el.child(div().text_xs().text_color(rgb(palette.text3)).child(fmt(
+                    el.child(div().fs_xs().text_color(rgb(palette.text3)).child(fmt(
                         self.lang,
                         StringKey::FrameUnread,
                         &[("n", &unread.to_string())],
@@ -372,7 +373,7 @@ impl InboxList {
                         } else {
                             palette.border
                         }))
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(if active {
                             palette.accent
                         } else {

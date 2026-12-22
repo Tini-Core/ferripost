@@ -1,5 +1,6 @@
 //! Task rows show completion, title, sync status and due date.
 
+use crate::type_scale::TypeScale as _;
 use chrono::{DateTime, Local};
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, IntoElement, Render, SharedString, Window, div,
@@ -89,7 +90,7 @@ pub fn due_badge(
     };
     div()
         .flex_none()
-        .text_sm()
+        .fs_md()
         .font_weight(gpui::FontWeight::MEDIUM)
         .whitespace_nowrap()
         .text_color(rgb(color))
@@ -114,7 +115,7 @@ fn sync_glyph(lang: Language, state: TaskSyncState, row_id: u64, palette: &Palet
         .id(SharedString::from(format!("task-sync-{row_id}")))
         .debug_selector(|| "task-sync-glyph".into())
         .flex_none()
-        .text_xs()
+        .fs_xs()
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(rgb(if state == TaskSyncState::Conflict {
             palette.accent
@@ -300,7 +301,7 @@ impl TasksList {
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
-                            .text_sm()
+                            .fs_md()
                             .when(row.done, |el| {
                                 el.line_through().text_color(rgb(palette.text3))
                             })
@@ -322,7 +323,7 @@ impl TasksList {
                         .whitespace_nowrap()
                         .pl_6()
                         .italic()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(palette.text3))
                         .child(fmt(self.lang, StringKey::TaskFrom, &[("src", &subject)])),
                 )
@@ -346,7 +347,7 @@ impl TasksList {
             .border_1()
             .border_color(rgb(palette.border))
             .cursor_pointer()
-            .text_xs()
+            .fs_xs()
             .when(active, |el| {
                 el.text_color(rgb(palette.accent))
                     .bg(rgb(palette.accent_subtle))
@@ -414,13 +415,13 @@ impl TasksList {
                 .child(
                     div()
                         .flex_1()
-                        .text_sm()
+                        .fs_md()
                         .text_color(rgb(palette.text))
                         .child(label),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(palette.text3))
                         .child(count.to_string()),
                 )
@@ -452,7 +453,7 @@ impl TasksList {
                         div()
                             .px_2()
                             .pt_1()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(rgb(palette.text3))
                             .child(t(self.lang, StringKey::TasksFilterStatus)),

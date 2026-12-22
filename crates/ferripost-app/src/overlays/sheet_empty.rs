@@ -1,5 +1,6 @@
 //! Empty state for the center pane.
 
+use crate::type_scale::TypeScale as _;
 use gpui::{AnyElement, IntoElement, div, prelude::*, rgb};
 
 use crate::icons::{FerrisPose, ferris_static};
@@ -22,14 +23,14 @@ pub fn sheet_empty(line: &str, sub: &str, palette: &Palette) -> AnyElement {
         .child(
             div()
                 .italic()
-                .text_lg()
+                .fs_lg()
                 .text_color(rgb(palette.text2))
                 .child(line.to_owned()),
         )
         .child(
             div()
                 .mt_2()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(palette.text3))
                 .child(sub.to_owned()),
         )

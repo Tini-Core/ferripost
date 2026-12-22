@@ -6,7 +6,7 @@
 use std::{
     collections::HashMap,
     io::Read as _,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
 
@@ -171,15 +171,18 @@ fn https_url(value: &str) -> bool {
     })
 }
 
-/// A stateful lookup client. The negative-miss cache is intentionally local to
-/// this value so independent accounts/tests cannot poison one another.
+/// Addresses without a public key, and when that was found out.
+pub type MissCache = Arc<Mutex<HashMap<String, SystemTime>>>;
+
+/// A stateful lookup client. The cache of misses belongs to this value unless
+/// [`KeyLookupClient::with_misses`] shares one.
 pub struct KeyLookupClient<'a> {
     store: &'a dyn PgpKeyStore,
     fetch: &'a dyn KeyLookupFetch,
     mode: KeyLookup,
     local_only: bool,
     keyserver_host: String,
-    misses: Mutex<HashMap<String, SystemTime>>,
+    misses: MissCache,
 }
 
 impl<'a> KeyLookupClient<'a> {
@@ -196,8 +199,14 @@ impl<'a> KeyLookupClient<'a> {
             mode,
             local_only,
             keyserver_host: keyserver_host.into(),
-            misses: Mutex::new(HashMap::new()),
+            misses: MissCache::default(),
         }
+    }
+
+    /// Remembers misses in a cache that outlives this client.
+    pub fn with_misses(mut self, misses: MissCache) -> Self {
+        self.misses = misses;
+        self
     }
 
     /// Finds a usable key, returning the local key without any network I/O.

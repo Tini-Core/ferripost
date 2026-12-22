@@ -1,13 +1,14 @@
 //! AI ProvidersCard + ProfileEditor CRUD for Settings › Ferris (expert mode)
 
+use crate::type_scale::TypeScale as _;
 use ferripost_ai::providers::ApiStyle;
 use ferripost_core::i18n::{StringKey, t};
-use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, div, prelude::*, rgb};
 use zeroize::Zeroizing;
 
 use super::SettingsView;
 use super::events::SettingsAction;
-use super::rows::{MIN_FONT, link_text};
+use super::rows::link_text;
 use crate::text_edit::TextField;
 use crate::theme::Palette;
 
@@ -85,7 +86,7 @@ pub fn render_providers_card(
                             .gap_2()
                             .child(
                                 div()
-                                    .text_size(px(MIN_FONT))
+                                    .fs_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.text))
                                     .child(prof.name.clone()),
@@ -97,7 +98,7 @@ pub fn render_providers_card(
                                     .rounded_sm()
                                     .border_1()
                                     .border_color(rgb(p.border))
-                                    .text_size(px(MIN_FONT))
+                                    .fs_sm()
                                     .text_color(rgb(p.text3))
                                     .child(if prof.is_local {
                                         t(lang, StringKey::ProfileLocal)
@@ -106,12 +107,7 @@ pub fn render_providers_card(
                                     }),
                             )
                             .when(prof.has_key, |el| {
-                                el.child(
-                                    div()
-                                        .text_size(px(MIN_FONT))
-                                        .text_color(rgb(p.success))
-                                        .child("✓ Key"),
-                                )
+                                el.child(div().fs_sm().text_color(rgb(p.success)).child("✓ Key"))
                             }),
                     )
                     .child(
@@ -186,18 +182,13 @@ pub fn render_providers_card(
             )
             .child(
                 div()
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .text_color(rgb(p.text3))
                     .child(prof.base_url.clone()),
             );
 
         if let Some(status) = &prof.test_status {
-            row = row.child(
-                div()
-                    .text_size(px(MIN_FONT))
-                    .text_color(rgb(p.text2))
-                    .child(status.clone()),
-            );
+            row = row.child(div().fs_sm().text_color(rgb(p.text2)).child(status.clone()));
         }
         card = card.child(row);
     }
@@ -254,7 +245,7 @@ pub fn render_providers_card(
                             .border_1()
                             .border_color(rgb(if active { p.accent } else { p.border }))
                             .bg(rgb(p.raised))
-                            .text_sm()
+                            .fs_md()
                             .text_color(rgb(if val.is_empty() { p.text3 } else { p.text }))
                             .cursor_text()
                             .when(active, |el| el.track_focus(&view.profile_editor_focus))
@@ -293,7 +284,7 @@ pub fn render_providers_card(
                             .rounded_sm()
                             .border_1()
                             .border_color(rgb(p.border))
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .text_color(rgb(p.text2))
                             .on_click(cx.listener(|v, _, _, cx| {
                                 if let Some(d) = &mut v.profile_draft {
@@ -319,7 +310,7 @@ pub fn render_providers_card(
                             .rounded_sm()
                             .border_1()
                             .border_color(rgb(if is_local { p.accent } else { p.border }))
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .text_color(rgb(if is_local { p.accent } else { p.text2 }))
                             .on_click(cx.listener(|v, _, _, cx| {
                                 if let Some(d) = &mut v.profile_draft {
@@ -343,7 +334,7 @@ pub fn render_providers_card(
                             .py_1()
                             .rounded_md()
                             .bg(rgb(if can_save { p.accent } else { p.border }))
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .text_color(rgb(if can_save { p.on_accent } else { p.text3 }))
                             .when(can_save, |el| {
                                 el.cursor_pointer().on_click(cx.listener(|v, _, _, cx| {
@@ -356,7 +347,7 @@ pub fn render_providers_card(
                         div()
                             .id("prof-cancel")
                             .cursor_pointer()
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .text_color(rgb(p.text3))
                             .on_click(cx.listener(|v, _, _, cx| {
                                 v.profile_draft = None;

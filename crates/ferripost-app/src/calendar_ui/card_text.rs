@@ -2,6 +2,7 @@
 //! classification, header lines, change words, detail rows and the undo
 //! countdown.
 
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::StringKey;
 use gpui::prelude::*;
 use gpui::{Div, FontWeight, div, px, rgb};
@@ -204,11 +205,11 @@ pub fn card_note(text: &str, warn: bool, p: &crate::theme::Palette) -> Div {
         .rounded_md()
         .when(warn, |el| el.bg(rgb(p.warning_subtle)))
         .when(!warn, |el| el.bg(rgb(p.hover)))
-        .child(div().text_xs().child(if warn { "⚠" } else { "ℹ" }))
+        .child(div().fs_xs().child(if warn { "⚠" } else { "ℹ" }))
         .child(
             div()
                 .flex_1()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.text2))
                 .child(text.to_owned()),
         )
@@ -272,7 +273,7 @@ pub fn week_strip(
                 .gap_0p5()
                 .child(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .child(label.chars().take(1).collect::<String>()),
                 )
@@ -304,11 +305,11 @@ pub fn state_line(icon: &str, text: &str, p: &crate::theme::Palette) -> Div {
         .items_start()
         .gap_2()
         .mt_2()
-        .child(div().text_xs().child(icon.to_owned()))
+        .child(div().fs_xs().child(icon.to_owned()))
         .child(
             div()
                 .flex_1()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.text2))
                 .child(text.to_owned()),
         )
@@ -360,18 +361,12 @@ pub fn detail_rows_with_join(
                 div()
                     .flex_none()
                     .w(px(72.))
-                    .text_xs()
+                    .fs_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text3))
                     .child(label.to_owned()),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .text_sm()
-                    .text_color(rgb(p.text))
-                    .child(value),
-            )
+            .child(div().flex_1().fs_md().text_color(rgb(p.text)).child(value))
     };
 
     if !when.is_empty() {
@@ -423,7 +418,7 @@ pub fn detail_rows_with_join(
                                     .py_1()
                                     .rounded_md()
                                     .bg(rgb(p.accent))
-                                    .text_xs()
+                                    .fs_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(p.on_accent))
                                     .on_click(move |_, window, cx| {
@@ -438,19 +433,19 @@ pub fn detail_rows_with_join(
                                     .child(join_label),
                             )
                             .when_some(new_link_badge, |el, badge| {
-                                el.child(div().text_xs().text_color(rgb(p.accent)).child(badge))
+                                el.child(div().fs_xs().text_color(rgb(p.accent)).child(badge))
                             }),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .child(conf.url.clone()),
                     );
                 if from_text {
                     col = col.child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .child(env.t(StringKey::IcJoinFromText)),
                     );
@@ -464,7 +459,7 @@ pub fn detail_rows_with_join(
                             div()
                                 .flex_none()
                                 .w(px(72.))
-                                .text_xs()
+                                .fs_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.text3))
                                 .child(env.t(StringKey::IcRowJoin).to_owned()),

@@ -1,5 +1,6 @@
 //! Interactive structured signature builder for Settings › Accounts
 
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::{StringKey, t};
 use ferripost_core::{
     ALL_SIGNATURE_BLOCKS, SIGNATURE_BG_SWATCHES, SignatureConfig, SignatureImagePos,
@@ -9,7 +10,6 @@ use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
 
 use super::SettingsView;
 use super::events::SettingsAction;
-use super::rows::MIN_FONT;
 use crate::text_edit::TextField;
 use crate::theme::Palette;
 
@@ -81,7 +81,7 @@ pub fn render_signature_editor(
             .child(
                 div()
                     .w(px(84.))
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(p.text3))
                     .child(block_label(lang, block)),
@@ -120,7 +120,7 @@ pub fn render_signature_editor(
                                 .border_1()
                                 .border_color(rgb(p.border))
                                 .bg(rgb(p.raised))
-                                .text_sm()
+                                .fs_md()
                                 .text_color(rgb(if val.is_empty() { p.text3 } else { p.text }))
                                 .cursor_text()
                                 .on_click(cx.listener(move |v, _, window, cx| {
@@ -139,7 +139,7 @@ pub fn render_signature_editor(
                     .id(("sig-up", (account_id * 32) + idx as u64))
                     .cursor_pointer()
                     .px_1()
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .text_color(rgb(if idx > 0 { p.text2 } else { p.text3 }))
                     .when(idx > 0, |el| {
                         el.on_click(cx.listener(move |v, _, _, cx| {
@@ -153,7 +153,7 @@ pub fn render_signature_editor(
                     .id(("sig-dn", (account_id * 32) + idx as u64))
                     .cursor_pointer()
                     .px_1()
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .text_color(rgb(if idx + 1 < len { p.text2 } else { p.text3 }))
                     .when(idx + 1 < len, |el| {
                         el.on_click(cx.listener(move |v, _, _, cx| {
@@ -167,7 +167,7 @@ pub fn render_signature_editor(
                     .id(("sig-rm", (account_id * 32) + idx as u64))
                     .cursor_pointer()
                     .px_1()
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .text_color(rgb(p.danger))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         v.remove_sig_block(account_id, idx, cx);
@@ -195,7 +195,7 @@ pub fn render_signature_editor(
                     .rounded_sm()
                     .border_1()
                     .border_color(rgb(p.border))
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .text_color(rgb(p.accent))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         v.add_sig_block(account_id, kind, cx);
@@ -224,7 +224,7 @@ pub fn render_signature_editor(
                     .rounded_sm()
                     .border_1()
                     .border_color(rgb(if img_on { p.accent } else { p.border }))
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .text_color(rgb(if img_on { p.accent } else { p.text2 }))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         v.mutate_sig(account_id, |c| c.img = !c.img, cx);
@@ -236,7 +236,7 @@ pub fn render_signature_editor(
                     div()
                         .id(("sig-img-pick", account_id))
                         .cursor_pointer()
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .text_color(rgb(p.accent))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(SettingsAction::PickSignatureImage {
@@ -253,7 +253,7 @@ pub fn render_signature_editor(
                     div()
                         .id(("sig-img-shape", account_id))
                         .cursor_pointer()
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .text_color(rgb(p.text2))
                         .on_click(cx.listener(move |v, _, _, cx| {
                             v.mutate_sig(
@@ -278,7 +278,7 @@ pub fn render_signature_editor(
                     div()
                         .id(("sig-img-pos", account_id))
                         .cursor_pointer()
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .text_color(rgb(p.text2))
                         .on_click(cx.listener(move |v, _, _, cx| {
                             v.mutate_sig(
@@ -335,14 +335,14 @@ pub fn render_signature_editor(
             .gap_0p5()
             .child(
                 div()
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text3))
                     .child(t(lang, StringKey::SigPreview)),
             )
             .child(
                 div()
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .text_color(rgb(if preview_lines.is_empty() {
                         p.text3
                     } else {

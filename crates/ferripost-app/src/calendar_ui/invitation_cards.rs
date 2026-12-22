@@ -3,6 +3,7 @@
 //! answer bar (Accept / Maybe / Decline / Propose) and the 10-second live undo
 //! countdown banner.
 
+use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -262,7 +263,7 @@ impl InvitationCard {
             .bg(rgb(p.hover))
             .child(
                 div()
-                    .text_xs()
+                    .fs_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.accent))
                     .child(env.t(StringKey::IcMenuPropose)),
@@ -299,7 +300,7 @@ impl InvitationCard {
                             .py_1p5()
                             .rounded_md()
                             .bg(rgb(p.accent))
-                            .text_sm()
+                            .fs_md()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.on_accent))
                             .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
@@ -315,7 +316,7 @@ impl InvitationCard {
                             .id("propose-cancel")
                             .debug_selector(|| "propose-cancel".into())
                             .cursor_pointer()
-                            .text_sm()
+                            .fs_md()
                             .text_color(rgb(p.text3))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.set_proposing(false, cx);
@@ -379,11 +380,11 @@ impl gpui::Render for InvitationCard {
                 .py_1p5()
                 .rounded_md()
                 .bg(rgb(p.warning_subtle))
-                .child(div().text_xs().child("🕐"))
+                .child(div().fs_xs().child("🕐"))
                 .child(
                     div()
                         .flex_1()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text2))
                         .child(format!(
                             "{} · {}",
@@ -396,7 +397,7 @@ impl gpui::Render for InvitationCard {
                         .id("inv-undo")
                         .debug_selector(|| "inv-undo".into())
                         .cursor_pointer()
-                        .text_xs()
+                        .fs_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(p.accent))
                         .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
@@ -411,7 +412,7 @@ impl gpui::Render for InvitationCard {
                         .id("inv-send-now")
                         .debug_selector(|| "inv-send-now".into())
                         .cursor_pointer()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
                             if let Some(cb) = &on_send_now {
@@ -468,7 +469,7 @@ impl gpui::Render for InvitationCard {
                         .rounded_md()
                         .border_1()
                         .border_color(rgb(p.border))
-                        .text_xs()
+                        .fs_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(p.danger))
                         .when(busy, |el| el.opacity(0.5))
@@ -517,7 +518,7 @@ impl gpui::Render for InvitationCard {
                                 .id("inv-reply-open")
                                 .debug_selector(|| "inv-reply-open".into())
                                 .cursor_pointer()
-                                .text_xs()
+                                .fs_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.accent))
                                 .on_click(cx.listener(move |_, _, window, cx| {
@@ -586,7 +587,7 @@ impl gpui::Render for InvitationCard {
                     .id("inv-go-newer")
                     .debug_selector(|| "inv-go-newer".into())
                     .cursor_pointer()
-                    .text_xs()
+                    .fs_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(p.accent))
                     .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
@@ -642,7 +643,7 @@ impl gpui::Render for InvitationCard {
                 .id("inv-retry-reply")
                 .debug_selector(|| "inv-retry-reply".into())
                 .cursor_pointer()
-                .text_xs()
+                .fs_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(p.accent))
                 .when(busy_retry, |el| el.opacity(0.5))
@@ -672,7 +673,7 @@ impl gpui::Render for InvitationCard {
                     .rounded_md()
                     .border_1()
                     .border_color(rgb(p.border))
-                    .text_sm()
+                    .fs_md()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(p.text))
                     .when(busy, |el| el.opacity(0.5))
@@ -713,7 +714,7 @@ impl gpui::Render for InvitationCard {
                             .px_3()
                             .py_1p5()
                             .rounded_md()
-                            .text_sm()
+                            .fs_md()
                             .text_color(rgb(p.accent))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.set_proposing(true, cx);
@@ -752,7 +753,7 @@ impl gpui::Render for InvitationCard {
                             .child(
                                 div()
                                     .debug_selector(|| "inv-title".into())
-                                    .text_lg()
+                                    .fs_lg()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.text))
                                     .when(struck, |el| el.line_through())
@@ -761,7 +762,7 @@ impl gpui::Render for InvitationCard {
                             .child(
                                 div()
                                     .debug_selector(|| "inv-sub".into())
-                                    .text_sm()
+                                    .fs_md()
                                     .text_color(rgb(p.text3))
                                     .child(header_line(&env, &inv)),
                             ),
@@ -775,7 +776,7 @@ impl gpui::Render for InvitationCard {
                             .child(
                                 div()
                                     .debug_selector(|| "inv-kind".into())
-                                    .text_xs()
+                                    .fs_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(p.accent))
                                     .border_1()
@@ -790,7 +791,7 @@ impl gpui::Render for InvitationCard {
                                     .id("inv-more")
                                     .debug_selector(|| "inv-more".into())
                                     .cursor_pointer()
-                                    .text_xs()
+                                    .fs_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(p.text3))
                                     .border_1()
@@ -841,7 +842,7 @@ impl gpui::Render for InvitationCard {
                                 .cursor_pointer()
                                 .px_3()
                                 .py_1p5()
-                                .text_sm()
+                                .fs_md()
                                 .text_color(rgb(if can_propose { p.text } else { p.text3 }))
                                 .when(can_propose, |el| {
                                     el.on_click(cx.listener(|this, _, _, cx| {
@@ -860,7 +861,7 @@ impl gpui::Render for InvitationCard {
                                     .cursor_pointer()
                                     .px_3()
                                     .py_1p5()
-                                    .text_sm()
+                                    .fs_md()
                                     .text_color(rgb(p.text))
                                     .on_click(cx.listener(
                                         move |this, _: &gpui::ClickEvent, window, cx| {

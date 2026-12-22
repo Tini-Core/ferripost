@@ -14,15 +14,19 @@ pub mod reader;
 pub mod settings_ui;
 mod shell;
 pub mod text_edit;
-pub mod theme;
+mod theme;
+mod type_scale;
+mod ui_kit;
 pub mod views;
 
 use app::runtime::{AppDataDirs, AppRuntime};
 use chrono::Local;
 use ferripost_db::vault::MemoryVault;
 use gpui::{
-    AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
+    AppContext, Application, Bounds, Pixels, Size, TitlebarOptions, WindowBounds, WindowOptions,
+    point, px, size,
 };
+use std::path::Path;
 use std::sync::Arc;
 
 gpui::actions!(ferripost, [Quit]);
@@ -45,6 +49,8 @@ fn seed_review_data(db: &ferripost_db::DbHandle) {
             INSERT INTO folders(id,account_id,path,special_use) VALUES(2,1,'Sent','\Sent');
             INSERT INTO settings(key,value) VALUES('sig.1','{"blocks":["name","title","studio","rule","website"],"values":{"name":"Clara Weber","title":"Editorial Lead","studio":"Linden Studio","website":"https://linden.example"},"img":false}');
             INSERT INTO settings(key,value) VALUES('meetings.jitsiServer','https://meet.example.invalid');
+            INSERT INTO settings(key,value) VALUES('pgp.keyLookup','off')
+              ON CONFLICT(key) DO UPDATE SET value='off';
             "#,
         )?;
 
@@ -228,6 +234,24 @@ fn seed_review_data(db: &ferripost_db::DbHandle) {
     .expect("synthetic review data");
 }
 
+/// Fills the empty review database from an SQL file, so the same mailbox can be
+/// drawn here and in another program.
+fn seed_from_file(db: &ferripost_db::DbHandle, file: &Path) {
+    let sql = std::fs::read_to_string(file).expect("review data file");
+    db.write(|tx| tx.execute_batch(&sql)).expect("review data");
+}
+
+/// `FERRIPOST_REVIEW_SIZE=1440x900` draws the window in that size.
+fn window_size() -> Size<Pixels> {
+    std::env::var("FERRIPOST_REVIEW_SIZE")
+        .ok()
+        .and_then(|text| {
+            let (width, height) = text.split_once('x')?;
+            Some(size(px(width.parse().ok()?), px(height.parse().ok()?)))
+        })
+        .unwrap_or(size(px(1350.), px(820.)))
+}
+
 fn main() {
     ferripost_mail::loopback_tls::install_hybrid_tls_provider();
     let dir = tempfile::tempdir().expect("temporary profile");
@@ -240,14 +264,18 @@ fn main() {
     .expect("isolated services");
     let arg = std::env::args().nth(1);
     if arg.as_deref() != Some("onboarding") {
-        seed_review_data(runtime.services.db());
+        match std::env::var_os("FERRIPOST_REVIEW_DATA") {
+            Some(file) => seed_from_file(runtime.services.db(), Path::new(&file)),
+            None => seed_review_data(runtime.services.db()),
+        }
     }
     Application::new().run(move |cx| {
+        type_scale::load_fonts(cx);
         cx.set_menus(app::menus::app_menus());
         cx.bind_keys(app::menus::key_bindings());
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx| cx.quit()).detach();
-        let bounds = Bounds::centered(None, size(px(1350.), px(820.)), cx);
+        let bounds = Bounds::centered(None, window_size(), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),

@@ -1,5 +1,6 @@
 //! Pure send-preview classifier and `SendPreviewLine` renderer for `EventEditor`
 
+use crate::type_scale::TypeScale as _;
 use std::collections::HashSet;
 
 use ferripost_core::i18n::StringKey;
@@ -404,7 +405,7 @@ pub fn render_send_preview_line(
                     .child(
                         div()
                             .flex_1()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(if sending { p.text } else { p.text2 }))
                             .child(text),
                     )
@@ -414,7 +415,7 @@ pub fn render_send_preview_line(
                                 .id("editor-toggle-silent")
                                 .debug_selector(|| "editor-toggle-silent".into())
                                 .cursor_pointer()
-                                .text_xs()
+                                .fs_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.accent))
                                 .on_click(cx.listener(|ed, _, _, cx| {
@@ -432,7 +433,7 @@ pub fn render_send_preview_line(
                 el.child(
                     div()
                         .debug_selector(|| "send-preview-encryption".into())
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .child(env.t(StringKey::IvEncNotice)),
                 )

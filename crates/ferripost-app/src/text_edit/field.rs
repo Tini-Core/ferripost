@@ -1,5 +1,6 @@
 //! A plain text input for forms.
 
+use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
 use gpui::{
@@ -22,6 +23,7 @@ pub struct TextField {
     value: String,
     palette: &'static Palette,
     placeholder: SharedString,
+    placeholder_color: Option<u32>,
     focus: Option<FocusHandle>,
     multiline: bool,
     boxed: bool,
@@ -36,6 +38,7 @@ impl TextField {
             value: value.to_owned(),
             palette,
             placeholder: SharedString::default(),
+            placeholder_color: None,
             focus: None,
             multiline: false,
             boxed: false,
@@ -65,6 +68,12 @@ impl TextField {
 
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = placeholder.into();
+        self
+    }
+
+    /// The color of the placeholder, for fields on a tinted surface.
+    pub fn placeholder_color(mut self, color: u32) -> Self {
+        self.placeholder_color = Some(color);
         self
     }
 
@@ -103,10 +112,12 @@ impl RenderOnce for TextField {
         let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| FieldState {
             core: TextCore::new(focus.unwrap_or_else(|| cx.focus_handle()), false),
             palette: self.palette,
+            placeholder_color: None,
             on_change: None,
         });
         state.update(cx, |state, _| {
             state.palette = self.palette;
+            state.placeholder_color = self.placeholder_color;
             state.on_change = self.on_change;
             let core = &mut state.core;
             if let Some(focus) = self.focus {
@@ -137,7 +148,7 @@ impl RenderOnce for TextField {
             .border_1()
             .border_color(rgb(if focused { p.accent } else { p.border }))
             .bg(rgb(p.raised))
-            .text_sm()
+            .fs_md()
             .cursor_text()
             // The rest of the box is part of the field.
             .on_click(move |_, window, _| window.focus(&focus))
@@ -149,6 +160,7 @@ impl RenderOnce for TextField {
 struct FieldState {
     core: TextCore,
     palette: &'static Palette,
+    placeholder_color: Option<u32>,
     on_change: Option<OnChange>,
 }
 
@@ -178,7 +190,7 @@ impl TextHost for FieldState {
         mark_composition(&self.core, &mut runs);
         TextLook {
             runs,
-            placeholder: rgb(p.text3).into(),
+            placeholder: rgb(self.placeholder_color.unwrap_or(p.text3)).into(),
             cursor: rgb(p.accent).into(),
             selection: selection_color(p),
         }

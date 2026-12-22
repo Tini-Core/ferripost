@@ -5,6 +5,7 @@
 //! The pane emits events; loading/deleting conversations via IPC lives in
 //! the host. The keyboard marker follows the opened conversation.
 
+use crate::type_scale::TypeScale as _;
 use std::cell::Cell;
 
 use ferripost_core::i18n::{self, StringKey};
@@ -239,7 +240,7 @@ impl gpui::Render for FerrisConversationsPane {
                     .child(
                         div()
                             .flex_1()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text3))
                             .child(self.env.t(StringKey::FerrisConvHead)),
@@ -254,7 +255,7 @@ impl gpui::Render for FerrisConversationsPane {
                             .px_2()
                             .py_1()
                             .rounded_md()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.accent))
                             .hover(|el| el.bg(rgb(p.accent_subtle)))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -264,7 +265,7 @@ impl gpui::Render for FerrisConversationsPane {
                     })
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .child(self.env.t(StringKey::FerrisConvSub)),
                     ),
@@ -315,11 +316,11 @@ impl gpui::Render for FerrisConversationsPane {
                                     .child(
                                         div()
                                             .flex_1()
-                                            .text_sm()
+                                            .fs_md()
                                             .text_color(rgb(p.text2))
                                             .child(title),
                                     )
-                                    .child(div().text_xs().text_color(rgb(p.text3)).child(time))
+                                    .child(div().fs_xs().text_color(rgb(p.text3)).child(time))
                                     .when(!confirming, |el| {
                                         el.child(
                                             div()
@@ -341,7 +342,7 @@ impl gpui::Render for FerrisConversationsPane {
                             .when_some(gist, |el, gist| {
                                 el.child(
                                     div()
-                                        .text_xs()
+                                        .fs_xs()
                                         .italic()
                                         .text_color(rgb(p.text3))
                                         .child(format!("↳ {gist}")),
@@ -354,7 +355,7 @@ impl gpui::Render for FerrisConversationsPane {
                                         .flex()
                                         .items_center()
                                         .gap_2()
-                                        .text_xs()
+                                        .fs_xs()
                                         .child(
                                             div()
                                                 .flex_1()
@@ -401,14 +402,14 @@ impl gpui::Render for FerrisConversationsPane {
                                 .gap_2()
                                 .child(
                                     div()
-                                        .text_lg()
+                                        .fs_lg()
                                         .italic()
                                         .text_color(rgb(p.text2))
                                         .child(self.env.t(StringKey::FerrisConvEmpty)),
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .fs_xs()
                                         .text_color(rgb(p.text3))
                                         .child(self.env.t(StringKey::FerrisConvEmptySub)),
                                 ),

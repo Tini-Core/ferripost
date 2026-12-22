@@ -2,6 +2,7 @@
 //! cloud, red unreachable, grey off) that expands into a status pill on hover or
 //! focus; a click opens the AI settings.
 
+use crate::type_scale::TypeScale as _;
 use gpui::{AnyElement, App, IntoElement, Window, div, prelude::*, px, rgb};
 
 use ferripost_core::Language;
@@ -238,7 +239,7 @@ pub fn ai_status(
                         })
                         .child(
                             div()
-                                .text_xs()
+                                .fs_xs()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .whitespace_nowrap()
                                 .text_color(rgb(palette.text))
@@ -246,7 +247,7 @@ pub fn ai_status(
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .fs_xs()
                                 .whitespace_nowrap()
                                 .text_color(rgb(palette.text2))
                                 .child(status),

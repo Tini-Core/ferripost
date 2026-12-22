@@ -3,6 +3,7 @@
 //! left edge, ↻ for series, ● for "not yet synced", struck through for
 //! cancelled events.
 
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::StringKey;
 use gpui::prelude::*;
 use gpui::{Div, FontWeight, SharedString, div, px, rgb};
@@ -22,7 +23,7 @@ pub fn glyphs(env: &ReaderEnv, event: &CalendarInstance, p: &Palette) -> Option<
         return None;
     }
     let _ = env;
-    let mut row = div().flex().gap_1().text_xs().text_color(rgb(p.text3));
+    let mut row = div().flex().gap_1().fs_xs().text_color(rgb(p.text3));
     if event.recurring {
         row = row.child(div().child("↻"));
     }
@@ -39,7 +40,7 @@ pub fn declined_word(env: &ReaderEnv, event: &CalendarInstance, p: &Palette) -> 
     }
     Some(
         div()
-            .text_xs()
+            .fs_xs()
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(p.danger))
             .child(env.t(StringKey::CvDeclined)),
@@ -107,7 +108,7 @@ pub fn timed_block(
                         .flex_1()
                         .min_w(px(0.))
                         .truncate()
-                        .text_xs()
+                        .fs_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(p.text))
                         .when(cancelled, |el| el.line_through())
@@ -118,7 +119,7 @@ pub fn timed_block(
     if let Some(meta) = meta {
         el = el.child(
             div()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.text3))
                 .truncate()
                 .child(meta),
@@ -127,7 +128,7 @@ pub fn timed_block(
     if declined {
         el = el.child(
             div()
-                .text_xs()
+                .fs_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(p.danger))
                 .child(env.t(StringKey::CvDeclined)),
@@ -168,14 +169,14 @@ pub fn banner_bar(
         // Declined events render dashed/struck.
         .when(declined, |el| el.opacity(0.6))
         .when(clipped_start, |el| {
-            el.child(div().text_xs().text_color(rgb(0xffffff)).child("‹"))
+            el.child(div().fs_xs().text_color(rgb(0xffffff)).child("‹"))
         })
         .child(
             div()
                 .flex_1()
                 .min_w(px(0.))
                 .truncate()
-                .text_xs()
+                .fs_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(0xffffff))
                 .when(cancelled || declined, |el| el.line_through())
@@ -188,7 +189,7 @@ pub fn banner_bar(
             el.child(g.text_color(rgb(0xffffff)))
         })
         .when(clipped_end, |el| {
-            el.child(div().text_xs().text_color(rgb(0xffffff)).child("›"))
+            el.child(div().fs_xs().text_color(rgb(0xffffff)).child("›"))
         })
 }
 
@@ -229,7 +230,7 @@ pub fn month_chip(
             el.child(
                 div()
                     .flex_none()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(fg_dim))
                     .child(label),
             )
@@ -239,7 +240,7 @@ pub fn month_chip(
                 .flex_1()
                 .min_w(px(0.))
                 .truncate()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(fg))
                 .when(cancelled, |el| el.line_through())
                 .child(title),

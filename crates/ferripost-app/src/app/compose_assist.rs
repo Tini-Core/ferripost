@@ -319,7 +319,7 @@ impl Shell {
             {
                 let editor = card.editor();
                 editor.update(cx, |ed, cx| {
-                    ed.set_document(RichDocument::from_plain_text(&saved.text), cx);
+                    ed.set_document(RichDocument::from_draft(&saved.text, &saved.html), cx);
                 });
             }
             card
@@ -347,6 +347,15 @@ impl Shell {
                     shell.close_inline_reply(false, cx);
                 }
                 ReplyCardEvent::DictateRequested => shell.dictate_mail(cx),
+                ReplyCardEvent::PickAttachments => {
+                    match shell.pick_attachments(card_ent.read(cx).attachments()) {
+                        Ok(offered) => {
+                            card_ent.update(cx, |card, cx| card.add_attachments(offered, cx));
+                        }
+                        Err(AppError::Cancelled) => {}
+                        Err(_) => shell.toast_key(StringKey::ComposeAttachFailed, cx),
+                    }
+                }
                 ReplyCardEvent::ScopeChanged(_) => {}
             },
         );
@@ -359,9 +368,15 @@ impl Shell {
         });
         let editor = card.read(cx).editor();
         let autosave = cx.observe(&editor, |shell, _, cx| shell.schedule_draft_save(cx));
-        self.inline_reply_subscription = Some([sub, ferris, autosave]);
+        let (fields, toggle) = {
+            let card = card.read(cx);
+            (card.recipient_fields(), card.encryption())
+        };
         self.email_sheet
             .update(cx, |sheet, cx| sheet.set_reply_card(Some(card), cx));
+        let mut subscriptions = vec![sub, ferris, autosave];
+        subscriptions.extend(self.watch_recipients(Desk::Reply, fields, toggle, cx));
+        self.inline_reply_subscription = Some(subscriptions);
         cx.notify();
     }
 

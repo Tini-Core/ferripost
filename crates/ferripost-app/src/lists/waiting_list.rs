@@ -1,5 +1,6 @@
 //! Waiting list for outstanding replies and follow-up suggestions.
 
+use crate::type_scale::TypeScale as _;
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, IntoElement, Render, SharedString, Window, div,
     prelude::*, px, rgb,
@@ -118,7 +119,7 @@ impl WaitingList {
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
-                            .text_sm()
+                            .fs_md()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(palette.text))
                             .child(if row.to_addr.is_empty() {
@@ -130,7 +131,7 @@ impl WaitingList {
                     .child(
                         div()
                             .flex_none()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(rgb(palette.accent))
                             .child(self.days_label(row.days_waiting)),
@@ -142,7 +143,7 @@ impl WaitingList {
                     .text_ellipsis()
                     .whitespace_nowrap()
                     .italic()
-                    .text_sm()
+                    .fs_md()
                     .text_color(rgb(palette.text2))
                     .child(format!("↳ {}", row.subject.as_deref().unwrap_or("—"))),
             )
@@ -155,7 +156,7 @@ impl WaitingList {
                             .border_color(rgb(palette.border))
                             .rounded(px(radius.min(4.)))
                             .px_1()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(rgb(palette.text3))
                             .child(t(self.lang, StringKey::NudgedToday)),
@@ -204,7 +205,7 @@ impl Render for WaitingList {
                 t(self.lang, StringKey::WaitingHead),
                 Some(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(palette.text3))
                         .child(t(self.lang, StringKey::WaitingSub))
                         .into_any_element(),

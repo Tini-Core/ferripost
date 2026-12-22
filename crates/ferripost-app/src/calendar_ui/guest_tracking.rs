@@ -1,6 +1,7 @@
 //! Organizer guest tracking UI: `GuestTally`, `RemindButton`, per-guest delivery
 //! status line, and guest row actions (Send again, Copy address, proposal jump).
 
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::StringKey;
 use ferripost_dav::itip::{DeliveryChannel, DeliveryState, EventSchedulingInfo, GuestDelivery};
 use gpui::prelude::*;
@@ -177,7 +178,7 @@ pub fn render_guest_tally(
             )
             .child(
                 div()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(if tally.failed > 0 { p.danger } else { p.text2 }))
                     .child(counts.join(" · ")),
             )
@@ -186,7 +187,7 @@ pub fn render_guest_tally(
                     el.child(
                         div()
                             .debug_selector(|| "remind-save-first".into())
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .child(env.t(StringKey::OtSaveFirst)),
                     )
@@ -197,7 +198,7 @@ pub fn render_guest_tally(
                             .id("editor-remind-all")
                             .debug_selector(|| "editor-remind-all".into())
                             .cursor_pointer()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.accent))
                             .on_click(cx.listener(move |ed, _, _, cx| {
@@ -325,13 +326,13 @@ pub fn render_guest_subline(
         col = col.child(
             div()
                 .debug_selector(move || format!("guest-delivery-{idx}"))
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(if is_err { p.danger } else { p.text3 }))
                 .child(msg),
         );
     }
     if let Some(ans) = answer_line {
-        col = col.child(div().text_xs().italic().text_color(rgb(p.text2)).child(ans));
+        col = col.child(div().fs_xs().italic().text_color(rgb(p.text2)).child(ans));
     }
     if let Some(prop) = proposal {
         let thread_key = prop.thread_key.clone();
@@ -340,7 +341,7 @@ pub fn render_guest_subline(
                 .flex()
                 .items_center()
                 .gap_2()
-                .text_xs()
+                .fs_xs()
                 .child(
                     div()
                         .text_color(rgb(p.warning))
@@ -374,7 +375,7 @@ pub fn render_guest_subline(
                         .id(("attendee-remind", idx))
                         .debug_selector(move || format!("attendee-remind-{idx}"))
                         .cursor_pointer()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.accent))
                         .on_click(cx.listener(move |ed, _, window, cx| {
                             ed.resend_to_guest(&email_resend, window, cx);
@@ -387,7 +388,7 @@ pub fn render_guest_subline(
                     .id(("attendee-copy", idx))
                     .debug_selector(move || format!("attendee-copy-{idx}"))
                     .cursor_pointer()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(if is_copied { p.success } else { p.text3 }))
                     .on_click(cx.listener(move |ed, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(email_copy.clone()));

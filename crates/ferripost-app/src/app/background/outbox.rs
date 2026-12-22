@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use ferripost_core::{AccountId, AppError};
+use ferripost_core::AppError;
 use ferripost_mail::imap::probe_loopback_smtp_implicit_tls;
 use ferripost_mail::mime_builder::{OutgoingMessageInput, build_rfc5322_message};
 use ferripost_mail::outbox::{
@@ -17,8 +17,7 @@ use ferripost_mail::outbox::{
 use ferripost_mail::smtp::{
     DeliveryPhase, OutgoingEnvelope, SendFailure, SendFailureKind, WireSmtpTransport,
 };
-use ferripost_security::MailSecurityService;
-use ferripost_security::mail_security::{MailSecurityServiceImpl, OutgoingRecipients};
+use ferripost_security::mail_security::OutgoingRecipients;
 use tokio_util::sync::CancellationToken;
 
 use super::super::services::LiveAppServices;
@@ -129,18 +128,14 @@ async fn prepare_delivery_async(
         cc: parse_addresses(&payload.cc),
         bcc: parse_addresses(&payload.bcc),
     };
-    let account_key = AccountId::try_from(account.id).map_err(send_failure)?;
-    let service = MailSecurityServiceImpl::new(
-        services.pgp_key_store().as_ref(),
-        services.vault().as_ref(),
-        services.cert_store().as_ref(),
-    );
-    // P1-15: a real .await on the planner — no single-poll hack.
-    // `plan_and_protect_envelope` returns `Result<ProtectedWireMessage, AppError>`.
-    let protected = service
-        .plan_and_protect_envelope(account_key, &recipients, &wire_entity)
-        .await
-        .map_err(send_failure)?;
+    // Looking up keys and encrypting block, so they leave the async workers.
+    let encrypt = payload.encrypt;
+    let protected = tokio::task::spawn_blocking(move || {
+        services.protect_outgoing(&account, &recipients, encrypt, &wire_entity)
+    })
+    .await
+    .map_err(|_| send_failure(AppError::Unavailable))?
+    .map_err(send_failure)?;
     if payload.encrypt == Some(true) && !protected.plan_summary.encrypt {
         return Err(send_failure(AppError::PolicyDenied));
     }

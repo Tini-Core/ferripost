@@ -8,9 +8,14 @@
 use std::path::Path;
 
 use ferripost_core::AppError;
-use gpui::{Context, FocusHandle, Window, actions, div, prelude::*, px, relative, rgb};
+use ferripost_core::i18n::StringKey;
+use gpui::{
+    AnimationExt as _, Context, FocusHandle, Window, actions, div, prelude::*, px, relative, rgb,
+};
 
 use super::ComposerEnv;
+use super::parts::{notice_action, notice_row};
+use crate::ui_kit::ListenerAction as _;
 
 /// Dictation lifecycle of one input field.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -167,116 +172,105 @@ impl gpui::Render for DictationStrip {
             .debug_selector(|| "dictation-strip".into())
             .track_focus(&self.focus)
             .flex_none()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .text_sm()
-            .text_color(rgb(p.text2))
             .on_action(cx.listener(|this, _: &DictationStop, _, cx| {
                 if this.state == DictationState::Listening {
                     cx.emit(DictationEvent::StopRequested);
                 }
             }));
+        let label = |text: String| {
+            div()
+                .debug_selector(|| "dictation-status-label".into())
+                .flex_none()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(p.text))
+                .child(text)
+        };
         match self.state {
             DictationState::Idle => root,
             DictationState::Transcribing => {
                 let skeleton = estimate_transcript_skeleton(f64::from(self.seconds));
                 root.child(
                     div()
-                        .debug_selector(|| "dictation-transcribing".into())
+                        .debug_selector(|| "dictation-skeleton".into())
                         .flex()
                         .flex_col()
-                        .gap_1()
-                        .child(
+                        .gap(px(12.))
+                        .py(px(12.))
+                        .children(skeleton.widths.iter().map(|width| {
                             div()
-                                .debug_selector(|| "dictation-status-label".into())
-                                .child(
-                                    self.env
-                                        .t(ferripost_core::i18n::StringKey::ComposerTranscribing),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .debug_selector(|| "dictation-skeleton".into())
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .children(skeleton.widths.iter().map(|width| {
-                                    // The live app shimmers these bars; the
-                                    // headless platform renders them static.
-                                    div()
-                                        .h(px(6.))
-                                        .w(relative(f32::from(*width) / 100.0))
-                                        .rounded_full()
-                                        .bg(rgb(p.hover))
-                                })),
+                                .h(px(10.))
+                                .w(relative(f32::from(*width) / 100.0))
+                                .bg(rgb(p.hover))
+                        }))
+                        .with_animation(
+                            "dictation-skeleton",
+                            gpui::Animation::new(std::time::Duration::from_millis(1400))
+                                .repeat()
+                                .with_easing(gpui::pulsating_between(0.45, 1.)),
+                            |el, opacity| el.opacity(opacity),
                         ),
+                )
+                .child(
+                    notice_row(self.env, false)
+                        .debug_selector(|| "dictation-transcribing".into())
+                        .child(label(
+                            self.env.t(StringKey::ComposerTranscribing).to_owned(),
+                        ))
+                        .child(self.env.t(StringKey::ComposerKeepsText)),
                 )
             }
             DictationState::Listening => {
-                let bars: Vec<f32> = if self.bars.is_empty() {
+                let bars = if self.bars.is_empty() {
                     vec![0.3; 5]
                 } else {
                     self.bars.clone()
                 };
                 root.child(
-                    div()
+                    notice_row(self.env, false)
                         .debug_selector(|| "dictation-recording".into())
-                        .flex()
-                        .items_center()
-                        .gap_2()
                         .child(
-                            // The live app pulses this dot; headless it is static.
                             div()
                                 .debug_selector(|| "dictation-live-dot".into())
+                                .flex_none()
                                 .size(px(8.))
                                 .rounded_full()
-                                .bg(rgb(p.danger)),
+                                .bg(rgb(p.danger))
+                                .with_animation(
+                                    "dictation-live-dot",
+                                    gpui::Animation::new(std::time::Duration::from_millis(1200))
+                                        .repeat()
+                                        .with_easing(gpui::pulsating_between(0.35, 1.)),
+                                    |el, opacity| el.opacity(opacity),
+                                ),
                         )
-                        .child(
-                            div()
-                                .debug_selector(|| "dictation-status-label".into())
-                                .child(format!(
-                                    "{} {}",
-                                    self.env
-                                        .t(ferripost_core::i18n::StringKey::ComposerListening),
-                                    self.timer_label()
-                                )),
-                        )
+                        .child(label(format!(
+                            "{} {}",
+                            self.env.t(StringKey::ComposerListening),
+                            self.timer_label()
+                        )))
                         .child(
                             div()
                                 .debug_selector(|| "dictation-meter".into())
                                 .flex()
-                                .items_end()
-                                .gap_1()
-                                .h(px(12.))
+                                .flex_1()
+                                .items_center()
+                                .gap(px(3.))
+                                .h(px(20.))
                                 .children(bars.iter().map(|level| {
-                                    let height = (level.clamp(0.0, 1.0) * 12.0).max(2.0);
                                     div()
                                         .w(px(3.))
-                                        .h(px(height))
-                                        .rounded_full()
-                                        .bg(rgb(p.danger))
+                                        .h(px((level.clamp(0.0, 1.0) * 20.0).max(3.0)))
+                                        .bg(rgb(p.accent))
                                 })),
                         )
-                        .child(
-                            div()
-                                .debug_selector(|| "dictation-stop".into())
-                                .id("dictation-stop")
-                                .cursor_pointer()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .text_color(rgb(p.danger))
-                                .hover(|el| el.bg(rgb(p.danger_subtle)))
-                                .on_click(cx.listener(|_, _: &gpui::ClickEvent, _, cx| {
-                                    cx.emit(DictationEvent::StopRequested);
-                                }))
-                                .child(
-                                    self.env
-                                        .t(ferripost_core::i18n::StringKey::ComposerStopRecording),
-                                ),
-                        ),
+                        .child(notice_action(
+                            self.env,
+                            "dictation-stop",
+                            self.env.t(StringKey::ComposerStopRecording),
+                            cx.listener_action(|_: &mut Self, cx| {
+                                cx.emit(DictationEvent::StopRequested);
+                            }),
+                        )),
                 )
             }
         }

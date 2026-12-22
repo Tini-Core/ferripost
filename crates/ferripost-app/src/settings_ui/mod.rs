@@ -42,6 +42,7 @@ pub use state::{
     SettingsState, SyncState, TextSize, confirm_after,
 };
 
+use crate::type_scale::TypeScale as _;
 use gpui::{
     AnyElement, Context, FocusHandle, IntoElement, Render, ScrollHandle, SharedString, Window,
     actions, div, prelude::*, px, rgb,
@@ -49,12 +50,11 @@ use gpui::{
 
 use ferripost_core::i18n::{StringKey, t};
 
-use crate::chrome::font_size;
 use crate::icons::{IconKind, icon};
 use crate::text_edit::TextField;
 use crate::theme::Palette;
 
-use rows::{CONTENT_MAX, MIN_FONT, NAV_WIDTH, PAD_BOTTOM, PAD_TOP, PAD_X, SettingsPageId};
+use rows::{CONTENT_MAX, NAV_WIDTH, PAD_BOTTOM, PAD_TOP, PAD_X, SettingsPageId};
 use search::search_settings;
 use text_field::TextFieldState;
 
@@ -403,7 +403,7 @@ impl SettingsView {
                     .items_center()
                     .gap_2()
                     .cursor_pointer()
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .text_color(rgb(p.text2))
                     .hover(|el| el.text_color(rgb(p.accent)))
                     .on_click(|_, window, cx| {
@@ -414,7 +414,7 @@ impl SettingsView {
                     .child(
                         div()
                             .ml_auto()
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .text_color(rgb(p.text3))
                             .child("esc"),
                     ),
@@ -422,7 +422,7 @@ impl SettingsView {
             // Title.
             .child(
                 div()
-                    .text_size(px(font_size::LG))
+                    .fs_lg()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
                     .child(t(lang, StringKey::FrameSettings)),
@@ -457,7 +457,7 @@ impl SettingsView {
                 }))
                 .child(icon(IconKind::Search, 14., rgb(p.text3)))
                 .child(
-                    div().flex_1().text_size(px(MIN_FONT)).child(
+                    div().flex_1().fs_sm().child(
                         TextField::bound(
                             &self.search_focus,
                             &self.search,
@@ -506,7 +506,7 @@ impl SettingsView {
                     ))
                     .child(
                         div()
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .font_weight(if selected {
                                 gpui::FontWeight::SEMIBOLD
                             } else {
@@ -529,7 +529,7 @@ impl SettingsView {
                     .p_2()
                     .rounded(px(control_r))
                     .bg(rgb(p.accent_subtle))
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .text_color(rgb(p.accent))
                     .child(t(lang, StringKey::SetExpertOnNote))
                     .child(
@@ -596,25 +596,15 @@ impl SettingsView {
                         div()
                             .flex()
                             .items_center()
-                            .text_size(px(font_size::MD))
+                            .fs_md()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(rgb(p.text))
                             .child(label)
                             .when(entry.expert, |el| el.child(rows::expert_tag(p, lang))),
                     )
-                    .child(
-                        div()
-                            .text_size(px(MIN_FONT))
-                            .text_color(rgb(p.text3))
-                            .child(page_label),
-                    )
+                    .child(div().fs_sm().text_color(rgb(p.text3)).child(page_label))
                     .when_some(desc, |el, desc| {
-                        el.child(
-                            div()
-                                .text_size(px(MIN_FONT))
-                                .text_color(rgb(p.text3))
-                                .child(desc),
-                        )
+                        el.child(div().fs_sm().text_color(rgb(p.text3)).child(desc))
                     }),
             );
         }

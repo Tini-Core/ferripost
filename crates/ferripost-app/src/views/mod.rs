@@ -64,6 +64,7 @@ pub use update_notices::{
 
 pub use crate::composer::ComposerEnv;
 use crate::text_edit::TextField;
+use crate::type_scale::TypeScale as _;
 
 use std::cell::Cell;
 
@@ -109,7 +110,7 @@ impl InputBox {
             .border_1()
             .border_color(rgb(p.border))
             .bg(rgb(p.raised))
-            .text_sm()
+            .fs_md()
             .text_color(rgb(p.text))
     }
 

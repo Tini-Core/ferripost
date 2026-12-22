@@ -1,11 +1,12 @@
 //! Writing style settings rows for Settings › Accounts
 
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::{self, StringKey, t};
-use gpui::{Context, Div, div, prelude::*, px, rgb};
+use gpui::{Context, Div, div, prelude::*, rgb};
 
 use super::SettingsView;
 use super::events::SettingsAction;
-use super::rows::{MIN_FONT, link_text, setting_row, switch_track};
+use super::rows::{link_text, setting_row, switch_track};
 use crate::text_edit::TextField;
 use crate::theme::Palette;
 
@@ -154,7 +155,7 @@ pub fn render_writing_style_rows(
                     .py_1()
                     .border_l_2()
                     .border_color(rgb(p.accent))
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .italic()
                     .text_color(rgb(p.text2))
                     .child(txt)

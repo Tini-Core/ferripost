@@ -8,6 +8,7 @@
 //! - [`availability_strip`] — 08–20 free/busy bars & next common free slot
 //! - [`editor_prompts`] — scope choice, `SendUpdatePrompt`, `CancelPrompt`, `RemindPrompt`, `PublishPrompt`
 
+use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
 use ferripost_core::i18n::StringKey;
@@ -1173,14 +1174,14 @@ impl EventEditor {
                     .bg(rgb(p.warning_subtle))
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .child(env.t(StringKey::CvRecCustom)),
                     )
                     .child(
                         div()
                             .mt_1()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text))
                             .child(custom.clone()),
                     )
@@ -1191,7 +1192,7 @@ impl EventEditor {
                                 .debug_selector(|| "rec-replace".into())
                                 .mt_2()
                                 .cursor_pointer()
-                                .text_xs()
+                                .fs_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.accent))
                                 .on_click(cx.listener(|editor, _, _, cx| {
@@ -1213,7 +1214,7 @@ impl EventEditor {
             .gap_2()
             .child(
                 div()
-                    .text_sm()
+                    .fs_md()
                     .text_color(rgb(p.text))
                     .child(freq_label(env, rec.freq))
                     .id("event-frequency")
@@ -1254,7 +1255,7 @@ impl EventEditor {
             .mt_1()
             .child(
                 div()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.text3))
                     .child(env.t(StringKey::CvEvery)),
             )
@@ -1276,7 +1277,7 @@ impl EventEditor {
                             }))
                     }),
             )
-            .child(div().text_xs().text_color(rgb(p.text3)).child(unit_label));
+            .child(div().fs_xs().text_color(rgb(p.text3)).child(unit_label));
 
         let weekday_row = (rec.freq == RecurrenceFreq::Weekly).then(|| {
             let mut days: Vec<Div> = Vec::new();
@@ -1292,7 +1293,7 @@ impl EventEditor {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_xs()
+                            .fs_xs()
                             .rounded_sm()
                             .when(on, |el| el.bg(rgb(p.accent)).text_color(rgb(p.on_accent)))
                             .when(!on, |el| {
@@ -1338,7 +1339,7 @@ impl EventEditor {
         let end_row = div()
             .debug_selector(|| "recurrence-end".into())
             .mt_1()
-            .text_xs()
+            .fs_xs()
             .text_color(rgb(p.text3))
             .child(
                 div()
@@ -1466,7 +1467,7 @@ impl gpui::Render for EventEditor {
                     .child(
                         div()
                             .mt_1()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .child(env.t(StringKey::IvMessageHelp)),
                     ),
@@ -1511,7 +1512,7 @@ impl gpui::Render for EventEditor {
                             .gap_2()
                             .child(
                                 div()
-                                    .text_lg()
+                                    .fs_lg()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.text))
                                     .child(heading),
@@ -1519,7 +1520,7 @@ impl gpui::Render for EventEditor {
                             .when(self.recurring, |el| {
                                 el.child(
                                     div()
-                                        .text_xs()
+                                        .fs_xs()
                                         .text_color(rgb(p.text3))
                                         .child(env.t(StringKey::CvRecurring)),
                                 )
@@ -1530,7 +1531,7 @@ impl gpui::Render for EventEditor {
                             div()
                                 .id("edit-series")
                                 .cursor_pointer()
-                                .text_sm()
+                                .fs_md()
                                 .text_color(rgb(p.accent))
                                 .on_click(move |_, window, cx| action(window, cx))
                                 .child(env.t(StringKey::CvScopeAll)),
@@ -1562,18 +1563,13 @@ impl gpui::Render for EventEditor {
                             })
                     }))
                     .when_some(checked.as_ref().err(), |el, error| {
-                        el.child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(p.danger))
-                                .child(env.t(*error)),
-                        )
+                        el.child(div().fs_md().text_color(rgb(p.danger)).child(env.t(*error)))
                     })
                     .child(
                         div()
                             .debug_selector(|| "editor-allday-toggle".into())
                             .mt_1()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(if form.all_day { p.accent } else { p.text3 }))
                             .child(env.t(StringKey::CvAllDay))
                             .id("event-all-day")
@@ -1595,7 +1591,7 @@ impl gpui::Render for EventEditor {
                             div()
                                 .debug_selector(|| "editor-tz".into())
                                 .mt_1()
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(if form.tzid.is_some() {
                                     p.text2
                                 } else {
@@ -1625,7 +1621,7 @@ impl gpui::Render for EventEditor {
                         el.child(
                             div()
                                 .mt_1()
-                                .text_xs()
+                                .fs_xs()
                                 .italic()
                                 .text_color(rgb(p.text3))
                                 .child(env.t(StringKey::CvCalendarFixed)),
@@ -1655,7 +1651,7 @@ impl gpui::Render for EventEditor {
                 div().child(
                     div()
                         .debug_selector(|| "alarm-row".into())
-                        .text_sm()
+                        .fs_md()
                         .text_color(rgb(p.text))
                         .child(alarm_text)
                         .id("event-alarm")
@@ -1679,7 +1675,7 @@ impl gpui::Render for EventEditor {
                 div().child(
                     div()
                         .debug_selector(|| "transparency-row".into())
-                        .text_sm()
+                        .fs_md()
                         .text_color(rgb(p.text))
                         .child(transparency_text)
                         .id("event-busy")
@@ -1731,7 +1727,7 @@ impl gpui::Render for EventEditor {
                                 .id("editor-publish")
                                 .debug_selector(|| "editor-publish".into())
                                 .cursor_pointer()
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(p.accent))
                                 .on_click(cx.listener(|v, _, _, cx| v.open_publish_prompt(cx)))
                                 .child(env.t(StringKey::OtInfoOpen)),
@@ -1740,7 +1736,7 @@ impl gpui::Render for EventEditor {
                     .when(!read_only && !has_save, |el| {
                         el.child(
                             div()
-                                .text_sm()
+                                .fs_md()
                                 .text_color(rgb(p.text2))
                                 .child(match env.lang {
                                     ferripost_core::Language::En => {
@@ -1762,7 +1758,7 @@ impl gpui::Render for EventEditor {
                                 .py_1p5()
                                 .rounded_md()
                                 .bg(rgb(p.accent))
-                                .text_sm()
+                                .fs_md()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.on_accent))
                                 .on_click(cx.listener(|ed, _: &gpui::ClickEvent, window, cx| {
@@ -1776,7 +1772,7 @@ impl gpui::Render for EventEditor {
                             .id("editor-close")
                             .debug_selector(|| "editor-close".into())
                             .cursor_pointer()
-                            .text_sm()
+                            .fs_md()
                             .text_color(rgb(p.text3))
                             .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
                                 if let Some(cb) = &on_close {

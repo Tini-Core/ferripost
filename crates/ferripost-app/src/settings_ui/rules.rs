@@ -1,11 +1,12 @@
 //! Mail RulesSection for Settings › Mail
 
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::{StringKey, t};
-use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, div, prelude::*, rgb};
 
 use super::SettingsView;
 use super::events::SettingsAction;
-use super::rows::{MIN_FONT, link_text, switch_track};
+use super::rows::{link_text, switch_track};
 use crate::text_edit::TextField;
 use crate::theme::Palette;
 
@@ -66,7 +67,7 @@ pub fn render_rules_section(
                     .py_1p5()
                     .rounded_md()
                     .bg(rgb(if can_draft { p.accent } else { p.border }))
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(if can_draft { p.on_accent } else { p.text3 }))
                     .when(can_draft, |el| {
@@ -83,12 +84,7 @@ pub fn render_rules_section(
     );
 
     if let Some(err) = &view.rule_error {
-        sec = sec.child(
-            div()
-                .text_size(px(MIN_FONT))
-                .text_color(rgb(p.danger))
-                .child(err.clone()),
-        );
+        sec = sec.child(div().fs_sm().text_color(rgb(p.danger)).child(err.clone()));
     }
 
     // Draft preview card (name, description, collapsible JSON, Activate / Discard)
@@ -110,14 +106,14 @@ pub fn render_rules_section(
                 .gap_1p5()
                 .child(
                     div()
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.text))
                         .child(name.clone()),
                 )
                 .child(
                     div()
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .italic()
                         .text_color(rgb(p.text2))
                         .child(desc.clone()),
@@ -128,7 +124,7 @@ pub fn render_rules_section(
                             .p_2()
                             .rounded_sm()
                             .bg(rgb(p.content))
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .text_color(rgb(p.text2))
                             .child(json.clone()),
                     )
@@ -148,7 +144,7 @@ pub fn render_rules_section(
                                 .py_1()
                                 .rounded_md()
                                 .bg(rgb(p.accent))
-                                .text_size(px(MIN_FONT))
+                                .fs_sm()
                                 .text_color(rgb(p.on_accent))
                                 .on_click(cx.listener(move |v, _, _, cx| {
                                     cx.emit(SettingsAction::SaveRule {
@@ -207,7 +203,7 @@ pub fn render_rules_section(
     if view.rules.is_empty() {
         sec = sec.child(
             div()
-                .text_size(px(MIN_FONT))
+                .fs_sm()
                 .italic()
                 .text_color(rgb(p.text3))
                 .child(t(lang, StringKey::RulesEmpty)),
@@ -254,7 +250,7 @@ pub fn render_rules_section(
                                     .flex_col()
                                     .child(
                                         div()
-                                            .text_size(px(MIN_FONT))
+                                            .fs_sm()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(rgb(p.text))
                                             .child(rule.name.clone()),
@@ -262,7 +258,7 @@ pub fn render_rules_section(
                                     .when(!rule.description.is_empty(), |el| {
                                         el.child(
                                             div()
-                                                .text_size(px(MIN_FONT))
+                                                .fs_sm()
                                                 .text_color(rgb(p.text3))
                                                 .child(rule.description.clone()),
                                         )
@@ -277,7 +273,7 @@ pub fn render_rules_section(
                             .when(rule.has_ai_condition, |el| {
                                 el.child(
                                     div()
-                                        .text_size(px(MIN_FONT))
+                                        .fs_sm()
                                         .text_color(rgb(if needs_model {
                                             p.warning
                                         } else {
@@ -293,7 +289,7 @@ pub fn render_rules_section(
                             .when(rule.hit_count > 0, |el| {
                                 el.child(
                                     div()
-                                        .text_size(px(MIN_FONT))
+                                        .fs_sm()
                                         .text_color(rgb(p.text3))
                                         .child(format!("{}×", rule.hit_count)),
                                 )
@@ -302,7 +298,7 @@ pub fn render_rules_section(
                                 div()
                                     .id(("rule-del", id as u64))
                                     .cursor_pointer()
-                                    .text_size(px(MIN_FONT))
+                                    .fs_sm()
                                     .text_color(rgb(p.danger))
                                     .on_click(cx.listener(move |v, _, _, cx| {
                                         v.rules.retain(|r| r.id != id);

@@ -4,6 +4,7 @@
 //!
 //! Per-account training progress during onboarding.
 
+use crate::type_scale::TypeScale as _;
 use std::cell::Cell;
 
 use ferripost_core::i18n::StringKey;
@@ -29,21 +30,21 @@ pub(super) fn render(
         .flex_col()
         .child(
             div()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.accent))
                 .child(wiz.env.t(StringKey::ObStep4)),
         )
         .child(
             div()
                 .mt_2()
-                .text_2xl()
+                .fs_2xl()
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .child(wiz.env.t(StringKey::ObVoiceHead)),
         )
         .child(
             div()
                 .mt_1()
-                .text_sm()
+                .fs_md()
                 .italic()
                 .text_color(rgb(p.text2))
                 .child(wiz.env.t(StringKey::ObVoiceSub)),
@@ -90,7 +91,7 @@ pub(super) fn render(
                 .child(
                     div()
                         .flex_1()
-                        .text_sm()
+                        .fs_md()
                         .italic()
                         .text_color(rgb(p.text2))
                         .child(wiz.env.t(callout)),
@@ -103,7 +104,7 @@ pub(super) fn render(
                         .py_1()
                         .rounded_md()
                         .bg(rgb(p.accent))
-                        .text_xs()
+                        .fs_xs()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(rgb(p.on_accent))
                         .on_click(cx.listener(|this, _, _, cx| this.back_to_ai(cx)))
@@ -140,7 +141,7 @@ pub(super) fn render(
                     .px_3()
                     .py_2()
                     .rounded_md()
-                    .text_xs()
+                    .fs_xs()
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .when(finish_enabled, |el| {
                         el.bg(rgb(p.accent)).text_color(rgb(p.on_accent))
@@ -159,7 +160,7 @@ pub(super) fn render(
             )
             .child(
                 div()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.text3))
                     .child(wiz.env.t(footnote)),
             ),
@@ -211,20 +212,20 @@ fn render_train_row(
                 .gap_2()
                 .child(
                     div()
-                        .text_sm()
+                        .fs_md()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .child(row.account_name.clone()),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .child(row.email.clone()),
                 )
                 .child(div().flex_1())
                 .child(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(rgb(p.accent))
                         .child(status),
@@ -236,7 +237,7 @@ fn render_train_row(
                 div()
                     .id(ElementId::Integer(retry_id))
                     .cursor_pointer()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.accent))
                     .hover(|el| el.underline())
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -261,7 +262,7 @@ fn render_train_row(
     line.child(
         div()
             .mt_2()
-            .text_xs()
+            .fs_xs()
             .italic()
             .text_color(rgb(p.text2))
             .child(detail),

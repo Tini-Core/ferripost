@@ -5,6 +5,7 @@
 //! and selection logic lives in [`super::palette_router`] (pure, unit-tested);
 //! this module renders the sections with roving selection.
 
+use crate::type_scale::TypeScale as _;
 use chrono::{DateTime, Local};
 use gpui::{
     AnyElement, Context, FocusHandle, IntoElement, Render, Window, div, prelude::*, px, rgb,
@@ -345,7 +346,7 @@ impl PaperPalette {
                     .child(icon(IconKind::Command, 16., rgb(palette.text3)))
                     .child(
                         div()
-                            .text_sm()
+                            .fs_md()
                             .text_color(rgb(palette.text))
                             .child(command.label.clone()),
                     )
@@ -357,7 +358,7 @@ impl PaperPalette {
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(palette.text3))
                                 .child(command.note.clone()),
                         )
@@ -389,7 +390,7 @@ impl PaperPalette {
                             .min_w(px(0.))
                             .child(
                                 div()
-                                    .text_sm()
+                                    .fs_md()
                                     .text_color(rgb(palette.text))
                                     .overflow_hidden()
                                     .text_ellipsis()
@@ -402,7 +403,7 @@ impl PaperPalette {
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .fs_xs()
                                     .text_color(rgb(palette.text3))
                                     .overflow_hidden()
                                     .text_ellipsis()
@@ -418,7 +419,7 @@ impl PaperPalette {
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .text_sm()
+                            .fs_md()
                             .text_color(rgb(palette.text))
                             .overflow_hidden()
                             .text_ellipsis()
@@ -463,59 +464,62 @@ impl Render for PaperPalette {
             .on_click(|_, _, cx: &mut gpui::App| cx.stop_propagation());
 
         // Input row: prompt icon, the query, the command-mode badge, Esc.
-        card =
-            card.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .w_full()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(rgb(palette.border))
-                    .child(icon(IconKind::Search, 18., rgb(palette.text3)))
-                    .child(div().flex_1().min_w(px(0.)).text_sm().children(
-                        self.focus.as_ref().map(|focus| {
+        card = card.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(rgb(palette.border))
+                .child(icon(IconKind::Search, 18., rgb(palette.text3)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .fs_md()
+                        .children(self.focus.as_ref().map(|focus| {
                             TextField::bound(focus, &self.query, palette, cx, |view, text, _| {
                                 view.type_query(text);
                             })
                             .placeholder(t(self.lang, StringKey::FrameSearch))
-                        }),
-                    ))
-                    .when(route.forced_commands, |el| {
-                        el.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(palette.accent))
-                                .child(t(self.lang, StringKey::PalCommandMode)),
-                        )
-                    })
-                    // The dictation trigger (⌘D), accent while listening.
-                    .child(
+                        })),
+                )
+                .when(route.forced_commands, |el| {
+                    el.child(
                         div()
-                            .id("palette-dictate")
-                            .debug_selector(|| "palette-dictate".into())
-                            .p_1()
-                            .rounded(px(control))
-                            .cursor_pointer()
-                            .hover(|el| el.bg(rgb(palette.hover)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.dictating = !this.dictating;
-                                cx.notify();
-                            }))
-                            .child(icon(
-                                IconKind::Mic,
-                                18.,
-                                rgb(if self.dictating {
-                                    palette.accent
-                                } else {
-                                    palette.text3
-                                }),
-                            )),
+                            .fs_xs()
+                            .text_color(rgb(palette.accent))
+                            .child(t(self.lang, StringKey::PalCommandMode)),
                     )
-                    .child(kbd_hint("Esc", palette, control)),
-            );
+                })
+                // The dictation trigger (⌘D), accent while listening.
+                .child(
+                    div()
+                        .id("palette-dictate")
+                        .debug_selector(|| "palette-dictate".into())
+                        .p_1()
+                        .rounded(px(control))
+                        .cursor_pointer()
+                        .hover(|el| el.bg(rgb(palette.hover)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.dictating = !this.dictating;
+                            cx.notify();
+                        }))
+                        .child(icon(
+                            IconKind::Mic,
+                            18.,
+                            rgb(if self.dictating {
+                                palette.accent
+                            } else {
+                                palette.text3
+                            }),
+                        )),
+                )
+                .child(kbd_hint("Esc", palette, control)),
+        );
 
         // The dictation strip under the input row (`DictationStrip`).
         if self.dictating {
@@ -539,7 +543,7 @@ impl Render for PaperPalette {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(palette.accent))
                             .child(t(self.lang, StringKey::VoiceQueryStart)),
                     )
@@ -565,7 +569,7 @@ impl Render for PaperPalette {
                 div()
                     .px_2()
                     .pt_1()
-                    .text_xs()
+                    .fs_xs()
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(rgb(palette.text3))
                     .child(t(self.lang, section.label)),
@@ -575,7 +579,7 @@ impl Render for PaperPalette {
                     div()
                         .px_2()
                         .py_1()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(palette.text3))
                         .child(t(
                             self.lang,
@@ -607,7 +611,7 @@ impl Render for PaperPalette {
                 div()
                     .px_2()
                     .py_1()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(palette.text3))
                     .child(t(self.lang, StringKey::PalNoCommands)),
             );
@@ -625,7 +629,7 @@ impl Render for PaperPalette {
                 .py_2()
                 .border_t_1()
                 .border_color(rgb(palette.border))
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(palette.text3))
                 .child(
                     div()

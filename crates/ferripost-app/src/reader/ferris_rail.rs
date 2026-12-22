@@ -3,6 +3,7 @@
 //! Collapsible Ferris rail with drafts, tasks, today's agenda, follow-ups and
 //! writing style. The shell owns the open state.
 
+use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
 use ferripost_core::i18n::StringKey;
@@ -242,7 +243,7 @@ impl Render for FerrisRail {
                                         .flex_1()
                                         .min_w(px(0.))
                                         .truncate()
-                                        .text_sm()
+                                        .fs_md()
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(p.text))
                                         .child(name),
@@ -254,7 +255,7 @@ impl Render for FerrisRail {
                                             index as u64,
                                         ))
                                         .cursor_pointer()
-                                        .text_sm()
+                                        .fs_md()
                                         .text_color(rgb(p.text3))
                                         .on_click(cx.listener(
                                             move |_, _: &gpui::ClickEvent, window, cx| {
@@ -268,7 +269,7 @@ impl Render for FerrisRail {
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .fs_xs()
                                 .italic()
                                 .text_color(rgb(p.text2))
                                 .child(format!("“{}”", draft.excerpt)),
@@ -285,7 +286,7 @@ impl Render for FerrisRail {
                                     .py_0p5()
                                     .rounded_md()
                                     .bg(rgb(p.accent))
-                                    .text_xs()
+                                    .fs_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(p.on_accent))
                                     .on_click(cx.listener(
@@ -310,7 +311,7 @@ impl Render for FerrisRail {
                 .pt_3()
                 .child(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.accent))
                         .child(env.t(StringKey::RailDrafts)),
@@ -319,7 +320,7 @@ impl Render for FerrisRail {
                 .when(more_drafts > 0, |el| {
                     el.child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .child(more_label.clone()),
                     )
@@ -362,7 +363,7 @@ impl Render for FerrisRail {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .text_sm()
+                            .fs_md()
                             .text_color(rgb(p.text))
                             .child(task.title.clone()),
                     )
@@ -393,14 +394,14 @@ impl Render for FerrisRail {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .text_sm()
+                            .fs_md()
                             .text_color(rgb(p.text))
                             .child(waiting.to_addr.clone()),
                     )
                     .child(
                         div()
                             .flex_none()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.accent))
                             .child(days),
@@ -416,7 +417,7 @@ impl Render for FerrisRail {
                             .px_2()
                             .py_0p5()
                             .rounded_md()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .when(primary, |el| {
                                 el.bg(rgb(p.accent)).text_color(rgb(p.on_accent))
@@ -471,7 +472,7 @@ impl Render for FerrisRail {
                     ))
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.accent))
                             .child(env.t(StringKey::TheFerris)),
@@ -481,7 +482,7 @@ impl Render for FerrisRail {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .child(status_label),
                     )
@@ -490,7 +491,7 @@ impl Render for FerrisRail {
                             .id("ferris-rail-collapse")
                             .debug_selector(|| "ferris-rail-collapse".into())
                             .cursor_pointer()
-                            .text_sm()
+                            .fs_md()
                             .text_color(rgb(p.text3))
                             .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
                                 if let Some(callback) = &on_toggle {
@@ -517,7 +518,7 @@ impl Render for FerrisRail {
                             .items_baseline()
                             .child(
                                 div()
-                                    .text_xs()
+                                    .fs_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.accent))
                                     .child(env.t(StringKey::RailTasksHead)),
@@ -527,7 +528,7 @@ impl Render for FerrisRail {
                                     div()
                                         .id("rail-open-tasks")
                                         .cursor_pointer()
-                                        .text_xs()
+                                        .fs_xs()
                                         .text_color(rgb(p.text3))
                                         .on_click(cx.listener(
                                             move |_, _: &gpui::ClickEvent, window, cx| {
@@ -563,7 +564,7 @@ impl Render for FerrisRail {
                                 .items_baseline()
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .fs_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(p.accent))
                                         .child(env.t(StringKey::RailWaitingHead)),
@@ -573,7 +574,7 @@ impl Render for FerrisRail {
                                         div()
                                             .id("rail-open-waiting")
                                             .cursor_pointer()
-                                            .text_xs()
+                                            .fs_xs()
                                             .text_color(rgb(p.text3))
                                             .on_click(cx.listener(
                                                 move |_, _: &gpui::ClickEvent, window, cx| {
@@ -589,7 +590,7 @@ impl Render for FerrisRail {
                         .children(waiting_rows)
                         .child(
                             div()
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(p.text3))
                                 .child(env.t(StringKey::RailNudgeNote)),
                         ),
@@ -606,7 +607,7 @@ impl Render for FerrisRail {
                         .pt_2()
                         .child(
                             div()
-                                .text_xs()
+                                .fs_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.text3))
                                 .child(env.t(StringKey::YourStyle)),
@@ -614,7 +615,7 @@ impl Render for FerrisRail {
                         .child(
                             div()
                                 .mt_1()
-                                .text_xs()
+                                .fs_xs()
                                 .italic()
                                 .text_color(rgb(p.text2))
                                 .child(voice_note),

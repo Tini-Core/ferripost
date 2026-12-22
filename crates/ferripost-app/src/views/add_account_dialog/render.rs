@@ -3,6 +3,7 @@
 //! 800-line limit). A child module, so it sees the dialog's private fields;
 //! the state and events live in the parent.
 
+use crate::type_scale::TypeScale as _;
 use std::cell::Cell;
 
 use ferripost_core::i18n::StringKey;
@@ -97,7 +98,7 @@ fn render_card(
                 .child(
                     div()
                         .flex_1()
-                        .text_base()
+                        .fs_base()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(env.t(StringKey::AddAccountTitle)),
                 )
@@ -137,7 +138,7 @@ fn render_card(
                     .py_1()
                     .rounded_md()
                     .border_1()
-                    .text_sm()
+                    .fs_md()
                     .when(active, |el| {
                         el.border_color(rgb(p.accent))
                             .bg(rgb(p.accent_subtle))
@@ -166,7 +167,7 @@ fn render_card(
     card = card
         .child(
             div()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.text3))
                 .child(env.t(StringKey::AddSyncRangeLabel)),
         )
@@ -188,7 +189,7 @@ fn render_card(
                         .py_1()
                         .rounded_md()
                         .border_1()
-                        .text_xs()
+                        .fs_xs()
                         .when(active, |el| {
                             el.border_color(rgb(p.accent))
                                 .bg(rgb(p.accent_subtle))
@@ -218,7 +219,7 @@ fn render_card(
                 .bg(rgb(p.danger_subtle))
                 .px_3()
                 .py_2()
-                .text_sm()
+                .fs_md()
                 .text_color(rgb(p.danger))
                 .child(error),
         )
@@ -248,7 +249,7 @@ fn render_oauth_body(
     ids.set(cancel_oauth_id + 1);
     card.child(
         div()
-            .text_sm()
+            .fs_md()
             .text_color(rgb(p.text2))
             .child(env.t(note_key)),
     )
@@ -267,7 +268,7 @@ fn render_oauth_body(
                     .rounded_md()
                     .border_1()
                     .border_color(rgb(p.border))
-                    .text_sm()
+                    .fs_md()
                     .text_color(rgb(p.text2))
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
                     .child(env.t(StringKey::Cancel)),
@@ -280,7 +281,7 @@ fn render_oauth_body(
                     .px_3()
                     .py_2()
                     .rounded_md()
-                    .text_sm()
+                    .fs_md()
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .when(busy || account_name_empty, |el| {
                         el.border_1()
@@ -301,7 +302,7 @@ fn render_oauth_body(
     .when(busy, |el| {
         el.child(
             div()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.text3))
                 .child(env.t(StringKey::AddBrowserTabNote)),
         )
@@ -310,7 +311,7 @@ fn render_oauth_body(
                 .debug_selector(|| "add-account-cancel-oauth".into())
                 .id(ElementId::Integer(cancel_oauth_id))
                 .cursor_pointer()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.accent))
                 .hover(|el| el.underline())
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -431,7 +432,7 @@ fn render_imap_body(
                     .rounded_md()
                     .border_1()
                     .border_color(rgb(p.border))
-                    .text_sm()
+                    .fs_md()
                     .text_color(rgb(p.text2))
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
                     .child(env.t(StringKey::Cancel)),
@@ -444,7 +445,7 @@ fn render_imap_body(
                     .px_3()
                     .py_2()
                     .rounded_md()
-                    .text_sm()
+                    .fs_md()
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .when(busy, |el| {
                         el.border_1()

@@ -6,6 +6,7 @@
 //! of space. [`layout_panes`] is a pure function, so it is unit-testable; the
 //! drag and keyboard geometry of the handle lives in [`PaneDrag`].
 
+use crate::type_scale::TypeScale as _;
 use gpui::{AnyElement, ElementId, IntoElement, SharedString, div, prelude::*, px, rgb};
 
 use crate::theme::{Palette, Theme};
@@ -277,7 +278,7 @@ pub fn pane_strip(
         .child(div().text_color(rgb(palette.text2)).child(arrow))
         .children(label.chars().map(|c| {
             div()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(if auto_collapsed {
                     palette.text3
                 } else {
@@ -320,7 +321,7 @@ pub fn pane_collapse_button(
         .border_1()
         .border_color(rgb(palette.border))
         .bg(rgb(palette.raised))
-        .text_xs()
+        .fs_xs()
         .text_color(rgb(palette.text3))
         .cursor_pointer()
         .hover(|el| el.bg(rgb(palette.hover)).text_color(rgb(palette.text)))

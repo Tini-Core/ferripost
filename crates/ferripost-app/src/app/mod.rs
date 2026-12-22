@@ -19,6 +19,7 @@ mod compose_assist;
 mod compose_wire;
 mod diagnostics;
 mod dictation;
+mod encryption;
 mod ferris_wire;
 pub(crate) mod ferris_writes;
 pub(crate) mod intake;
@@ -29,6 +30,7 @@ mod oauth;
 pub(crate) mod open_thread;
 mod preferences;
 pub(crate) mod rail_wire;
+pub(crate) mod recipients;
 pub mod runtime;
 mod search_wire;
 pub mod services;
@@ -46,6 +48,8 @@ mod background_tests;
 mod ferris_writes_tests;
 #[cfg(test)]
 mod integration_tests;
+#[cfg(test)]
+mod recipients_tests;
 #[cfg(test)]
 mod wiring_tests;
 #[cfg(test)]

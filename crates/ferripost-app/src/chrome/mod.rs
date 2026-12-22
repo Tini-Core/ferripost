@@ -37,19 +37,3 @@ pub fn control_radius(theme: Theme) -> f32 {
 pub fn card_radius(theme: Theme) -> f32 {
     if theme == Theme::Paper { 0. } else { 12. }
 }
-
-/// The type scale of `tokens.css` (at text-size scale 1) with a 13 px
-/// readability floor (`MIN_FONT`).
-pub mod font_size {
-    pub const MIN_FONT: f32 = 13.;
-    pub const XS: f32 = 13.;
-    pub const SM: f32 = 13.;
-    pub const MD: f32 = 14.;
-    pub const BASE: f32 = 15.;
-    pub const LG: f32 = 17.;
-    pub const XL: f32 = 21.;
-
-    pub fn scaled(base: f32, scale: f32) -> f32 {
-        (base * scale).max(MIN_FONT)
-    }
-}

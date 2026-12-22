@@ -392,6 +392,8 @@ fn update_check_blocks_when_local_only_or_disabled_and_detects_newer_release()
             while !stop.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // On macOS an accepted socket stays non-blocking.
+                        stream.set_nonblocking(false).expect("blocking");
                         hits.fetch_add(1, Ordering::SeqCst);
                         let mut buf = [0_u8; 2048];
                         let _ = stream.read(&mut buf);

@@ -76,7 +76,7 @@ pub struct Security {
     pub trusted_domains: Vec<String>,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct OrgPolicy {
     pub encrypt_by_default: Option<bool>,

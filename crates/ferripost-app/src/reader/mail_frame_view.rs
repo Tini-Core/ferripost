@@ -10,6 +10,7 @@
 //! GPUI owns the native host for exactly the consecutive frames in which
 //! its keyed element is present. Dropping that state detaches the NSView.
 
+use crate::type_scale::TypeScale as _;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -261,7 +262,7 @@ impl MailFrameView {
             .border_1()
             .border_color(rgb(p.border))
             .bg(rgb(p.warning_subtle))
-            .text_sm()
+            .fs_md()
             .text_color(rgb(p.warning))
             .child(div().child("▦"))
             .child(div().flex_1().child(text))
@@ -287,7 +288,7 @@ impl MailFrameView {
             .id("quote-toggle")
             .debug_selector(|| "quote-toggle".into())
             .cursor_pointer()
-            .text_sm()
+            .fs_md()
             .text_color(rgb(p.text3))
             .border_b_1()
             .border_color(rgb(p.border))

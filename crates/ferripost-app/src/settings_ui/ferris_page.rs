@@ -4,6 +4,7 @@
 //! . The OpenRouter key field
 //! is write-only: it stores into [`Zeroizing`] and never echoes a saved key.
 
+use crate::type_scale::TypeScale as _;
 use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, px, rgb};
 
 use ferripost_core::Language;
@@ -12,8 +13,8 @@ use ferripost_core::i18n::{StringKey, t};
 use crate::theme::Palette;
 
 use super::rows::{
-    MIN_FONT, NoteTone, StatusTone, link_text, note_line, org_locked_badge, page_head,
-    section_header, segment, segmented_track, setting_row, status_line, switch_track,
+    NoteTone, StatusTone, link_text, note_line, org_locked_badge, page_head, section_header,
+    segment, segmented_track, setting_row, status_line, switch_track,
 };
 use super::text_field::Edit;
 use super::{FerrisMode, SettingsState, SettingsView};
@@ -267,7 +268,7 @@ pub fn render(
                         .border_1()
                         .border_color(rgb(p.border))
                         .bg(rgb(p.content))
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .text_color(rgb(p.text3))
                         .child(api_key_display.clone()),
                 )
@@ -383,7 +384,7 @@ pub fn render(
                             .border_1()
                             .border_color(rgb(p.border))
                             .bg(rgb(p.raised))
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .text_color(rgb(p.text))
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 v.state.followup_days = next_days;
@@ -628,7 +629,7 @@ pub fn render(
                 Some(
                     div()
                         .id("search-model")
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .text_color(rgb(p.text2))
                         .child(search_status)
                         .into_any_element(),

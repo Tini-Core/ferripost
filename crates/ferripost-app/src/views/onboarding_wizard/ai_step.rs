@@ -7,6 +7,7 @@
 //! plus the „Local only" switch; in org mode the organization's managed
 //! profiles replace the choice.
 
+use crate::type_scale::TypeScale as _;
 use std::cell::Cell;
 
 use ferripost_core::i18n::StringKey;
@@ -30,14 +31,14 @@ pub(super) fn render(
         .flex_col()
         .child(
             div()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.accent))
                 .child(wiz.env.t(StringKey::ObStep3)),
         )
         .child(
             div()
                 .mt_2()
-                .text_2xl()
+                .fs_2xl()
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .child(wiz.env.t(if org_mode {
                     StringKey::ObOrgHead
@@ -48,7 +49,7 @@ pub(super) fn render(
         .child(
             div()
                 .mt_1()
-                .text_sm()
+                .fs_md()
                 .italic()
                 .text_color(rgb(p.text2))
                 .child(wiz.env.t(if org_mode {
@@ -101,7 +102,7 @@ fn render_actions(
                 .px_3()
                 .py_2()
                 .rounded_md()
-                .text_xs()
+                .fs_xs()
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .when(ready, |el| {
                     el.bg(rgb(p.accent)).text_color(rgb(p.on_accent))
@@ -120,7 +121,7 @@ fn render_actions(
                 .debug_selector(|| "ob-key-skip".into())
                 .id(ElementId::Integer(skip_id))
                 .cursor_pointer()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.text3))
                 .hover(|el| el.underline())
                 .on_click(cx.listener(|this, _, _, cx| this.skip_to_paused_training(cx)))
@@ -132,7 +133,7 @@ fn render_actions(
             div()
                 .debug_selector(|| "ob-ai-error".into())
                 .mt_2()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.danger))
                 .child(error),
         )
@@ -158,7 +159,7 @@ fn render_org_profiles(
         .p_3()
         .child(
             div()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.text3))
                 .child(wiz.env.t(StringKey::ObOrgProfilesLabel)),
         );
@@ -166,7 +167,7 @@ fn render_org_profiles(
         list = list.child(
             div()
                 .mt_2()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.text3))
                 .child(wiz.env.t(StringKey::ObOrgNoProfiles)),
         );
@@ -203,20 +204,20 @@ fn render_org_profiles(
                     .gap_2()
                     .child(
                         div()
-                            .text_sm()
+                            .fs_md()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .child(profile.name.clone()),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .child(host.to_owned()),
                     )
                     .child(div().flex_1())
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(if ready { p.text } else { p.text3 }))
                             .child(status.to_owned()),
                     ),
@@ -271,7 +272,7 @@ fn render_org_profiles(
                             .py_1()
                             .rounded_md()
                             .bg(rgb(p.accent))
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.on_accent))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.save_org_key_current(cx);
@@ -285,7 +286,7 @@ fn render_org_profiles(
     list.child(
         div()
             .mt_2()
-            .text_xs()
+            .fs_xs()
             .text_color(rgb(p.text3))
             .child(wiz.env.t(StringKey::ObKeyModelsNote)),
     )
@@ -330,7 +331,7 @@ fn render_choices(
             },
             Some(
                 div()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.text3))
                     .child(wiz.env.t(StringKey::ObAiAppleNote))
                     .into_any_element(),
@@ -378,19 +379,19 @@ fn render_choices(
                 div()
                     .id(ElementId::Integer(toggle_id))
                     .cursor_pointer()
-                    .text_sm()
+                    .fs_md()
                     .text_color(rgb(if local_only { p.accent } else { p.text3 }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_local_only(!local_only, cx);
                     }))
                     .child(if local_only { "●" } else { "○" }),
             )
-            .child(div().text_sm().child(wiz.env.t(StringKey::ObAiLocalOnly))),
+            .child(div().fs_md().child(wiz.env.t(StringKey::ObAiLocalOnly))),
     )
     .child(
         div()
             .mt_1()
-            .text_xs()
+            .fs_xs()
             .text_color(rgb(p.text3))
             .child(
                 wiz.env
@@ -444,7 +445,7 @@ fn option_card(
                 .on_click(cx.listener(move |this, _, _, cx| this.set_ai_choice(choice, cx)))
                 .child(
                     div()
-                        .text_sm()
+                        .fs_md()
                         .text_color(rgb(if selected { p.accent } else { p.text3 }))
                         .child(if selected { "●" } else { "○" }),
                 )
@@ -460,7 +461,7 @@ fn option_card(
                                 .gap_2()
                                 .child(
                                     div()
-                                        .text_sm()
+                                        .fs_md()
                                         .font_weight(gpui::FontWeight::MEDIUM)
                                         .child(text.title.to_owned()),
                                 )
@@ -472,7 +473,7 @@ fn option_card(
                                             .rounded_md()
                                             .border_1()
                                             .border_color(rgb(p.accent))
-                                            .text_xs()
+                                            .fs_xs()
                                             .text_color(rgb(p.accent))
                                             .child(badge),
                                     )
@@ -481,7 +482,7 @@ fn option_card(
                         .child(
                             div()
                                 .mt_1()
-                                .text_xs()
+                                .fs_xs()
                                 .italic()
                                 .text_color(rgb(p.text2))
                                 .child(text.sub.to_owned()),
@@ -513,7 +514,7 @@ fn render_local_body(
         ))
         .child(
             div()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.text3))
                 .child(wiz.env.t(StringKey::ObAiUrlLabel)),
         )
@@ -561,7 +562,7 @@ fn render_local_body(
                         .py_1()
                         .rounded_md()
                         .bg(rgb(p.accent))
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.on_accent))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.test_endpoint(EndpointKind::Local, cx);
@@ -569,7 +570,7 @@ fn render_local_body(
                         .child(wiz.env.t(StringKey::ObAiTest)),
                 )
                 .when(verified, |el| {
-                    el.child(div().text_xs().text_color(rgb(p.success)).child(format!(
+                    el.child(div().fs_xs().text_color(rgb(p.success)).child(format!(
                         "✓ {} / {}",
                         wiz.ai_state.local_triage_model, wiz.ai_state.local_draft_model
                     )))
@@ -581,7 +582,7 @@ fn render_local_body(
         }
         body = body.child(
             div()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.text3))
                 .child(wiz.env.t(StringKey::ObAiModelsAuto)),
         );
@@ -594,7 +595,7 @@ fn render_local_body(
         el.child(
             div()
                 .debug_selector(|| "ob-ai-endpoint-error".into())
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.danger))
                 .child(error),
         )
@@ -644,7 +645,7 @@ fn render_cloud_body(
         body = body
             .child(
                 div()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.text3))
                     .child(wiz.env.t(StringKey::ObKeyLabel)),
             )
@@ -683,7 +684,7 @@ fn render_cloud_body(
                             .py_1()
                             .rounded_md()
                             .bg(rgb(p.accent))
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.on_accent))
                             .on_click(cx.listener(|this, _, _, cx| this.save_key(cx)))
                             .child(wiz.env.t(StringKey::ObKeySave)),
@@ -693,14 +694,14 @@ fn render_cloud_body(
                 el.child(
                     div()
                         .debug_selector(|| "ob-key-error".into())
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.danger))
                         .child(error),
                 )
             })
             .child(
                 div()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(if wiz.ai_state.openrouter_key {
                         p.text
                     } else {
@@ -718,7 +719,7 @@ fn render_cloud_body(
                     .flex_wrap()
                     .items_baseline()
                     .gap_1()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.text3))
                     .child(wiz.env.t(StringKey::ObKeyFootnotePre))
                     .child(
@@ -770,7 +771,7 @@ fn render_cloud_body(
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .child(wiz.env.t(StringKey::ProfileStyle)),
                     )
@@ -785,7 +786,7 @@ fn render_cloud_body(
                             .border_1()
                             .border_color(rgb(p.border))
                             .bg(rgb(p.raised))
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_custom_api_style(cx);
@@ -821,7 +822,7 @@ fn render_cloud_body(
                             .py_1()
                             .rounded_md()
                             .bg(rgb(p.accent))
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.on_accent))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.test_endpoint(EndpointKind::Custom, cx);
@@ -829,7 +830,7 @@ fn render_cloud_body(
                             .child(wiz.env.t(StringKey::ObAiTest)),
                     )
                     .when(wiz.ai_state.custom_profile, |el| {
-                        el.child(div().text_xs().text_color(rgb(p.success)).child(format!(
+                        el.child(div().fs_xs().text_color(rgb(p.success)).child(format!(
                             "✓ {} / {}",
                             wiz.ai_state.custom_triage_model, wiz.ai_state.custom_draft_model
                         )))
@@ -840,12 +841,12 @@ fn render_cloud_body(
                 |el, pair| el.child(pair),
             )
             .when_some(wiz.endpoint_error.clone(), |el, error| {
-                el.child(div().text_xs().text_color(rgb(p.danger)).child(error))
+                el.child(div().fs_xs().text_color(rgb(p.danger)).child(error))
             });
     }
     body.child(
         div()
-            .text_xs()
+            .fs_xs()
             .text_color(rgb(p.text))
             .child(wiz.env.t(StringKey::ObAiCloudPrivacy)),
     )
@@ -868,7 +869,7 @@ fn kind_chip(
         .rounded_md()
         .border_1()
         .border_color(rgb(p.border))
-        .text_xs()
+        .fs_xs()
         .when(active, |el| {
             el.bg(rgb(p.accent)).text_color(rgb(p.on_accent))
         })

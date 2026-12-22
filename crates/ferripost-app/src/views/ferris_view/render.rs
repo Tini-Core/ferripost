@@ -2,13 +2,14 @@
 //! every file well under the crate's 800-line limit). A child module, so it
 //! sees the view's private fields; the state and events live in the parent.
 
+use crate::type_scale::TypeScale as _;
 use std::cell::Cell;
 
 use ferripost_core::Language;
 use ferripost_core::i18n::{self, StringKey};
 use gpui::{ClickEvent, Context, ElementId, Window, div, prelude::*, px, rgb};
 
-use crate::chrome::{control_radius, font_size};
+use crate::chrome::control_radius;
 use crate::composer::DictationState;
 use crate::text_edit::TextField;
 
@@ -59,7 +60,7 @@ impl super::FerrisView {
                     .debug_selector(|| "ferris-input".into())
                     .flex_1()
                     .min_w(px(80.))
-                    .text_sm()
+                    .fs_md()
                     .child(
                         TextField::bound(&self.focus, &query, p, cx, |view, text, cx| {
                             view.set_query(text, cx);
@@ -75,7 +76,7 @@ impl super::FerrisView {
                     .px_2()
                     .py_1()
                     .rounded(px(control_radius(self.env.theme)))
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(if listening { p.accent } else { p.text3 }))
                     .hover(|el| el.bg(rgb(p.hover)))
                     .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
@@ -86,7 +87,7 @@ impl super::FerrisView {
             .when(!query.is_empty(), |el| {
                 el.child(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .child(self.env.t(StringKey::FerrisEscClear)),
                 )
@@ -119,7 +120,7 @@ impl super::FerrisView {
             .child(
                 div()
                     .mt_4()
-                    .text_xl()
+                    .fs_xl()
                     .italic()
                     .text_color(rgb(p.text2))
                     .child(self.env.t(StringKey::ChatEmptyTitle)),
@@ -127,7 +128,7 @@ impl super::FerrisView {
             .child(
                 div()
                     .mt_2()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.text3))
                     .child(self.env.t(StringKey::FerrisEmptySub)),
             )
@@ -152,7 +153,7 @@ impl super::FerrisView {
                             .rounded(px(control_radius(self.env.theme)))
                             .border_1()
                             .border_color(rgb(p.ferris_line))
-                            .text_sm()
+                            .fs_md()
                             .text_color(rgb(p.ferris))
                             .hover(|el| el.bg(rgb(p.ferris_bg)))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -187,14 +188,14 @@ impl super::FerrisView {
             .when(active, |el| el.bg(rgb(p.selected)))
             .hover(|el| el.bg(rgb(p.hover)))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.ask(cx)))
-            .child(div().flex_1().text_sm().child(format!(
+            .child(div().flex_1().fs_md().child(format!(
                 "{} {open_quote}{query}{close_quote}",
                 self.env.t(StringKey::FerrisAskLabel)
             )))
             .child(
                 div()
                     .debug_selector(|| "ferris-ask-note".into())
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(if asleep { p.text3 } else { p.text2 }))
                     .child(if asleep {
                         format!("💤 {}", self.env.t(self.ask_state.note_key))
@@ -202,7 +203,7 @@ impl super::FerrisView {
                         self.env.t(self.ask_state.note_key).to_owned()
                     }),
             )
-            .child(div().text_xs().text_color(rgb(p.text3)).child("↵"))
+            .child(div().fs_xs().text_color(rgb(p.text3)).child("↵"))
     }
 
     fn render_hit_row(
@@ -252,13 +253,13 @@ impl super::FerrisView {
                     .child(
                         div()
                             .flex_1()
-                            .text_sm()
+                            .fs_md()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .child(subject),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .child(self.row_time(Some(hit.date_ms))),
                     ),
@@ -268,7 +269,7 @@ impl super::FerrisView {
                     .flex()
                     .items_baseline()
                     .gap_2()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.text2))
                     .child(if hit.from_addr.as_deref() == Some(sender.as_str()) {
                         sender.clone()
@@ -303,7 +304,7 @@ impl super::FerrisView {
             )
             .child(
                 div()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.text3))
                     .child(hit.excerpt.clone()),
             )
@@ -324,7 +325,7 @@ impl super::FerrisView {
                 div()
                     .debug_selector(|| "ferris-hits-label".into())
                     .mt_2()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.text3))
                     .child(format!(
                         "{} · {}",
@@ -336,7 +337,7 @@ impl super::FerrisView {
                 el.child(
                     div()
                         .debug_selector(|| "ferris-search-error".into())
-                        .text_sm()
+                        .fs_md()
                         .text_color(rgb(p.danger))
                         .child(self.env.t(StringKey::PalSearchError)),
                 )
@@ -352,7 +353,7 @@ impl super::FerrisView {
                     el.child(
                         div()
                             .debug_selector(|| "ferris-no-hits".into())
-                            .text_sm()
+                            .fs_md()
                             .text_color(rgb(p.text3))
                             .child(self.env.t(StringKey::PalNoMail)),
                     )
@@ -435,12 +436,12 @@ impl super::FerrisView {
                     })
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(p.accent))
                             .child(self.env.t(StringKey::TheFerris)),
                     )
-                    .child(div().text_xs().text_color(rgb(p.text3)).child(if pending {
+                    .child(div().fs_xs().text_color(rgb(p.text3)).child(if pending {
                         self.env.t(StringKey::FerrisAnswering).to_owned()
                     } else {
                         answered_label
@@ -481,7 +482,7 @@ impl super::FerrisView {
                         .rounded(px(control_radius(self.env.theme)))
                         .border_1()
                         .border_color(rgb(p.border))
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text2))
                         .hover(|el| el.bg(rgb(p.hover)))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -533,7 +534,7 @@ impl super::FerrisView {
                     .flex()
                     .items_baseline()
                     .gap_2()
-                    .text_xs()
+                    .fs_xs()
                     .child(div().text_color(rgb(p.accent)).child(format!("[{index}]")))
                     .child(div().flex_1().child(subject))
                     .when(!meta.is_empty(), |el| {
@@ -560,14 +561,14 @@ impl super::FerrisView {
             .gap_1()
             .child(
                 div()
-                    .text_xs()
+                    .fs_xs()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text3))
                     .child(self.env.t(StringKey::FerrisSources)),
             )
             .children(rows)
             .when(also_checked > 0, |el| {
-                el.child(div().text_xs().text_color(rgb(p.text3)).child(i18n::fmt(
+                el.child(div().fs_xs().text_color(rgb(p.text3)).child(i18n::fmt(
                     self.env.language,
                     StringKey::FerrisSourcesAlsoChecked,
                     &[("n", &also_checked.to_string())],
@@ -599,7 +600,7 @@ impl super::FerrisView {
             // chip (port of `ferris-turn-you`: ink background, on-ink text).
             let heading = if *start == starts[0] {
                 div()
-                    .text_lg()
+                    .fs_lg()
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .child(question.content.clone())
                     .into_any_element()
@@ -624,7 +625,7 @@ impl super::FerrisView {
                         div()
                             .debug_selector(|| "ferris-turn-you-label".into())
                             .flex_none()
-                            .text_size(px(font_size::XS))
+                            .fs_xs()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(rgb(mix(p.content, p.text, 0.28)))
                             .child(label),
@@ -632,7 +633,7 @@ impl super::FerrisView {
                     .child(
                         div()
                             .debug_selector(|| "ferris-turn-you-text".into())
-                            .text_size(px(font_size::MD))
+                            .fs_md()
                             .child(question.content.clone()),
                     )
                     .into_any_element()
@@ -643,7 +644,7 @@ impl super::FerrisView {
                     .child(
                         div()
                             .mt_1()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .child(i18n::fmt(
                                 self.env.language,
@@ -690,7 +691,7 @@ impl super::FerrisView {
             .py_2()
             .border_t_1()
             .border_color(rgb(p.border))
-            .text_xs()
+            .fs_xs()
             .text_color(rgb(p.text3))
             .child(format!("↑↓ {}", self.env.t(StringKey::FerrisFooterHits)))
             .child(format!("↵ {}", self.env.t(StringKey::FerrisFooterOpen)))
@@ -745,7 +746,7 @@ impl gpui::Render for super::FerrisView {
                         .debug_selector(|| "ferris-ask-error".into())
                         .px_3()
                         .py_2()
-                        .text_sm()
+                        .fs_md()
                         .text_color(rgb(p.danger))
                         .child(i18n::fmt(
                             self.env.language,

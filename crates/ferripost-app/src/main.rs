@@ -29,7 +29,9 @@ pub mod reader;
 pub mod settings_ui;
 mod shell;
 pub mod text_edit;
-pub mod theme;
+mod theme;
+mod type_scale;
+mod ui_kit;
 pub mod views;
 
 use std::sync::Arc;
@@ -99,6 +101,7 @@ fn main() {
             _lock_monitor: lock_monitor,
             _tokio: tokio_runtime.clone(),
         });
+        type_scale::load_fonts(cx);
         cx.set_menus(app::menus::app_menus());
         cx.bind_keys(app::menus::key_bindings());
         cx.on_action(|_: &Quit, cx| cx.quit());

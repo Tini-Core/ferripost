@@ -2,6 +2,7 @@
 //! month for navigation and the calendar legend with visibility and color
 //! choice, plus the Declined Vault link.
 
+use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
 use chrono::{Datelike, NaiveDate};
@@ -200,7 +201,7 @@ impl CalendarSidebar {
                         div()
                             .flex_1()
                             .text_center()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text3))
                             .child(
@@ -231,7 +232,7 @@ impl CalendarSidebar {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_xs()
+                        .fs_xs()
                         .rounded_full()
                         .when(is_today, |el| {
                             el.border_1()
@@ -283,7 +284,7 @@ impl CalendarSidebar {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .text_sm()
+                            .fs_md()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.text))
                             .child(month_year(env.lang, month_date)),
@@ -395,7 +396,7 @@ impl CalendarSidebar {
                         .id("cal-swatch-default")
                         .debug_selector(|| "cal-swatch-default".into())
                         .cursor_pointer()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.accent))
                         .on_click(cx.listener(
                             move |this: &mut Self, _: &gpui::ClickEvent, window, cx| {
@@ -445,7 +446,7 @@ impl CalendarSidebar {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .text_sm()
+                            .fs_md()
                             .text_color(rgb(if visible { p.text } else { p.text3 }))
                             .child(cal.display_name.clone()),
                     )
@@ -453,7 +454,7 @@ impl CalendarSidebar {
                         el.child(
                             div()
                                 .flex_none()
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(p.text3))
                                 .border_1()
                                 .border_color(rgb(p.border))
@@ -523,7 +524,7 @@ impl gpui::Render for CalendarSidebar {
                             div()
                                 .px_4()
                                 .pt_2()
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(p.text3))
                                 .child(name.clone()),
                         )
@@ -553,7 +554,7 @@ impl gpui::Render for CalendarSidebar {
                     .border_color(rgb(p.border))
                     .px_4()
                     .py_2()
-                    .text_xs()
+                    .fs_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text3))
                     .child(env.t(StringKey::CvHead)),
@@ -573,7 +574,7 @@ impl gpui::Render for CalendarSidebar {
                                 div()
                                     .px_4()
                                     .pb_1()
-                                    .text_xs()
+                                    .fs_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.text3))
                                     .child(env.t(StringKey::CvCalendars)),
@@ -583,7 +584,7 @@ impl gpui::Render for CalendarSidebar {
                                     div()
                                         .px_4()
                                         .py_1()
-                                        .text_sm()
+                                        .fs_md()
                                         .italic()
                                         .text_color(rgb(p.text3))
                                         .child(env.t(StringKey::CvNoCalendars)),
@@ -606,7 +607,7 @@ impl gpui::Render for CalendarSidebar {
                                         .items_center()
                                         .gap_2()
                                         .cursor_pointer()
-                                        .text_sm()
+                                        .fs_md()
                                         .text_color(rgb(if declined_open {
                                             p.accent
                                         } else {
@@ -648,7 +649,7 @@ impl gpui::Render for CalendarSidebar {
                             .id("cal-refresh")
                             .debug_selector(|| "cal-refresh".into())
                             .cursor_pointer()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(if syncing { p.text3 } else { p.accent }))
                             .when(!syncing, |el| {
                                 el.on_click(cx.listener(

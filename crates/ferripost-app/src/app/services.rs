@@ -227,6 +227,7 @@ pub struct LiveAppServices {
     notification_sink: Arc<dyn NotificationSink>,
     file_picker: Arc<dyn FilePicker>,
     mail_sessions: super::intake::MailSessions,
+    pub(super) key_discovery: super::encryption::KeyDiscovery,
     /// The shared Tokio runtime for spawning reqwest-based AI chat streams
     /// (P1-6 — GPUI's foreground executor has no Tokio reactor). `None` in
     /// headless/test boots; set via [`Self::set_tokio`] after construction.
@@ -314,6 +315,7 @@ impl LiveAppServices {
             notification_sink,
             file_picker,
             mail_sessions: super::intake::MailSessions::default(),
+            key_discovery: super::encryption::KeyDiscovery::default(),
             tokio: std::sync::Mutex::new(None),
         })
     }

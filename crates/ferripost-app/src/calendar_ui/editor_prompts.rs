@@ -5,6 +5,7 @@
 //! - `RemindPrompt`
 //! - `PublishPrompt` (Send as information, METHOD:PUBLISH)
 
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::StringKey;
 use gpui::prelude::*;
 use gpui::{Context, Div, FontWeight, div, rgb};
@@ -77,7 +78,7 @@ pub fn render_prompt(
                         .rounded_md()
                         .border_1()
                         .border_color(rgb(p.border))
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text))
                         .on_click(cx.listener(move |ed, _, window, cx| {
                             if is_delete {
@@ -91,7 +92,7 @@ pub fn render_prompt(
             prompt_card("scope-choice", p)
                 .child(
                     div()
-                        .text_sm()
+                        .fs_md()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.text))
                         .child(title),
@@ -125,7 +126,7 @@ pub fn render_prompt(
                                 .cursor_pointer()
                                 .px_2()
                                 .py_1()
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(p.text3))
                                 .on_click(cx.listener(|ed, _, _, cx| ed.close_prompt(cx)))
                                 .child(env.t(StringKey::Cancel)),
@@ -157,12 +158,12 @@ pub fn render_prompt(
             prompt_card("editor-ask-prompt", p)
                 .child(
                     div()
-                        .text_sm()
+                        .fs_md()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.text))
                         .child(env.t(StringKey::IvAskTitle)),
                 )
-                .child(div().text_xs().text_color(rgb(p.text2)).child(body))
+                .child(div().fs_xs().text_color(rgb(p.text2)).child(body))
                 .child(
                     div()
                         .flex()
@@ -178,7 +179,7 @@ pub fn render_prompt(
                                 .py_1()
                                 .rounded_md()
                                 .bg(rgb(p.accent))
-                                .text_xs()
+                                .fs_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.on_accent))
                                 .on_click(cx.listener(move |ed, _, window, cx| {
@@ -196,7 +197,7 @@ pub fn render_prompt(
                                 .rounded_md()
                                 .border_1()
                                 .border_color(rgb(p.border))
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(p.text))
                                 .on_click(cx.listener(move |ed, _, window, cx| {
                                     ed.submit_save(sc, Some(false), window, cx);
@@ -209,7 +210,7 @@ pub fn render_prompt(
                                 .cursor_pointer()
                                 .px_2()
                                 .py_1()
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(p.text3))
                                 .on_click(cx.listener(|ed, _, _, cx| ed.close_prompt(cx)))
                                 .child(env.t(StringKey::Cancel)),
@@ -220,7 +221,7 @@ pub fn render_prompt(
                         .flex()
                         .items_center()
                         .gap_2()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .child(env.t(StringKey::IvAskFoot))
                         .when(has_settings, |el| {
@@ -241,7 +242,7 @@ pub fn render_prompt(
         EditorPrompt::DeleteConfirm => prompt_card("delete-dialog", p)
             .child(
                 div()
-                    .text_sm()
+                    .fs_md()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
                     .child(env.t(StringKey::CvDeleteConfirm)),
@@ -260,7 +261,7 @@ pub fn render_prompt(
                             .py_1()
                             .rounded_md()
                             .bg(rgb(p.danger))
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.on_accent))
                             .on_click(cx.listener(|ed, _, window, cx| {
@@ -275,7 +276,7 @@ pub fn render_prompt(
                             .cursor_pointer()
                             .px_2()
                             .py_1()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .on_click(cx.listener(|ed, _, _, cx| ed.close_prompt(cx)))
                             .child(env.t(StringKey::Cancel)),
@@ -305,12 +306,12 @@ pub fn render_prompt(
             prompt_card("editor-cancel-prompt", p)
                 .child(
                     div()
-                        .text_sm()
+                        .fs_md()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.text))
                         .child(env.fmt(title_key, &[("who", &who)])),
                 )
-                .child(div().text_xs().text_color(rgb(p.text2)).child(body))
+                .child(div().fs_xs().text_color(rgb(p.text2)).child(body))
                 .child(
                     div()
                         .flex()
@@ -326,7 +327,7 @@ pub fn render_prompt(
                                 .py_1()
                                 .rounded_md()
                                 .bg(rgb(p.danger))
-                                .text_xs()
+                                .fs_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.on_accent))
                                 .on_click(cx.listener(move |ed, _, window, cx| {
@@ -349,7 +350,7 @@ pub fn render_prompt(
                                     .rounded_md()
                                     .border_1()
                                     .border_color(rgb(p.border))
-                                    .text_xs()
+                                    .fs_xs()
                                     .text_color(rgb(p.text))
                                     .on_click(cx.listener(move |ed, _, window, cx| {
                                         ed.submit_delete(sc, false, window, cx);
@@ -363,7 +364,7 @@ pub fn render_prompt(
                                 .cursor_pointer()
                                 .px_2()
                                 .py_1()
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(p.text3))
                                 .on_click(cx.listener(|ed, _, _, cx| ed.close_prompt(cx)))
                                 .child(env.t(StringKey::IvCancelKeep)),
@@ -395,12 +396,12 @@ pub fn render_prompt(
             prompt_card("editor-remind-prompt", p)
                 .child(
                     div()
-                        .text_sm()
+                        .fs_md()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.text))
                         .child(title),
                 )
-                .child(div().text_xs().text_color(rgb(p.text2)).child(body))
+                .child(div().fs_xs().text_color(rgb(p.text2)).child(body))
                 .child(message_input(editor, env.t(StringKey::IvMessage), p, cx))
                 .child(
                     div()
@@ -416,7 +417,7 @@ pub fn render_prompt(
                                 .py_1()
                                 .rounded_md()
                                 .bg(rgb(p.accent))
-                                .text_xs()
+                                .fs_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.on_accent))
                                 .on_click(cx.listener(move |ed, _, window, cx| {
@@ -430,7 +431,7 @@ pub fn render_prompt(
                                 .cursor_pointer()
                                 .px_2()
                                 .py_1()
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(p.text3))
                                 .on_click(cx.listener(|ed, _, _, cx| ed.close_prompt(cx)))
                                 .child(env.t(StringKey::Cancel)),
@@ -445,14 +446,14 @@ pub fn render_prompt(
             prompt_card("editor-publish-prompt", p)
                 .child(
                     div()
-                        .text_sm()
+                        .fs_md()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.text))
                         .child(env.t(StringKey::OtInfoTitle)),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text2))
                         .child(env.t(StringKey::OtInfoBody)),
                 )
@@ -468,7 +469,7 @@ pub fn render_prompt(
                                 .py_0p5()
                                 .rounded_full()
                                 .bg(rgb(p.accent_subtle))
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(p.text))
                                 .child(addr.clone())
                                 .child(
@@ -486,7 +487,7 @@ pub fn render_prompt(
                 })
                 .child(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.text3))
                         .child(env.t(StringKey::OtInfoTo)),
@@ -512,7 +513,7 @@ pub fn render_prompt(
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.text3))
                         .child(env.t(StringKey::OtInfoMessage)),
@@ -536,7 +537,7 @@ pub fn render_prompt(
                                 .py_1()
                                 .rounded_md()
                                 .bg(rgb(if can_send { p.accent } else { p.border }))
-                                .text_xs()
+                                .fs_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(if can_send { p.on_accent } else { p.text3 }))
                                 .when(can_send, |el| el.cursor_pointer())
@@ -551,7 +552,7 @@ pub fn render_prompt(
                                 .cursor_pointer()
                                 .px_2()
                                 .py_1()
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(p.text3))
                                 .on_click(cx.listener(|ed, _, _, cx| ed.close_prompt(cx)))
                                 .child(env.t(StringKey::Cancel)),

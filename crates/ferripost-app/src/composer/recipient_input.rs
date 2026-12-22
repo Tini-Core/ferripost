@@ -6,14 +6,17 @@
 //! silently keeping Send off. The autocomplete dropdown is a slot the parent
 //! fills from the contact history.
 
+use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
+use ferripost_core::i18n::{StringKey, fmt};
 use ferripost_core::{AppError, EmailAddress};
 use gpui::{Context, FocusHandle, Window, actions, div, prelude::*, px, rgb};
 use regex::Regex;
 
 use super::ComposerEnv;
+use crate::chrome::sidebar::tooltip_for;
 use crate::text_edit::TextField;
 
 /// Fired with the address whenever a chip is removed (for `↺` restore).
@@ -104,17 +107,37 @@ actions!(
     ]
 );
 
+/// A known contact offered while typing.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Suggestion {
+    pub address: String,
+    pub name: Option<String>,
+}
+
+/// What the shell needs to know about a recipient field.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RecipientEvent {
+    /// The unconfirmed text changed: look up contacts.
+    Typed(String),
+    /// Addresses were added or removed.
+    Changed,
+}
+
+impl gpui::EventEmitter<RecipientEvent> for RecipientInput {}
+
 /// One recipient field (To, CC or BCC) with chips and an autocomplete slot.
 pub struct RecipientInput {
     pub(crate) env: ComposerEnv,
     focus: FocusHandle,
-    label: String,
+    placeholder: gpui::SharedString,
+    /// Shows chips only, without a text field.
+    fixed: bool,
     chips: Vec<RecipientChip>,
     /// Raw, not yet confirmed input text.
     text: String,
     /// Confirmed text that is no address (never becomes a chip).
     rejected: Option<String>,
-    suggestions: Vec<String>,
+    suggestions: Vec<Suggestion>,
     active: usize,
     open: bool,
     /// Keeps the blur-commit focus listener alive (created on first render).
@@ -124,11 +147,12 @@ pub struct RecipientInput {
 }
 
 impl RecipientInput {
-    pub fn new(env: ComposerEnv, label: &str, cx: &mut Context<Self>) -> Self {
+    pub fn new(env: ComposerEnv, cx: &mut Context<Self>) -> Self {
         Self {
             env,
             focus: cx.focus_handle(),
-            label: label.to_owned(),
+            placeholder: gpui::SharedString::default(),
+            fixed: false,
             chips: Vec::new(),
             text: String::new(),
             rejected: None,
@@ -138,6 +162,17 @@ impl RecipientInput {
             blur_subscription: None,
             on_chip_removed: None,
         }
+    }
+
+    pub fn placeholder(mut self, placeholder: &'static str) -> Self {
+        self.placeholder = placeholder.into();
+        self
+    }
+
+    /// Shows the addresses only, without a text field.
+    pub fn fixed(mut self) -> Self {
+        self.fixed = true;
+        self
     }
 
     /// Registers a callback fired with the address of each removed chip.
@@ -178,13 +213,16 @@ impl RecipientInput {
         self.text = text.to_owned();
         self.rejected = None;
         self.active = 0;
+        // The old suggestions stay until the new ones arrive, unless the field
+        // is empty.
         self.open = !text.trim().is_empty() && !self.suggestions.is_empty();
+        cx.emit(RecipientEvent::Typed(text.trim().to_owned()));
         cx.notify();
     }
 
     /// Fills the autocomplete dropdown slot (from the contact history).
     /// Addresses already chipped are filtered out.
-    pub fn set_suggestions(&mut self, suggestions: Vec<String>, cx: &mut Context<Self>) {
+    pub fn set_suggestions(&mut self, suggestions: Vec<Suggestion>, cx: &mut Context<Self>) {
         let taken: Vec<String> = self
             .chips
             .iter()
@@ -192,7 +230,7 @@ impl RecipientInput {
             .collect();
         self.suggestions = suggestions
             .into_iter()
-            .filter(|s| !taken.contains(&s.to_lowercase()))
+            .filter(|s| !taken.contains(&s.address.to_lowercase()))
             .collect();
         self.active = 0;
         self.open = !self.text.trim().is_empty() && !self.suggestions.is_empty();
@@ -216,8 +254,10 @@ impl RecipientInput {
             self.chips.push(chip);
         }
         self.text.clear();
+        self.suggestions.clear();
         self.rejected = None;
         self.open = false;
+        cx.emit(RecipientEvent::Changed);
         cx.notify();
         true
     }
@@ -243,7 +283,7 @@ impl RecipientInput {
         let Some(suggestion) = self.suggestions.get(self.active).cloned() else {
             return false;
         };
-        self.add_chip(&suggestion, cx)
+        self.add_chip(&suggestion.address, cx)
     }
 
     pub fn remove_chip(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -252,6 +292,7 @@ impl RecipientInput {
             if let Some(callback) = &self.on_chip_removed {
                 callback(removed.address.as_str());
             }
+            cx.emit(RecipientEvent::Changed);
             cx.notify();
         }
     }
@@ -273,6 +314,7 @@ impl RecipientInput {
             {
                 callback(removed.address.as_str());
             }
+            cx.emit(RecipientEvent::Changed);
             cx.notify();
         }
     }
@@ -352,13 +394,19 @@ impl gpui::Render for RecipientInput {
                     this.commit_on_blur(cx);
                 }));
         }
-        let p = self.env.palette();
-        let chips = self.chips.clone();
-        let suggestions = self.suggestions.clone();
-        let active = self.active;
-        let open = self.open;
+        if self.fixed {
+            return self.render_fixed(cx).into_any_element();
+        }
+        let look = self.env.look();
+        let p = look.palette;
+        let placeholder = if self.chips.is_empty() {
+            self.placeholder.clone()
+        } else {
+            gpui::SharedString::default()
+        };
         div()
             .debug_selector(|| "recipient-input".into())
+            .relative()
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, window, _| window.focus(&this.focus)),
@@ -368,7 +416,6 @@ impl gpui::Render for RecipientInput {
                     cx.stop_propagation();
                 }
             }))
-            .flex_none()
             .flex()
             .flex_col()
             .gap_1()
@@ -391,55 +438,15 @@ impl gpui::Render for RecipientInput {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .w(px(32.))
-                            .flex_none()
-                            .text_sm()
-                            .text_color(rgb(p.text3))
-                            .child(self.label.clone()),
-                    )
-                    .children(chips.iter().enumerate().map(|(index, chip)| {
-                        let address = chip.address.as_str().to_owned();
-                        div()
-                            .debug_selector(|| "recipient-chip".into())
-                            .id(("recipient-chip", index))
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(if chip.doubtful {
-                                p.accent_subtle
-                            } else {
-                                p.hover
-                            }))
-                            .text_sm()
-                            .text_color(rgb(if chip.doubtful { p.accent } else { p.text }))
-                            .child(address.clone())
-                            .child(
-                                div()
-                                    .debug_selector(|| "recipient-chip-remove".into())
-                                    .id(("recipient-chip-remove", index))
-                                    .cursor_pointer()
-                                    .text_color(rgb(p.text3))
-                                    .hover(|el| el.text_color(rgb(p.danger)))
-                                    .on_click(cx.listener(
-                                        move |this, _: &gpui::ClickEvent, _, cx| {
-                                            this.remove_chip(index, cx);
-                                        },
-                                    ))
-                                    .child("×"),
-                            )
-                    }))
+                    .gap(px(6.))
+                    .children(self.render_chips(cx))
                     .child(
                         div()
                             .debug_selector(|| "recipient-text".into())
                             .flex_1()
-                            .min_w(px(120.))
-                            .text_sm()
+                            .min_w(px(140.))
+                            .py(px(2.))
+                            .fs_md()
                             .child(
                                 TextField::bound(
                                     &self.focus,
@@ -450,7 +457,7 @@ impl gpui::Render for RecipientInput {
                                         input.set_text(text, cx);
                                     },
                                 )
-                                .placeholder(self.env.label("E-Mail-Adresse", "Email address")),
+                                .placeholder(placeholder),
                             ),
                     ),
             )
@@ -458,49 +465,164 @@ impl gpui::Render for RecipientInput {
                 el.child(
                     div()
                         .debug_selector(|| "recipient-rejected".into())
-                        .text_sm()
-                        .text_color(rgb(p.danger))
-                        .child(format!(
-                            "{}: {rejected}",
-                            self.env
-                                .label("Keine gültige Adresse", "Not a valid address")
+                        .fs_sm()
+                        .text_color(rgb(p.accent))
+                        .child(fmt(
+                            self.env.language,
+                            StringKey::ComposeInvalidAddr,
+                            &[("addr", rejected.as_str())],
                         )),
                 )
             })
-            .when(open && !suggestions.is_empty(), |el| {
+            .when(self.open && !self.suggestions.is_empty(), |el| {
+                el.child(gpui::deferred(self.render_suggestions(cx)).with_priority(1))
+            })
+            .into_any_element()
+    }
+}
+
+impl RecipientInput {
+    fn render_chips(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let look = self.env.look();
+        let p = look.palette;
+        let chip_element = |(index, chip): (usize, &RecipientChip)| {
+            let address = chip.address.as_str().to_owned();
+            let (border, text) = if chip.doubtful {
+                (p.accent, p.accent)
+            } else {
+                (p.border, p.text)
+            };
+            let label = fmt(
+                self.env.language,
+                StringKey::ComposeDoubtfulAddr,
+                &[("addr", address.as_str())],
+            );
+            div()
+                .debug_selector(|| "recipient-chip".into())
+                .id(("recipient-chip", index))
+                .max_w_full()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .pl(px(if self.fixed { 5. } else { 8. }))
+                .pr(px(4.))
+                .py(px(1.))
+                .border_1()
+                .border_color(rgb(border))
+                .rounded(look.small())
+                .bg(rgb(p.pane))
+                .fs_xs()
+                .text_color(rgb(if self.fixed { p.text2 } else { text }))
+                .when(chip.doubtful, |el| {
+                    el.tooltip(tooltip_for(label, None, self.env.language))
+                })
+                .child(div().min_w_0().truncate().child(address))
+                .child(
+                    div()
+                        .debug_selector(|| "recipient-chip-remove".into())
+                        .id(("recipient-chip-remove", index))
+                        .flex_none()
+                        .px(px(2.))
+                        .cursor_pointer()
+                        .text_color(rgb(if chip.doubtful { p.accent } else { p.text2 }))
+                        .hover(|el| el.text_color(rgb(p.accent)))
+                        .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                            this.remove_chip(index, cx);
+                        }))
+                        .child("×"),
+                )
+                .into_any_element()
+        };
+        self.chips.iter().enumerate().map(chip_element).collect()
+    }
+
+    /// Chips without a text field, as on the first line of a reply.
+    fn render_fixed(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.env.palette();
+        div()
+            .debug_selector(|| "recipient-input".into())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.))
+            .children(self.render_chips(cx))
+            .when(self.chips.is_empty(), |el| {
                 el.child(
                     div()
-                        .debug_selector(|| "recipient-suggestions".into())
-                        .flex()
-                        .flex_col()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .bg(rgb(p.raised))
-                        .overflow_hidden()
-                        .children(suggestions.iter().enumerate().map(|(index, suggestion)| {
-                            let suggestion = suggestion.clone();
-                            let label = suggestion.clone();
-                            div()
-                                .debug_selector(|| "recipient-suggestion".into())
-                                .id(("recipient-suggestion", index))
-                                .cursor_pointer()
-                                .px_3()
-                                .py_1()
-                                .text_sm()
-                                .bg(rgb(if index == active {
-                                    p.selected
-                                } else {
-                                    p.raised
-                                }))
-                                .hover(|el| el.bg(rgb(p.hover)))
-                                .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                                    this.add_chip(&suggestion, cx);
-                                }))
-                                .child(label)
-                        })),
+                        .debug_selector(|| "recipient-none".into())
+                        .fs_xs()
+                        .italic()
+                        .text_color(rgb(p.text2))
+                        .child(self.env.t(StringKey::ReplyNoRecipient)),
                 )
             })
+    }
+
+    fn render_suggestions(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = self.env.look();
+        let p = look.palette;
+        let rows = self.suggestions.iter().enumerate().map(|(index, contact)| {
+            let address = contact.address.clone();
+            let name = contact.name.clone();
+            div()
+                .debug_selector(|| "recipient-suggestion".into())
+                .id(("recipient-suggestion", index))
+                .cursor_pointer()
+                .flex()
+                .items_baseline()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(8.))
+                .when(index == self.active, |el| el.bg(rgb(p.accent_subtle)))
+                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if this.active != index {
+                        this.active = index;
+                        cx.notify();
+                    }
+                }))
+                // Mouse down comes before the field loses the keyboard.
+                .on_mouse_down(gpui::MouseButton::Left, {
+                    let address = address.clone();
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        this.add_chip(&address, cx);
+                        window.focus(&this.focus);
+                    })
+                })
+                .map(|el| match name {
+                    Some(name) => el
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .fs_md()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .fs_sm()
+                                .text_color(rgb(p.text2))
+                                .child(address),
+                        ),
+                    None => el.child(div().min_w_0().truncate().fs_md().child(address)),
+                })
+        });
+        div()
+            .absolute()
+            .top_full()
+            .left_0()
+            .mt(px(6.))
+            .w(px(448.))
+            .max_w_full()
+            .child(
+                look.popup()
+                    .debug_selector(|| "recipient-suggestions".into())
+                    .children(rows),
+            )
     }
 }
 
@@ -510,6 +632,13 @@ mod tests {
     use crate::theme::{Mode, Theme};
     use ferripost_core::Language;
     use gpui::TestAppContext;
+
+    fn contact(address: &str) -> Suggestion {
+        Suggestion {
+            address: address.to_owned(),
+            name: None,
+        }
+    }
 
     #[test]
     fn address_classification_matches_the_renderer() {
@@ -555,7 +684,7 @@ mod tests {
     fn recipient_input_renders_chips_warnings_and_suggestions(cx: &mut TestAppContext) {
         for theme in [Theme::Ferripost, Theme::Paper] {
             let env = ComposerEnv::new(theme, Mode::Light, Language::En);
-            let (view, cx) = cx.add_window_view(|_, cx| RecipientInput::new(env, "To", cx));
+            let (view, cx) = cx.add_window_view(|_, cx| RecipientInput::new(env, cx));
             cx.run_until_parked();
             assert!(cx.debug_bounds("recipient-input").is_some());
 
@@ -586,8 +715,8 @@ mod tests {
                 input.set_text("len", cx);
                 input.set_suggestions(
                     vec![
-                        "lena@ferripost.example".to_owned(),
-                        "ferris@ferripost.example".to_owned(),
+                        contact("lena@ferripost.example"),
+                        contact("ferris@ferripost.example"),
                     ],
                     cx,
                 );
@@ -614,7 +743,7 @@ mod tests {
     #[gpui::test]
     fn recipient_input_tab_commits_and_escape_dismisses_popup(cx: &mut TestAppContext) {
         let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
-        let (view, cx) = cx.add_window_view(|_, cx| RecipientInput::new(env, "To", cx));
+        let (view, cx) = cx.add_window_view(|_, cx| RecipientInput::new(env, cx));
         cx.run_until_parked();
 
         let focus = view.read_with(cx, |input, _| input.focus_handle());
@@ -632,7 +761,7 @@ mod tests {
         // With the popup open, Escape dismisses only the popup (consumed).
         view.update(cx, |input, cx| {
             input.set_text("len", cx);
-            input.set_suggestions(vec!["lena@ferripost.example".to_owned()], cx);
+            input.set_suggestions(vec![contact("lena@ferripost.example")], cx);
             assert!(input.is_open());
         });
         cx.simulate_keystrokes("escape");
@@ -645,7 +774,7 @@ mod tests {
         // Tab with the popup open picks the active suggestion.
         view.update(cx, |input, cx| {
             input.set_text("len", cx);
-            input.set_suggestions(vec!["lena@ferripost.example".to_owned()], cx);
+            input.set_suggestions(vec![contact("lena@ferripost.example")], cx);
         });
         cx.simulate_keystrokes("tab");
         view.read_with(cx, |input, _| {
@@ -677,7 +806,7 @@ mod tests {
         // Blur with the popup open only dismisses it (suggestion picking).
         view.update(cx, |input, cx| {
             input.set_text("new", cx);
-            input.set_suggestions(vec!["new@ferripost.example".to_owned()], cx);
+            input.set_suggestions(vec![contact("new@ferripost.example")], cx);
             assert!(input.is_open());
             input.commit_on_blur(cx);
             assert!(!input.is_open());

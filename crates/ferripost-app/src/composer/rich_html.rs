@@ -1,15 +1,18 @@
-//! The safe HTML serializer for the rich-text document
-
+//! The safe HTML form of the rich-text document
 //!
 //! [`RichDocument::to_safe_html`] emits ONLY the minimal safe HTML subset
 //! (`<p>`, `<br>`, `<b>`, `<i>`, `<u>`, `<a href="…">`,
 //! `<span style="font-size:…">`) with proper HTML escaping and
 //! `https://`/`mailto:` link scheme enforcement — `javascript:` and every
-//! other scheme is rejected. Untrusted HTML is never parsed here; the send
+//! other scheme is rejected. [`RichDocument::from_draft`] reads the same subset
+//! back from a saved draft and keeps nothing else. The send
 //! path additionally runs the result fail-closed through
 //! `ferripost_security::MailHtmlSanitizer` (see [`super::outgoing`]).
 
-use super::rich_document::{RichDocument, TextRun};
+use markup5ever::tendril::TendrilSink as _;
+use markup5ever_rcdom::{Handle, NodeData, RcDom};
+
+use super::rich_document::{FontSizeStep, Format, RichDocument, TextRun};
 
 /// Escapes text for safe HTML emission.
 pub fn escape_html(value: &str) -> String {
@@ -106,6 +109,79 @@ impl RichDocument {
     }
 }
 
+impl RichDocument {
+    /// Reopens a saved draft with its formatting. The plain text decides what
+    /// the draft says: when the HTML reads differently (an older draft, or one
+    /// another program wrote) the formatting is left out.
+    pub fn from_draft(text: &str, html: &str) -> Self {
+        let dom = html5ever::parse_document(RcDom::default(), Default::default()).one(html);
+        let mut reader = DraftReader::default();
+        reader.read(&dom.document, &Format::default(), 0);
+        if reader.doc.to_plain_text() != text {
+            return Self::from_plain_text(text);
+        }
+        reader.doc
+    }
+}
+
+/// Deeper nesting than the composer ever writes is not read.
+const MAX_DRAFT_DEPTH: usize = 32;
+
+/// Rebuilds a document from the HTML that [`RichDocument::to_safe_html`] wrote.
+#[derive(Default)]
+struct DraftReader {
+    doc: RichDocument,
+    has_paragraph: bool,
+}
+
+impl DraftReader {
+    fn read(&mut self, node: &Handle, format: &Format, depth: usize) {
+        if depth > MAX_DRAFT_DEPTH {
+            return;
+        }
+        let mut format = format.clone();
+        match &node.data {
+            NodeData::Text { contents } => {
+                self.doc.append(&contents.borrow(), &format);
+                return;
+            }
+            NodeData::Element { name, attrs, .. } => {
+                let attr = |wanted: &str| {
+                    attrs
+                        .borrow()
+                        .iter()
+                        .find(|attr| &*attr.name.local == wanted)
+                        .map(|attr| attr.value.to_string())
+                };
+                match &*name.local {
+                    "p" => {
+                        if self.has_paragraph {
+                            self.doc.append("\n", &Format::default());
+                        }
+                        self.has_paragraph = true;
+                    }
+                    "b" => format.bold = true,
+                    "i" => format.italic = true,
+                    "u" => format.underline = true,
+                    "a" => format.link = attr("href").as_deref().and_then(safe_href),
+                    "span" => {
+                        format.size = match attr("style").as_deref() {
+                            Some("font-size:small") => FontSizeStep::Small,
+                            Some("font-size:large") => FontSizeStep::Large,
+                            _ => format.size,
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        for child in node.children.borrow().iter() {
+            self.read(child, &format, depth + 1);
+        }
+    }
+}
+
 fn run_to_html(run: &TextRun) -> String {
     let mut open: Vec<&'static str> = Vec::new();
     let mut html = String::new();
@@ -143,7 +219,37 @@ fn run_to_html(run: &TextRun) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::composer::rich_document::FontSizeStep;
+
+    #[test]
+    fn a_saved_draft_keeps_its_formatting() {
+        let text = "Hello <World> & co\n\nsee  the page\nbye";
+        let mut doc = RichDocument::from_plain_text(text);
+        doc.select(0..5);
+        doc.toggle_bold();
+        doc.select(3..9);
+        doc.toggle_underline();
+        doc.set_size(FontSizeStep::Large);
+        doc.select(24..33);
+        doc.set_link(Some("https://example.org/?a=1&b=2"));
+        let html = doc.to_safe_html();
+
+        let mut restored = RichDocument::from_draft(text, &html);
+        assert_eq!(restored.to_plain_text(), text);
+        assert_eq!(restored.runs(), doc.runs());
+        assert_eq!(restored.to_safe_html(), html);
+        restored.undo();
+        assert_eq!(restored.to_plain_text(), text, "loading is no undo step");
+    }
+
+    #[test]
+    fn a_draft_whose_html_differs_falls_back_to_its_text() {
+        let doc = RichDocument::from_draft("mine", "<p><b>other</b></p>");
+        assert_eq!(doc.to_safe_html(), "<p>mine</p>");
+        assert_eq!(RichDocument::from_draft("mine", "").to_plain_text(), "mine");
+        assert!(RichDocument::from_draft("", "<p><br></p>").is_empty());
+        let link = RichDocument::from_draft("x", "<p><a href=\"javascript:1\">x</a></p>");
+        assert_eq!(link.to_safe_html(), "<p>x</p>");
+    }
 
     #[test]
     fn formatting_and_html_serialization() {

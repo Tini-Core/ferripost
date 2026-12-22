@@ -4,6 +4,7 @@
 //! renderer, the optimistic sent-echo renderer and the shared
 //! quick-action/chip widgets. The list view itself lives in `inbox_list.rs`.
 
+use crate::type_scale::TypeScale as _;
 use gpui::{AnyElement, App, Entity, IntoElement, SharedString, div, prelude::*, px, rgb};
 
 use ferripost_core::i18n::{StringKey, fmt, format_row_time, t};
@@ -118,7 +119,7 @@ impl InboxList {
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
-                            .text_sm()
+                            .fs_md()
                             .text_color(rgb(palette.text2))
                             .child(fmt(
                                 self.lang,
@@ -130,7 +131,7 @@ impl InboxList {
                         div()
                             .ml_auto()
                             .flex_none()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(status_color))
                             .child(status),
                     ),
@@ -138,7 +139,7 @@ impl InboxList {
             .when(echo.state == EchoState::Unknown, |el| {
                 el.child(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(palette.accent))
                         .child(t(self.lang, StringKey::EchoSendUnknownHint)),
                 )
@@ -149,7 +150,7 @@ impl InboxList {
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(palette.text3))
                         .child(echo.subject.clone()),
                 )
@@ -201,7 +202,7 @@ pub(crate) fn chip_view(text: &str, palette: &Palette, radius: f32, draft: bool)
         } else {
             palette.accent_subtle
         }))
-        .text_xs()
+        .fs_xs()
         .text_color(rgb(if draft { palette.text3 } else { palette.accent }))
         .whitespace_nowrap()
         .child(text.to_owned())
@@ -346,7 +347,7 @@ impl InboxList {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
-                                    .text_sm()
+                                    .fs_md()
                                     .when(row.unread, |el| {
                                         el.font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(rgb(palette.text))
@@ -357,7 +358,7 @@ impl InboxList {
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_xs()
+                                    .fs_xs()
                                     .text_color(rgb(palette.text3))
                                     .child(time),
                             ),
@@ -375,7 +376,7 @@ impl InboxList {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
-                                    .text_sm()
+                                    .fs_md()
                                     .text_color(rgb(palette.text2))
                                     .child(if row.subject.is_empty() {
                                         "—".to_owned()
@@ -405,7 +406,7 @@ impl InboxList {
                                             .overflow_hidden()
                                             .text_ellipsis()
                                             .whitespace_nowrap()
-                                            .text_xs()
+                                            .fs_xs()
                                             .text_color(rgb(palette.text3))
                                             .child(summary),
                                     ),

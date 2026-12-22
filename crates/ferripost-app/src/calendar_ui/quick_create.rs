@@ -1,6 +1,7 @@
 //! The quick-create popover:
 //! title, time, calendar — "More …" opens the full editor with the draft.
 
+use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
 use ferripost_core::i18n::StringKey;
@@ -121,7 +122,7 @@ impl gpui::Render for QuickCreate {
             .shadow_lg()
             .child(
                 div()
-                    .text_xs()
+                    .fs_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.accent))
                     .child(env.t(StringKey::CvQuickTitle)),
@@ -148,7 +149,7 @@ impl gpui::Render for QuickCreate {
             .child(
                 div()
                     .debug_selector(|| "quick-when".into())
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.text2))
                     .child(when_text),
             )
@@ -158,7 +159,7 @@ impl gpui::Render for QuickCreate {
                     .id("quick-allday")
                     .debug_selector(|| "quick-allday".into())
                     .cursor_pointer()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(if all_day { p.accent } else { p.text3 }))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.form = super::with_all_day(&this.form, !this.form.all_day);
@@ -172,7 +173,7 @@ impl gpui::Render for QuickCreate {
                     .id("quick-calendar")
                     .debug_selector(|| "quick-calendar".into())
                     .cursor_pointer()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.text3))
                     .on_click(cx.listener(|this, _, _, cx| {
                         let writable: Vec<i64> = this
@@ -210,7 +211,7 @@ impl gpui::Render for QuickCreate {
                             .py_1()
                             .rounded_md()
                             .bg(rgb(p.accent))
-                            .text_sm()
+                            .fs_md()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.on_accent))
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
@@ -223,7 +224,7 @@ impl gpui::Render for QuickCreate {
                             .id("quick-more")
                             .debug_selector(|| "quick-more".into())
                             .cursor_pointer()
-                            .text_sm()
+                            .fs_md()
                             .text_color(rgb(p.accent))
                             .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
                                 if let Some(cb) = &on_more {
@@ -238,7 +239,7 @@ impl gpui::Render for QuickCreate {
                             .id("quick-cancel")
                             .debug_selector(|| "quick-cancel".into())
                             .cursor_pointer()
-                            .text_sm()
+                            .fs_md()
                             .text_color(rgb(p.text3))
                             .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
                                 if let Some(cb) = &on_cancel {

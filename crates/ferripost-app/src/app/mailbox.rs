@@ -215,7 +215,12 @@ impl Shell {
     }
 
     pub(crate) fn read_failed(&mut self, cx: &mut Context<Self>) {
-        let text = t(self.state.read(cx).language, StringKey::SyncFailed);
+        self.toast_key(StringKey::SyncFailed, cx);
+    }
+
+    /// A short notice at the bottom of the window.
+    pub(crate) fn toast_key(&mut self, key: StringKey, cx: &mut Context<Self>) {
+        let text = t(self.state.read(cx).language, key);
         let now = chrono::Local::now().timestamp_millis();
         self.toasts
             .push(crate::chrome::Toast::info(1, text, now), now);

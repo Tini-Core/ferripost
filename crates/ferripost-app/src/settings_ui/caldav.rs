@@ -8,8 +8,9 @@
 use super::SettingsView;
 use super::address_books::render_address_books_panel;
 use super::events::SettingsAction;
-use super::rows::{MIN_FONT, link_text, switch_track};
+use super::rows::{link_text, switch_track};
 use crate::text_edit::TextField;
+use crate::type_scale::TypeScale as _;
 use crate::{calendar_ui::input_div, theme::Palette};
 use ferripost_core::i18n::{self, StringKey, t};
 use gpui::{Context, Div, FocusHandle, FontWeight, div, prelude::*, px, rgb};
@@ -44,13 +45,7 @@ impl SettingsView {
     ) -> Div {
         let lang = self.state.language;
         let theme = self.state.theme;
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .min_w_0()
-            .gap_3()
-            .text_size(px(MIN_FONT));
+        let mut panel = div().flex().flex_col().w_full().min_w_0().gap_3().fs_sm();
 
         // Connected account cards (falls back to simple name list if cards not hydrated).
         if !self.cal_account_cards.is_empty() {
@@ -94,14 +89,14 @@ impl SettingsView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(MIN_FONT))
+                                            .fs_sm()
                                             .text_color(rgb(p.text3))
                                             .child(format!("{} · {}", acc.username, acc.host)),
                                     ),
                             )
                             .child(
                                 div()
-                                    .text_size(px(MIN_FONT))
+                                    .fs_sm()
                                     .text_color(rgb(if failed { p.danger } else { p.success }))
                                     .child(status_text),
                             ),
@@ -111,7 +106,7 @@ impl SettingsView {
                     card = card.child(
                         div()
                             .debug_selector(move || format!("cal-account-err-{acc_id}"))
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .text_color(rgb(p.danger))
                             .child(err.clone()),
                     );
@@ -120,7 +115,7 @@ impl SettingsView {
                 if acc.pending_ops > 0 || acc.dead_ops > 0 {
                     card = card.child(
                         div()
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .text_color(rgb(if acc.dead_ops > 0 { p.danger } else { p.text3 }))
                             .child(format!(
                                 "Pending: {} · Failed ops: {}",
@@ -159,14 +154,14 @@ impl SettingsView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(MIN_FONT))
+                                            .fs_sm()
                                             .text_color(rgb(p.text))
                                             .child(cal.display_name.clone()),
                                     )
                                     .when(cal.read_only, |el| {
                                         el.child(
                                             div()
-                                                .text_size(px(MIN_FONT))
+                                                .fs_sm()
                                                 .text_color(rgb(p.text3))
                                                 .child(t(lang, StringKey::CalReadOnly)),
                                         )
@@ -273,12 +268,8 @@ impl SettingsView {
                     );
 
                 if let Some(status) = &acc.test_status {
-                    actions = actions.child(
-                        div()
-                            .text_size(px(MIN_FONT))
-                            .text_color(rgb(p.text2))
-                            .child(status.clone()),
-                    );
+                    actions =
+                        actions.child(div().fs_sm().text_color(rgb(p.text2)).child(status.clone()));
                 }
                 card = card.child(actions);
 
@@ -301,7 +292,7 @@ impl SettingsView {
                                     .border_1()
                                     .border_color(rgb(p.accent))
                                     .bg(rgb(p.content))
-                                    .text_size(px(MIN_FONT))
+                                    .fs_sm()
                                     .text_color(rgb(if has_pw { p.text } else { p.text3 }))
                                     .cursor_text()
                                     .on_click(cx.listener(|v, _, window, _| {
@@ -508,7 +499,7 @@ impl SettingsView {
             panel = panel.child(
                 div().flex().items_center().gap_3().children(buttons).child(
                     div()
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .text_color(rgb(p.text3))
                         .child(t(lang, StringKey::CalHttpsNote)),
                 ),
@@ -573,7 +564,7 @@ impl SettingsView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .text_color(rgb(p.text3))
                             .child(t(lang, StringKey::CalNote)),
                     ),
@@ -586,7 +577,7 @@ impl SettingsView {
                     el.child(
                         div()
                             .italic()
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .text_color(rgb(p.text3))
                             .child(t(lang, StringKey::CalEmpty)),
                     )

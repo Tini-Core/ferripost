@@ -3,6 +3,7 @@
 //! lights (84 px), with the sidebar toggle, Ferris brand, the centered
 //! Spotlight search trigger (`/` and `⌘K`) and the right-aligned AI status.
 
+use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
 use gpui::{
@@ -94,7 +95,7 @@ impl TopBar {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_sm()
+                    .fs_md()
                     .child(t(self.lang, StringKey::FrameSearch)),
             )
             .child(kbd_hint("/", palette, radius))
@@ -111,7 +112,7 @@ pub fn kbd_hint(label: &str, palette: &Palette, radius: f32) -> AnyElement {
         .border_color(rgb(palette.border))
         .rounded(px(radius.min(4.)))
         .px_1()
-        .text_xs()
+        .fs_xs()
         .text_color(rgb(palette.text3))
         .child(label.to_owned())
         .into_any_element()

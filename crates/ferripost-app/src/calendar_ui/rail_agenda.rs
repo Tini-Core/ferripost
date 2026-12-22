@@ -2,6 +2,7 @@
 //! the next events of today (and tomorrow) with time, color bar and join-link
 //! button. Click jumps to the event in the calendar view.
 
+use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
 use ferripost_core::i18n::StringKey;
@@ -198,7 +199,7 @@ impl RailAgenda {
                     .child(
                         div()
                             .flex_none()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.text3))
                             .child(time),
@@ -208,18 +209,22 @@ impl RailAgenda {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .text_sm()
+                            .fs_md()
                             .text_color(rgb(p.text))
                             .child(title.clone()),
                     )
                     .when(event.recurring || event.pending, |el| {
-                        el.child(div().flex_none().text_xs().text_color(rgb(p.text3)).child(
-                            format!(
-                                "{}{}",
-                                if event.recurring { "↻" } else { "" },
-                                if event.pending { "●" } else { "" }
-                            ),
-                        ))
+                        el.child(
+                            div()
+                                .flex_none()
+                                .fs_xs()
+                                .text_color(rgb(p.text3))
+                                .child(format!(
+                                    "{}{}",
+                                    if event.recurring { "↻" } else { "" },
+                                    if event.pending { "●" } else { "" }
+                                )),
+                        )
                     })
                     .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
                         if let Some(cb) = &on_open {
@@ -238,7 +243,7 @@ impl RailAgenda {
                         .debug_selector(|| format!("rail-agenda-join-{index}"))
                         .flex_none()
                         .cursor_pointer()
-                        .text_xs()
+                        .fs_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(p.accent))
                         .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
@@ -275,7 +280,7 @@ impl gpui::Render for RailAgenda {
                         .pt_2()
                         .border_t_1()
                         .border_color(rgb(p.border))
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .child(env.t(StringKey::CvTomorrow)),
                 );
@@ -287,7 +292,7 @@ impl gpui::Render for RailAgenda {
                 div()
                     .debug_selector(|| "rail-agenda-more".into())
                     .mt_2()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.text3))
                     .child(env.fmt(StringKey::CvMore, &[("n", &hidden.to_string())])),
             );
@@ -308,7 +313,7 @@ impl gpui::Render for RailAgenda {
                     .items_baseline()
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.accent))
                             .child(env.t(StringKey::RailAgendaHead)),
@@ -319,7 +324,7 @@ impl gpui::Render for RailAgenda {
                                 .id("rail-agenda-open")
                                 .debug_selector(|| "rail-agenda-open".into())
                                 .cursor_pointer()
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(p.text3))
                                 .on_click(cx.listener(
                                     move |_, _: &gpui::ClickEvent, window, cx| {
@@ -337,7 +342,7 @@ impl gpui::Render for RailAgenda {
                     div()
                         .debug_selector(|| "rail-agenda-none".into())
                         .mt_2()
-                        .text_xs()
+                        .fs_xs()
                         .italic()
                         .text_color(rgb(p.text3))
                         .child(env.t(StringKey::RailAgendaNone)),

@@ -16,6 +16,7 @@
 //! The pane and overlay rendering helpers live in
 //! [`crate::app::shell_panes`] to keep this file scannable.
 
+use crate::type_scale::TypeScale as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -284,7 +285,8 @@ pub struct Shell {
     pub(crate) threat_checks: std::collections::HashSet<i64>,
     pub(crate) inline_reply_thread: Option<String>,
     pub(crate) inline_reply_account: Option<i64>,
-    pub(crate) inline_reply_subscription: Option<[gpui::Subscription; 3]>,
+    pub(crate) inline_reply_subscription: Option<Vec<gpui::Subscription>>,
+    pub(crate) encryption_planning: crate::app::recipients::EncryptionPlanning,
     /// Saves what is being written shortly after the last change.
     pub(crate) draft_save: Option<gpui::Task<()>>,
     pub(crate) ferris_writing: Option<crate::app::ferris_writes::FerrisWriting>,
@@ -452,6 +454,7 @@ impl Shell {
             inline_reply_thread: None,
             inline_reply_account: None,
             inline_reply_subscription: None,
+            encryption_planning: Default::default(),
             ferris_writing: None,
             draft_save: None,
             focused_once: false,
@@ -1064,7 +1067,7 @@ impl gpui::Render for Shell {
                 state.text_scale,
             )
         };
-        window.set_rem_size(gpui::px(16.0 * text_scale));
+        window.set_rem_size(gpui::px(crate::type_scale::ROOT_FONT_SIZE * text_scale));
         let body = if onboarding {
             div()
                 .debug_selector(|| "onboarding".into())
@@ -1101,6 +1104,8 @@ impl gpui::Render for Shell {
             .size_full()
             .flex()
             .flex_col()
+            .font_family(crate::type_scale::UI_FONT)
+            .fs_md()
             .bg(rgb(palette.app))
             .text_color(rgb(palette.text))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {

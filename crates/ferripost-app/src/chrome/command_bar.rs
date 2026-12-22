@@ -3,6 +3,7 @@
 //! at ≤ 520 px only icons remain. It fires the same actions as the keys, so the
 //! reading pane stays the only place that changes threads.
 
+use crate::type_scale::TypeScale as _;
 use gpui::{
     AnyElement, Context, FocusHandle, IntoElement, Render, SharedString, Window, div, prelude::*,
     px, rgb,
@@ -380,7 +381,7 @@ impl CommandBar {
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()
-                                .text_sm()
+                                .fs_md()
                                 .text_color(rgb(color))
                                 .child(name.clone()),
                         )

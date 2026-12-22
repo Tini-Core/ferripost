@@ -5,6 +5,7 @@
 //! Save button stores it — both go through callbacks the composition root
 //! wires to the storage service.
 
+use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
 use ferripost_core::Language;
@@ -300,7 +301,7 @@ impl Render for MessageAttachments {
                 .child(
                     div()
                         .debug_selector(|| "message-attachments-loading".into())
-                        .text_sm()
+                        .fs_md()
                         .text_color(rgb(p.text3))
                         .child(self.env.t(StringKey::MailAttachmentsLoading)),
                 )
@@ -397,7 +398,7 @@ impl Render for MessageAttachments {
                             .px_1()
                             .rounded_md()
                             .bg(rgb(p.accent_subtle))
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.accent))
                             .child(badge),
@@ -407,7 +408,7 @@ impl Render for MessageAttachments {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .text_sm()
+                            .fs_md()
                             .text_color(rgb(p.text))
                             .child(filename),
                     )
@@ -415,7 +416,7 @@ impl Render for MessageAttachments {
                         el.child(
                             div()
                                 .flex_none()
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(p.text3))
                                 .child(size),
                         )
@@ -428,7 +429,7 @@ impl Render for MessageAttachments {
                             ))
                             .debug_selector(|| "attachment-save".into())
                             .flex_none()
-                            .text_xs()
+                            .fs_xs()
                             .when(
                                 save_state != AttachmentSaveState::Saving
                                     && save_state != AttachmentSaveState::Saved,
@@ -474,13 +475,13 @@ impl Render for MessageAttachments {
                     .gap_2()
                     .child(
                         div()
-                            .text_sm()
+                            .fs_md()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text2))
                             .child(count_label),
                     )
                     .when_some(total, |el, total| {
-                        el.child(div().text_xs().text_color(rgb(p.text3)).child(total))
+                        el.child(div().fs_xs().text_color(rgb(p.text3)).child(total))
                     }),
             )
             .child(div().flex().flex_wrap().gap_2().children(chips))

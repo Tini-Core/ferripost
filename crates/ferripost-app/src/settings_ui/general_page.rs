@@ -1,6 +1,7 @@
 //! Settings › General: language, appearance (theme miniatures, mode, text
 //! size, density), updates, keyboard and the expert switch.
 
+use crate::type_scale::TypeScale as _;
 use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, px, rgb};
 
 use ferripost_core::Language;
@@ -9,8 +10,7 @@ use ferripost_core::i18n::{StringKey, t};
 use crate::theme::{Mode, Palette, Theme};
 
 use super::rows::{
-    MIN_FONT, link_text, page_head, section_header, segment, segmented_track, setting_row,
-    switch_track,
+    link_text, page_head, section_header, segment, segmented_track, setting_row, switch_track,
 };
 use super::{ColorMode, Density, SettingsState, SettingsView, TextSize};
 
@@ -114,7 +114,7 @@ fn theme_picker(
                 .child(theme_swatch(theme, current_mode))
                 .child(
                     div()
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .font_weight(if selected {
                             gpui::FontWeight::SEMIBOLD
                         } else {

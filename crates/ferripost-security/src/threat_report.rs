@@ -164,7 +164,8 @@ mod tests {
 X-Spam-Flag: YES
 ', 1);
              INSERT INTO contact_stats(account_id, addr, sent_count)
-               VALUES (1, 'service@paypa1.com', 2);",
+               VALUES (1, 'service@paypa1.com', 2)
+               ON CONFLICT(account_id, addr) DO UPDATE SET sent_count = excluded.sent_count;",
         )
         .expect("database");
         let input = load_threat_input(&conn, 1)

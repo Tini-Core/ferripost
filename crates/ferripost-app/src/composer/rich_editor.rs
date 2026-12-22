@@ -6,11 +6,14 @@
 //! popover with `https://`/`mailto:` enforcement. Cursor, selection and
 //! typing come from [`crate::text_edit`]; formatting applies to the selection.
 
+use crate::chrome::sidebar::tooltip_for;
+use crate::type_scale::{LETTER_FONT, TypeScale as _};
+use crate::ui_kit::Look;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ferripost_core::i18n::StringKey;
-use gpui::{Context, FocusHandle, Window, actions, div, prelude::*, px, rgb};
+use gpui::{App, Context, FocusHandle, Window, actions, div, prelude::*, px, rgb};
 
 use super::ComposerEnv;
 use super::rich_document::{FontSizeStep, RichDocument};
@@ -65,6 +68,7 @@ pub struct RichEditorView {
     link_error: bool,
     link_focus: FocusHandle,
     link_wants_focus: bool,
+    min_height: f32,
     /// Take the keyboard once the editor is on screen.
     wants_focus: bool,
 }
@@ -98,7 +102,13 @@ impl RichEditorView {
             link_focus: cx.focus_handle(),
             link_wants_focus: false,
             wants_focus: false,
+            min_height: 140.,
         }
+    }
+
+    /// How much room an empty mail gets. Longer text makes the editor grow.
+    pub fn set_min_height(&mut self, height: f32) {
+        self.min_height = height;
     }
 
     pub fn set_locked(&mut self, locked: bool) {
@@ -339,7 +349,7 @@ impl RichEditorView {
             .border_1()
             .border_color(rgb(p.border))
             .bg(rgb(p.raised))
-            .text_sm()
+            .fs_md()
             .text_color(rgb(p.text))
             .shadow_md()
             .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
@@ -378,7 +388,7 @@ impl RichEditorView {
                 .mt(px(3.))
                 .border_t_1()
                 .border_color(rgb(p.border))
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.text2))
                 .on_mouse_down(
                     gpui::MouseButton::Left,
@@ -494,30 +504,6 @@ impl RichEditorView {
         }
         cx.stop_propagation();
     }
-
-    fn format_button(
-        &self,
-        cx: &Context<Self>,
-        id: &'static str,
-        label: String,
-        active: bool,
-        f: impl Fn(&mut Self, &mut Context<Self>) + 'static,
-    ) -> impl IntoElement {
-        let p = self.env.palette();
-        div()
-            .debug_selector(|| id.into())
-            .id(id)
-            .cursor_pointer()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .text_sm()
-            .text_color(rgb(if active { p.accent } else { p.text2 }))
-            .bg(rgb(if active { p.accent_subtle } else { p.raised }))
-            .hover(|el| el.bg(rgb(p.hover)))
-            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| f(this, cx)))
-            .child(label)
-    }
 }
 
 impl gpui::Render for RichEditorView {
@@ -529,24 +515,17 @@ impl gpui::Render for RichEditorView {
             window.focus(&self.link_focus);
         }
         let p = self.env.palette();
-        let format = self.core.doc.current_format();
         let tip = self
             .tip
             .as_ref()
             .map(|tip| self.render_tip(tip, cx).into_any_element());
-        let show_bar = self.show_format_bar;
-        let link_popover = self.link_popover;
-        let link_error = self.link_error;
-        let link_draft = self.link_draft.clone();
-        let has_link = format.link.is_some();
-
         div()
             .debug_selector(|| "rich-editor".into())
             .key_context("RichEditor")
-            .flex_none()
+            .flex_grow()
+            .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap_1()
             .on_action(cx.listener(|this, _: &ToggleFormatBar, _, cx| {
                 this.toggle_format_bar(cx);
             }))
@@ -567,161 +546,261 @@ impl gpui::Render for RichEditorView {
             .on_action(cx.listener(|this, _: &EditorLinkPopover, _, cx| {
                 this.open_link_popover(cx);
             }))
-            .when(show_bar, |el| {
-                el.child(
-                    div()
-                        .debug_selector(|| "format-bar".into())
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_1()
-                        .p_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .bg(rgb(p.pane))
-                        .child(self.format_button(
-                            cx,
-                            "format-bold",
-                            self.env.t(StringKey::ComposeBold).to_owned(),
-                            format.bold,
-                            |this, cx| this.toggle_bold(cx),
-                        ))
-                        .child(self.format_button(
-                            cx,
-                            "format-italic",
-                            self.env.t(StringKey::ComposeItalic).to_owned(),
-                            format.italic,
-                            |this, cx| this.toggle_italic(cx),
-                        ))
-                        .child(self.format_button(
-                            cx,
-                            "format-underline",
-                            self.env.t(StringKey::ComposeUnderline).to_owned(),
-                            format.underline,
-                            |this, cx| this.toggle_underline(cx),
-                        ))
-                        .child(self.format_button(
-                            cx,
-                            "format-size-small",
-                            self.env.t(StringKey::ComposeSizeSmall).to_owned(),
-                            format.size == FontSizeStep::Small,
-                            |this, cx| this.set_size(FontSizeStep::Small, cx),
-                        ))
-                        .child(self.format_button(
-                            cx,
-                            "format-size-normal",
-                            self.env.t(StringKey::ComposeSizeNormal).to_owned(),
-                            format.size == FontSizeStep::Normal,
-                            |this, cx| this.set_size(FontSizeStep::Normal, cx),
-                        ))
-                        .child(self.format_button(
-                            cx,
-                            "format-size-large",
-                            self.env.t(StringKey::ComposeSizeLarge).to_owned(),
-                            format.size == FontSizeStep::Large,
-                            |this, cx| this.set_size(FontSizeStep::Large, cx),
-                        ))
-                        .child(self.format_button(
-                            cx,
-                            "format-link",
-                            self.env.t(StringKey::ComposeLink).to_owned(),
-                            has_link,
-                            |this, cx| this.open_link_popover(cx),
-                        )),
-                )
-            })
-            .when(link_popover, |el| {
-                el.child(
-                    div()
-                        .debug_selector(|| "link-popover".into())
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .p_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .bg(rgb(p.raised))
-                        .on_key_down(
-                            cx.listener(|this, event, _, cx| this.handle_link_key(event, cx)),
-                        )
-                        .child(
-                            div()
-                                .debug_selector(|| "link-draft".into())
-                                .flex_1()
-                                .text_sm()
-                                .child(
-                                    TextField::new("link-url", &link_draft, p)
-                                        .placeholder("https://…")
-                                        .focus_handle(&self.link_focus)
-                                        .on_change({
-                                            let editor = cx.entity();
-                                            move |text, _, cx| {
-                                                editor.update(cx, |editor, cx| {
-                                                    editor.set_link_draft(text, cx);
-                                                });
-                                            }
-                                        }),
-                                ),
-                        )
-                        .when(link_error, |el| {
-                            el.child(
-                                div()
-                                    .debug_selector(|| "link-error".into())
-                                    .text_sm()
-                                    .text_color(rgb(p.danger))
-                                    .child(self.env.t(StringKey::ToastInvalidLink)),
-                            )
-                        })
-                        .child(
-                            div()
-                                .debug_selector(|| "link-apply".into())
-                                .id("link-apply")
-                                .cursor_pointer()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .text_sm()
-                                .text_color(rgb(p.accent))
-                                .hover(|el| el.bg(rgb(p.accent_subtle)))
-                                .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                                    this.apply_link_draft(cx);
-                                }))
-                                .child(self.env.t(StringKey::ComposeApply)),
-                        )
-                        .when(has_link, |el| {
-                            el.child(
-                                div()
-                                    .debug_selector(|| "link-remove".into())
-                                    .id("link-remove")
-                                    .cursor_pointer()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .text_sm()
-                                    .text_color(rgb(p.text3))
-                                    .hover(|el| el.text_color(rgb(p.danger)))
-                                    .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                                        this.remove_link(cx);
-                                    }))
-                                    .child(self.env.label("Link entfernen", "Remove link")),
-                            )
-                        }),
-                )
+            .when(self.show_format_bar || self.link_popover, |el| {
+                el.child(self.render_format_bar(cx))
             })
             .child(
                 text_area(self, cx)
                     .debug_selector(|| "editor-body".into())
                     .on_mouse_move(cx.listener(Self::hover_word))
-                    .p_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .bg(rgb(p.content)),
+                    .flex_grow()
+                    .min_h(px(self.min_height))
+                    .pt(px(12.))
+                    .pb(px(16.))
+                    // The font the mail goes out in.
+                    .font_family(LETTER_FONT)
+                    .fs_base()
+                    .line_height(gpui::relative(1.6))
+                    .text_color(rgb(p.text)),
             )
             .children(tip)
     }
+}
+
+impl RichEditorView {
+    fn render_format_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = self.env.look();
+        let p = look.palette;
+        let format = self.core.doc.current_format();
+        let toggle = |id: &'static str, label: &'static str, name: StringKey, active: bool| {
+            format_button(look, id, active)
+                .rounded(look.control())
+                .min_w(px(38.))
+                .tooltip(tooltip_for(
+                    self.env.t(name).to_owned(),
+                    None,
+                    self.env.language,
+                ))
+                .child(label)
+        };
+        let editor = cx.entity().downgrade();
+        let on_size = move |step: FontSizeStep| {
+            let editor = editor.clone();
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                let _ = editor.update(cx, |this, cx| this.set_size(step, cx));
+            }
+        };
+        let size = |id: &'static str, label: &'static str, name: StringKey, step: FontSizeStep| {
+            format_button(look, id, format.size == step)
+                .min_w(px(36.))
+                .px(px(8.))
+                .tooltip(tooltip_for(
+                    self.env.t(name).to_owned(),
+                    None,
+                    self.env.language,
+                ))
+                .on_click(on_size(step))
+                .child(label)
+        };
+        div()
+            .debug_selector(|| "format-bar".into())
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .mt(px(10.))
+            .px(px(12.))
+            .py(px(6.))
+            .border_y_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(p.pane))
+            .map(|el| {
+                if self.link_popover {
+                    return el.child(self.render_link_field(cx));
+                }
+                el.child(
+                    toggle("format-bold", "B", StringKey::ComposeBold, format.bold)
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                            this.toggle_bold(cx);
+                        })),
+                )
+                .child(
+                    toggle(
+                        "format-italic",
+                        "I",
+                        StringKey::ComposeItalic,
+                        format.italic,
+                    )
+                    .italic()
+                    .on_click(cx.listener(
+                        |this, _: &gpui::ClickEvent, _, cx| {
+                            this.toggle_italic(cx);
+                        },
+                    )),
+                )
+                .child(
+                    toggle(
+                        "format-underline",
+                        "U",
+                        StringKey::ComposeUnderline,
+                        format.underline,
+                    )
+                    .underline()
+                    .on_click(cx.listener(
+                        |this, _: &gpui::ClickEvent, _, cx| {
+                            this.toggle_underline(cx);
+                        },
+                    )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .child(
+                            size(
+                                "format-size-small",
+                                "A-",
+                                StringKey::ComposeSizeSmall,
+                                FontSizeStep::Small,
+                            )
+                            .fs_xs()
+                            .rounded_l(look.control()),
+                        )
+                        .child(
+                            size(
+                                "format-size-normal",
+                                "A",
+                                StringKey::ComposeSizeNormal,
+                                FontSizeStep::Normal,
+                            )
+                            .fs_md()
+                            .ml(px(-1.)),
+                        )
+                        .child(
+                            size(
+                                "format-size-large",
+                                "A+",
+                                StringKey::ComposeSizeLarge,
+                                FontSizeStep::Large,
+                            )
+                            .fs_lg()
+                            .ml(px(-1.))
+                            .rounded_r(look.control()),
+                        ),
+                )
+                .child(
+                    toggle(
+                        "format-link",
+                        self.env.t(StringKey::ComposeLink),
+                        StringKey::ComposeLink,
+                        format.link.is_some(),
+                    )
+                    .on_click(cx.listener(
+                        |this, _: &gpui::ClickEvent, _, cx| {
+                            this.open_link_popover(cx);
+                        },
+                    )),
+                )
+            })
+            .child(
+                format_button(look, "format-close", false)
+                    .ml_auto()
+                    .min_w(px(38.))
+                    .rounded(look.control())
+                    .tooltip(tooltip_for(
+                        self.env.t(StringKey::ComposeHideFormatting).to_owned(),
+                        None,
+                        self.env.language,
+                    ))
+                    .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                        if this.link_popover {
+                            this.close_link_popover(cx);
+                        } else {
+                            this.toggle_format_bar(cx);
+                        }
+                    }))
+                    .child("×"),
+            )
+    }
+
+    /// The address of a link, in place of the other format buttons.
+    fn render_link_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = self.env.look();
+        let p = look.palette;
+        let editor = cx.entity();
+        div()
+            .debug_selector(|| "link-popover".into())
+            .flex_1()
+            .min_w(px(270.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .on_key_down(cx.listener(|this, event, _, cx| this.handle_link_key(event, cx)))
+            .child(
+                div()
+                    .debug_selector(|| "link-draft".into())
+                    .flex_1()
+                    .min_w(px(120.))
+                    .child(
+                        TextField::new("link-url", &self.link_draft, p)
+                            .placeholder("https://…")
+                            .focus_handle(&self.link_focus)
+                            .boxed()
+                            .on_change(move |text, _, cx| {
+                                editor.update(cx, |editor, cx| editor.set_link_draft(text, cx));
+                            }),
+                    ),
+            )
+            .when(self.link_error, |el| {
+                el.child(
+                    div()
+                        .debug_selector(|| "link-error".into())
+                        .fs_sm()
+                        .text_color(rgb(p.danger))
+                        .child(self.env.t(StringKey::ToastInvalidLink)),
+                )
+            })
+            .child(
+                format_button(look, "link-apply", false)
+                    .rounded(look.control())
+                    .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                        this.apply_link_draft(cx);
+                    }))
+                    .child(self.env.t(StringKey::ComposeApply)),
+            )
+            .when(self.core.doc.current_format().link.is_some(), |el| {
+                el.child(
+                    format_button(look, "link-remove", false)
+                        .rounded(look.control())
+                        .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                            this.remove_link(cx);
+                        }))
+                        .child(self.env.label("Link entfernen", "Remove link")),
+                )
+            })
+    }
+}
+
+/// A button of the format bar.
+fn format_button(look: Look, id: &'static str, active: bool) -> gpui::Stateful<gpui::Div> {
+    let p = look.palette;
+    div()
+        .debug_selector(move || id.into())
+        .id(id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(32.))
+        .px(px(11.))
+        .cursor_pointer()
+        .fs_sm()
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .border_1()
+        .border_color(rgb(if active { p.accent } else { p.border_strong }))
+        .bg(rgb(if active { p.accent_subtle } else { p.content }))
+        .hover(|el| el.bg(rgb(p.hover)))
 }
 
 impl TextHost for RichEditorView {

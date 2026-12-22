@@ -1,5 +1,6 @@
 //! Settings › Privacy & security and Settings › Help.
 
+use crate::type_scale::TypeScale as _;
 use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, px, rgb};
 
 use ferripost_core::i18n::{StringKey, fmt, t};
@@ -7,8 +8,8 @@ use ferripost_core::i18n::{StringKey, fmt, t};
 use crate::theme::Palette;
 
 use super::rows::{
-    MIN_FONT, NoteTone, block_row, link_text, note_line, org_locked_badge, page_head,
-    section_header, segment, segmented_track, setting_row, switch_track,
+    NoteTone, block_row, link_text, note_line, org_locked_badge, page_head, section_header,
+    segment, segmented_track, setting_row, switch_track,
 };
 use super::{SettingsState, SettingsView};
 
@@ -183,7 +184,7 @@ pub fn render_privacy(
                         .gap_2()
                         .child(
                             div()
-                                .text_size(px(MIN_FONT))
+                                .fs_sm()
                                 .text_color(rgb(p.text2))
                                 .child(t(lang, StringKey::PgpIntro)),
                         )
@@ -192,7 +193,7 @@ pub fn render_privacy(
                                 .px_1()
                                 .rounded(px(3.))
                                 .bg(rgb(p.accent_subtle))
-                                .text_size(px(MIN_FONT))
+                                .fs_sm()
                                 .text_color(rgb(p.accent))
                                 .child(t(lang, StringKey::PgpPqBadge)),
                         ),
@@ -361,7 +362,7 @@ pub fn render_privacy(
                     .gap_2()
                     .child(
                         div()
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .text_color(rgb(p.text2))
                             .child(t(lang, StringKey::SmimeCertsHead)),
                     )
@@ -402,13 +403,13 @@ pub fn render_privacy(
                     .gap_2()
                     .child(
                         div()
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .text_color(rgb(p.text2))
                             .child(t(lang, StringKey::TechNetTitle)),
                     )
                     .child(
                         div()
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .text_color(rgb(p.text3))
                             .child(t(lang, StringKey::TechNetCap)),
                     )

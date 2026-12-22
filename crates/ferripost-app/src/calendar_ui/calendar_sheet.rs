@@ -2,6 +2,7 @@
 //! toggle, Today/Prev/Next buttons, formatted date range, New Event CTA) plus
 //! switching between `TimeGrid`, `MonthGrid` and `DeclinedList`.
 
+use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
 use chrono::NaiveDate;
@@ -576,7 +577,7 @@ impl CalendarSheet {
                         .cursor_pointer()
                         .px_2()
                         .py_1()
-                        .text_xs()
+                        .fs_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .rounded_sm()
                         .when(active, |el| {
@@ -652,7 +653,7 @@ impl CalendarSheet {
                     .px_2()
                     .py_1()
                     .rounded_sm()
-                    .text_sm()
+                    .fs_md()
                     .text_color(rgb(if today_shown { p.accent } else { p.text2 }))
                     .when(today_shown, |el| el.font_weight(FontWeight::SEMIBOLD))
                     .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
@@ -667,7 +668,7 @@ impl CalendarSheet {
                     .debug_selector(|| "cal-title".into())
                     .min_w(px(0.))
                     .truncate()
-                    .text_lg()
+                    .fs_lg()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(p.text))
                     .child(title),
@@ -676,7 +677,7 @@ impl CalendarSheet {
                 el.child(
                     div()
                         .debug_selector(|| "cal-week-label".into())
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .child(week_label(env.lang, days[0])),
                 )
@@ -692,7 +693,7 @@ impl CalendarSheet {
                         .items_center()
                         .gap_1p5()
                         .cursor_pointer()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text2))
                         .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
                             if let Some(cb) = &on_toggle {
@@ -733,7 +734,7 @@ impl CalendarSheet {
                     .px_3()
                     .py_1()
                     .rounded_md()
-                    .text_sm()
+                    .fs_md()
                     .font_weight(FontWeight::MEDIUM)
                     .when(can_create, |el| {
                         el.bg(rgb(p.accent))
@@ -817,7 +818,7 @@ impl CalendarSheet {
                     .child(
                         div()
                             .debug_selector(|| format!("dc-countdown-{i}"))
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text2))
                             .child(env.fmt(
                                 held_key,
@@ -830,7 +831,7 @@ impl CalendarSheet {
                             .id(crate::calendar_ui::blocks::named_id("dc-undo", i))
                             .debug_selector(|| format!("dc-undo-{i}"))
                             .cursor_pointer()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.accent))
                             .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
@@ -846,7 +847,7 @@ impl CalendarSheet {
                             .id(crate::calendar_ui::blocks::named_id("dc-restore-now", i))
                             .debug_selector(|| format!("dc-restore-now-{i}"))
                             .cursor_pointer()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
                                 if let Some(cb) = &on_action {
@@ -871,7 +872,7 @@ impl CalendarSheet {
                             .rounded_sm()
                             .border_1()
                             .border_color(rgb(p.border))
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.text))
                             .on_click(cx.listener(
@@ -892,7 +893,7 @@ impl CalendarSheet {
                             .id(crate::calendar_ui::blocks::named_id("dc-delete", i))
                             .debug_selector(|| format!("dc-delete-{i}"))
                             .cursor_pointer()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
                                 if let Some(cb) = &on_action {
@@ -918,7 +919,7 @@ impl CalendarSheet {
                         .cursor_pointer()
                         .px_3()
                         .py_1p5()
-                        .text_sm()
+                        .fs_md()
                         .text_color(rgb(p.text))
                         .on_click(cx.listener(
                             move |this: &mut Self, _: &gpui::ClickEvent, window, cx| {
@@ -981,7 +982,7 @@ impl CalendarSheet {
                                             .gap_2()
                                             .child(
                                                 div()
-                                                    .text_sm()
+                                                    .fs_md()
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(rgb(p.text))
                                                     .child(title),
@@ -989,7 +990,7 @@ impl CalendarSheet {
                                             .when(event.repeats, |el| {
                                                 el.child(
                                                     div()
-                                                        .text_xs()
+                                                        .fs_xs()
                                                         .text_color(rgb(p.text3))
                                                         .border_1()
                                                         .border_color(rgb(p.border))
@@ -1001,12 +1002,12 @@ impl CalendarSheet {
                                     )
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .fs_xs()
                                             .text_color(rgb(p.text3))
                                             .child(format!("{when} · {organizer} · {declined_at}")),
                                     )
                                     .when_some(event.restore_error.clone(), |el, err| {
-                                        el.child(div().text_xs().text_color(rgb(p.danger)).child(
+                                        el.child(div().fs_xs().text_color(rgb(p.danger)).child(
                                             env.fmt(
                                                 StringKey::DcRestoreFailed,
                                                 &[("reason", &err)],
@@ -1046,14 +1047,14 @@ impl CalendarSheet {
                             .gap_1()
                             .child(
                                 div()
-                                    .text_lg()
+                                    .fs_lg()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.text))
                                     .child(env.t(StringKey::DcTitle)),
                             )
                             .child(
                                 div()
-                                    .text_sm()
+                                    .fs_md()
                                     .text_color(rgb(p.text3))
                                     .child(env.t(StringKey::DcExplain)),
                             ),
@@ -1063,7 +1064,7 @@ impl CalendarSheet {
                             .id("dc-back")
                             .debug_selector(|| "dc-back".into())
                             .cursor_pointer()
-                            .text_sm()
+                            .fs_md()
                             .text_color(rgb(p.accent))
                             .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
                                 if let Some(cb) = &on_close {
@@ -1084,7 +1085,7 @@ impl CalendarSheet {
                                     .gap_2()
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .fs_xs()
                                             .text_color(rgb(p.text2))
                                             .child(env.fmt(
                                                 StringKey::DcEmptyConfirm,
@@ -1100,7 +1101,7 @@ impl CalendarSheet {
                                             .py_1()
                                             .rounded_sm()
                                             .bg(rgb(p.danger))
-                                            .text_xs()
+                                            .fs_xs()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(rgb(0xffffff))
                                             .on_click(cx.listener(
@@ -1119,7 +1120,7 @@ impl CalendarSheet {
                                             .id("dc-empty-cancel")
                                             .debug_selector(|| "dc-empty-cancel".into())
                                             .cursor_pointer()
-                                            .text_xs()
+                                            .fs_xs()
                                             .text_color(rgb(p.text3))
                                             .on_click(cx.listener(|this: &mut Self, _, _, cx| {
                                                 this.confirm_empty = false;
@@ -1139,7 +1140,7 @@ impl CalendarSheet {
                                     .rounded_sm()
                                     .border_1()
                                     .border_color(rgb(p.border))
-                                    .text_xs()
+                                    .fs_xs()
                                     .text_color(rgb(p.text2))
                                     .on_click(cx.listener(|this: &mut Self, _, _, cx| {
                                         this.confirm_empty = true;
@@ -1158,7 +1159,7 @@ impl CalendarSheet {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_sm()
+                        .fs_md()
                         .italic()
                         .text_color(rgb(p.text3))
                         .child(env.t(StringKey::DcEmptyList)),
@@ -1204,7 +1205,7 @@ impl gpui::Render for CalendarSheet {
                         div()
                             .px_4()
                             .py_2()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .child(env.t(StringKey::CvNoCalendars)),
                     )
@@ -1224,14 +1225,14 @@ impl gpui::Render for CalendarSheet {
                 .gap_2()
                 .child(
                     div()
-                        .text_lg()
+                        .fs_lg()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(p.text))
                         .child(env.t(StringKey::CvNoAccount)),
                 )
                 .child(
                     div()
-                        .text_sm()
+                        .fs_md()
                         .text_color(rgb(p.text3))
                         .child(env.t(StringKey::CvNoAccountSub)),
                 )
@@ -1246,7 +1247,7 @@ impl gpui::Render for CalendarSheet {
                         .rounded_md()
                         .border_1()
                         .border_color(rgb(p.border))
-                        .text_sm()
+                        .fs_md()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(p.accent))
                         .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {

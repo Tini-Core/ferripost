@@ -7,6 +7,7 @@
 //! "Stop waiting" (`D`) drops the follow-up. Once nudged today, the composer
 //! is replaced by the "Nudged today" note.
 
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::StringKey;
 use gpui::prelude::*;
 use gpui::{App, Entity, FontWeight, Window, actions, div, px, rgb};
@@ -218,13 +219,13 @@ impl Render for WaitingSheet {
                 .child(
                     div()
                         .debug_selector(|| "waiting-sheet-empty".into())
-                        .text_lg()
+                        .fs_lg()
                         .text_color(rgb(p.text2))
                         .child(self.env.t(StringKey::WaitingEmpty)),
                 )
                 .child(
                     div()
-                        .text_sm()
+                        .fs_md()
                         .text_color(rgb(p.text3))
                         .child(self.env.t(StringKey::WaitingEmptySub)),
                 );
@@ -278,7 +279,7 @@ impl Render for WaitingSheet {
                     .child(
                         div()
                             .debug_selector(|| "waiting-sheet-subject".into())
-                            .text_xl()
+                            .fs_xl()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.text))
                             .child(subject),
@@ -286,7 +287,7 @@ impl Render for WaitingSheet {
                     .child(
                         div()
                             .mt_1()
-                            .text_sm()
+                            .fs_md()
                             .text_color(rgb(p.text3))
                             .child(format!("{} {to} · {sent}", self.env.t(StringKey::YouArrow))),
                     )
@@ -305,7 +306,7 @@ impl Render for WaitingSheet {
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_xs()
+                                    .fs_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.accent))
                                     .child(self.env.t(StringKey::Silence)),
@@ -322,14 +323,14 @@ impl Render for WaitingSheet {
                                 .gap_2()
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .fs_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(p.accent))
                                         .child(self.env.t(StringKey::NudgeLabel)),
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .fs_xs()
                                         .text_color(rgb(p.text3))
                                         .child(self.env.t(StringKey::NudgeSub)),
                                 ),
@@ -365,7 +366,7 @@ impl Render for WaitingSheet {
                                                 .py_1()
                                                 .rounded_md()
                                                 .bg(rgb(p.accent))
-                                                .text_sm()
+                                                .fs_md()
                                                 .text_color(rgb(p.on_accent))
                                                 .on_click(cx.listener(
                                                     |this, _: &gpui::ClickEvent, _, cx| {
@@ -385,7 +386,7 @@ impl Render for WaitingSheet {
                                                 .flex()
                                                 .items_center()
                                                 .gap_2()
-                                                .text_sm()
+                                                .fs_md()
                                                 .text_color(rgb(p.text3))
                                                 .on_click(cx.listener(
                                                     |this, _: &gpui::ClickEvent, _, cx| {
@@ -399,7 +400,7 @@ impl Render for WaitingSheet {
                                                         .border_1()
                                                         .border_color(rgb(p.border))
                                                         .rounded_md()
-                                                        .text_xs()
+                                                        .fs_xs()
                                                         .child("D"),
                                                 )
                                                 .child(self.env.t(StringKey::StopWaiting)),
@@ -423,7 +424,7 @@ impl Render for WaitingSheet {
                                 .child(
                                     div()
                                         .flex_none()
-                                        .text_xs()
+                                        .fs_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(p.accent))
                                         .child(self.env.t(StringKey::NudgedToday)),
@@ -439,7 +440,7 @@ impl Render for WaitingSheet {
                     .child(hairline(p))
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text3))
                             .child(self.env.t(StringKey::OriginalSentMail)),

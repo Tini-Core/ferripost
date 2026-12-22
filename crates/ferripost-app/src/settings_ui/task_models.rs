@@ -1,12 +1,12 @@
 //! TaskModels pickers (`triage`, `draft`, `decision`, `stt`, `searchModel`)
 //! for Settings › Ferris.
 
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::{StringKey, t};
 use gpui::{Context, Div, div, prelude::*, px, rgb};
 
 use super::SettingsView;
 use super::events::SettingsAction;
-use super::rows::MIN_FONT;
 use crate::text_edit::TextField;
 use crate::theme::Palette;
 
@@ -100,7 +100,7 @@ pub fn render_task_model_picker(
                 .border_1()
                 .border_color(rgb(p.border))
                 .bg(rgb(p.raised))
-                .text_size(px(MIN_FONT))
+                .fs_sm()
                 .text_color(rgb(p.text))
                 .when_some(next_choice, |el, next_id| {
                     let cur_m = cur_model.clone();
@@ -148,7 +148,7 @@ pub fn render_task_model_picker(
                         .border_1()
                         .border_color(rgb(p.border))
                         .bg(rgb(p.raised))
-                        .text_sm()
+                        .fs_md()
                         .text_color(rgb(if cur_model.is_empty() {
                             p.text3
                         } else {

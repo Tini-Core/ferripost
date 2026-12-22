@@ -6,6 +6,7 @@
 //! The dialog owns the [`ErrorLog`] snapshot and emits events; the host
 //! writes the clipboard and opens URLs.
 
+use crate::type_scale::TypeScale as _;
 use std::cell::Cell;
 
 use ferripost_core::i18n::{self, StringKey};
@@ -252,7 +253,7 @@ impl ReportProblemDialog {
                     .child(
                         div()
                             .flex_1()
-                            .text_base()
+                            .fs_base()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(self.env.t(StringKey::ReportTitle)),
                     )
@@ -270,13 +271,13 @@ impl ReportProblemDialog {
             )
             .child(
                 div()
-                    .text_sm()
+                    .fs_md()
                     .text_color(rgb(p.text2))
                     .child(self.env.t(StringKey::ReportIntro)),
             )
             .child(
                 div()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.text3))
                     .child(self.env.t(StringKey::ReportDescribe)),
             )
@@ -292,7 +293,7 @@ impl ReportProblemDialog {
                 cx,
                 |v| &mut v.description,
             ))
-            .child(div().text_xs().text_color(rgb(p.text3)).child(i18n::fmt(
+            .child(div().fs_xs().text_color(rgb(p.text3)).child(i18n::fmt(
                 self.env.language,
                 StringKey::ReportPreview,
                 &[("n", &self.log.len().to_string())],
@@ -308,7 +309,7 @@ impl ReportProblemDialog {
                     .border_color(rgb(p.border))
                     .bg(rgb(p.pane))
                     .p_3()
-                    .text_xs()
+                    .fs_xs()
                     .child(self.report()),
             );
         // Actions.
@@ -328,7 +329,7 @@ impl ReportProblemDialog {
                     .py_2()
                     .rounded_md()
                     .bg(rgb(p.accent))
-                    .text_sm()
+                    .fs_md()
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(rgb(p.on_accent))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -348,7 +349,7 @@ impl ReportProblemDialog {
                     .rounded_md()
                     .border_1()
                     .border_color(rgb(p.border))
-                    .text_sm()
+                    .fs_md()
                     .text_color(rgb(p.text2))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.copy(cx)))
                     .child(self.env.t(StringKey::ReportCopy)),
@@ -361,7 +362,7 @@ impl ReportProblemDialog {
                     .px_3()
                     .py_2()
                     .rounded_md()
-                    .text_sm()
+                    .fs_md()
                     .text_color(rgb(if self.log.is_empty() {
                         p.text3
                     } else {
@@ -382,7 +383,7 @@ impl ReportProblemDialog {
                     .rounded_md()
                     .border_1()
                     .border_color(rgb(p.border))
-                    .text_sm()
+                    .fs_md()
                     .text_color(rgb(p.text2))
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
                     .child(self.env.t(StringKey::ReportClose)),
@@ -392,7 +393,7 @@ impl ReportProblemDialog {
             el.child(
                 div()
                     .debug_selector(|| "report-problem-status".into())
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.text3))
                     .child(status),
             )

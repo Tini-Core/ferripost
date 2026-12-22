@@ -1,12 +1,13 @@
 //! OpenPGP & S/MIME key/certificate management controls for Settings › Privacy
 
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::{self, StringKey, t};
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
 use zeroize::Zeroizing;
 
 use super::SettingsView;
 use super::events::SettingsAction;
-use super::rows::{MIN_FONT, link_text};
+use super::rows::link_text;
 use crate::theme::Palette;
 
 fn short_fpr(fpr: &str) -> String {
@@ -78,7 +79,7 @@ pub fn render_pgp_keys_panel(
                                     .gap_2()
                                     .child(
                                         div()
-                                            .text_size(px(MIN_FONT))
+                                            .fs_sm()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(rgb(p.text))
                                             .child(acc.email.clone()),
@@ -90,7 +91,7 @@ pub fn render_pgp_keys_panel(
                                                 .py_0p5()
                                                 .rounded_sm()
                                                 .bg(rgb(p.accent_subtle))
-                                                .text_size(px(MIN_FONT))
+                                                .fs_sm()
                                                 .text_color(rgb(p.accent))
                                                 .child(t(lang, StringKey::PgpPqBadge)),
                                         )
@@ -98,7 +99,7 @@ pub fn render_pgp_keys_panel(
                             )
                             .child(
                                 div()
-                                    .text_size(px(MIN_FONT))
+                                    .fs_sm()
                                     .text_color(rgb(p.text3))
                                     .child(short_fpr(&fpr)),
                             ),
@@ -200,7 +201,7 @@ pub fn render_pgp_keys_panel(
                     .py_1()
                     .child(
                         div()
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .text_color(rgb(p.text2))
                             .child(acc.email.clone()),
                     )
@@ -262,7 +263,7 @@ pub fn render_pgp_keys_panel(
                 .gap_1()
                 .child(
                     div()
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.text))
                         .child(code.clone()),
@@ -309,7 +310,7 @@ pub fn render_pgp_keys_panel(
                         .border_1()
                         .border_color(rgb(p.border))
                         .bg(rgb(p.raised))
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .text_color(rgb(if has_armor { p.text } else { p.text3 }))
                         .cursor_text()
                         .on_click(cx.listener(|v, _, window, _| {
@@ -337,7 +338,7 @@ pub fn render_pgp_keys_panel(
                         .border_1()
                         .border_color(rgb(p.border))
                         .bg(rgb(p.raised))
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .text_color(rgb(if masked.is_empty() { p.text3 } else { p.text }))
                         .cursor_text()
                         .on_click(cx.listener(|v, _, window, _| {
@@ -422,7 +423,7 @@ pub fn render_pgp_keys_panel(
                 div()
                     .id("pgp-peers-toggle")
                     .cursor_pointer()
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .text_color(rgb(p.text2))
                     .on_click(cx.listener(|v, _, _, cx| {
                         v.pgp_peers_open = !v.pgp_peers_open;
@@ -465,7 +466,7 @@ pub fn render_pgp_keys_panel(
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .child(div().text_color(rgb(p.text)).child(peer.address.clone()))
                     .child(div().text_color(rgb(p.text3)).child(format!(
                         "{} · {}",
@@ -511,14 +512,14 @@ pub fn render_smime_certs_panel(
                         .flex_col()
                         .child(
                             div()
-                                .text_size(px(MIN_FONT))
+                                .fs_sm()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.text))
                                 .child(cert.subject.clone()),
                         )
                         .child(
                             div()
-                                .text_size(px(MIN_FONT))
+                                .fs_sm()
                                 .text_color(rgb(p.text3))
                                 .child(format!("{} · {}", cert.issuer, cert.valid_until)),
                         ),
@@ -554,7 +555,7 @@ pub fn render_smime_certs_panel(
                     .border_1()
                     .border_color(rgb(p.border))
                     .bg(rgb(p.raised))
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .text_color(rgb(if masked.is_empty() { p.text3 } else { p.text }))
                     .cursor_text()
                     .on_click(cx.listener(|v, _, window, _| {

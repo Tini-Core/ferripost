@@ -2,6 +2,7 @@
 //! organizer keeping the time (DECLINECOUNTER) and AI-extracted meeting
 //! suggestions.
 
+use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
 use ferripost_core::i18n::StringKey;
@@ -177,7 +178,7 @@ impl gpui::Render for ProposalCard {
             .child(
                 div()
                     .debug_selector(|| "ot-kicker".into())
-                    .text_xs()
+                    .fs_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.accent))
                     .child(head),
@@ -185,7 +186,7 @@ impl gpui::Render for ProposalCard {
             .child(
                 div()
                     .debug_selector(|| "inv-title".into())
-                    .text_lg()
+                    .fs_lg()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
                     .child(title),
@@ -206,12 +207,12 @@ impl gpui::Render for ProposalCard {
                             .child(
                                 div()
                                     .w(px(72.))
-                                    .text_xs()
+                                    .fs_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.text3))
                                     .child(env.t(StringKey::IcRowWhen)),
                             )
-                            .child(div().flex_1().text_sm().text_color(rgb(p.text)).child(
+                            .child(div().flex_1().fs_md().text_color(rgb(p.text)).child(
                                 if counter.status == CounterStatus::Kept {
                                     current.clone()
                                 } else {
@@ -231,7 +232,7 @@ impl gpui::Render for ProposalCard {
                             .py_1p5()
                             .rounded_md()
                             .bg(rgb(p.hover))
-                            .text_sm()
+                            .fs_md()
                             .italic()
                             .text_color(rgb(p.text2))
                             .child(format!("“{comment}”")),
@@ -262,7 +263,7 @@ impl gpui::Render for ProposalCard {
                                 .py_1p5()
                                 .rounded_md()
                                 .bg(rgb(p.accent))
-                                .text_sm()
+                                .fs_md()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.on_accent))
                                 .when(busy, |el| el.opacity(0.5))
@@ -285,7 +286,7 @@ impl gpui::Render for ProposalCard {
                                 .rounded_md()
                                 .border_1()
                                 .border_color(rgb(p.border))
-                                .text_sm()
+                                .fs_md()
                                 .text_color(rgb(p.text))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.set_keeping(true, cx);
@@ -299,7 +300,7 @@ impl gpui::Render for ProposalCard {
                                     .id("proposal-open")
                                     .debug_selector(|| "proposal-open".into())
                                     .cursor_pointer()
-                                    .text_sm()
+                                    .fs_md()
                                     .text_color(rgb(p.accent))
                                     .on_click(cx.listener(
                                         move |_, _: &gpui::ClickEvent, window, cx| {
@@ -316,7 +317,7 @@ impl gpui::Render for ProposalCard {
                     div()
                         .debug_selector(|| "inv-tell".into())
                         .mt_2()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .child(env.fmt(
                             StringKey::OtPropDecideNote,
@@ -337,7 +338,7 @@ impl gpui::Render for ProposalCard {
                         .mt_3()
                         .child(
                             div()
-                                .text_xs()
+                                .fs_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.text3))
                                 .child(env.fmt(StringKey::OtPropMessageTo, &[("name", &first)])),
@@ -374,7 +375,7 @@ impl gpui::Render for ProposalCard {
                                         .py_1p5()
                                         .rounded_md()
                                         .bg(rgb(p.accent))
-                                        .text_sm()
+                                        .fs_md()
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(p.on_accent))
                                         .when(busy, |el| el.opacity(0.5))
@@ -396,7 +397,7 @@ impl gpui::Render for ProposalCard {
                                         .id("proposal-keep-back")
                                         .debug_selector(|| "proposal-keep-back".into())
                                         .cursor_pointer()
-                                        .text_sm()
+                                        .fs_md()
                                         .text_color(rgb(p.text3))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.set_keeping(false, cx);
@@ -425,11 +426,11 @@ impl gpui::Render for ProposalCard {
                         .py_1p5()
                         .rounded_md()
                         .bg(rgb(p.warning_subtle))
-                        .child(div().text_xs().child("🕐"))
+                        .child(div().fs_xs().child("🕐"))
                         .child(
                             div()
                                 .flex_1()
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(p.text2))
                                 .child(env.fmt(
                                     held_key,
@@ -446,7 +447,7 @@ impl gpui::Render for ProposalCard {
                                 .id("inv-undo")
                                 .debug_selector(|| "inv-undo".into())
                                 .cursor_pointer()
-                                .text_xs()
+                                .fs_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.accent))
                                 .on_click(cx.listener(
@@ -463,7 +464,7 @@ impl gpui::Render for ProposalCard {
                                 .id("inv-send-now")
                                 .debug_selector(|| "inv-send-now".into())
                                 .cursor_pointer()
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(p.text3))
                                 .on_click(cx.listener(
                                     move |_, _: &gpui::ClickEvent, window, cx| {
@@ -575,7 +576,7 @@ impl gpui::Render for KeptCard {
                 .rounded_md()
                 .border_1()
                 .border_color(rgb(p.border))
-                .text_sm()
+                .fs_md()
                 .font_weight(FontWeight::MEDIUM)
                 .when(active, |el| {
                     el.bg(rgb(p.accent_subtle)).text_color(rgb(p.accent))
@@ -605,7 +606,7 @@ impl gpui::Render for KeptCard {
             .child(
                 div()
                     .debug_selector(|| "ot-kicker".into())
-                    .text_xs()
+                    .fs_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.accent))
                     .child(env.fmt(StringKey::OtKeepsHead, &[("name", &organizer)])),
@@ -613,7 +614,7 @@ impl gpui::Render for KeptCard {
             .child(
                 div()
                     .debug_selector(|| "inv-title".into())
-                    .text_lg()
+                    .fs_lg()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
                     .child(title),
@@ -622,7 +623,7 @@ impl gpui::Render for KeptCard {
                 el.child(
                     div()
                         .debug_selector(|| "inv-sub".into())
-                        .text_sm()
+                        .fs_md()
                         .text_color(rgb(p.text3))
                         .child(when),
                 )
@@ -636,7 +637,7 @@ impl gpui::Render for KeptCard {
                         .py_1p5()
                         .rounded_md()
                         .bg(rgb(p.hover))
-                        .text_sm()
+                        .fs_md()
                         .italic()
                         .text_color(rgb(p.text2))
                         .child(format!("“{comment}”")),
@@ -676,7 +677,7 @@ impl gpui::Render for KeptCard {
                     div()
                         .debug_selector(|| "inv-tell".into())
                         .mt_2()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .child(env.t(StringKey::OtKeepsNote)),
                 )
@@ -787,7 +788,7 @@ impl gpui::Render for EventSuggestionCard {
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.ferris))
                             .child(crate::icons::ferris_static(
@@ -800,7 +801,7 @@ impl gpui::Render for EventSuggestionCard {
                     .child(
                         div()
                             .debug_selector(|| "suggestion-kind".into())
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.text3))
                             .border_1()
@@ -814,7 +815,7 @@ impl gpui::Render for EventSuggestionCard {
             .child(
                 div()
                     .debug_selector(|| "suggestion-title".into())
-                    .text_lg()
+                    .fs_lg()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
                     .child(s.title.clone()),
@@ -824,12 +825,12 @@ impl gpui::Render for EventSuggestionCard {
                     .debug_selector(|| "suggestion-when".into())
                     .flex()
                     .gap_2()
-                    .text_sm()
+                    .fs_md()
                     .child(
                         div()
                             .flex_none()
                             .w(px(52.))
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text3))
                             .child(env.t(StringKey::EventSuggestWhen)),
@@ -842,12 +843,12 @@ impl gpui::Render for EventSuggestionCard {
                         .debug_selector(|| "suggestion-where".into())
                         .flex()
                         .gap_2()
-                        .text_sm()
+                        .fs_md()
                         .child(
                             div()
                                 .flex_none()
                                 .w(px(52.))
-                                .text_xs()
+                                .fs_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.text3))
                                 .child(env.t(StringKey::EventSuggestWhere)),
@@ -877,7 +878,7 @@ impl gpui::Render for EventSuggestionCard {
                                 .py_1p5()
                                 .rounded_md()
                                 .bg(rgb(p.accent))
-                                .text_sm()
+                                .fs_md()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.on_accent))
                                 .when(no_calendar, |el| el.opacity(0.5))
@@ -897,7 +898,7 @@ impl gpui::Render for EventSuggestionCard {
                                 .id("suggestion-edit")
                                 .debug_selector(|| "suggestion-edit".into())
                                 .cursor_pointer()
-                                .text_sm()
+                                .fs_md()
                                 .text_color(rgb(p.accent))
                                 .on_click(cx.listener(
                                     move |_, _: &gpui::ClickEvent, window, cx| {
@@ -913,7 +914,7 @@ impl gpui::Render for EventSuggestionCard {
                                 .id("suggestion-dismiss")
                                 .debug_selector(|| "suggestion-dismiss".into())
                                 .cursor_pointer()
-                                .text_sm()
+                                .fs_md()
                                 .text_color(rgb(p.text3))
                                 .on_click(cx.listener(
                                     move |_, _: &gpui::ClickEvent, window, cx| {
@@ -931,7 +932,7 @@ impl gpui::Render for EventSuggestionCard {
                     div()
                         .debug_selector(|| "suggestion-no-calendar".into())
                         .mt_1()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .child(env.t(StringKey::EventSuggestNoCalendar)),
                 )

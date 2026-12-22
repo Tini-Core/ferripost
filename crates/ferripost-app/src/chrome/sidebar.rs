@@ -3,6 +3,7 @@
 //! and key hints when open (`99+` pills when collapsed to the 64 px icon
 //! rail), the expandable folder tree, and Settings at the bottom.
 
+use crate::type_scale::TypeScale as _;
 use gpui::{
     AnyElement, App, Context, FocusHandle, IntoElement, Render, SharedString, Window, div,
     prelude::*, px, rgb,
@@ -41,7 +42,7 @@ impl Render for TooltipLabel {
             .py_1()
             .rounded(px(4.))
             .bg(rgb(self.bg))
-            .text_xs()
+            .fs_xs()
             .text_color(rgb(self.fg))
             .child(self.text.clone())
     }
@@ -284,13 +285,13 @@ impl Sidebar {
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
-                        .text_sm()
+                        .fs_md()
                         .child(label),
                 )
                 .when_some(count, |el, count| {
                     el.child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(palette.text3))
                             .child(count.to_string()),
                     )
@@ -317,7 +318,7 @@ impl Sidebar {
                         .rounded_full()
                         .bg(rgb(palette.accent))
                         .text_color(rgb(palette.on_accent))
-                        .text_xs()
+                        .fs_xs()
                         .child(pill),
                 )
             });
@@ -381,7 +382,7 @@ impl Render for Sidebar {
             .when(open, |el| {
                 el.child(
                     div()
-                        .text_sm()
+                        .fs_md()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .child(t(self.lang, StringKey::FrameNewEmail)),
                 )
@@ -426,7 +427,7 @@ impl Render for Sidebar {
                         cx.notify();
                     }))
                     .child(icon(IconKind::Down, 16., rgb(palette.text3)))
-                    .child(div().text_xs().child(t(
+                    .child(div().fs_xs().child(t(
                         self.lang,
                         if self.show_folders {
                             StringKey::FrameHideFolders

@@ -6,6 +6,7 @@
 //! step with the Gmail / Microsoft / IMAP provider rows, the inline forms and
 //! the live sync counts.
 
+use crate::type_scale::TypeScale as _;
 use std::cell::Cell;
 
 use ferripost_core::i18n::{self, StringKey};
@@ -39,7 +40,7 @@ pub(super) fn render_welcome(
         .child(
             div()
                 .mt_4()
-                .text_2xl()
+                .fs_2xl()
                 .italic()
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .child("Ferripost"),
@@ -47,14 +48,14 @@ pub(super) fn render_welcome(
         .child(
             div()
                 .mt_2()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.text3))
                 .child(wiz.env.t(StringKey::ObTagline)),
         )
         .child(
             div()
                 .mt_4()
-                .text_sm()
+                .fs_md()
                 .text_color(rgb(p.text2))
                 .child(wiz.env.t(StringKey::ObIntro)),
         )
@@ -74,7 +75,7 @@ pub(super) fn render_welcome(
                         .py_2()
                         .rounded_md()
                         .bg(rgb(p.accent))
-                        .text_xs()
+                        .fs_xs()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(rgb(p.on_accent))
                         .hover(|el| el.bg(rgb(p.accent_hover)))
@@ -88,7 +89,7 @@ pub(super) fn render_welcome(
                         .debug_selector(|| "ob-skip".into())
                         .id(ElementId::Integer(skip_id))
                         .cursor_pointer()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .hover(|el| el.underline())
                         .on_click(cx.listener(|this, _, _, cx| this.finish(cx)))
@@ -118,21 +119,21 @@ pub(super) fn render_connect(
         .flex_col()
         .child(
             div()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.accent))
                 .child(wiz.env.t(StringKey::ObStep2)),
         )
         .child(
             div()
                 .mt_2()
-                .text_2xl()
+                .fs_2xl()
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .child(wiz.env.t(StringKey::ObConnectHead)),
         )
         .child(
             div()
                 .mt_1()
-                .text_sm()
+                .fs_md()
                 .italic()
                 .text_color(rgb(p.text2))
                 .child(wiz.env.t(StringKey::ObConnectSub)),
@@ -149,7 +150,7 @@ pub(super) fn render_connect(
                 div()
                     .debug_selector(|| "ob-notice".into())
                     .mt_2()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.warning))
                     .child(notice),
             )
@@ -169,7 +170,7 @@ pub(super) fn render_connect(
                         .px_3()
                         .py_2()
                         .rounded_md()
-                        .text_xs()
+                        .fs_xs()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .when(connected, |el| {
                             el.bg(rgb(p.accent)).text_color(rgb(p.on_accent))
@@ -184,24 +185,19 @@ pub(super) fn render_connect(
                         }))
                         .child(wiz.env.t(StringKey::ObContinue)),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(p.text3))
-                        .child(if connected {
-                            if wiz.any_syncing() {
-                                wiz.env.t(StringKey::ObSyncNote).to_owned()
-                            } else {
-                                i18n::fmt(
-                                    wiz.env.language,
-                                    StringKey::ObNConnected,
-                                    &[("n", &wiz.accounts.len().to_string())],
-                                )
-                            }
-                        } else {
-                            wiz.env.t(StringKey::ObNothingLeaves).to_owned()
-                        }),
-                ),
+                .child(div().fs_xs().text_color(rgb(p.text3)).child(if connected {
+                    if wiz.any_syncing() {
+                        wiz.env.t(StringKey::ObSyncNote).to_owned()
+                    } else {
+                        i18n::fmt(
+                            wiz.env.language,
+                            StringKey::ObNConnected,
+                            &[("n", &wiz.accounts.len().to_string())],
+                        )
+                    }
+                } else {
+                    wiz.env.t(StringKey::ObNothingLeaves).to_owned()
+                })),
         )
 }
 
@@ -273,7 +269,7 @@ fn render_provider_row(
                         .justify_center()
                         .border_1()
                         .border_color(rgb(p.border))
-                        .text_xs()
+                        .fs_xs()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(glyph.to_owned()),
                 )
@@ -284,18 +280,16 @@ fn render_provider_row(
                         .flex_col()
                         .child(
                             div()
-                                .text_sm()
+                                .fs_md()
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .child(name.to_owned()),
                         )
                         .when_some(
                             account.map(|a| format!("{} · {}", a.name, a.email)),
-                            |el, info| {
-                                el.child(div().text_xs().text_color(rgb(p.text3)).child(info))
-                            },
+                            |el, info| el.child(div().fs_xs().text_color(rgb(p.text3)).child(info)),
                         ),
                 )
-                .child(div().text_xs().text_color(rgb(p.accent)).child(status))
+                .child(div().fs_xs().text_color(rgb(p.accent)).child(status))
                 .child(
                     div()
                         .id(ElementId::Integer(button_id))
@@ -303,7 +297,7 @@ fn render_provider_row(
                         .px_3()
                         .py_1()
                         .rounded_md()
-                        .text_xs()
+                        .fs_xs()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .when(done, |el| {
                             el.border_1()
@@ -423,7 +417,7 @@ fn render_connect_form(
             el.child(
                 div()
                     .debug_selector(|| "ob-form-error".into())
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.danger))
                     .child(error),
             )
@@ -442,7 +436,7 @@ fn render_connect_form(
                         .py_1()
                         .rounded_md()
                         .bg(rgb(p.accent))
-                        .text_xs()
+                        .fs_xs()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(rgb(p.on_accent))
                         .on_click(cx.listener(|this, _, _, cx| this.submit_form(cx)))
@@ -459,14 +453,14 @@ fn render_connect_form(
                         .cursor_pointer()
                         .px_2()
                         .py_1()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text2))
                         .on_click(cx.listener(|this, _, _, cx| this.close_form(cx)))
                         .child(wiz.env.t(StringKey::Cancel)),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .child(note.to_owned()),
                 ),

@@ -58,11 +58,9 @@ fn sheet_renders_and_guards_send_in_both_themes(cx: &mut TestAppContext) {
             "ferris-bar",
             "editor-body",
             "from-picker-trigger",
-            "encryption-toggle",
             "recipient-input",
             "compose-send",
-            "compose-discard",
-            "cc-bcc-expander",
+            "toggle-cc",
         ] {
             assert!(cx.debug_bounds(selector).is_some(), "missing {selector}");
         }
@@ -103,6 +101,10 @@ fn sheet_renders_and_guards_send_in_both_themes(cx: &mut TestAppContext) {
             );
         });
         assert!(events.borrow().is_empty());
+        assert!(
+            cx.debug_bounds("encryption-toggle").is_some(),
+            "a mail with a recipient says how it is protected"
+        );
         view.update(cx, |sheet, cx| sheet.send(cx));
         cx.run_until_parked();
         {

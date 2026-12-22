@@ -6,18 +6,17 @@
 //! [`SettingsState`]; the interaction shapes (inline name edit, pastel color
 //! picker, expandable signature, armed disconnect) mirror the renderer.
 
+use crate::type_scale::TypeScale as _;
 use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, px, rgb};
 
 use ferripost_core::i18n::{StringKey, t};
 
-use crate::chrome::font_size;
 use crate::text_edit::TextField;
 use crate::theme::Palette;
 
 use super::events::SettingsAction;
 use super::rows::{
-    MIN_FONT, NoteTone, avatar, color_dot, link_text, note_line, page_head, section_header,
-    setting_row,
+    NoteTone, avatar, color_dot, link_text, note_line, page_head, section_header, setting_row,
 };
 use super::signature_editor::render_signature_editor;
 use super::writing_style::render_writing_style_rows;
@@ -114,7 +113,7 @@ fn account_section(
                         div()
                             .id(("account-name", id))
                             .debug_selector(move || format!("account-name-{id}"))
-                            .text_size(px(font_size::MD))
+                            .fs_md()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text))
                             .cursor_text()
@@ -144,17 +143,12 @@ fn account_section(
                                 )
                             }),
                     )
-                    .child(
-                        div()
-                            .text_size(px(MIN_FONT))
-                            .text_color(rgb(p.text3))
-                            .child(format!(
-                                "{} · {} {}",
-                                account.email,
-                                account.message_count,
-                                t(lang, StringKey::MailCount)
-                            )),
-                    ),
+                    .child(div().fs_sm().text_color(rgb(p.text3)).child(format!(
+                        "{} · {} {}",
+                        account.email,
+                        account.message_count,
+                        t(lang, StringKey::MailCount)
+                    ))),
             )
             .child(
                 div()
@@ -172,7 +166,7 @@ fn account_section(
                     .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(rgb(pill_color)))
                     .child(
                         div()
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .text_color(rgb(pill_color))
                             .child(sync_state_label(account.sync_state, lang)),
                     ),
@@ -299,7 +293,7 @@ fn account_section(
                         .border_1()
                         .border_color(rgb(p.border))
                         .bg(rgb(p.raised))
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .text_color(rgb(p.text))
                         .on_click(cx.listener(move |v, _, _, cx| {
                             if let Some(a) = v.state.accounts.iter_mut().find(|a| a.id == id) {
@@ -345,7 +339,7 @@ fn account_section(
                         .border_1()
                         .border_color(rgb(p.accent))
                         .bg(rgb(p.raised))
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .text_color(rgb(if has_pw { p.text } else { p.text3 }))
                         .cursor_text()
                         .on_click(cx.listener(|v, _, window, _| {
@@ -562,7 +556,7 @@ pub fn render(
             )
             .child(
                 div()
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .text_color(rgb(p.text3))
                     .child(t(lang, StringKey::SetAddAccountDesc)),
             ),

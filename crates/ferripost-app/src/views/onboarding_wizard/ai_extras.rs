@@ -4,6 +4,7 @@
 //! - Ollama `DecisionHint` (decision model selector or pull tip)
 //! - Collapsible Dictation section (`Apple` / `Whisper` / `None`)
 
+use crate::type_scale::TypeScale as _;
 use std::cell::Cell;
 
 use ferripost_core::i18n::StringKey;
@@ -26,7 +27,7 @@ pub fn render_detected_local_servers(
     if wiz.detecting_local {
         box_el = box_el.child(
             div()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.text3))
                 .child(wiz.env.t(StringKey::ObAiDetecting)),
         );
@@ -54,14 +55,14 @@ pub fn render_detected_local_servers(
                     }))
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.text))
                             .child(format!("{} — {}", srv.label, srv.base_url)),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .child(format!("{} models", srv.models.len())),
                     ),
@@ -76,7 +77,7 @@ pub fn render_detected_local_servers(
             .id(ElementId::Integer(rescan_id))
             .debug_selector(|| "ob-ai-search-again".into())
             .cursor_pointer()
-            .text_xs()
+            .fs_xs()
             .text_color(rgb(p.accent))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.trigger_detect_local(cx);
@@ -128,7 +129,7 @@ pub fn render_model_pair(
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .child(wiz.env.t(StringKey::ObAiScanLabel)),
                     )
@@ -143,7 +144,7 @@ pub fn render_model_pair(
                             .border_1()
                             .border_color(rgb(p.border))
                             .bg(rgb(p.raised))
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.cycle_model(kind, true, cx);
@@ -163,7 +164,7 @@ pub fn render_model_pair(
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .child(wiz.env.t(StringKey::ObAiWriteLabel)),
                     )
@@ -178,7 +179,7 @@ pub fn render_model_pair(
                             .border_1()
                             .border_color(rgb(p.border))
                             .bg(rgb(p.raised))
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.cycle_model(kind, false, cx);
@@ -235,7 +236,7 @@ pub fn render_decision_hint(
                         .gap_2()
                         .child(
                             div()
-                                .text_xs()
+                                .fs_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.text))
                                 .child(wiz.env.t(StringKey::ObAiDecisionLabel)),
@@ -249,7 +250,7 @@ pub fn render_decision_hint(
                                 .rounded_sm()
                                 .border_1()
                                 .border_color(rgb(p.border))
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(p.text))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.cycle_decision_model(cx);
@@ -259,7 +260,7 @@ pub fn render_decision_hint(
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .child(wiz.env.t(StringKey::ObAiDecisionFound)),
                 ),
@@ -270,7 +271,7 @@ pub fn render_decision_hint(
         return Some(
             div()
                 .debug_selector(|| "ob-ai-decision-tip".into())
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.text3))
                 .child(wiz.env.t(StringKey::ObAiDecisionTip)),
         );
@@ -302,7 +303,7 @@ pub fn render_collapsible_dictation(
                 .id(ElementId::Integer(toggle_id))
                 .debug_selector(|| "ob-ai-dictation-toggle".into())
                 .cursor_pointer()
-                .text_xs()
+                .fs_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(p.text2))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -345,7 +346,7 @@ pub fn render_collapsible_dictation(
                 .border_1()
                 .border_color(rgb(if active { p.accent } else { p.border }))
                 .bg(rgb(if active { p.accent_subtle } else { p.raised }))
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(if active { p.accent } else { p.text2 }))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.dict_choice = choice;
@@ -362,7 +363,7 @@ pub fn render_collapsible_dictation(
         sec = sec.child(
             div().flex().flex_col().gap_1().child(
                 div()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.text3))
                     .child(format!("Whisper: {url_val} · {model_val}")),
             ),

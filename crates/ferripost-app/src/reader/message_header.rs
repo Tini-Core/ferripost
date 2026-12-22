@@ -5,6 +5,7 @@
 //! timestamp, the `EncryptionStatus` pill (PGP / S/MIME / post-quantum
 //! indicator / signature verdict) and the expandable details panel.
 
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::{StringKey, format_message_time};
 use gpui::prelude::*;
 use gpui::{FontWeight, Hsla, Window, div, hsla, px, rgb};
@@ -365,7 +366,7 @@ impl MessageHeader {
                         .py_2()
                         .child(
                             div()
-                                .text_sm()
+                                .fs_md()
                                 .text_color(rgb(p.text))
                                 .font_weight(if alert {
                                     FontWeight::SEMIBOLD
@@ -375,7 +376,7 @@ impl MessageHeader {
                                 .child(title),
                         )
                         .when_some(note, |el, note| {
-                            el.child(div().text_xs().text_color(rgb(p.text3)).child(note))
+                            el.child(div().fs_xs().text_color(rgb(p.text3)).child(note))
                         }),
                 ),
         )
@@ -428,7 +429,7 @@ impl Render for MessageHeader {
                             .justify_center()
                             .text_color(rgb(0xffffff))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_lg()
+                            .fs_lg()
                             .child(initial),
                     )
                     .child(
@@ -452,20 +453,20 @@ impl Render for MessageHeader {
                                     .when(show_address, |el| {
                                         el.child(
                                             div()
-                                                .text_sm()
+                                                .fs_md()
                                                 .text_color(rgb(p.text3))
                                                 .child(self.from_addr.clone().unwrap_or_default()),
                                         )
                                     }),
                             )
                             .when(has_to, |el| {
-                                el.child(div().text_sm().text_color(rgb(p.text3)).child(format!(
+                                el.child(div().fs_md().text_color(rgb(p.text3)).child(format!(
                                     "{} {to_line}",
                                     self.env.t(StringKey::MailHeadTo)
                                 )))
                             })
                             .when(has_cc, |el| {
-                                el.child(div().text_sm().text_color(rgb(p.text3)).child(format!(
+                                el.child(div().fs_md().text_color(rgb(p.text3)).child(format!(
                                     "{} {cc_line}",
                                     self.env.t(StringKey::MailHeadCc)
                                 )))
@@ -478,7 +479,7 @@ impl Render for MessageHeader {
                             .flex_col()
                             .items_end()
                             .gap_1()
-                            .child(div().text_sm().text_color(rgb(p.text3)).child(time))
+                            .child(div().fs_md().text_color(rgb(p.text3)).child(time))
                             .child(
                                 div()
                                     .id("message-details-toggle")
@@ -486,7 +487,7 @@ impl Render for MessageHeader {
                                     .flex()
                                     .items_center()
                                     .gap_1()
-                                    .text_sm()
+                                    .fs_md()
                                     .text_color(rgb(p.accent))
                                     .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
                                         this.toggle_details(cx)

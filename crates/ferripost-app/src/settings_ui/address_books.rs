@@ -1,11 +1,12 @@
 //! CardDAV AddressBooksPanel rendered inside each CalDAV account card
 
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::{self, StringKey, t};
-use gpui::{Context, Div, div, prelude::*, px, rgb};
+use gpui::{Context, Div, div, prelude::*, rgb};
 
 use super::SettingsView;
 use super::events::{CalAccountCardView, SettingsAction};
-use super::rows::{MIN_FONT, switch_track};
+use super::rows::switch_track;
 use crate::theme::Palette;
 
 pub fn render_address_books_panel(
@@ -35,7 +36,7 @@ pub fn render_address_books_panel(
                 .gap_2()
                 .child(
                     div()
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .text_color(rgb(p.text2))
                         .child(t(lang, StringKey::CardSync)),
                 )
@@ -59,12 +60,7 @@ pub fn render_address_books_panel(
         );
 
     if let Some(err) = &account.carddav_error {
-        panel = panel.child(
-            div()
-                .text_size(px(MIN_FONT))
-                .text_color(rgb(p.danger))
-                .child(err.clone()),
-        );
+        panel = panel.child(div().fs_sm().text_color(rgb(p.danger)).child(err.clone()));
     }
 
     if enabled {
@@ -90,16 +86,11 @@ pub fn render_address_books_panel(
                             .gap_2()
                             .child(
                                 div()
-                                    .text_size(px(MIN_FONT))
+                                    .fs_sm()
                                     .text_color(rgb(p.text))
                                     .child(book.display_name.clone()),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(MIN_FONT))
-                                    .text_color(rgb(p.text3))
-                                    .child(count_txt),
-                            ),
+                            .child(div().fs_sm().text_color(rgb(p.text3)).child(count_txt)),
                     )
                     .child(
                         switch_track(p, view.state.theme, b_en, false)
@@ -124,7 +115,7 @@ pub fn render_address_books_panel(
         }
         panel = panel.child(
             div()
-                .text_size(px(MIN_FONT))
+                .fs_sm()
                 .text_color(rgb(p.text3))
                 .child(t(lang, StringKey::CardNote)),
         );

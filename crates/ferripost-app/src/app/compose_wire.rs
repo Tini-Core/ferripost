@@ -10,6 +10,7 @@
 use std::time::SystemTime;
 
 use ferripost_core::AppError;
+use ferripost_core::i18n::StringKey;
 use ferripost_db::repos;
 use ferripost_mail::outbox::OutboxPayload;
 use gpui::Context;
@@ -118,11 +119,10 @@ impl Shell {
         })
         .detach();
         cx.subscribe(&self.compose_sheet, |shell, sheet, event, cx| match event {
-            ComposeSheetEvent::PickAttachments => {
-                if shell.pick_compose_attachments(cx).is_err() {
-                    shell.read_failed(cx);
-                }
-            }
+            ComposeSheetEvent::PickAttachments => match shell.pick_compose_attachments(cx) {
+                Ok(_) | Err(AppError::Cancelled) => {}
+                Err(_) => shell.toast_key(StringKey::ComposeAttachFailed, cx),
+            },
             ComposeSheetEvent::Send(draft) => shell.enqueue_send(sheet, draft, cx),
             ComposeSheetEvent::Discard(key) => {
                 shell.delete_saved_draft(key, cx);
@@ -132,6 +132,7 @@ impl Shell {
             ComposeSheetEvent::DictateRequested => shell.dictate_mail(cx),
         })
         .detach();
+        self.connect_new_mail_recipients(cx);
     }
 
     pub(crate) fn new_compose(&mut self, cx: &mut Context<Self>) {
@@ -627,69 +628,6 @@ impl Shell {
         }
     }
 
-    /// Applies the FROM autopilot: the account last used with the first
-    /// recipient (contact history) becomes the sender, unless the user
-    /// already picked one manually. Returns true when the visible account
-    /// changed (the caller shows the autopilot note for
-    /// `composer::FROM_AUTOPILOT_NOTE_MS`).
-    ///
-    /// Called when the first recipient is committed (the shell's
-    /// recipient-input change handler owns that trigger).
-    #[allow(dead_code)]
-    pub(crate) fn apply_from_autopilot(&mut self, cx: &mut Context<Self>) -> bool {
-        let sheet = self.compose_sheet.read(cx);
-        let to = sheet.recipient_input(RecipientField::To);
-        let first = to
-            .read(cx)
-            .all_addresses()
-            .first()
-            .cloned()
-            .unwrap_or_default();
-        if first.is_empty() {
-            return false;
-        }
-        let preferred = self
-            .services
-            .db()
-            .read_err(|conn| repos::preferred_account_for_contact(conn, &first))
-            .ok()
-            .flatten();
-        let picker = sheet.from_picker();
-        picker.update(cx, |picker, cx| picker.apply_autopilot(preferred, cx))
-    }
-
-    /// Refreshes the autocomplete suggestions of a recipient field from the
-    /// contact history (`repos::suggest_contacts`). Own addresses never
-    /// appear; results are ranked sent-first, then weight, then recency.
-    ///
-    /// Called by the shell's recipient-input change handler (wired in the
-    /// shell layer, which owns the focus/keyboard cascade).
-    #[allow(dead_code)]
-    pub(crate) fn update_recipient_suggestions(
-        &mut self,
-        field: RecipientField,
-        query: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if query.trim().is_empty() {
-            return;
-        }
-        let suggestions: Vec<ferripost_db::repos::ContactSuggestion> = self
-            .services
-            .db()
-            .read_err(|conn| repos::suggest_contacts(conn, query, 8))
-            .unwrap_or_default();
-        let addresses: Vec<String> = suggestions
-            .into_iter()
-            .map(|s| match s.name {
-                Some(name) if !name.trim().is_empty() => format!("{} <{}>", name.trim(), s.addr),
-                _ => s.addr,
-            })
-            .collect();
-        let input = self.compose_sheet.read(cx).recipient_input(field);
-        input.update(cx, |input, cx| input.set_suggestions(addresses, cx));
-    }
-
     /// Picks attachments through the bounded platform picker into the
     /// compose sheet. P2 #16: bytes stay IN MEMORY (`AttachmentSource::InMemory`)
     /// — the old world-readable `temp_dir()/ferripost-attach-<pid>` spooling is
@@ -698,16 +636,27 @@ impl Shell {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Result<usize, AppError> {
+        let offered = self.pick_attachments(self.compose_sheet.read(cx).attachments())?;
+        let added = offered.len();
+        self.compose_sheet
+            .update(cx, |sheet, cx| sheet.add_attachments(offered, cx));
+        Ok(added)
+    }
+
+    /// Asks for files to add to the `existing` ones.
+    pub(crate) fn pick_attachments(
+        &self,
+        existing: &[crate::composer::OutgoingAttachment],
+    ) -> Result<Vec<crate::composer::OutgoingAttachment>, AppError> {
         use crate::composer::attachments::{OutgoingAttachment, total_bytes};
         static PICK_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let existing = self.compose_sheet.read(cx).attachments();
         let cap = usize::try_from(total_bytes(existing)).map_err(|_| AppError::InvalidInput)?;
         let picked = self
             .services
             .file_picker()
             .pick_attachments(existing.len(), cap)?;
         let stamp = PICK_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let offered: Vec<OutgoingAttachment> = picked
+        Ok(picked
             .into_iter()
             .enumerate()
             .map(|(index, attachment)| {
@@ -718,11 +667,7 @@ impl Shell {
                     attachment.bytes,
                 )
             })
-            .collect();
-        let added = offered.len();
-        self.compose_sheet
-            .update(cx, |sheet, cx| sheet.add_attachments(offered, cx));
-        Ok(added)
+            .collect())
     }
 
     /// Loads the active account's structured signature (`settings["sig.<id>"]`,

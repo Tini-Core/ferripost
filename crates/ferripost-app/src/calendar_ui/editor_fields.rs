@@ -1,6 +1,7 @@
 //! Shared field helpers of the event editor: label functions, the field
 //! wrapper and the text-input styled div.
 
+use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
 use ferripost_core::i18n::StringKey;
@@ -65,7 +66,7 @@ pub fn field(label: &str, p: &crate::theme::Palette, child: Div) -> Div {
         .child(
             div()
                 .mb_1()
-                .text_xs()
+                .fs_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.text3))
                 .child(label.to_owned()),
@@ -83,7 +84,7 @@ pub fn input_div(value: &str, placeholder: &str, p: &crate::theme::Palette) -> D
         .border_1()
         .border_color(rgb(p.border))
         .bg(rgb(p.raised))
-        .text_sm()
+        .fs_md()
         .text_color(rgb(if value.is_empty() { p.text3 } else { p.text }))
         .child(if value.is_empty() {
             placeholder.to_owned()

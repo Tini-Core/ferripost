@@ -5,6 +5,7 @@
 //! collapsible quoted text and attachments — no box around it, hairline
 //! separation happens in the sheet.
 
+use crate::type_scale::TypeScale as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -334,7 +335,7 @@ impl MessageBox {
             .id("message-quote-toggle")
             .debug_selector(|| "message-quote-toggle".into())
             .cursor_pointer()
-            .text_sm()
+            .fs_md()
             .text_color(rgb(p.text3))
             .border_b_1()
             .border_color(rgb(p.border))
@@ -376,7 +377,7 @@ impl Render for MessageBox {
                         div()
                             .debug_selector(|| "message-quoted-text".into())
                             .mt_1()
-                            .text_sm()
+                            .fs_md()
                             .text_color(rgb(p.text3))
                             .child(quoted),
                     )
@@ -399,10 +400,10 @@ fn render_invitation_summary(env: &ReaderEnv, invitation: &InvitationSummary) ->
         .border_color(rgb(p.border))
         .bg(rgb(p.accent_subtle))
         .child(div().child("✉"))
-        .child(div().flex_1().text_sm().child(invitation.title.clone()))
+        .child(div().flex_1().fs_md().child(invitation.title.clone()))
         .child(
             div()
-                .text_sm()
+                .fs_md()
                 .text_color(rgb(p.text3))
                 .child(invitation.when.clone()),
         )
@@ -425,10 +426,10 @@ fn render_event_suggestion(
         .border_color(rgb(p.border))
         .bg(rgb(p.accent_subtle))
         .child(div().child("◷"))
-        .child(div().flex_1().text_sm().child(suggestion.title.clone()))
+        .child(div().flex_1().fs_md().child(suggestion.title.clone()))
         .child(
             div()
-                .text_sm()
+                .fs_md()
                 .text_color(rgb(p.text3))
                 .child(suggestion.when.clone()),
         )

@@ -7,6 +7,7 @@
 //! evidence, clearly labelled as such, never a trust guarantee. Loading and
 //! unavailable states cover the server-fetched technical headers.
 
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::{StringKey, format_message_time};
 use ferripost_security::AuthResult;
 use gpui::prelude::*;
@@ -119,7 +120,7 @@ fn detail_row_mono(
             div()
                 .w(px(110.))
                 .flex_none()
-                .text_sm()
+                .fs_md()
                 .text_color(rgb(p.text3))
                 .child(label),
         )
@@ -127,9 +128,9 @@ fn detail_row_mono(
             div()
                 .flex_1()
                 .min_w(px(0.))
-                .text_sm()
+                .fs_md()
                 .text_color(rgb(p.text))
-                .when(mono, |el| el.font_family("monospace"))
+                .when(mono, |el| el.font_family(crate::type_scale::CODE_FONT))
                 .child(value),
         )
 }
@@ -243,14 +244,14 @@ pub fn render_details_panel(env: &ReaderEnv, details: &MessageDetails) -> impl I
         .child(
             div()
                 .mt_2()
-                .text_xs()
+                .fs_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.text3))
                 .child(env.t(StringKey::MailDetailsSecurity)),
         )
         .child(
             div()
-                .text_xs()
+                .fs_xs()
                 .text_color(rgb(p.text3))
                 .child(env.t(StringKey::MailDetailsSecurityNote)),
         )
@@ -265,7 +266,7 @@ pub fn render_details_panel(env: &ReaderEnv, details: &MessageDetails) -> impl I
                     .child(
                         div()
                             .italic()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .child(env.t(StringKey::MailDetailsLoading)),
                     )
@@ -286,7 +287,7 @@ pub fn render_details_panel(env: &ReaderEnv, details: &MessageDetails) -> impl I
                     .debug_selector(|| "message-details-unavailable".into())
                     .mt_1()
                     .italic()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.text3))
                     .child(env.t(StringKey::MailDetailsUnavailable)),
             )
@@ -298,7 +299,7 @@ pub fn render_details_panel(env: &ReaderEnv, details: &MessageDetails) -> impl I
                     .gap_3()
                     .children(auth.iter().map(|(protocol, result)| {
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(auth_color(p, *result))
                             .child(format!("{protocol} {}", auth_label(env, *result)))
                     })),
@@ -308,7 +309,7 @@ pub fn render_details_panel(env: &ReaderEnv, details: &MessageDetails) -> impl I
                     div()
                         .debug_selector(|| "message-details-reply-mismatch".into())
                         .mt_1()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.warning))
                         .child(format!("↳ {}", env.t(StringKey::MailDetailsReplyMismatch))),
                 )
@@ -366,16 +367,16 @@ pub fn render_details_panel(env: &ReaderEnv, details: &MessageDetails) -> impl I
                         .gap_0p5()
                         .child(
                             div()
-                                .text_xs()
+                                .fs_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.text3))
                                 .child(env.fmt(StringKey::MailDetailsReceivedPath, &[("n", &n)])),
                         )
                         .children(received.iter().map(|hop| {
                             div()
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(p.text2))
-                                .font_family("monospace")
+                                .font_family(crate::type_scale::CODE_FONT)
                                 .child(hop.clone())
                         })),
                 )
@@ -391,16 +392,16 @@ pub fn render_details_panel(env: &ReaderEnv, details: &MessageDetails) -> impl I
                         .gap_0p5()
                         .child(
                             div()
-                                .text_xs()
+                                .fs_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.text3))
                                 .child(env.t(StringKey::MailDetailsSpamSignals)),
                         )
                         .children(spam_headers.iter().map(|(name, value)| {
                             div()
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(p.text2))
-                                .font_family("monospace")
+                                .font_family(crate::type_scale::CODE_FONT)
                                 .child(format!("{name}: {value}"))
                         })),
                 )
@@ -417,7 +418,7 @@ pub fn render_details_panel(env: &ReaderEnv, details: &MessageDetails) -> impl I
                     .gap_0p5()
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text3))
                             .child(env.t(StringKey::MailDetailsRaw)),
@@ -426,7 +427,7 @@ pub fn render_details_panel(env: &ReaderEnv, details: &MessageDetails) -> impl I
                         el.child(
                             div()
                                 .debug_selector(|| "message-details-raw-truncated".into())
-                                .text_xs()
+                                .fs_xs()
                                 .italic()
                                 .text_color(rgb(p.text3))
                                 .child(env.t(StringKey::MailDetailsRawTruncated)),
@@ -434,7 +435,7 @@ pub fn render_details_panel(env: &ReaderEnv, details: &MessageDetails) -> impl I
                     })
                     .children(raw_headers.iter().map(|(name, value)| {
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text2))
                             .child(format!("{name}: {value}"))
                     })),

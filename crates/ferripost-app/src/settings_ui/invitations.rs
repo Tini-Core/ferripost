@@ -1,12 +1,13 @@
 //! InvitationsSection and TasksSyncRow for Settings › Calendar
 
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::{self, StringKey, t};
 use ferripost_core::{MAX_MEETING_ROOMS, https_address};
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
 
 use super::SettingsView;
 use super::events::SettingsAction;
-use super::rows::{MIN_FONT, link_text, segment, segmented_track};
+use super::rows::{link_text, segment, segmented_track};
 use crate::text_edit::TextField;
 use crate::theme::Palette;
 
@@ -44,7 +45,7 @@ pub fn render_tasks_sync_control(
         .border_1()
         .border_color(rgb(p.border))
         .bg(rgb(p.raised))
-        .text_size(px(MIN_FONT))
+        .fs_sm()
         .text_color(rgb(if clickable { p.text } else { p.text3 }))
         .when(clickable, |el| {
             el.cursor_pointer()
@@ -76,7 +77,7 @@ pub fn render_invitations_section(
     if view.cal_account_cards.is_empty() {
         sec = sec.child(
             div()
-                .text_size(px(MIN_FONT))
+                .fs_sm()
                 .italic()
                 .text_color(rgb(p.text3))
                 .child(t(lang, StringKey::IvSetNoAccounts)),
@@ -98,7 +99,7 @@ pub fn render_invitations_section(
                             .flex_col()
                             .child(
                                 div()
-                                    .text_size(px(MIN_FONT))
+                                    .fs_sm()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(p.text))
                                     .child(format!(
@@ -110,7 +111,7 @@ pub fn render_invitations_section(
                             .when(!auto_sched, |el| {
                                 el.child(
                                     div()
-                                        .text_size(px(MIN_FONT))
+                                        .fs_sm()
                                         .text_color(rgb(p.text3))
                                         .child(t(lang, StringKey::IvSetSenderServerOff)),
                                 )
@@ -185,14 +186,14 @@ pub fn render_invitations_section(
                     .flex_1()
                     .child(
                         div()
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.text))
                             .child(t(lang, StringKey::IvSetChanges)),
                     )
                     .child(
                         div()
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .text_color(rgb(p.text3))
                             .child(t(lang, StringKey::IvSetChangesNote)),
                     ),
@@ -245,7 +246,7 @@ pub fn render_invitations_section(
             .gap_1()
             .child(
                 div()
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(p.text))
                     .child(t(lang, StringKey::IvSetJitsi)),
@@ -272,7 +273,7 @@ pub fn render_invitations_section(
             .when(jitsi_bad, |el| {
                 el.child(
                     div()
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .text_color(rgb(p.danger))
                         .child(t(lang, StringKey::IvCallHttpsOnly)),
                 )
@@ -287,21 +288,16 @@ pub fn render_invitations_section(
         .gap_1p5()
         .child(
             div()
-                .text_size(px(MIN_FONT))
+                .fs_sm()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(p.text))
                 .child(t(lang, StringKey::IvSetRooms)),
         )
-        .child(
-            div()
-                .text_size(px(MIN_FONT))
-                .text_color(rgb(p.text3))
-                .child(i18n::fmt(
-                    lang,
-                    StringKey::IvSetRoomsSub,
-                    &[("n", &MAX_MEETING_ROOMS.to_string())],
-                )),
-        );
+        .child(div().fs_sm().text_color(rgb(p.text3)).child(i18n::fmt(
+            lang,
+            StringKey::IvSetRoomsSub,
+            &[("n", &MAX_MEETING_ROOMS.to_string())],
+        )));
 
     for (ri, room) in rooms.iter().enumerate() {
         rooms_box = rooms_box.child(
@@ -322,14 +318,14 @@ pub fn render_invitations_section(
                         .flex_col()
                         .child(
                             div()
-                                .text_size(px(MIN_FONT))
+                                .fs_sm()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.text))
                                 .child(room.name.clone()),
                         )
                         .child(
                             div()
-                                .text_size(px(MIN_FONT))
+                                .fs_sm()
                                 .text_color(rgb(p.text3))
                                 .child(room.url.clone()),
                         ),
@@ -338,7 +334,7 @@ pub fn render_invitations_section(
                     div()
                         .id(("inv-room-rm", ri))
                         .cursor_pointer()
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .text_color(rgb(p.danger))
                         .on_click(cx.listener(move |v, _, _, cx| {
                             if ri < v.state.meeting_rooms.len() {

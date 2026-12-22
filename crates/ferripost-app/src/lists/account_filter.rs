@@ -1,5 +1,6 @@
 //! Account selector above the message list.
 
+use crate::type_scale::TypeScale as _;
 use gpui::{AnyElement, App, Entity, IntoElement, SharedString, div, prelude::*, px, rgb};
 
 use ferripost_core::Language;
@@ -145,7 +146,7 @@ impl AccountFilter {
             .on_click(|_, _, cx: &mut App| cx.stop_propagation())
             .child(
                 div()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(palette.text3))
                     .child(t(lang, StringKey::MailboxFilterLabel)),
             )
@@ -159,7 +160,7 @@ impl AccountFilter {
                     .child(filter_mark(&self.accounts, display.as_ref(), palette))
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(palette.text2))
                             .overflow_hidden()
                             .text_ellipsis()
@@ -311,7 +312,7 @@ impl AccountFilter {
                     .min_w(px(0.))
                     .child(
                         div()
-                            .text_sm()
+                            .fs_md()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(rgb(palette.text))
                             .overflow_hidden()
@@ -321,7 +322,7 @@ impl AccountFilter {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(palette.text3))
                             .overflow_hidden()
                             .text_ellipsis()
@@ -336,7 +337,7 @@ impl AccountFilter {
                         .border_color(rgb(palette.border))
                         .rounded(px(radius.min(4.)))
                         .px_1()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(palette.text3))
                         .child(hotkey.to_owned()),
                 )
@@ -344,7 +345,7 @@ impl AccountFilter {
             .child(
                 div()
                     .w(px(12.))
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(palette.accent))
                     .child(if checked { "✓" } else { "" }),
             )

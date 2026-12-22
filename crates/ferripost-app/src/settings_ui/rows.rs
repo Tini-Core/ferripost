@@ -6,12 +6,13 @@
 //! pure styling — click handlers are attached by the page functions with
 //! `cx.listener(...)`, so the whole module stays unit-testable without GPUI.
 
+use crate::type_scale::TypeScale as _;
 use gpui::{AnyElement, Div, IntoElement, div, prelude::*, px, rgb};
 
 use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, t};
 
-use crate::chrome::{control_radius, font_size};
+use crate::chrome::control_radius;
 use crate::icons::{IconKind, icon};
 use crate::theme::{Palette, Theme};
 
@@ -73,8 +74,6 @@ pub const CONTENT_MAX: f32 = 760.;
 pub const PAD_TOP: f32 = 36.;
 pub const PAD_X: f32 = 56.;
 pub const PAD_BOTTOM: f32 = 96.;
-/// The 13 px minimum font floor inside Settings (WCAG readability).
-pub const MIN_FONT: f32 = font_size::SM;
 /// Hairline row split color role is `border`; row vertical padding.
 pub const ROW_PY: f32 = 10.;
 
@@ -86,7 +85,7 @@ pub fn expert_tag(p: &'static Palette, lang: Language) -> impl IntoElement {
         .rounded(px(3.))
         .bg(rgb(p.accent_subtle))
         .text_color(rgb(p.accent))
-        .text_size(px(MIN_FONT))
+        .fs_sm()
         .font_weight(gpui::FontWeight::MEDIUM)
         .child(t(lang, StringKey::SetExpertTag))
 }
@@ -98,7 +97,7 @@ pub fn org_locked_badge(p: &'static Palette, lang: Language) -> impl IntoElement
         .flex()
         .items_center()
         .gap_1()
-        .text_size(px(MIN_FONT))
+        .fs_sm()
         .text_color(rgb(p.text3))
         .child(icon(IconKind::Lock, 11., rgb(p.text3)))
         .child(t(lang, StringKey::PgpManaged))
@@ -124,7 +123,7 @@ pub fn row_text(
                 .flex()
                 .items_center()
                 .flex_wrap()
-                .text_size(px(font_size::MD))
+                .fs_md()
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(rgb(p.text))
                 .child(label.to_owned())
@@ -133,7 +132,7 @@ pub fn row_text(
     if let Some(desc) = desc {
         col = col.child(
             div()
-                .text_size(px(MIN_FONT))
+                .fs_sm()
                 .text_color(rgb(p.text3))
                 .child(desc.to_owned()),
         );
@@ -215,7 +214,7 @@ pub fn section_header(p: &'static Palette, lang: Language, title: &str, expert: 
         .mb_1()
         .flex()
         .items_center()
-        .text_size(px(font_size::SM))
+        .fs_sm()
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(rgb(p.text2))
         .child(title.to_owned())
@@ -232,17 +231,12 @@ pub fn page_head(p: &'static Palette, title: &str, sub: &str) -> Div {
         .mb_2()
         .child(
             div()
-                .text_size(px(font_size::XL))
+                .fs_xl()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(rgb(p.text))
                 .child(title.to_owned()),
         )
-        .child(
-            div()
-                .text_size(px(MIN_FONT))
-                .text_color(rgb(p.text3))
-                .child(sub.to_owned()),
-        )
+        .child(div().fs_sm().text_color(rgb(p.text3)).child(sub.to_owned()))
 }
 
 /// The on/off switch track (`Switch` in `SettingsUi`): a 36×20 px pill with a
@@ -291,7 +285,7 @@ pub fn segment(
         .px_3()
         .py_1()
         .rounded(px(radius))
-        .text_size(px(MIN_FONT))
+        .fs_sm()
         .font_weight(if selected {
             gpui::FontWeight::SEMIBOLD
         } else {
@@ -329,7 +323,7 @@ pub fn segmented_track(p: &'static Palette, theme: Theme, segments: Vec<AnyEleme
 /// visual; the caller wraps it in a clickable div.
 pub fn link_text(p: &'static Palette, label: &str, danger: bool, disabled: bool) -> Div {
     div()
-        .text_size(px(MIN_FONT))
+        .fs_sm()
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(rgb(if disabled {
             p.text3
@@ -357,7 +351,7 @@ pub fn note_line(p: &'static Palette, text: &str, tone: NoteTone) -> Div {
     };
     div()
         .py_1()
-        .text_size(px(MIN_FONT))
+        .fs_sm()
         .text_color(rgb(color))
         .child(text.to_owned())
 }
@@ -416,7 +410,7 @@ pub fn status_line(
                 .gap_1()
                 .child(
                     div()
-                        .text_size(px(font_size::MD))
+                        .fs_md()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(rgb(p.text))
                         .child(title.to_owned()),
@@ -425,7 +419,7 @@ pub fn status_line(
     if let Some(detail) = detail {
         row = row.child(
             div()
-                .text_size(px(MIN_FONT))
+                .fs_sm()
                 .text_color(rgb(p.text3))
                 .child(detail.to_owned()),
         );

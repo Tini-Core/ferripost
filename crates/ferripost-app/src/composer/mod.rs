@@ -10,6 +10,7 @@ pub mod encryption_toggle;
 pub mod ferris_bar;
 pub mod from_picker;
 pub mod outgoing;
+pub mod parts;
 pub mod recipient_input;
 pub mod reply_card;
 pub mod reply_logic;
@@ -94,6 +95,11 @@ impl ComposerEnv {
 
     pub fn palette(&self) -> &'static Palette {
         self.theme.palette(self.mode)
+    }
+
+    /// Colors and shapes for the shared controls.
+    pub fn look(&self) -> crate::ui_kit::Look {
+        crate::ui_kit::Look::new(self.theme, self.palette())
     }
 
     /// Bilingual UI copy from the shared `ferripost_core::i18n` table.

@@ -7,6 +7,7 @@
 //! in model output stay literal text — never interpreted. Incomplete markup
 //! in half-finished streaming texts simply stays plain text.
 
+use crate::type_scale::TypeScale as _;
 use std::cell::Cell;
 use std::sync::LazyLock;
 
@@ -220,7 +221,7 @@ fn render_inlines<V: 'static>(
                 .p_1()
                 .rounded_md()
                 .bg(rgb(p.accent_subtle))
-                .font_family("Menlo")
+                .font_family(crate::type_scale::CODE_FONT)
                 .text_color(rgb(p.text))
                 .child(text.clone()),
             FerrisInline::Source(n) => {
@@ -258,7 +259,7 @@ fn render_block<V: 'static>(
             .items_baseline()
             .gap_1()
             .mt_4()
-            .text_lg()
+            .fs_lg()
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(rgb(p.text))
             .children(render_inlines(env, inlines, cx, on_citation, ids)),

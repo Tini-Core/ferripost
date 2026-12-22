@@ -4,6 +4,7 @@
 //! verdict with its warning signs. Nothing is blocked: the banner informs,
 //! the user decides.
 
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::StringKey;
 use ferripost_security::{ThreatAssessment, ThreatLevel, ThreatSignal, ThreatSignalKind};
 use gpui::prelude::*;
@@ -157,7 +158,7 @@ impl Render for MailSecurityBanner {
             .bg(rgb(background))
             .child(
                 div()
-                    .text_size(px(14.))
+                    .fs_md()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
                     .child(self.env.t(title)),
@@ -168,13 +169,9 @@ impl Render for MailSecurityBanner {
                         .mt(px(6.))
                         .flex()
                         .flex_col()
-                        .text_size(px(13.))
+                        .fs_sm()
                         .text_color(rgb(p.text2))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .child(self.env.t(StringKey::PhishingSignals)),
-                        )
+                        .child(div().fs_xs().child(self.env.t(StringKey::PhishingSignals)))
                         .children(reasons.into_iter().map(|reason| {
                             div()
                                 .flex()
@@ -191,7 +188,7 @@ impl Render for MailSecurityBanner {
                     .flex_wrap()
                     .items_center()
                     .gap(px(12.))
-                    .text_size(px(12.))
+                    .fs_xs()
                     .when(self.can_move && !assessment.in_junk, |row| {
                         row.child(
                             div()

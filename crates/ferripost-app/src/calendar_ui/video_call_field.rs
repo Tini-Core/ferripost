@@ -5,6 +5,7 @@
 //! generating a random Jitsi room on the configured server, and Copy / Change /
 //! Remove controls when a link is set.
 
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::StringKey;
 use ferripost_core::{
     MeetingRoom, conference_provider, host_of_address, https_address, jitsi_meeting_url,
@@ -181,7 +182,7 @@ pub fn render_video_call_field(
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.accent))
                             .child(label),
@@ -197,7 +198,7 @@ pub fn render_video_call_field(
                                         .id("vc-copy")
                                         .debug_selector(|| "vc-copy".into())
                                         .cursor_pointer()
-                                        .text_xs()
+                                        .fs_xs()
                                         .text_color(rgb(if copied { p.success } else { p.text2 }))
                                         .on_click(cx.listener(move |ed, _, _, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
@@ -216,7 +217,7 @@ pub fn render_video_call_field(
                                         .id("vc-change")
                                         .debug_selector(|| "vc-change".into())
                                         .cursor_pointer()
-                                        .text_xs()
+                                        .fs_xs()
                                         .text_color(rgb(p.text2))
                                         .on_click(cx.listener(move |ed, _, window, cx| {
                                             ed.open_video_call_paste(&change_url, window, cx);
@@ -228,7 +229,7 @@ pub fn render_video_call_field(
                                         .id("vc-remove")
                                         .debug_selector(|| "vc-remove".into())
                                         .cursor_pointer()
-                                        .text_xs()
+                                        .fs_xs()
                                         .text_color(rgb(p.danger))
                                         .on_click(cx.listener(|ed, _, _, cx| {
                                             ed.clear_video_call(cx);
@@ -240,7 +241,7 @@ pub fn render_video_call_field(
             )
             .child(
                 div()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.text2))
                     .overflow_x_hidden()
                     .child(value),
@@ -248,7 +249,7 @@ pub fn render_video_call_field(
             .when(has_location, |el| {
                 el.child(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .child(env.t(StringKey::IvCallRoomFirst)),
                 )
@@ -276,7 +277,7 @@ pub fn render_video_call_field(
             .gap_1p5()
             .child(
                 div()
-                    .text_xs()
+                    .fs_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text3))
                     .child(env.t(StringKey::IvCallAddress)),
@@ -300,7 +301,7 @@ pub fn render_video_call_field(
                 el.child(
                     div()
                         .debug_selector(|| "vc-recognized".into())
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.success))
                         .child(format!(
                             "✓ {}",
@@ -312,7 +313,7 @@ pub fn render_video_call_field(
                 el.child(
                     div()
                         .debug_selector(|| "vc-error".into())
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.danger))
                         .child(env.t(key)),
                 )
@@ -329,7 +330,7 @@ pub fn render_video_call_field(
                             .px_2p5()
                             .py_1()
                             .rounded_md()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .bg(rgb(if can_add { p.accent } else { p.border }))
                             .text_color(rgb(if can_add { p.on_accent } else { p.text3 }))
@@ -344,7 +345,7 @@ pub fn render_video_call_field(
                             .id("vc-paste-cancel")
                             .debug_selector(|| "vc-paste-cancel".into())
                             .cursor_pointer()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .on_click(cx.listener(|ed, _, _, cx| {
                                 ed.close_video_call_menu(cx);
@@ -368,7 +369,7 @@ pub fn render_video_call_field(
                 .id("vc-add-trigger")
                 .debug_selector(|| "vc-add-trigger".into())
                 .cursor_pointer()
-                .text_xs()
+                .fs_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(p.accent))
                 .on_click(cx.listener(|ed, _, window, cx| {
@@ -414,14 +415,14 @@ pub fn render_video_call_field(
                 }))
                 .child(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(p.text))
                         .child(env.t(StringKey::IvCallPaste)),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .child(env.t(StringKey::IvCallPasteSub)),
                 ),
@@ -433,7 +434,7 @@ pub fn render_video_call_field(
                 div()
                     .px_2()
                     .pt_1()
-                    .text_xs()
+                    .fs_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text3))
                     .child(env.t(StringKey::IvCallRooms)),
@@ -454,14 +455,14 @@ pub fn render_video_call_field(
                         }))
                         .child(
                             div()
-                                .text_xs()
+                                .fs_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.text))
                                 .child(room.name),
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(p.text3))
                                 .overflow_x_hidden()
                                 .child(room.url),
@@ -486,14 +487,14 @@ pub fn render_video_call_field(
                     }))
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.text))
                             .child(env.t(StringKey::IvCallJitsi)),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .child(env.fmt(StringKey::IvCallJitsiSub, &[("server", &host)])),
                     ),
@@ -512,7 +513,7 @@ pub fn render_video_call_field(
                     .border_t_1()
                     .border_color(rgb(p.border))
                     .cursor_pointer()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.accent))
                     .on_click(cx.listener(|ed, _, window, cx| {
                         ed.open_invite_settings(window, cx);
