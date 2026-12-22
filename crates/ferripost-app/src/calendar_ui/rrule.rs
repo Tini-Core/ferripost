@@ -4,6 +4,7 @@
 //! never rewrites it.
 
 use chrono::{Datelike, NaiveDate};
+use ferripost_dav::calendar::CalendarAlarm;
 
 /// Weekday abbreviations in RFC 5545 order (Monday first).
 pub const WEEKDAYS: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
@@ -289,16 +290,6 @@ impl AlarmChoice {
     }
 }
 
-/// One alarm of an event (simplified port of `CalendarAlarm`).
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct CalendarAlarm {
-    pub action: String,
-    pub relative_to: String,
-    /// Seconds relative to START/END; negative = before.
-    pub offset_seconds: i64,
-    pub absolute_utc: Option<i64>,
-}
-
 /// Which preset describes these alarms (`alarmChoiceOf`).
 pub fn alarm_choice_of(alarms: &[CalendarAlarm]) -> AlarmChoice {
     if alarms.is_empty() {
@@ -449,6 +440,7 @@ mod tests {
             relative_to: "START".to_owned(),
             offset_seconds: 0,
             absolute_utc: None,
+            description: None,
         };
         assert_eq!(alarm_choice_of(&[at_start]), AlarmChoice::AtStart);
         let five_before = CalendarAlarm {
@@ -456,6 +448,7 @@ mod tests {
             relative_to: "START".to_owned(),
             offset_seconds: -300,
             absolute_utc: None,
+            description: None,
         };
         assert_eq!(alarm_choice_of(&[five_before]), AlarmChoice::Minutes(5));
         let odd = CalendarAlarm {
@@ -463,6 +456,7 @@ mod tests {
             relative_to: "START".to_owned(),
             offset_seconds: -90,
             absolute_utc: None,
+            description: None,
         };
         assert_eq!(alarm_choice_of(&[odd]), AlarmChoice::Custom);
         let email = CalendarAlarm {
@@ -470,6 +464,7 @@ mod tests {
             relative_to: "START".to_owned(),
             offset_seconds: -300,
             absolute_utc: None,
+            description: None,
         };
         assert_eq!(alarm_choice_of(&[email]), AlarmChoice::Custom);
     }

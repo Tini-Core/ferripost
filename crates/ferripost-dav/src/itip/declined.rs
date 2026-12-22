@@ -50,12 +50,6 @@ pub struct DeclinedInput {
     pub calendar_id: Option<i64>,
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum DeclinedError {
-    #[error(transparent)]
-    Sql(#[from] rusqlite::Error),
-}
-
 fn row_to_declined(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeclinedRow> {
     Ok(DeclinedRow {
         id: row.get("id")?,
@@ -90,7 +84,7 @@ pub fn record_declined(
     db: &Connection,
     input: &DeclinedInput,
     now_ms: i64,
-) -> Result<(), DeclinedError> {
+) -> rusqlite::Result<()> {
     let ends_utc = if input.repeats {
         None
     } else {
@@ -137,7 +131,7 @@ pub fn forget_declined(
     db: &Connection,
     uid: &str,
     recurrence_id: Option<&str>,
-) -> Result<(), DeclinedError> {
+) -> rusqlite::Result<()> {
     db.execute(
         "DELETE FROM cal_declined WHERE uid = ?1 AND recurrence_id = ?2",
         params![uid, recurrence_id.unwrap_or("")],
@@ -145,52 +139,17 @@ pub fn forget_declined(
     Ok(())
 }
 
-pub fn get_declined(db: &Connection, id: i64) -> Result<Option<DeclinedRow>, DeclinedError> {
-    Ok(db
-        .query_row(
-            &format!("SELECT {DECLINED_COLS} FROM cal_declined WHERE id = ?1"),
-            [id],
-            row_to_declined,
-        )
-        .optional()?)
-}
-
-/// Hold a restore for the undo window (persisted; resumed on startup).
-pub fn hold_restore(
-    db: &Connection,
-    id: i64,
-    payload_json: &str,
-    until_ms: i64,
-) -> Result<(), DeclinedError> {
-    db.execute(
-        "UPDATE cal_declined SET pending_restore = ?1, pending_until = ?2, restore_error = NULL WHERE id = ?3",
-        params![payload_json, until_ms, id],
-    )?;
-    Ok(())
-}
-
-/// Resume restores whose undo window expired while the app was closed.
-pub fn resume_expired_restores(
-    db: &Connection,
-    now_ms: i64,
-) -> Result<Vec<DeclinedRow>, DeclinedError> {
-    let mut stmt = db.prepare(&format!(
-        "SELECT {DECLINED_COLS} FROM cal_declined WHERE pending_until IS NOT NULL AND pending_until <= ?1"
-    ))?;
-    let rows: Vec<DeclinedRow> = stmt
-        .query_map([now_ms], row_to_declined)?
-        .collect::<Result<Vec<_>, _>>()?;
-    for row in &rows {
-        db.execute(
-            "UPDATE cal_declined SET pending_restore = NULL, pending_until = NULL WHERE id = ?1",
-            [row.id],
-        )?;
-    }
-    Ok(rows)
+pub fn get_declined(db: &Connection, id: i64) -> rusqlite::Result<Option<DeclinedRow>> {
+    db.query_row(
+        &format!("SELECT {DECLINED_COLS} FROM cal_declined WHERE id = ?1"),
+        [id],
+        row_to_declined,
+    )
+    .optional()
 }
 
 /// Removes what ended more than 30 days ago; returns how many rows went.
-pub fn purge_declined(db: &Connection, now_ms: i64) -> Result<usize, DeclinedError> {
+pub fn purge_declined(db: &Connection, now_ms: i64) -> rusqlite::Result<usize> {
     let changed = db.execute(
         "DELETE FROM cal_declined WHERE ends_utc IS NOT NULL AND ends_utc < ?1 AND pending_until IS NULL",
         [now_ms - DECLINED_KEEP_MS],
@@ -199,7 +158,7 @@ pub fn purge_declined(db: &Connection, now_ms: i64) -> Result<usize, DeclinedErr
 }
 
 /// The Declined list, soonest event first. Purges expired rows on the way.
-pub fn list_declined(db: &Connection, now_ms: i64) -> Result<Vec<DeclinedRow>, DeclinedError> {
+pub fn list_declined(db: &Connection, now_ms: i64) -> rusqlite::Result<Vec<DeclinedRow>> {
     purge_declined(db, now_ms)?;
     let mut stmt = db.prepare(&format!(
         "SELECT {DECLINED_COLS} FROM cal_declined ORDER BY start_utc IS NULL, start_utc, id"
@@ -210,7 +169,7 @@ pub fn list_declined(db: &Connection, now_ms: i64) -> Result<Vec<DeclinedRow>, D
     Ok(rows)
 }
 
-pub fn delete_declined(db: &Connection, id: i64) -> Result<(), DeclinedError> {
+pub fn delete_declined(db: &Connection, id: i64) -> rusqlite::Result<()> {
     db.execute("DELETE FROM cal_declined WHERE id = ?1", [id])?;
     Ok(())
 }

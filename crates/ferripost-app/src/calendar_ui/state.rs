@@ -71,6 +71,8 @@ pub struct CalendarState {
     pub anchor_date: NaiveDate,
     pub selected_key: Option<String>,
     pub editor_state: Option<EditorTarget>,
+    /// The suggestion from a mail that the new event in the editor came from.
+    pub suggestion: Option<i64>,
     pub quick_create: Option<QuickSlot>,
     pub delete_target: Option<DeleteTarget>,
     /// The Declined list takes the place of the grid.
@@ -91,6 +93,7 @@ impl CalendarState {
             anchor_date: today,
             selected_key: None,
             editor_state: None,
+            suggestion: None,
             quick_create: None,
             delete_target: None,
             declined_open: false,
@@ -167,8 +170,16 @@ impl CalendarState {
             form: Box::new(form),
             rev,
         });
+        self.suggestion = None;
         self.quick_create = None;
         self.declined_open = false;
+    }
+
+    /// The suggestion that saving the open editor settles.
+    pub fn edited_suggestion(&self) -> Option<i64> {
+        matches!(self.editor_state, Some(EditorTarget::New { .. }))
+            .then_some(self.suggestion)
+            .flatten()
     }
 
     /// Cancel/close the editor.
@@ -358,6 +369,8 @@ mod tests {
             recurrence_id: None,
             recurring: false,
             summary: "x".to_owned(),
+            guests: None,
+            notify: true,
         }));
         assert_eq!(st.escape(), Some("delete"));
         // open_existing set selected_key, so one more escape closes the selection.
@@ -381,7 +394,6 @@ mod tests {
         st.open_declined();
         assert!(st.declined_open);
         let form = crate::calendar_ui::types::EventForm {
-            guests: String::new(),
             summary: String::new(),
             location: String::new(),
             description: String::new(),

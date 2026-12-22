@@ -1,220 +1,136 @@
-//! Compose wiring: the send button enqueues a real outbox row (with the
-//! configured undo window), undo-send cancels it atomically and restores the
-//! draft, and drafts autosave/restore through the `drafts` table.
-//!
-//! The outbox row is the single source of truth for delivery — Wave 5D's
-//! `EventDrivenOutboxWorker` claims due rows and sends them; this module only
-//! enqueues and cancels. The Message-ID is pre-generated (stable across
-//! restarts) from OS randomness, matching `EventDrivenOutboxWorker::enqueue`.
-
-use std::time::SystemTime;
+//! Compose wiring: opening, keeping and discarding the new mail, forwarding
+//! and the signature of the chosen account. `sending` takes over on Send.
 
 use ferripost_core::AppError;
+use ferripost_core::i18n::{StringKey, t};
 use ferripost_db::repos;
-use ferripost_mail::outbox::OutboxPayload;
 use gpui::Context;
 
+use super::compose_assist::PersistedComposeDraft;
+use super::ferris_writes::Desk;
+use super::sending::SendDesk;
+use crate::chrome::{Toast, ToastAction, ToastCommand, ToastKind};
 use crate::composer::{
-    CancelResult, ComposeSheet, ComposeSheetEvent, ComposerPhase, OutgoingDraft, PendingSend,
-    RecipientField, ReplyScope, RestoredDraft, SendBlocker,
+    AddRejection, AttachProblem, ComposeSheetEvent, ComposerPhase, NEW_MESSAGE_SLOT, OfferedFiles,
+    RestoredDraft, read_offered,
 };
 use crate::shell::{Shell, ShellView};
 
-/// The domain part of an address (`user@example.com` → `example.com`).
-pub(super) fn address_domain(address: &str) -> &str {
-    address
-        .rsplit_once('@')
-        .map(|(_, domain)| domain)
-        .unwrap_or("localhost")
-}
-
-/// Resolves one outgoing attachment to its raw bytes synchronously. `InMemory`
-/// bytes are used directly; `File` sources are read from disk at send time;
-/// `Forward` sources try `attachments.local_path` first and return `None` when
-/// an async IMAP fetch is required (handled in `enqueue_send`).
-fn resolve_attachment_bytes(
-    attachment: &crate::composer::OutgoingAttachment,
-    db: &ferripost_db::DbHandle,
-) -> Option<Vec<u8>> {
-    use crate::composer::attachments::AttachmentSource;
-    match &attachment.source {
-        AttachmentSource::InMemory { bytes } => Some(bytes.clone()),
-        AttachmentSource::File { path } => std::fs::read(path).ok(),
-        AttachmentSource::Forward { attachment_id } => {
-            use rusqlite::OptionalExtension;
-            let local_path: Option<String> = db
-                .read(|conn| {
-                    conn.query_row(
-                        "SELECT local_path FROM attachments WHERE id = ?1",
-                        [*attachment_id],
-                        |r| r.get::<_, Option<String>>(0),
-                    )
-                    .optional()
-                })
-                .ok()
-                .flatten()
-                .flatten();
-            local_path
-                .as_deref()
-                .filter(|p| !p.trim().is_empty())
-                .and_then(|p| std::fs::read(p).ok())
-        }
-    }
-}
-
-/// Builds the outbox payload from the compose draft. Attachments are resolved
-/// to in-memory `OutboxAttachment` bytes (P1-7/P2 #16 — no temp-dir spool);
-/// `in_reply_to`/`references` carry the reply threading (P1-7). Returns `None`
-/// when any attachment's content cannot be resolved.
-pub(super) fn outbox_payload(
-    draft: &OutgoingDraft,
-    db: &ferripost_db::DbHandle,
-) -> Option<OutboxPayload> {
-    let mut attachments = Vec::with_capacity(draft.attachments.len());
-    for attachment in &draft.attachments {
-        let bytes = resolve_attachment_bytes(attachment, db)?;
-        attachments.push(ferripost_mail::outbox::OutboxAttachment::from_bytes(
-            attachment.filename.clone(),
-            attachment.mime_type.clone(),
-            &bytes,
-        ));
-    }
-    Some(OutboxPayload {
-        encrypt: draft.encrypt.or_else(|| {
-            matches!(
-                draft.planned_security,
-                crate::composer::PlannedSecurity::OpenPgpPq
-                    | crate::composer::PlannedSecurity::OpenPgp
-                    | crate::composer::PlannedSecurity::Smime
-            )
-            .then_some(true)
-        }),
-        to: draft.to.clone(),
-        cc: draft.cc.clone(),
-        bcc: draft.bcc.clone(),
-        subject: draft.subject.clone(),
-        text_body: draft.text_body.clone(),
-        html_body: (!draft.html_body.is_empty()).then(|| draft.html_body.clone()),
-        reply_to_message_id: draft.reply_to_message_id,
-        in_reply_to: None,
-        references: Vec::new(),
-        attachments,
-    })
-}
+/// How long a mail that made room for another one is offered back.
+const BRING_BACK_MS: i64 = 10_000;
 
 impl Shell {
-    /// Subscribes to the compose sheet: Send enqueues a real outbox row,
-    /// Discard returns to the inbox and deletes any saved draft (P1-17
-    /// wiring). The undo-send handler is reachable from the shell's
-    /// keyboard cascade and the inbox undo button.
     pub(crate) fn connect_compose(&mut self, cx: &mut Context<Self>) {
-        cx.subscribe(&self.compose_sheet, |shell, sheet, event, cx| match event {
-            ComposeSheetEvent::PickAttachments => {
-                if shell.pick_compose_attachments(cx).is_err() {
-                    shell.read_failed(cx);
-                }
-            }
-            ComposeSheetEvent::Send(draft) => shell.enqueue_send(sheet, draft, cx),
-            ComposeSheetEvent::Discard(key) => {
-                shell.delete_saved_draft(key, cx);
-                shell.set_view(ShellView::Inbox, cx);
-            }
-            // Ferris/dictation events are handled by the shell's AI wiring; the
-            // compose wire only forwards Send/Discard/PickAttachments.
-            ComposeSheetEvent::FerrisAsk { .. }
-            | ComposeSheetEvent::FerrisUndo { .. }
-            | ComposeSheetEvent::FerrisTryAgain { .. }
-            | ComposeSheetEvent::DictateRequested => {}
+        let editor = self.compose_sheet.read(cx).editor();
+        cx.observe(&editor, |shell, _, cx| shell.schedule_draft_save(cx))
+            .detach();
+        cx.observe(&self.compose_sheet, |shell, _, cx| {
+            shell.schedule_draft_save(cx)
         })
         .detach();
+        cx.subscribe(&self.compose_sheet, |shell, sheet, event, cx| match event {
+            ComposeSheetEvent::PickAttachments => match shell.pick_compose_attachments(cx) {
+                Ok(_) | Err(AppError::Cancelled) => {}
+                Err(_) => shell.toast_key(StringKey::ComposeAttachFailed, cx),
+            },
+            ComposeSheetEvent::AttachFiles(files) => {
+                let existing = sheet.read(cx).attachments().to_vec();
+                let files = shell.read_files(&existing, files.clone(), cx);
+                sheet.update(cx, |sheet, cx| sheet.add_attachments(files, cx));
+            }
+            ComposeSheetEvent::Send(draft) => {
+                shell.send_draft(SendDesk::Sheet(sheet), (**draft).clone(), cx)
+            }
+            ComposeSheetEvent::Discard => {
+                shell.delete_saved_draft(NEW_MESSAGE_SLOT, cx);
+                shell.set_view(ShellView::Inbox, cx);
+            }
+            ComposeSheetEvent::Ferris(event) => shell.handle_ferris_bar(Desk::NewMail, event, cx),
+            ComposeSheetEvent::DictateRequested => shell.dictate_mail(cx),
+        })
+        .detach();
+        self.connect_new_mail_recipients(cx);
     }
 
     pub(crate) fn new_compose(&mut self, cx: &mut Context<Self>) {
         if self.overlay_active(cx) {
             return;
         }
-        if matches!(
-            self.compose_sheet.read(cx).phase(),
-            ComposerPhase::Idle | ComposerPhase::Sending
-        ) {
-            self.start_compose(RestoredDraft::default(), None, cx);
+        if self.compose_sheet.read(cx).phase() == ComposerPhase::Idle {
+            self.resume_compose(cx);
         } else {
             // Resume the current unsent message without losing files or recipients.
             self.set_view(ShellView::Compose, cx);
         }
     }
 
-    fn start_compose(
-        &mut self,
-        mut draft: RestoredDraft,
-        parent: Option<i64>,
-        cx: &mut Context<Self>,
-    ) {
-        let key = draft
-            .thread_key
-            .as_deref()
-            .unwrap_or(crate::composer::NEW_MESSAGE_SLOT);
-        let mut forward_atts: Vec<crate::composer::OutgoingAttachment> = Vec::new();
-        let mut parent = parent;
-        if key == crate::composer::NEW_MESSAGE_SLOT
-            && draft.text_body.is_empty()
-            && draft.to.is_empty()
-            && draft.subject.is_empty()
-        {
-            if let Ok(Some(persisted)) =
-                super::compose_assist::load_new_compose_draft_json(self.services.db())
-            {
-                draft.account_id = persisted.account_id;
-                draft.to = persisted.to;
-                draft.cc = persisted.cc;
-                draft.bcc = persisted.bcc;
-                draft.subject = persisted.subject;
-                draft.text_body = persisted.body;
-                draft.html_body = persisted.html;
-                if parent.is_none() {
-                    parent = persisted.reply_to_message_id;
-                }
-                forward_atts = persisted
-                    .forward_attachments
-                    .into_iter()
-                    .map(|f| {
-                        crate::composer::OutgoingAttachment::forward(
-                            format!("fwd-{}", f.attachment_id),
-                            f.filename,
-                            f.mime_type,
-                            f.size_bytes,
-                            f.attachment_id,
-                        )
-                    })
-                    .collect();
-            } else if let Ok(Some(saved)) = self.load_saved_draft(key) {
-                draft.text_body = saved.text;
-                draft.html_body = saved.html;
-            }
-        } else if draft.text_body.is_empty() {
-            match self.load_saved_draft(key) {
-                Ok(Some(saved)) => {
-                    draft.text_body = saved.text;
-                    draft.html_body = saved.html;
-                }
-                Ok(None) => {}
-                Err(_) => {
-                    self.read_failed(cx);
-                    return;
-                }
-            }
+    /// Brings back the mail the user was writing, or opens an empty one.
+    fn resume_compose(&mut self, cx: &mut Context<Self>) {
+        let Ok(stored) = self.services.db().read_err(PersistedComposeDraft::load) else {
+            self.read_failed(cx);
+            return;
+        };
+        let draft = stored
+            .map(PersistedComposeDraft::restored)
+            .or_else(|| self.compose_aside.take());
+        if draft.is_some() {
+            self.toast_key(StringKey::ComposeDraftRestored, cx);
         }
-        self.compose_sheet.update(cx, |sheet, cx| {
-            if let Some(id) = sheet.send_queue().pending().map(|p| p.outbox_id) {
-                sheet.finish_undo_window(id, cx);
-            }
-            sheet.start_draft(draft, parent, cx);
-            if !forward_atts.is_empty() {
-                sheet.add_attachments(forward_atts, cx);
-            }
-        });
+        self.show_compose(&draft.unwrap_or_default(), cx);
+    }
+
+    fn show_compose(&mut self, draft: &RestoredDraft, cx: &mut Context<Self>) {
+        self.compose_sheet
+            .update(cx, |sheet, cx| sheet.start_draft(draft, cx));
         self.load_active_compose_signature(cx);
         self.set_view(ShellView::Compose, cx);
+        self.refresh_rail(cx);
+    }
+
+    /// Opens a draft as new mail. An unsent mail makes room and can be
+    /// brought back.
+    pub(crate) fn open_compose(&mut self, draft: &RestoredDraft, cx: &mut Context<Self>) {
+        let sheet = self.compose_sheet.read(cx);
+        let unsent = if sheet.phase() == ComposerPhase::Idle {
+            let stored = self.services.db().read_err(PersistedComposeDraft::load);
+            let Ok(stored) = stored else {
+                self.read_failed(cx);
+                return;
+            };
+            stored.map(PersistedComposeDraft::restored)
+        } else {
+            Some(sheet.snapshot(cx))
+        };
+        let displaced = unsent.filter(|unsent| {
+            // A mail that failed may still be stored as the draft.
+            let same = unsent.to == draft.to
+                && unsent.subject == draft.subject
+                && unsent.text_body == draft.text_body;
+            !unsent.is_empty() && !same
+        });
+        if let Some(displaced) = displaced {
+            self.compose_aside = Some(displaced);
+            let now = chrono::Local::now().timestamp_millis();
+            let lang = self.state.read(cx).language;
+            self.toast_seq += 1;
+            let text = t(lang, StringKey::ComposeDraftSetAside);
+            let mut toast = Toast::info(self.toast_seq, text, now);
+            toast.kind = ToastKind::Action;
+            toast.expires_at_ms = Some(now + BRING_BACK_MS);
+            toast.action = Some(ToastAction {
+                label: t(lang, StringKey::ComposeDraftBringBack).to_owned(),
+                kbd: None,
+                command: ToastCommand::BringBackDraft,
+            });
+            self.toasts.push(toast, now);
+        }
+        self.show_compose(draft, cx);
+    }
+
+    pub(crate) fn bring_back_draft(&mut self, cx: &mut Context<Self>) {
+        if let Some(draft) = self.compose_aside.take() {
+            self.show_compose(&draft, cx);
+        }
     }
 
     pub(crate) fn inbox_selection(&self, cx: &gpui::App) -> Option<String> {
@@ -224,25 +140,11 @@ impl Shell {
         self.inbox_list.read(cx).selected_key.clone()
     }
 
-    pub(crate) fn compose_from_thread(
-        &mut self,
-        scope: Option<ReplyScope>,
-        cx: &mut Context<Self>,
-    ) {
-        use crate::composer::{
-            ForwardMessage, ReplyMessage, compute_reply_recipients, forward_body, forward_subject,
-        };
+    pub(crate) fn forward_thread(&mut self, cx: &mut Context<Self>) {
+        use crate::composer::{ForwardMessage, forward_body, forward_subject};
         let Some(key) = self.inbox_selection(cx) else {
             return;
         };
-        if !matches!(
-            self.compose_sheet.read(cx).phase(),
-            ComposerPhase::Idle | ComposerPhase::Sending
-        ) {
-            // Never replace a live draft in response to a menu shortcut.
-            self.set_view(ShellView::Compose, cx);
-            return;
-        }
         let Ok(rows) = self
             .services
             .db()
@@ -252,353 +154,88 @@ impl Shell {
             return;
         };
         let Some(last) = rows.last() else { return };
-        if let Some(scope) = scope {
-            let messages: Vec<_> = rows
+        let message = ForwardMessage {
+            from_name: last.from_name.clone(),
+            from_addr: last.from_addr.clone(),
+            to: last
+                .to
                 .iter()
-                .filter(|row| row.account_id == last.account_id)
-                .map(|row| ReplyMessage {
-                    id: row.id,
-                    from_addr: row.from_addr.clone(),
-                    to: row.to.iter().map(|r| r.address.clone()).collect(),
-                    cc: row.cc.iter().map(|r| r.address.clone()).collect(),
-                    reply_to: row.reply_to.iter().map(|r| r.address.clone()).collect(),
-                    subject: row.subject.clone(),
-                })
-                .collect();
-            let own: Vec<_> = self.accounts.iter().map(|a| a.email.clone()).collect();
-            let Some(reply) = compute_reply_recipients(&messages, &own, scope) else {
-                return;
-            };
-            self.start_compose(
-                RestoredDraft {
-                    account_id: Some(last.account_id),
-                    thread_key: Some(key),
-                    to: reply.to,
-                    cc: reply.cc,
-                    subject: reply.subject,
-                    ..Default::default()
-                },
-                Some(reply.reply_to_message_id),
-                cx,
-            );
-        } else {
-            let message = ForwardMessage {
-                from_name: last.from_name.clone(),
-                from_addr: last.from_addr.clone(),
-                to: last
-                    .to
-                    .iter()
-                    .map(|r| (r.name.clone(), r.address.clone()))
-                    .collect(),
-                cc: last
-                    .cc
-                    .iter()
-                    .map(|r| (r.name.clone(), r.address.clone()))
-                    .collect(),
-                subject: last.subject.clone(),
-                body_text: last.body_text.clone(),
-                body_html: last.body_html.clone(),
-                ..Default::default()
-            };
-            let draft = RestoredDraft {
-                account_id: Some(last.account_id),
-                subject: forward_subject(last.subject.as_deref()),
-                text_body: forward_body(&message, self.state.read(cx).language),
-                ..Default::default()
-            };
-            let forward_attachments: Vec<crate::composer::OutgoingAttachment> = self
-                .services
-                .db()
-                .read(|conn| {
-                    let mut stmt = conn.prepare(
-                        "SELECT id, filename, mime_type, size FROM attachments
-                         WHERE message_id = ?1 AND (content_id IS NULL OR content_id = '')
-                         ORDER BY id",
-                    )?;
-                    let rows = stmt
-                        .query_map([last.id], |r| {
-                            Ok((
-                                r.get::<_, i64>(0)?,
-                                r.get::<_, Option<String>>(1)?,
-                                r.get::<_, Option<String>>(2)?,
-                                r.get::<_, Option<i64>>(3)?,
-                            ))
-                        })?
-                        .collect::<rusqlite::Result<Vec<_>>>()?;
-                    Ok(rows)
-                })
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(id, filename, mime_type, size)| {
-                    crate::composer::OutgoingAttachment::forward(
-                        format!("fwd-{id}"),
-                        filename.unwrap_or_else(|| format!("attachment-{id}")),
-                        mime_type.unwrap_or_else(|| "application/octet-stream".to_owned()),
-                        size.unwrap_or(0).max(0) as u64,
-                        id,
-                    )
-                })
-                .collect();
-            self.start_compose(draft, None, cx);
-            if !forward_attachments.is_empty() {
-                self.compose_sheet.update(cx, |sheet, cx| {
-                    sheet.add_attachments(forward_attachments, cx)
-                });
-            }
-        }
+                .map(|r| (r.name.clone(), r.address.clone()))
+                .collect(),
+            cc: last
+                .cc
+                .iter()
+                .map(|r| (r.name.clone(), r.address.clone()))
+                .collect(),
+            subject: last.subject.clone(),
+            body_text: last.body_text.clone(),
+            body_html: last.body_html.clone(),
+            ..Default::default()
+        };
+        let attachments = self
+            .services
+            .db()
+            .read(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, filename, mime_type, size FROM attachments
+                     WHERE message_id = ?1 AND (content_id IS NULL OR content_id = '')
+                     ORDER BY id",
+                )?;
+                let rows = stmt
+                    .query_map([last.id], |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, Option<i64>>(3)?,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(rows)
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, filename, mime_type, size)| {
+                crate::composer::OutgoingAttachment::forward(
+                    format!("fwd-{id}"),
+                    filename.unwrap_or_else(|| format!("attachment-{id}")),
+                    mime_type.unwrap_or_else(|| "application/octet-stream".to_owned()),
+                    size.unwrap_or(0).max(0) as u64,
+                    id,
+                )
+            })
+            .collect();
+        let draft = RestoredDraft {
+            account_id: Some(last.account_id),
+            subject: forward_subject(last.subject.as_deref()),
+            text_body: forward_body(&message, self.state.read(cx).language),
+            attachments,
+            ..Default::default()
+        };
+        self.open_compose(&draft, cx);
     }
 
-    /// Persists the active compose draft: `NEW_MESSAGE_SLOT` stores the full
-    /// `ComposeDraft` schema (accountId, to/cc/bcc, subject, body, html,
-    /// forwardAttachments) in `settings["compose.draft"]` plus mirrors the
-    /// body into `drafts`; per-thread drafts persist in `drafts`.
+    /// Stores the new mail with its recipients. Its text also goes to
+    /// `drafts`, which feeds the list of open drafts.
     pub(crate) fn save_compose_draft(&mut self, cx: &mut Context<Self>) {
         let sheet = self.compose_sheet.read(cx);
         if matches!(sheet.phase(), ComposerPhase::Sending | ComposerPhase::Idle) {
             return;
         }
-        let key = sheet.draft_key().to_owned();
-        let editor = sheet.editor();
-        let document = editor.read(cx).document();
-        let text = document.to_plain_text().to_owned();
-        let html = document.to_safe_html();
-        if key == crate::composer::NEW_MESSAGE_SLOT {
-            use crate::composer::attachments::AttachmentSource;
-            let account_id = sheet.from_picker().read(cx).selected_id();
-            let to = sheet
-                .recipient_input(RecipientField::To)
-                .read(cx)
-                .all_addresses();
-            let cc = sheet
-                .recipient_input(RecipientField::Cc)
-                .read(cx)
-                .all_addresses();
-            let bcc = sheet
-                .recipient_input(RecipientField::Bcc)
-                .read(cx)
-                .all_addresses();
-            let subject = sheet.subject().to_owned();
-            let forward_attachments: Vec<super::compose_assist::PersistedForwardAttachment> = sheet
-                .attachments()
-                .iter()
-                .filter_map(|att| match att.source {
-                    AttachmentSource::Forward { attachment_id } => {
-                        Some(super::compose_assist::PersistedForwardAttachment {
-                            attachment_id,
-                            filename: att.filename.clone(),
-                            mime_type: att.mime_type.clone(),
-                            size_bytes: att.size_bytes,
-                        })
-                    }
-                    _ => None,
-                })
-                .collect();
-            let persisted = super::compose_assist::PersistedComposeDraft {
-                account_id,
-                to,
-                cc,
-                bcc,
-                subject,
-                body: text.clone(),
-                html: html.clone(),
-                reply_to_message_id: None,
-                forward_attachments,
-            };
-            let _ =
-                super::compose_assist::save_new_compose_draft_json(self.services.db(), &persisted);
-        }
-        if text.is_empty() {
-            self.delete_saved_draft(&key, cx);
-        } else {
-            self.save_active_draft(&key, &text, &html, cx);
-        }
-    }
-
-    /// Enqueues the outgoing draft in the outbox with the configured undo
-    /// window, deletes any saved draft for the thread, and starts the
-    /// undo-send countdown on the sheet.
-    fn enqueue_send(
-        &mut self,
-        sheet: gpui::Entity<ComposeSheet>,
-        draft: &OutgoingDraft,
-        cx: &mut Context<Self>,
-    ) {
-        // The account must still exist — a disconnected account cannot send.
-        let Some(account_id) = draft.account_id else {
-            sheet.update(cx, |sheet, cx| {
-                sheet.block(SendBlocker::DeliveryUnavailable, cx)
-            });
-            return;
-        };
-        if !self.accounts.iter().any(|a| a.id == account_id) {
-            sheet.update(cx, |sheet, cx| {
-                sheet.block(SendBlocker::DeliveryUnavailable, cx)
-            });
-            return;
-        }
-        if let Some(payload) = outbox_payload(draft, self.services.db()) {
-            self.finish_enqueue_send(sheet, draft, account_id, payload, cx);
-            return;
-        }
-        // If any Forward attachment isn't cached on disk, resolve asynchronously
-        // via IMAP `fetch_raw` + `RichMimeParser::extract_attachment`.
-        let has_forward = draft.attachments.iter().any(|a| {
-            matches!(
-                a.source,
-                crate::composer::attachments::AttachmentSource::Forward { .. }
-            )
-        });
-        let Some(rt) = has_forward.then(|| self.services.tokio()).flatten() else {
-            sheet.update(cx, |sheet, cx| sheet.block(SendBlocker::SendFailed, cx));
-            return;
-        };
-        let services = self.services.clone();
-        let mut draft_owned = draft.clone();
-        let attachments = draft_owned.attachments.clone();
-        let work = rt.spawn(async move {
-            super::compose_assist::resolve_forward_attachments_async(&services, attachments).await
-        });
-        cx.spawn(async move |shell, cx| {
-            let resolved = work.await;
-            let _ = shell.update(cx, |shell, cx| match resolved {
-                Ok(Ok(atts)) => {
-                    draft_owned.attachments = atts;
-                    if let Some(payload) = outbox_payload(&draft_owned, shell.services.db()) {
-                        shell.finish_enqueue_send(sheet, &draft_owned, account_id, payload, cx);
-                    } else {
-                        sheet.update(cx, |s, cx| s.block(SendBlocker::SendFailed, cx));
-                    }
-                }
-                Ok(Err(blocker)) => {
-                    sheet.update(cx, |s, cx| s.block(blocker, cx));
-                }
-                Err(_) => {
-                    sheet.update(cx, |s, cx| s.block(SendBlocker::SendFailed, cx));
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn finish_enqueue_send(
-        &mut self,
-        sheet: gpui::Entity<ComposeSheet>,
-        draft: &OutgoingDraft,
-        account_id: i64,
-        mut payload: OutboxPayload,
-        cx: &mut Context<Self>,
-    ) {
-        let draft_key = sheet.read(cx).draft_key().to_owned();
-        let result = self.services.db().write(|tx| {
-            if let Some(parent) = draft.reply_to_message_id {
-                let (message_id, refs): (Option<String>, Option<String>) = tx.query_row(
-                    "SELECT message_id, refs FROM messages WHERE id=?1 AND account_id=?2",
-                    [parent, account_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )?;
-                payload.references = refs
-                    .as_deref()
-                    .unwrap_or_default()
-                    .split_ascii_whitespace()
-                    .map(str::to_owned)
-                    .collect();
-                payload.references.extend(message_id.iter().cloned());
-                payload.in_reply_to = message_id;
+        let draft = sheet.snapshot(cx);
+        let now = chrono::Local::now().timestamp_millis();
+        let saved = self.services.db().write_err(|tx| {
+            PersistedComposeDraft::of(&draft).save(tx)?;
+            if draft.text_body.is_empty() {
+                repos::delete_draft(tx, NEW_MESSAGE_SLOT).map(|_| ())
+            } else {
+                let (text, html) = (&draft.text_body, &draft.html_body);
+                repos::upsert_draft(tx, NEW_MESSAGE_SLOT, text, html, now)
             }
-            self.services
-                .outbox
-                .enqueue_in_tx(
-                    tx,
-                    account_id,
-                    &payload,
-                    address_domain(&draft.from_addr),
-                    false,
-                    Some(&draft_key),
-                )
-                .map_err(|_| rusqlite::Error::InvalidQuery)
         });
-        let Ok((outbox_id, send_at_ms, notify_outbox)) = result else {
-            sheet.update(cx, |sheet, cx| sheet.block(SendBlocker::SendFailed, cx));
+        if saved.is_err() {
             self.read_failed(cx);
-            return;
-        };
-        if draft_key == crate::composer::NEW_MESSAGE_SLOT {
-            let _ = super::compose_assist::clear_new_compose_draft_json(self.services.db());
         }
-        notify_outbox.notify_one();
-        // The undo-send countdown on the sheet: clicking Undo cancels the
-        // queued row and restores the draft into the composer.
-        let send_at = SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(send_at_ms as u64);
-        let editor = sheet.read(cx).editor();
-        let document = editor.read(cx).document();
-        let restored = RestoredDraft {
-            thread_key: draft.thread_key.clone(),
-            account_id: Some(account_id),
-            to: draft.to.clone(),
-            cc: draft.cc.clone(),
-            bcc: draft.bcc.clone(),
-            subject: draft.subject.clone(),
-            text_body: document.to_plain_text().to_owned(),
-            html_body: document.to_safe_html(),
-            attachment_keys: Vec::new(),
-        };
-        let pending = PendingSend {
-            outbox_id,
-            send_at,
-            account_id,
-            from_addr: draft.from_addr.clone(),
-            subject: draft.subject.clone(),
-            to: draft.to.clone(),
-            archive: None,
-            draft: restored,
-        };
-        sheet.update(cx, |sheet, cx| {
-            sheet.begin_send(pending, SystemTime::now(), cx)
-        });
-        let delay = send_at
-            .duration_since(SystemTime::now())
-            .unwrap_or_default();
-        cx.spawn(async move |shell, cx| {
-            cx.background_executor().timer(delay).await;
-            let _ = shell.update(cx, |shell, cx| {
-                shell
-                    .compose_sheet
-                    .update(cx, |sheet, cx| sheet.finish_undo_window(outbox_id, cx));
-                cx.notify();
-            });
-        })
-        .detach();
-        self.set_view(ShellView::Inbox, cx);
-        cx.notify();
-    }
-
-    /// Cancels the pending send inside the undo window: the outbox row is
-    /// atomically marked canceled and the draft restored into the composer.
-    ///
-    /// Called from the undo toast button (wired in Wave 5D) and exercised by
-    /// the wiring tests.
-    pub(crate) fn undo_send(&mut self, cx: &mut Context<Self>) {
-        let now = SystemTime::now();
-        let queue = self.compose_sheet.read(cx).send_queue();
-        let Some(pending) = queue.pending().filter(|p| now < p.send_at) else {
-            return;
-        };
-        let id = pending.outbox_id;
-        let canceled = self.services.db().write(|tx| {
-            repos::cancel_outbox_atomic(tx, id).map_err(ferripost_db::DbError::into_rusqlite)
-        });
-        if !matches!(canceled, Ok(Some(_))) {
-            // Never reopen a send that the worker has already claimed.
-            self.read_failed(cx);
-            return;
-        }
-        if let CancelResult::Undone(_) = self
-            .compose_sheet
-            .update(cx, |sheet, cx| sheet.undo_send(now, cx))
-        {
-            self.set_view(ShellView::Compose, cx);
-        }
-        cx.notify();
     }
 
     /// Saves the active draft for a thread (autosave).
@@ -643,81 +280,16 @@ impl Shell {
     ///
     /// Called when a draft is discarded (wired in Wave 5D) and exercised by
     /// the wiring tests.
-    pub(crate) fn delete_saved_draft(&mut self, thread_key: &str, cx: &mut Context<Self>) {
-        if thread_key == crate::composer::NEW_MESSAGE_SLOT {
-            let _ = super::compose_assist::clear_new_compose_draft_json(self.services.db());
-        }
-        let key = thread_key.to_owned();
-        let db = self.services.db().clone();
-        let result = db.write(|tx| {
-            repos::delete_draft(tx, &key).map_err(ferripost_db::DbError::into_rusqlite)
+    pub(crate) fn delete_saved_draft(&mut self, key: &str, cx: &mut Context<Self>) {
+        let deleted = self.services.db().write_err(|tx| {
+            if key == NEW_MESSAGE_SLOT {
+                PersistedComposeDraft::clear(tx)?;
+            }
+            repos::delete_draft(tx, key)
         });
-        if result.is_err() {
+        if deleted.is_err() {
             self.read_failed(cx);
         }
-    }
-
-    /// Applies the FROM autopilot: the account last used with the first
-    /// recipient (contact history) becomes the sender, unless the user
-    /// already picked one manually. Returns true when the visible account
-    /// changed (the caller shows the autopilot note for
-    /// `composer::FROM_AUTOPILOT_NOTE_MS`).
-    ///
-    /// Called when the first recipient is committed (the shell's
-    /// recipient-input change handler owns that trigger).
-    #[allow(dead_code)]
-    pub(crate) fn apply_from_autopilot(&mut self, cx: &mut Context<Self>) -> bool {
-        let sheet = self.compose_sheet.read(cx);
-        let to = sheet.recipient_input(RecipientField::To);
-        let first = to
-            .read(cx)
-            .all_addresses()
-            .first()
-            .cloned()
-            .unwrap_or_default();
-        if first.is_empty() {
-            return false;
-        }
-        let preferred = self
-            .services
-            .db()
-            .read_err(|conn| repos::preferred_account_for_contact(conn, &first))
-            .ok()
-            .flatten();
-        let picker = sheet.from_picker();
-        picker.update(cx, |picker, cx| picker.apply_autopilot(preferred, cx))
-    }
-
-    /// Refreshes the autocomplete suggestions of a recipient field from the
-    /// contact history (`repos::suggest_contacts`). Own addresses never
-    /// appear; results are ranked sent-first, then weight, then recency.
-    ///
-    /// Called by the shell's recipient-input change handler (wired in the
-    /// shell layer, which owns the focus/keyboard cascade).
-    #[allow(dead_code)]
-    pub(crate) fn update_recipient_suggestions(
-        &mut self,
-        field: RecipientField,
-        query: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if query.trim().is_empty() {
-            return;
-        }
-        let suggestions: Vec<ferripost_db::repos::ContactSuggestion> = self
-            .services
-            .db()
-            .read_err(|conn| repos::suggest_contacts(conn, query, 8))
-            .unwrap_or_default();
-        let addresses: Vec<String> = suggestions
-            .into_iter()
-            .map(|s| match s.name {
-                Some(name) if !name.trim().is_empty() => format!("{} <{}>", name.trim(), s.addr),
-                _ => s.addr,
-            })
-            .collect();
-        let input = self.compose_sheet.read(cx).recipient_input(field);
-        input.update(cx, |input, cx| input.set_suggestions(addresses, cx));
     }
 
     /// Picks attachments through the bounded platform picker into the
@@ -728,31 +300,56 @@ impl Shell {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Result<usize, AppError> {
+        let offered = self.pick_attachments(self.compose_sheet.read(cx).attachments())?;
+        let added = offered.len();
+        self.compose_sheet
+            .update(cx, |sheet, cx| sheet.add_attachments(offered, cx));
+        Ok(added)
+    }
+
+    /// Reads files that were dropped or pasted and says which don't fit.
+    pub(crate) fn read_files(
+        &mut self,
+        existing: &[crate::composer::OutgoingAttachment],
+        files: OfferedFiles,
+        cx: &mut Context<Self>,
+    ) -> Vec<crate::composer::OutgoingAttachment> {
+        let (files, problem) = read_offered(existing, files, &next_attachment_key());
+        let notice = problem.map(|problem| match problem {
+            AttachProblem::Limit(AddRejection::TooMany) => StringKey::ComposeTooManyFiles,
+            AttachProblem::Limit(AddRejection::TooLarge) => StringKey::ComposeTooLarge,
+            AttachProblem::Unreadable => StringKey::ComposeAttachFailed,
+        });
+        if let Some(notice) = notice {
+            self.toast_key(notice, cx);
+        }
+        files
+    }
+
+    /// Asks for files to add to the `existing` ones.
+    pub(crate) fn pick_attachments(
+        &self,
+        existing: &[crate::composer::OutgoingAttachment],
+    ) -> Result<Vec<crate::composer::OutgoingAttachment>, AppError> {
         use crate::composer::attachments::{OutgoingAttachment, total_bytes};
-        static PICK_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let existing = self.compose_sheet.read(cx).attachments();
         let cap = usize::try_from(total_bytes(existing)).map_err(|_| AppError::InvalidInput)?;
         let picked = self
             .services
             .file_picker()
             .pick_attachments(existing.len(), cap)?;
-        let stamp = PICK_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let offered: Vec<OutgoingAttachment> = picked
+        let key = next_attachment_key();
+        Ok(picked
             .into_iter()
             .enumerate()
             .map(|(index, attachment)| {
                 OutgoingAttachment::in_memory(
-                    format!("picked-{stamp}-{index}"),
+                    format!("{key}-{index}"),
                     attachment.filename,
                     attachment.mime_type,
                     attachment.bytes,
                 )
             })
-            .collect();
-        let added = offered.len();
-        self.compose_sheet
-            .update(cx, |sheet, cx| sheet.add_attachments(offered, cx));
-        Ok(added)
+            .collect())
     }
 
     /// Loads the active account's structured signature (`settings["sig.<id>"]`,
@@ -801,6 +398,13 @@ impl Shell {
             })?;
         Some(signature_config_to_composer(&cfg))
     }
+}
+
+/// Tells the files of one mail apart.
+fn next_attachment_key() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("added-{number}")
 }
 
 pub(crate) fn signature_config_to_composer(

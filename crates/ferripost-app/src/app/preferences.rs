@@ -1,13 +1,12 @@
 //! Keep the workspace, settings controls and durable preferences in sync.
-use crate::settings_ui::{AccountEntry, ColorMode, SettingsState, SyncState};
-use crate::shell::{Shell, ShellView};
+use crate::settings_ui::{ColorMode, SettingsState};
+use crate::shell::Shell;
 use crate::theme::Theme;
 use ferripost_core::{AiPolicy, AppError, KeyLookup, ORG_CONFIG, SettingsValue};
-use ferripost_db::repos::{self, CredentialType};
+use ferripost_db::repos;
 use ferripost_security::{LockChanges, Reauth};
 use gpui::Context;
-use rusqlite::OptionalExtension;
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::Arc;
 use zeroize::Zeroizing;
 
 const THEMES: [(&str, Theme); 5] = [
@@ -223,32 +222,9 @@ impl Shell {
                 let lock = services.lock_manager();
                 state.app_lock = lock.is_enabled();
                 state.app_lock_minutes = lock.idle_minutes();
-                let counts = services
-                    .db()
-                    .read(|conn| {
-                        repos::message_counts_by_account(conn)
-                            .map_err(ferripost_db::DbError::into_rusqlite)
-                    })
-                    .unwrap_or_default();
-                state.accounts = self
-                    .accounts
-                    .iter()
-                    .enumerate()
-                    .map(|(index, a)| AccountEntry {
-                        id: a.id.unsigned_abs(),
-                        name: a.account_name.clone(),
-                        email: a.email.clone(),
-                        color: crate::calendar_ui::calendar_color(a.color.as_deref(), index),
-                        sync_state: SyncState::Synced,
-                        message_count: counts.get(&a.id).copied().unwrap_or(0),
-                        signature: a.signature.clone().unwrap_or_default(),
-                        sync_days: a.sync_days.and_then(|days| days.try_into().ok()),
-                        oauth: matches!(
-                            a.credential_type,
-                            CredentialType::OauthGoogle | CredentialType::OauthMs
-                        ),
-                    })
-                    .collect();
+                let language = state.language;
+                state.accounts =
+                    super::accounts::account_entries(services, &self.accounts, language);
                 let loaded = services.db().read_err(|conn| {
                     for (key, _) in preferences(state) {
                         if let Some(value) = repos::get_setting(conn, key)? {
@@ -262,13 +238,9 @@ impl Shell {
                     state.pgp_ai_policy = 0;
                     state.pgp_key_lookup = 0;
                 }
-                view.registry = Some(Arc::new(
-                    ferripost_ai::providers::registry::ProfileRegistry::new(
-                        services.db().clone(),
-                        services.vault().clone(),
-                        Arc::new(AtomicBool::new(state.local_only)),
-                    ),
-                ));
+                let registry = services.ai_registry();
+                registry.set_local_only(state.local_only);
+                view.registry = Some(Arc::clone(registry));
             }
             for preset in ORG_CONFIG.encryption.presets() {
                 if ORG_CONFIG.encryption.manages(preset.key())
@@ -388,168 +360,6 @@ impl Shell {
         self.push_ferris_status(cx);
     }
 
-    pub(crate) fn shortcuts_active(&self, cx: &gpui::App) -> bool {
-        !self.shows_onboarding()
-            && !self.overlay_active(cx)
-            && matches!(
-                self.view(cx),
-                ShellView::Inbox | ShellView::Waiting | ShellView::Tasks | ShellView::Calendar
-            )
-    }
-
-    pub(crate) fn navigate(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
-        let stroke = &event.keystroke;
-        if !self.shortcuts_active(cx)
-            || stroke.modifiers.modified()
-            || !crate::keyboard::key_allowed(&stroke.key, self.inbox_list.read(cx).single_keys)
-        {
-            return;
-        }
-        match self.view(cx) {
-            ShellView::Calendar => self.calendar_key(&stroke.key, cx),
-            ShellView::Waiting => {
-                let ids: Vec<String> = self
-                    .waiting_list
-                    .read(cx)
-                    .rows
-                    .iter()
-                    .map(|r| r.message_id.clone())
-                    .collect();
-                let current = self.waiting_list.read(cx).selected_id.clone();
-                match stroke.key.as_str() {
-                    "j" | "down" => {
-                        if let Some(next) = adjacent_id(&ids, current.as_deref(), 1) {
-                            self.open_waiting_item(&next, cx);
-                        }
-                    }
-                    "k" | "up" => {
-                        if let Some(prev) = adjacent_id(&ids, current.as_deref(), -1) {
-                            self.open_waiting_item(&prev, cx);
-                        }
-                    }
-                    "d" => {
-                        if let Some(id) = current.and_then(|s| s.parse::<i64>().ok()) {
-                            self.stop_waiting_followup(id, cx);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            ShellView::Tasks => {
-                let visible: Vec<(u64, bool, Option<String>)> = {
-                    let list = self.tasks_list.read(cx);
-                    list.visible_rows()
-                        .into_iter()
-                        .map(|r| (r.id, r.done, None))
-                        .collect()
-                };
-                let ids: Vec<u64> = visible.iter().map(|(id, _, _)| *id).collect();
-                let current = self.tasks_list.read(cx).selected_id;
-                match stroke.key.as_str() {
-                    "j" | "down" => {
-                        if let Some(next) = adjacent_u64(&ids, current, 1) {
-                            self.open_task_item(next as i64, cx);
-                        }
-                    }
-                    "k" | "up" => {
-                        if let Some(prev) = adjacent_u64(&ids, current, -1) {
-                            self.open_task_item(prev as i64, cx);
-                        }
-                    }
-                    "space" | " " => {
-                        if let Some((id, done, _)) =
-                            visible.iter().find(|(id, _, _)| Some(*id) == current)
-                        {
-                            self.set_task_done(*id as i64, !*done, cx);
-                        }
-                    }
-                    "o" => {
-                        if let Some(id) = current {
-                            let tk = self.services.db().read(|conn| {
-                                conn.query_row(
-                                    "SELECT m.thread_key FROM tasks t
-                                     JOIN messages m ON m.id = t.source_id
-                                     WHERE t.id = ?1",
-                                    [id as i64],
-                                    |r| r.get::<_, String>(0),
-                                )
-                                .optional()
-                            });
-                            if let Ok(Some(thread_key)) = tk {
-                                self.jump_to_thread(&thread_key, cx);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            ShellView::Inbox => {
-                // Message actions on the selected thread (P1-17 wiring):
-                // u = toggle read, s = toggle flagged, e = archive, # = delete,
-                // r/a/f = reply/all/forward, n = Ask Ferris, 0-9 = account filter.
-                let selected = self.inbox_list.read(cx).selected_key.clone();
-                match stroke.key.as_str() {
-                    "j" | "down" => {
-                        self.inbox_list
-                            .update(cx, |list, cx| list.move_selection(1, cx));
-                    }
-                    "k" | "up" => {
-                        self.inbox_list
-                            .update(cx, |list, cx| list.move_selection(-1, cx));
-                    }
-                    "z" => self.undo_send(cx),
-                    "u" => {
-                        if let Some(key) = selected {
-                            self.toggle_read(&key, cx);
-                        }
-                    }
-                    "s" => {
-                        if let Some(key) = selected {
-                            self.toggle_flagged(&key, cx);
-                        }
-                    }
-                    "e" => {
-                        if let Some(key) = selected {
-                            self.archive_thread(&key, cx);
-                        }
-                    }
-                    "#" | "backspace" | "delete" => {
-                        if let Some(key) = selected {
-                            self.delete_thread(&key, cx);
-                        }
-                    }
-                    "r" => self.open_inline_reply(crate::composer::ReplyMode::Reply, cx),
-                    "a" => self.open_inline_reply(crate::composer::ReplyMode::ReplyAll, cx),
-                    "f" => self.compose_from_thread(None, cx),
-                    "n" => self.set_view(ShellView::Ferris, cx),
-                    "G" => self.load_more_threads(cx),
-                    key if key.len() == 1 && key.chars().all(|c| c.is_ascii_digit()) => {
-                        let digit = key.as_bytes()[0] - b'0';
-                        let next_filter = if digit == 0 {
-                            Some(None)
-                        } else {
-                            self.accounts
-                                .get((digit - 1) as usize)
-                                .map(|a| Some(a.id.unsigned_abs()))
-                        };
-                        if let Some(filter) = next_filter {
-                            self.active_folder_id = None;
-                            self.inbox_list.update(cx, |list, cx| {
-                                list.account_filter.filter = filter;
-                                list.show_folders = false;
-                                list.folder_label = None;
-                                cx.notify();
-                            });
-                            self.load_mailbox(cx);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
-    }
-
     /// Applies an app-lock configuration change through the hardened
     /// `AppLockManager` and syncs the Settings UI state from the manager
     /// after the commit. On failure the UI state is reverted and an error
@@ -614,28 +424,6 @@ impl Shell {
             }
         }
     }
-}
-
-fn adjacent_index(len: usize, current: Option<usize>, step: isize) -> Option<usize> {
-    if len == 0 {
-        return None;
-    }
-    let idx = match current {
-        Some(pos) => (pos as isize + step).clamp(0, len as isize - 1) as usize,
-        None if step >= 0 => 0,
-        None => len - 1,
-    };
-    Some(idx)
-}
-
-fn adjacent_id(ids: &[String], current: Option<&str>, step: isize) -> Option<String> {
-    let pos = current.and_then(|c| ids.iter().position(|id| id == c));
-    adjacent_index(ids.len(), pos, step).map(|i| ids[i].clone())
-}
-
-fn adjacent_u64(ids: &[u64], current: Option<u64>, step: isize) -> Option<u64> {
-    let pos = current.and_then(|c| ids.iter().position(|id| *id == c));
-    adjacent_index(ids.len(), pos, step).map(|i| ids[i])
 }
 
 #[cfg(test)]

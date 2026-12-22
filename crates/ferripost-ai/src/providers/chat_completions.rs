@@ -72,6 +72,8 @@ impl ChatCompletionsProvider {
     ) -> Result<Self, ProviderError> {
         // SEC: validate the base URL up front, before any client exists.
         super::validate_base_url(&Self::base_of(&profile), local_only.is_active())?;
+        let client = ai_http_client(&Self::base_of(&profile), COMPLETION_TIMEOUT)?;
+        let catalog_client = ai_http_client(&Self::base_of(&profile), CATALOG_TIMEOUT)?;
         Ok(Self {
             profile,
             api_key,
@@ -79,8 +81,8 @@ impl ChatCompletionsProvider {
             ai_policy: AiPolicyGate::new(AiPolicy::Local),
             budget: None,
             default_model: String::new(),
-            client: ai_http_client(COMPLETION_TIMEOUT)?,
-            catalog_client: ai_http_client(CATALOG_TIMEOUT)?,
+            client,
+            catalog_client,
         })
     }
 
@@ -129,7 +131,8 @@ impl ChatCompletionsProvider {
     }
 
     fn effort_for(&self, req: &LlmRequest) -> Option<ReasoningEffort> {
-        req.reasoning_effort.or_else(|| self.default_effort())
+        req.reasoning_effort
+            .or_else(|| self.default_effort().filter(|_| !req.allow_thinking))
     }
 
     /// P0 #04: checks the LIVE local_only gate against this profile's
@@ -585,7 +588,11 @@ fn accumulate_stream_part(
             result.text.push_str(delta);
             on_delta(delta);
         }
-        result.reasoning_chars += choice.get("delta").map(reasoning_of).unwrap_or(0);
+        let reasoning = choice.get("delta").map(reasoning_of).unwrap_or(0);
+        if reasoning > 0 {
+            result.reasoning_chars += reasoning;
+            on_delta("");
+        }
         if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
             result.finish_reason = Some(reason.to_owned());
         }

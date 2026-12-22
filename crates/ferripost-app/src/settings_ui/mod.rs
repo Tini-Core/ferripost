@@ -15,11 +15,13 @@ pub mod events;
 pub mod general_page;
 mod helpers;
 mod invitations;
+pub(crate) use accounts_page::{grouped, short_time};
 pub(crate) use caldav::{CalDavInput, CalDavRequest};
 pub use events::{
     AddressBookView, AiProfileView, BenchmarkRowView, CalAccountCardView, CalItemView,
-    DiagnosticsSnapshot, DraftRulePreview, OwnPgpKeyView, PeerPgpKeyView, RuleItemView,
-    SettingsAction, SmimeCertView, TaskModelAssignments, VtodoCalendarChoice, WritingStyleView,
+    DiagnosticsSnapshot, DraftRulePreview, KeyAction, ModelState, OwnPgpKeyView, PeerPgpKeyView,
+    RuleItemView, SearchModelView, SettingsAction, SmimeCertView, TaskModelAssignments,
+    VtodoCalendarChoice, WritingStyleView,
 };
 pub mod ferris_page;
 pub mod mail_calendar_pages;
@@ -42,20 +44,26 @@ pub use state::{
     SettingsState, SyncState, TextSize, confirm_after,
 };
 
+use crate::type_scale::TypeScale as _;
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, Context, FocusHandle, IntoElement, Render, ScrollHandle, SharedString, Window,
-    actions, div, prelude::*, px, rgb,
+    actions, canvas, div, prelude::*, px, rgb,
 };
 
 use ferripost_core::i18n::{StringKey, t};
 
-use crate::chrome::font_size;
 use crate::icons::{IconKind, icon};
+use crate::text_edit::TextField;
 use crate::theme::Palette;
+use crate::ui_kit::Look;
 
-use rows::{CONTENT_MAX, MIN_FONT, NAV_WIDTH, PAD_BOTTOM, PAD_TOP, PAD_X, SettingsPageId};
+use encryption::KeyPanel;
+use rows::{CONTENT_MAX, NAV_WIDTH, PAD_BOTTOM, PAD_TOP, PAD_X, SettingsPageId};
 use search::search_settings;
-use text_field::{Edit, TextFieldState};
+use text_field::TextFieldState;
 
 actions!(ferripost, [SettingsBack, SettingsEsc]);
 
@@ -83,6 +91,7 @@ pub struct SettingsView {
     pub(crate) writing_styles: std::collections::HashMap<u64, WritingStyleView>,
     pub(crate) ai_profiles: Vec<AiProfileView>,
     pub(crate) task_models: TaskModelAssignments,
+    pub(crate) search_model: SearchModelView,
     pub(crate) apple_available: bool,
     pub(crate) rules: Vec<RuleItemView>,
     pub(crate) rule_prompt: String,
@@ -94,43 +103,38 @@ pub struct SettingsView {
     pub(crate) own_pgp_keys: Vec<OwnPgpKeyView>,
     pub(crate) peer_pgp_keys: Vec<PeerPgpKeyView>,
     pub(crate) smime_certs: Vec<SmimeCertView>,
-    pub(crate) pgp_delete_armed: Option<String>,
-    pub(crate) pgp_recovery_code: Option<String>,
-    pub(crate) pgp_import_account: Option<i64>,
-    pub(crate) pgp_import_armored: String,
-    pub(crate) pgp_import_pass: zeroize::Zeroizing<String>,
-    pub(crate) pgp_import_focus: [FocusHandle; 2],
-    pub(crate) pgp_peers_open: bool,
-    pub(crate) smime_pass: zeroize::Zeroizing<String>,
-    pub(crate) smime_pass_focus: FocusHandle,
+    pub(crate) keys: KeyPanel,
     pub(crate) diagnostics: DiagnosticsSnapshot,
-    pub(crate) rename_account_id: Option<u64>,
-    pub(crate) rename_draft: String,
-    pub(crate) rename_focus: FocusHandle,
+    /// The account whose name was typed and whether it is saved.
+    pub(crate) account_name: Option<AccountNameEdit>,
     pub(crate) sig_editing_block: Option<(u64, String)>,
     pub(crate) sig_field_focus: FocusHandle,
-    pub(crate) style_instr_editing: Option<u64>,
-    pub(crate) style_instr_focus: FocusHandle,
+    /// The account whose writing rules were just saved.
+    pub(crate) rules_saved: Option<u64>,
+    /// What happens after a pause, such as saving a text field.
+    pub(crate) timers: std::collections::HashMap<gpui::SharedString, gpui::Task<()>>,
+    /// The focus of the fields that lists of accounts and rooms have.
+    fields: std::cell::RefCell<std::collections::HashMap<gpui::SharedString, FocusHandle>>,
     pub(crate) reauth_pw_account: Option<u64>,
     pub(crate) reauth_pw_draft: zeroize::Zeroizing<String>,
     pub(crate) reauth_pw_focus: FocusHandle,
     pub(crate) reauth_oauth_account: Option<u64>,
     pub(crate) profile_draft: Option<providers::ProfileDraft>,
     pub(crate) profile_editor_focus: FocusHandle,
-    pub(crate) task_model_editing: Option<&'static str>,
-    pub(crate) task_model_focus: FocusHandle,
+    /// The models that each provider offers.
+    pub(crate) profile_models: std::collections::HashMap<String, Vec<String>>,
+    /// A model id that is being typed, and for which task.
+    pub(crate) typed_model: Option<(&'static str, String)>,
     pub(crate) cal_pw_editing: Option<i64>,
     pub(crate) cal_pw_draft: zeroize::Zeroizing<String>,
     pub(crate) cal_pw_focus: FocusHandle,
     pub(crate) cal_remove_armed: Option<i64>,
     pub(crate) jitsi_focus: FocusHandle,
-    pub(crate) room_draft_name: String,
-    pub(crate) room_draft_url: String,
-    pub(crate) room_draft_focus: [FocusHandle; 2],
+    pub(crate) rooms_error: bool,
     /// The currently selected page (`setSel`).
     pub page: SettingsPageId,
     /// The live search query; non-empty replaces the page with results.
-    pub search: TextFieldState,
+    pub search: String,
     /// The write-only OpenRouter key field (expert, Ferris page).
     pub api_key: TextFieldState,
     /// `[new, repeat, current]` masked password fields for App Lock.
@@ -143,11 +147,21 @@ pub struct SettingsView {
     /// Which text field receives keystrokes.
     pub settings_focus: SettingsFocus,
     scroll: ScrollHandle,
+    /// The next frame brings the highlighted row into view.
+    scroll_to_row: Rc<Cell<bool>>,
     /// The pending flash-clear timer of the last search jump.
     flash_task: Option<gpui::Task<()>>,
 }
 
 impl gpui::EventEmitter<SettingsAction> for SettingsView {}
+
+/// An account name that is being typed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AccountNameEdit {
+    pub account: u64,
+    pub text: String,
+    pub saved: bool,
+}
 
 #[derive(Clone)]
 pub(crate) struct ConfigureLock {
@@ -175,7 +189,6 @@ impl SettingsView {
             Some(SETTINGS_CONTEXT),
         )]);
         let state = SettingsState::new();
-        let search_placeholder: SharedString = t(state.language, StringKey::SetSearch).into();
         Self {
             state,
             calendar_accounts: Vec::new(),
@@ -187,6 +200,7 @@ impl SettingsView {
             writing_styles: std::collections::HashMap::new(),
             ai_profiles: Vec::new(),
             task_models: TaskModelAssignments::default(),
+            search_model: SearchModelView::default(),
             apple_available: false,
             rules: Vec::new(),
             rule_prompt: String::new(),
@@ -198,41 +212,30 @@ impl SettingsView {
             own_pgp_keys: Vec::new(),
             peer_pgp_keys: Vec::new(),
             smime_certs: Vec::new(),
-            pgp_delete_armed: None,
-            pgp_recovery_code: None,
-            pgp_import_account: None,
-            pgp_import_armored: String::new(),
-            pgp_import_pass: zeroize::Zeroizing::new(String::new()),
-            pgp_import_focus: [cx.focus_handle(), cx.focus_handle()],
-            pgp_peers_open: false,
-            smime_pass: zeroize::Zeroizing::new(String::new()),
-            smime_pass_focus: cx.focus_handle(),
+            keys: KeyPanel::default(),
             diagnostics: DiagnosticsSnapshot::default(),
-            rename_account_id: None,
-            rename_draft: String::new(),
-            rename_focus: cx.focus_handle(),
+            account_name: None,
             sig_editing_block: None,
             sig_field_focus: cx.focus_handle(),
-            style_instr_editing: None,
-            style_instr_focus: cx.focus_handle(),
+            rules_saved: None,
+            timers: Default::default(),
+            fields: Default::default(),
             reauth_pw_account: None,
             reauth_pw_draft: zeroize::Zeroizing::new(String::new()),
             reauth_pw_focus: cx.focus_handle(),
             reauth_oauth_account: None,
             profile_draft: None,
             profile_editor_focus: cx.focus_handle(),
-            task_model_editing: None,
-            task_model_focus: cx.focus_handle(),
+            profile_models: Default::default(),
+            typed_model: None,
             cal_pw_editing: None,
             cal_pw_draft: zeroize::Zeroizing::new(String::new()),
             cal_pw_focus: cx.focus_handle(),
             cal_remove_armed: None,
             jitsi_focus: cx.focus_handle(),
-            room_draft_name: String::new(),
-            room_draft_url: String::new(),
-            room_draft_focus: [cx.focus_handle(), cx.focus_handle()],
+            rooms_error: false,
             page: SettingsPageId::General,
-            search: TextFieldState::new(search_placeholder),
+            search: String::new(),
             api_key: TextFieldState::new("sk-or-v1-…").masked(),
             lock_fields: [
                 TextFieldState::new("").masked(),
@@ -246,6 +249,7 @@ impl SettingsView {
             api_key_focus: cx.focus_handle(),
             settings_focus: SettingsFocus::Search,
             scroll: ScrollHandle::new(),
+            scroll_to_row: Rc::default(),
             flash_task: None,
         }
     }
@@ -276,8 +280,7 @@ impl SettingsView {
 
     /// Jump to a search result: switch page, enable expert mode if the row
     /// needs it, clear the query, and set the focus flash (`open`). The
-    /// highlight fades after [`FOCUS_FLASH_MS`] and the content scrolls back
-    /// to the top so the jumped-to page starts at its first row.
+    /// highlight fades after [`FOCUS_FLASH_MS`]. The row moves to the middle.
     pub fn open_entry(&mut self, entry: &'static search::SettingEntry, cx: &mut Context<Self>) {
         if entry.expert && !self.state.expert {
             self.state.expert = true;
@@ -286,13 +289,7 @@ impl SettingsView {
         self.page = entry.page;
         self.state.focused_setting = entry.id.to_owned();
         self.search.clear();
-        let row_index = search::SETTINGS_INDEX
-            .iter()
-            .filter(|e| e.page == entry.page && (!e.expert || self.state.expert))
-            .position(|e| e.id == entry.id)
-            .unwrap_or(0);
-        let y_offset = (row_index as f32) * 68.0;
-        self.scroll.set_offset(gpui::point(px(0.), px(-y_offset)));
+        self.scroll_to_row.set(true);
         self.flash_task = Some(cx.spawn(async move |view, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(FOCUS_FLASH_MS))
@@ -304,6 +301,29 @@ impl SettingsView {
             });
         }));
         cx.notify();
+    }
+
+    /// Comes after the rows, so it knows where the highlighted one is.
+    fn follow_row(&self) -> impl IntoElement {
+        let scroll = self.scroll.clone();
+        let pending = Rc::clone(&self.scroll_to_row);
+        canvas(
+            move |_, window, cx| {
+                let Some(row) = window.take_autoscroll() else {
+                    return;
+                };
+                if !pending.take() {
+                    return;
+                }
+                let offset = scroll.offset().y - (row.center().y - scroll.bounds().center().y);
+                let offset = offset.clamp(-scroll.max_offset().height, px(0.));
+                window.defer(cx, move |window, _| {
+                    scroll.set_offset(gpui::point(px(0.), offset));
+                    window.refresh();
+                });
+            },
+            |_, (), _, _| {},
+        )
     }
 
     /// j/k page navigation: step through the 7 pages, clamped at the ends.
@@ -322,22 +342,8 @@ impl SettingsView {
     }
 
     /// True when any settings text field currently holds keyboard focus.
-    fn typing_in_field(&self, window: &Window) -> bool {
-        self.search_focus.is_focused(window)
-            || self.api_key_focus.is_focused(window)
-            || self.lock_focus.iter().any(|focus| focus.is_focused(window))
-            || self.rename_focus.is_focused(window)
-            || self.sig_field_focus.is_focused(window)
-            || self.style_instr_focus.is_focused(window)
-            || self.reauth_pw_focus.is_focused(window)
-            || self.profile_editor_focus.is_focused(window)
-            || self.task_model_focus.is_focused(window)
-            || self.rule_prompt_focus.is_focused(window)
-            || self.cal_pw_focus.is_focused(window)
-            || self.jitsi_focus.is_focused(window)
-            || self.room_draft_focus.iter().any(|f| f.is_focused(window))
-            || self.pgp_import_focus.iter().any(|f| f.is_focused(window))
-            || self.smime_pass_focus.is_focused(window)
+    fn typing_in_field(window: &Window, cx: &gpui::App) -> bool {
+        crate::text_edit::is_typing(window, cx)
     }
 
     /// Esc cascade for Settings: clear the focused field when it holds text
@@ -371,7 +377,7 @@ impl SettingsView {
         if self.search.is_empty() {
             None
         } else {
-            Some(search_settings(self.search.content(), self.state.language))
+            Some(search_settings(&self.search, self.state.language))
         }
     }
 
@@ -387,16 +393,18 @@ impl SettingsView {
         self.clear_sensitive_fields();
         self.page = page;
         self.search.clear();
+        self.scroll.set_offset(gpui::Point::default());
         self.state.focused_setting.clear();
         cx.notify();
     }
 
     /// The left sidebar: back button, title, search input, page buttons,
     /// expert banner.
-    fn nav(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn nav(&self, p: &'static Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let lang = self.state.language;
         let theme = self.state.theme;
-        let control_r = crate::chrome::control_radius(theme);
+        let look = Look::new(theme, p);
+        let control_r = look.control();
         let mut nav = div()
             .debug_selector(|| "settings-nav".into())
             .flex()
@@ -407,169 +415,152 @@ impl SettingsView {
             .bg(rgb(p.sidebar()))
             .border_r_1()
             .border_color(rgb(p.border))
-            .p_3()
-            .gap_2()
-            // Back to mail.
+            .pt(px(14.))
+            .px(px(12.))
+            .pb(px(12.))
             .child(
                 div()
                     .id("settings-back")
                     .flex()
+                    .flex_none()
                     .items_center()
-                    .gap_2()
+                    .gap(px(6.))
+                    .min_h(px(30.))
+                    .px(px(8.))
+                    .rounded(control_r)
                     .cursor_pointer()
-                    .text_size(px(MIN_FONT))
-                    .text_color(rgb(p.text2))
-                    .hover(|el| el.text_color(rgb(p.accent)))
+                    .fs_md()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(rgb(p.accent))
+                    .hover(|el| el.bg(rgb(p.hover)))
                     .on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(SettingsBack), cx);
                     })
-                    .child(icon(IconKind::Back, 14., rgb(p.text2)))
+                    .child(icon(IconKind::Back, 16., rgb(p.accent)))
                     .child(t(lang, StringKey::SetBackToMail))
-                    .child(
-                        div()
-                            .ml_auto()
-                            .text_size(px(MIN_FONT))
-                            .text_color(rgb(p.text3))
-                            .child("esc"),
-                    ),
+                    .child(div().flex_1())
+                    .child(look.kbd("esc")),
             )
-            // Title.
             .child(
                 div()
-                    .text_size(px(font_size::LG))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.text))
+                    .mt(px(16.))
+                    .mx(px(8.))
+                    .mb(px(12.))
+                    .fs_xl()
+                    .line_height(gpui::relative(1.2))
+                    .font_weight(gpui::FontWeight::BOLD)
                     .child(t(lang, StringKey::FrameSettings)),
             );
-        // Live search input.
-        let search_display = self.search.display();
-        let search_empty = self.search.is_empty();
+        let searching = self.search_focus.is_focused(window);
         nav = nav.child(
             div()
                 .id("settings-search")
                 .debug_selector(|| "settings-search-box".into())
-                .track_focus(&self.search_focus)
-                .focus(|el| el.border_color(rgb(p.focus)))
                 .flex()
+                .flex_none()
                 .items_center()
-                .gap_2()
-                .w_full()
-                .min_h(px(30.))
-                .px_2()
-                .py_1()
-                .rounded(px(control_r))
+                .gap(px(8.))
+                .h(px(34.))
+                .mb(px(12.))
+                .px(px(10.))
+                .rounded(control_r)
                 .border_1()
-                .border_color(rgb(p.border))
+                .border_color(rgb(if searching { p.focus } else { p.border_strong }))
                 .bg(rgb(p.content))
                 .cursor(gpui::CursorStyle::IBeam)
                 .on_click(cx.listener(|view, _, window, cx| {
                     view.focus_search(window, cx);
                 }))
                 .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
-                    // ⌘V pastes clipboard text into the search field.
-                    if event.keystroke.modifiers.platform && event.keystroke.key == "v" {
-                        let pasted = cx.read_from_clipboard().and_then(|item| item.text());
-                        if let Some(text) = pasted
-                            && view.search.apply_paste(&text) == Edit::Changed
-                        {
-                            cx.notify();
-                        }
-                        cx.stop_propagation();
-                        return;
-                    }
-                    match view.search.apply_key(event) {
-                        Edit::Changed => cx.notify(),
-                        Edit::Submitted => {
-                            let first = view.results().and_then(|r| r.first().copied());
-                            if let Some(first) = first {
-                                view.open_entry(first, cx);
-                            }
-                        }
-                        // Esc is handled by the SettingsEsc action (bindings
-                        // dispatch before key-down listeners).
-                        Edit::Cancelled | Edit::Ignored => {}
+                    // Esc is handled by the SettingsEsc action.
+                    if event.keystroke.key == "enter"
+                        && let Some(first) = view.results().and_then(|r| r.first().copied())
+                    {
+                        view.open_entry(first, cx);
                     }
                 }))
-                .child(icon(IconKind::Search, 14., rgb(p.text3)))
+                .child(icon(IconKind::Search, 16., rgb(p.text3)))
                 .child(
-                    div()
-                        .text_size(px(MIN_FONT))
-                        .text_color(rgb(if search_empty { p.text3 } else { p.text }))
-                        .child(search_display),
+                    div().flex_1().min_w_0().fs_md().child(
+                        TextField::bound(
+                            &self.search_focus,
+                            &self.search,
+                            p,
+                            cx,
+                            |view, text, _| {
+                                view.search = text.to_owned();
+                            },
+                        )
+                        .placeholder(t(lang, StringKey::SetSearch)),
+                    ),
                 ),
         );
-        // The 7 page buttons stay visible while searching (the results
-        // replace the content column, not the navigation).
-        let mut pages = div().flex().flex_col().gap_1().mt_1();
-        for page_id in SettingsPageId::ALL {
+        // The page buttons stay visible while searching (the results replace
+        // the content column, not the navigation).
+        let pages = SettingsPageId::ALL.map(|page_id| {
             let selected = self.page == page_id && self.search.is_empty();
-            pages = pages.child(
-                div()
-                    .id(SharedString::from(
-                        format!("nav-{page_id:?}").to_lowercase(),
-                    ))
-                    .debug_selector(move || format!("nav-page-{page_id:?}"))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .w_full()
-                    .px_2()
-                    .py_2()
-                    .rounded(px(control_r))
-                    .cursor_pointer()
-                    .when(selected, |el| {
-                        el.bg(rgb(p.selected)).text_color(rgb(p.accent))
-                    })
-                    .when(!selected, |el| {
-                        el.text_color(rgb(p.text2)).hover(|el| el.bg(rgb(p.hover)))
-                    })
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.set_page(page_id, cx);
-                    }))
-                    .child(icon(
-                        page_id.icon(),
-                        16.,
-                        rgb(if selected { p.accent } else { p.text3 }),
-                    ))
-                    .child(
-                        div()
-                            .text_size(px(MIN_FONT))
-                            .font_weight(if selected {
-                                gpui::FontWeight::SEMIBOLD
-                            } else {
-                                gpui::FontWeight::NORMAL
-                            })
-                            .child(t(lang, page_id.label())),
-                    ),
-            );
-        }
-        nav = nav.child(pages);
-        // Expert-mode banner at the bottom.
+            let (text, glyph) = if selected {
+                (p.text, p.accent)
+            } else {
+                (p.text2, p.text3)
+            };
+            div()
+                .id(SharedString::from(
+                    format!("nav-{page_id:?}").to_lowercase(),
+                ))
+                .debug_selector(move || format!("nav-page-{page_id:?}"))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .min_h(px(32.))
+                .px(px(10.))
+                .rounded(control_r)
+                .fs_md()
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(rgb(text))
+                .cursor_pointer()
+                .when(selected, |el| el.bg(rgb(p.selected)))
+                .when(!selected, |el| {
+                    el.hover(|el| el.bg(rgb(p.hover)).text_color(rgb(p.text)))
+                })
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.set_page(page_id, cx);
+                }))
+                .child(icon(page_id.icon(), 18., rgb(glyph)))
+                .child(t(lang, page_id.label()))
+        });
+        nav = nav.child(div().flex().flex_col().gap(px(2.)).children(pages));
         if self.state.expert {
-            nav = nav.child(
+            nav = nav.child(div().flex_1()).child(
                 div()
-                    .mt_auto()
                     .debug_selector(|| "settings-expert-banner".into())
                     .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_2()
-                    .rounded(px(control_r))
-                    .bg(rgb(p.accent_subtle))
-                    .text_size(px(MIN_FONT))
-                    .text_color(rgb(p.accent))
+                    .flex_none()
+                    .flex_wrap()
+                    .items_center()
+                    .pt(px(12.))
+                    .px(px(8.))
+                    .pb(px(2.))
+                    .border_t_1()
+                    .border_color(rgb(p.border))
+                    .fs_sm()
+                    .line_height(gpui::relative(1.45))
+                    .text_color(rgb(p.text2))
                     .child(t(lang, StringKey::SetExpertOnNote))
                     .child(
                         div()
                             .id("expert-turn-off")
                             .cursor_pointer()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .hover(|el| el.text_color(rgb(p.accent_hover)))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.state.expert = false;
                                 cx.notify();
                             }))
-                            .child(t(lang, StringKey::SetTurnOff)),
+                            .child(rows::link_text(
+                                p,
+                                t(lang, StringKey::SetTurnOff),
+                                false,
+                                false,
+                            )),
                     ),
             );
         }
@@ -580,7 +571,7 @@ impl SettingsView {
     fn search_results(
         &self,
         results: &[&'static search::SettingEntry],
-        p: &Palette,
+        p: &'static Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let lang = self.state.language;
@@ -600,22 +591,16 @@ impl SettingsView {
         }
         for entry in results {
             let entry = *entry; // &'static SettingEntry, not &&
-            let page_label = t(lang, entry.page.label());
-            let label = t(lang, entry.label);
-            let desc = entry.desc.map(|d| t(lang, d));
             col = col.child(
                 div()
                     .id(SharedString::from(format!("result-{}", entry.id)))
                     .debug_selector(move || format!("search-result-{}", entry.id))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
+                    .group("result")
                     .w_full()
-                    .py(px(rows::ROW_PY))
+                    .py(px(12.))
                     .border_b_1()
                     .border_color(rgb(p.border))
                     .cursor_pointer()
-                    .hover(|el| el.bg(rgb(p.hover)))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.open_entry(entry, cx);
                     }))
@@ -623,26 +608,32 @@ impl SettingsView {
                         div()
                             .flex()
                             .items_center()
-                            .text_size(px(font_size::MD))
+                            .fs_base()
+                            .line_height(gpui::relative(1.4))
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(rgb(p.text))
-                            .child(label)
-                            .when(entry.expert, |el| el.child(rows::expert_tag(p, lang))),
+                            .child(
+                                div()
+                                    .group_hover("result", |el| el.text_color(rgb(p.accent)))
+                                    .child(t(lang, entry.label)),
+                            )
+                            .when(entry.expert, |el| el.child(rows::expert_tag(p, lang)))
+                            .child(
+                                div()
+                                    .ml(px(10.))
+                                    .fs_sm()
+                                    .font_weight(gpui::FontWeight::NORMAL)
+                                    .text_color(rgb(p.text3))
+                                    .child(t(lang, entry.page.label())),
+                            ),
                     )
-                    .child(
+                    .children(entry.desc.map(|desc| {
                         div()
-                            .text_size(px(MIN_FONT))
-                            .text_color(rgb(p.text3))
-                            .child(page_label),
-                    )
-                    .when_some(desc, |el, desc| {
-                        el.child(
-                            div()
-                                .text_size(px(MIN_FONT))
-                                .text_color(rgb(p.text3))
-                                .child(desc),
-                        )
-                    }),
+                            .mt(px(2.))
+                            .fs_md()
+                            .line_height(gpui::relative(1.45))
+                            .text_color(rgb(p.text2))
+                            .child(t(lang, desc))
+                    })),
             );
         }
         col.into_any_element()
@@ -658,8 +649,8 @@ impl Render for SettingsView {
         let inner: AnyElement = match &results {
             Some(results) => self.search_results(results, p, cx),
             None => match self.page {
-                SettingsPageId::General => general_page::render(&self.state, p, window, cx),
-                SettingsPageId::Accounts => accounts_page::render(self, p, window, cx),
+                SettingsPageId::General => general_page::render(self, p, cx),
+                SettingsPageId::Accounts => accounts_page::render(self, p, cx),
                 SettingsPageId::Ferris => {
                     let api_key_display = self.api_key.display();
                     let api_key_focus = self.api_key_focus.clone();
@@ -688,11 +679,20 @@ impl Render for SettingsView {
                     .w_full()
                     .flex_none()
                     .max_w(px(CONTENT_MAX))
-                    .mx_auto()
                     .pt(px(PAD_TOP))
                     .px(px(PAD_X))
                     .pb(px(PAD_BOTTOM))
-                    .child(inner),
+                    .child(inner)
+                    .child(self.follow_row())
+                    // Covers the line below the last row.
+                    .child(
+                        div()
+                            .w_full()
+                            .flex_none()
+                            .mt(px(-1.))
+                            .h(px(1.))
+                            .bg(rgb(p.content)),
+                    ),
             );
 
         div()
@@ -700,6 +700,7 @@ impl Render for SettingsView {
             .track_focus(&self.focus)
             .key_context(SETTINGS_CONTEXT)
             .size_full()
+            .min_h_0()
             .flex()
             .bg(rgb(p.app))
             .text_color(rgb(p.text))
@@ -712,7 +713,7 @@ impl Render for SettingsView {
                 let stroke = &event.keystroke;
                 if stroke.modifiers.modified()
                     || !view.state.single_keys
-                    || view.typing_in_field(window)
+                    || Self::typing_in_field(window, cx)
                 {
                     return;
                 }
@@ -722,7 +723,7 @@ impl Render for SettingsView {
                     _ => {}
                 }
             }))
-            .child(self.nav(p, cx))
+            .child(self.nav(p, window, cx))
             .child(content)
     }
 }
@@ -841,7 +842,7 @@ mod tests {
         cx.run_until_parked();
         // Type a query that matches across pages.
         view.update(cx, |view, cx| {
-            view.search.set_content("theme");
+            view.search = "theme".into();
             cx.notify();
         });
         cx.run_until_parked();
@@ -855,7 +856,7 @@ mod tests {
         assert!(cx.debug_bounds("settings-view").is_some());
         // A query with no results renders the empty note.
         view.update(cx, |view, cx| {
-            view.search.set_content("zzzznope");
+            view.search = "zzzznope".into();
             cx.notify();
         });
         cx.run_until_parked();
@@ -1016,14 +1017,11 @@ mod tests {
         // While the search field holds focus, j types instead of navigating.
         cx.simulate_keystrokes("j");
         assert_eq!(view.read_with(cx, |v, _| v.page), SettingsPageId::General);
-        assert_eq!(
-            view.read_with(cx, |v, _| v.search.content().to_owned()),
-            "j"
-        );
+        assert_eq!(view.read_with(cx, |v, _| v.search.clone()), "j");
 
         // Esc with a non-empty field clears it and keeps the keystroke.
         cx.simulate_keystrokes("escape");
-        assert_eq!(view.read_with(cx, |v, _| v.search.content().to_owned()), "");
+        assert_eq!(view.read_with(cx, |v, _| v.search.clone()), "");
         assert_eq!(
             *escapes.borrow(),
             0,
@@ -1047,6 +1045,7 @@ mod tests {
                 email: "fixture@example.invalid".into(),
                 color: 0x123456,
                 sync_state: SyncState::Synced,
+                error: None,
                 message_count: 2,
                 signature: String::new(),
                 sync_days: None,
@@ -1060,6 +1059,19 @@ mod tests {
             view.state.openrouter_editing = true;
             view.state.tasks_auto = true;
             view.state.draft_calendar = true;
+            view.vtodo_calendars.push(VtodoCalendarChoice {
+                id: 1,
+                label: "Tasks".into(),
+            });
+            view.own_pgp_keys.push(OwnPgpKeyView {
+                fingerprint: "0123456789ABCDEF".into(),
+                account_id: Some(1),
+                backed_up: false,
+                expires: None,
+                expired: false,
+                has_pq: false,
+                imported: true,
+            });
             view
         });
         cx.simulate_resize(gpui::size(px(1440.), px(900.)));

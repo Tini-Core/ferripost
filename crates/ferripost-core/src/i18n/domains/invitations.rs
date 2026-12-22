@@ -255,6 +255,8 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::IcReplyMaybe, "{name} said maybe", "{name} hat vielleicht gesagt"),
     (StringKey::IcReplyDeclined, "{name} declined", "{name} hat abgesagt"),
     (StringKey::IcReplyApplied, "Noted in your event.", "Im Termin vermerkt."),
+    (StringKey::IcReplyUnverified, "Not noted yet: the sender could not be verified.", "Noch nicht vermerkt: Der Absender ließ sich nicht bestätigen."),
+    (StringKey::IcReplyApply, "Note the answer", "Antwort vermerken"),
     (StringKey::IcReplyIgnored, "Not noted: the sender is not this guest, or the event is not in your calendar.", "Nicht vermerkt: Der Absender ist nicht dieser Gast, oder der Termin ist nicht in deinem Kalender."),
     (StringKey::IcFailed, "That did not work: {reason}", "Das hat nicht geklappt: {reason}"),
     (StringKey::DcTitle, "Declined", "Abgelehnt"),

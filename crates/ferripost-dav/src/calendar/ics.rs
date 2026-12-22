@@ -4,7 +4,6 @@
 //! and properties on round-trip write. Line folding follows RFC 5545
 //! (74-octet lines + CRLF + space continuation).
 
-use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use super::tz::{DAY_MS, Wall, parse_ics_datetime, parse_ics_duration};
@@ -56,6 +55,17 @@ impl Property {
         let mut out = self.name.clone();
         for (k, v) in &self.params {
             let _ = write!(out, ";{}", k);
+            let v = if k == "TZID" {
+                super::vtimezone::zone_name(v)
+            } else {
+                v
+            };
+            // A line break in a name would start a new property.
+            let v: std::borrow::Cow<'_, str> = if v.contains(char::is_control) {
+                v.replace(char::is_control, " ").into()
+            } else {
+                v.into()
+            };
             if v.contains([':', ';', ',']) && !v.starts_with('"') {
                 let _ = write!(out, "=\"{}\"", v.replace('"', "'"));
             } else {
@@ -325,10 +335,11 @@ pub fn parse_calendar(text: &str) -> Result<Component, IcsError> {
     if !stack.is_empty() {
         return Err(IcsError::UnclosedComponent);
     }
-    let root = root.ok_or(IcsError::NoRoot)?;
+    let mut root = root.ok_or(IcsError::NoRoot)?;
     if root.name != "VCALENDAR" {
         return Err(IcsError::NotVCalendar);
     }
+    super::vtimezone::attach_zone_rules(&mut root);
     Ok(root)
 }
 
@@ -398,11 +409,17 @@ pub fn unescape_text(value: &str) -> String {
     out
 }
 
-/// Escape a string as an RFC 5545 TEXT value.
+/// Escape a string as an RFC 5545 TEXT value. Every kind of line break
+/// becomes `\n`, so a text can never start a new property.
 pub fn escape_text(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
-    for c in value.chars() {
+    let mut chars = value.chars().peekable();
+    while let Some(c) = chars.next() {
         match c {
+            '\r' => {
+                chars.next_if_eq(&'\n');
+                out.push_str("\\n");
+            }
             '\\' => out.push_str("\\\\"),
             ',' => out.push_str("\\,"),
             ';' => out.push_str("\\;"),
@@ -426,17 +443,6 @@ pub fn mailto_address(value: &str) -> Option<String> {
     } else {
         None
     }
-}
-
-/// All VTIMEZONE components of a calendar, by TZID.
-pub fn vtimezones_of(root: &Component) -> HashMap<String, Component> {
-    let mut map = HashMap::new();
-    for vtz in root.children_named("VTIMEZONE") {
-        if let Some(tzid) = vtz.prop_value("TZID") {
-            map.insert(tzid.to_owned(), vtz.clone());
-        }
-    }
-    map
 }
 
 /// Split VEVENT/VTODO components into master (no RECURRENCE-ID) and overrides.
@@ -627,7 +633,10 @@ pub fn extract_object_fields(root: &Component) -> Result<ObjectFields, IcsError>
         location: primary.prop_text("LOCATION"),
         dtstart_utc: times.as_ref().map(|t| t.start.utc_ms),
         dtend_utc: times.as_ref().map(|t| t.end_utc),
-        tzid: times.as_ref().and_then(|t| t.start.tzid.clone()),
+        tzid: times
+            .as_ref()
+            .and_then(|t| t.start.tzid.as_deref())
+            .map(|tzid| super::vtimezone::zone_name(tzid).to_owned()),
         all_day: times.as_ref().is_some_and(|t| t.start.all_day),
         has_rrule,
         status: primary.prop_text("STATUS").map(|s| s.to_ascii_uppercase()),
@@ -692,7 +701,7 @@ pub fn read_alarms(comp: &Component) -> Vec<CalendarAlarm> {
 }
 
 /// An event attendee.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CalendarAttendee {
     pub email: String,
     pub name: Option<String>,

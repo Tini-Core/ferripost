@@ -3,23 +3,28 @@
 //! what they were doing, and only then copies it or opens the issue form.
 //! Nothing leaves the device without that click.
 //!
-//! The dialog owns the [`ErrorLog`] snapshot and emits events; the host
+//! The dialog reads the shared error log and emits events; the host
 //! writes the clipboard and opens URLs.
 
-use std::cell::Cell;
+use std::sync::{MutexGuard, PoisonError};
 
 use ferripost_core::i18n::{self, StringKey};
 use ferripost_core::{
-    ErrorLog, ErrorReportEnv, OrgConfig, ReportTarget, Updates, error_report_title,
+    ErrorLog, ErrorReportEnv, OrgConfig, ReportTarget, SharedErrorLog, Updates, error_report_title,
     format_error_report, report_open_url,
 };
 use gpui::{
-    ClickEvent, Context, ElementId, FocusHandle, Window, actions, div, prelude::*, px, rgb,
+    Context, Div, FocusHandle, FontWeight, SharedString, Window, actions, div, prelude::*, px,
+    relative, rgb,
 };
 
+use crate::chrome::sidebar::tooltip_for;
 use crate::composer::ComposerEnv;
-
-use super::input_box;
+use crate::icons::IconKind;
+use crate::overlays::card::{backdrop, card};
+use crate::text_edit::TextField;
+use crate::type_scale::{CODE_FONT, TypeScale as _};
+use crate::ui_kit::{Button, ButtonKind, Look};
 
 actions!(ferripost, [ReportProblemClose]);
 
@@ -63,7 +68,7 @@ pub struct ReportProblemDialog {
     /// The description field's own key target (typing, backspace, paste).
     description_input: FocusHandle,
     open: bool,
-    log: ErrorLog,
+    log: SharedErrorLog,
     env_info: ErrorReportEnv,
     target: ReportTarget,
     description: String,
@@ -73,7 +78,7 @@ pub struct ReportProblemDialog {
 impl ReportProblemDialog {
     pub fn new(
         env: ComposerEnv,
-        log: ErrorLog,
+        log: SharedErrorLog,
         env_info: ErrorReportEnv,
         target: ReportTarget,
         cx: &mut Context<Self>,
@@ -95,7 +100,7 @@ impl ReportProblemDialog {
     /// Builds the dialog with the target derived from the org config.
     pub fn from_org_config(
         env: ComposerEnv,
-        log: ErrorLog,
+        log: SharedErrorLog,
         env_info: ErrorReportEnv,
         config: &OrgConfig,
         cx: &mut Context<Self>,
@@ -116,7 +121,10 @@ impl ReportProblemDialog {
         &self.target
     }
     pub fn log_len(&self) -> usize {
-        self.log.len()
+        self.log().len()
+    }
+    fn log(&self) -> MutexGuard<'_, ErrorLog> {
+        self.log.lock().unwrap_or_else(PoisonError::into_inner)
     }
     pub fn status(&self) -> Option<&str> {
         self.status.as_deref()
@@ -141,11 +149,11 @@ impl ReportProblemDialog {
 
     /// The scrubbed report markdown (recomputed from the log + description).
     pub fn report(&self) -> String {
-        format_error_report(&self.log.list(), &self.env_info, &self.description)
+        format_error_report(&self.log().list(), &self.env_info, &self.description)
     }
 
     pub fn title(&self) -> String {
-        error_report_title(&self.log.list())
+        error_report_title(&self.log().list())
     }
 
     /// Copy button: emit the report for the clipboard.
@@ -175,7 +183,7 @@ impl ReportProblemDialog {
 
     /// Clear log action: empties the log and confirms.
     pub fn clear_log(&mut self, cx: &mut Context<Self>) {
-        self.log.clear();
+        self.log().clear();
         self.status = Some(self.env.t(StringKey::ReportCleared).to_owned());
         cx.notify();
     }
@@ -184,219 +192,190 @@ impl ReportProblemDialog {
 impl gpui::Render for ReportProblemDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.env.palette();
-        let ids = Cell::new(0u64);
-        let open = self.open;
         div()
             .debug_selector(|| "report-problem-dialog".into())
             .track_focus(&self.focus)
             .size_full()
             .text_color(rgb(p.text))
             .on_action(cx.listener(|this, _: &ReportProblemClose, _, cx| this.close(cx)))
-            .when(open, |el| {
+            .when(self.open, |el| {
                 el.child(
-                    div()
-                        .id("report-problem-scrim")
-                        .debug_selector(|| "report-problem-scrim".into())
-                        .absolute()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(gpui::black().opacity(0.32))
-                        // Click outside the card closes the dialog.
+                    backdrop("report-problem-scrim", 0.32)
+                        .px(px(24.))
+                        .py(px(70.))
                         .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
-                        .child(
-                            div()
-                                .id("report-problem-card-stop")
-                                .on_click(|_, _, cx: &mut gpui::App| cx.stop_propagation())
-                                .child(self.render_card(cx, &ids)),
-                        ),
+                        .child(self.render_card(cx)),
                 )
             })
     }
 }
 
 impl ReportProblemDialog {
-    fn render_card(&self, cx: &Context<Self>, ids: &Cell<u64>) -> gpui::Div {
+    fn render_card(&self, cx: &Context<Self>) -> impl IntoElement {
         let p = self.env.palette();
-        let close_id = ids.get();
-        ids.set(close_id + 1);
-        let copy_id = ids.get();
-        ids.set(copy_id + 1);
-        let clear_id = ids.get();
-        ids.set(clear_id + 1);
-        let open_id = ids.get();
-        ids.set(open_id + 1);
-        let close_button_id = ids.get();
-        ids.set(close_button_id + 1);
-        let open_label = match self.target {
-            ReportTarget::Github { .. } => StringKey::ReportOpenGithub,
-            ReportTarget::Support { .. } => StringKey::ReportOpenSupport,
-            ReportTarget::None => StringKey::ReportCopy,
+        let look = Look::new(self.env.theme, p);
+        let label = |text: SharedString| {
+            div()
+                .flex_none()
+                .fs_sm()
+                .line_tight()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(text)
         };
-        let mut card = div()
-            .debug_selector(|| "report-problem-card".into())
-            .w(px(560.))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(p.border))
-            .bg(rgb(p.content))
-            .p_5()
+        let description = TextField::bound(
+            &self.description_input,
+            &self.description,
+            p,
+            cx,
+            |view, text, _| view.description = text.to_owned(),
+        );
+        let preview = i18n::fmt(
+            self.env.language,
+            StringKey::ReportPreview,
+            &[("n", &self.log_len().to_string())],
+        );
+        card("report-problem-card", 640., look)
+            .max_h_full()
+            .gap(px(12.))
+            .px(px(22.))
+            .py(px(20.))
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
+                    .justify_between()
                     .child(
                         div()
-                            .flex_1()
-                            .text_base()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .fs_lg()
+                            .line_height(relative(1.3))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .child(self.env.t(StringKey::ReportTitle)),
                     )
                     .child(
-                        div()
-                            .debug_selector(|| "report-problem-close".into())
-                            .id(ElementId::Integer(close_id))
-                            .cursor_pointer()
-                            .px_2()
-                            .text_color(rgb(p.text3))
-                            .hover(|el| el.text_color(rgb(p.text)))
-                            .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
-                            .child("×"),
+                        look.icon_button("report-problem-x", IconKind::X, 18., 32., false)
+                            .debug_selector(|| "report-problem-x".into())
+                            .tooltip(tooltip_for(
+                                self.env.t(StringKey::ReportClose).to_owned(),
+                                None,
+                                self.env.language,
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                     ),
             )
             .child(
                 div()
-                    .text_sm()
+                    .flex_none()
+                    .fs_base()
+                    .line_height(relative(1.5))
                     .text_color(rgb(p.text2))
                     .child(self.env.t(StringKey::ReportIntro)),
             )
+            .child(label(self.env.t(StringKey::ReportDescribe).into()))
             .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(p.text3))
-                    .child(self.env.t(StringKey::ReportDescribe)),
-            )
-            .child(super::editable(
-                input_box(
-                    &self.env,
-                    self.env.t(StringKey::ReportDescribePlaceholder),
-                    &self.description,
-                    false,
-                    ids,
+                div().flex_none().w_full().child(
+                    description
+                        .placeholder(self.env.t(StringKey::ReportDescribePlaceholder))
+                        .placeholder_color(p.text2)
+                        .multiline()
+                        .outlined(look),
                 ),
-                &self.description_input,
-                cx,
-                |v| &mut v.description,
-            ))
-            .child(div().text_xs().text_color(rgb(p.text3)).child(i18n::fmt(
-                self.env.language,
-                StringKey::ReportPreview,
-                &[("n", &self.log.len().to_string())],
-            )))
+            )
+            .child(label(preview.into()))
             .child(
                 div()
                     .id("report-problem-preview")
                     .debug_selector(|| "report-problem-preview".into())
-                    .max_h(px(240.))
+                    .flex_initial()
+                    .min_h(px(120.))
+                    .max_h(px(360.))
                     .overflow_y_scroll()
-                    .rounded_md()
+                    .rounded(look.control())
                     .border_1()
                     .border_color(rgb(p.border))
                     .bg(rgb(p.pane))
-                    .p_3()
-                    .text_xs()
+                    .px(px(12.))
+                    .py(px(10.))
+                    .fs_sm()
+                    .line_height(relative(1.55))
+                    .font_family(CODE_FONT)
+                    .text_color(rgb(p.text2))
                     .child(self.report()),
-            );
-        // Actions.
-        let mut actions = div()
-            .debug_selector(|| "report-problem-actions".into())
-            .mt_2()
-            .flex()
-            .items_center()
-            .gap_2();
-        if self.target != ReportTarget::None {
-            actions = actions.child(
-                div()
-                    .debug_selector(|| "report-problem-open".into())
-                    .id(ElementId::Integer(open_id))
-                    .cursor_pointer()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(rgb(p.accent))
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(rgb(p.on_accent))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.open_report(cx);
-                    }))
-                    .child(self.env.t(open_label)),
-            );
-        }
-        actions = actions
-            .child(
-                div()
-                    .debug_selector(|| "report-problem-copy".into())
-                    .id(ElementId::Integer(copy_id))
-                    .cursor_pointer()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .text_sm()
-                    .text_color(rgb(p.text2))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.copy(cx)))
-                    .child(self.env.t(StringKey::ReportCopy)),
             )
+            .child(self.render_actions(look, cx))
             .child(
-                div()
-                    .debug_selector(|| "report-problem-clear".into())
-                    .id(ElementId::Integer(clear_id))
-                    .cursor_pointer()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .text_sm()
-                    .text_color(rgb(if self.log.is_empty() {
-                        p.text3
-                    } else {
-                        p.danger
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.clear_log(cx);
-                    }))
-                    .child(self.env.t(StringKey::ReportClear)),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .id(ElementId::Integer(close_button_id))
-                    .cursor_pointer()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .text_sm()
-                    .text_color(rgb(p.text2))
-                    .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
-                    .child(self.env.t(StringKey::ReportClose)),
-            );
-        card = card.child(actions);
-        card.when_some(self.status.clone(), |el, status| {
-            el.child(
                 div()
                     .debug_selector(|| "report-problem-status".into())
-                    .text_xs()
-                    .text_color(rgb(p.text3))
-                    .child(status),
+                    .flex_none()
+                    .min_h(px(16.))
+                    .fs_sm()
+                    .line_tight()
+                    .text_color(rgb(p.text2))
+                    .children(self.status.clone()),
             )
-        })
+    }
+
+    fn render_actions(&self, look: Look, cx: &Context<Self>) -> Div {
+        let button =
+            |id: &'static str, kind, key, enabled, act: fn(&mut Self, &mut Context<Self>)| {
+                let view = cx.weak_entity();
+                Button::new(look, kind, id, self.env.t(key))
+                    .dialog()
+                    .enabled(enabled)
+                    .on_click(move |_, cx| {
+                        let _ = view.update(cx, act);
+                    })
+            };
+        let open = match self.target {
+            ReportTarget::Github { .. } => Some(StringKey::ReportOpenGithub),
+            ReportTarget::Support { .. } => Some(StringKey::ReportOpenSupport),
+            ReportTarget::None => None,
+        };
+        // Without a place to report to, copying is all there is to do.
+        let copy = match open {
+            Some(_) => ButtonKind::Outline,
+            None => ButtonKind::Primary,
+        };
+        let has_entries = !self.log().is_empty();
+        div()
+            .debug_selector(|| "report-problem-actions".into())
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .mt(px(4.))
+            .children(open.map(|key| {
+                button(
+                    "report-problem-open",
+                    ButtonKind::Primary,
+                    key,
+                    true,
+                    Self::open_report,
+                )
+            }))
+            .child(button(
+                "report-problem-copy",
+                copy,
+                StringKey::ReportCopy,
+                true,
+                Self::copy,
+            ))
+            .child(button(
+                "report-problem-clear",
+                ButtonKind::Quiet,
+                StringKey::ReportClear,
+                has_entries,
+                Self::clear_log,
+            ))
+            .child(div().flex_1())
+            .child(button(
+                "report-problem-close",
+                ButtonKind::Outline,
+                StringKey::ReportClose,
+                true,
+                Self::close,
+            ))
     }
 }
 
@@ -419,6 +398,10 @@ mod tests {
             os_release: "15.0".to_owned(),
             packaged: true,
         }
+    }
+
+    fn shared(log: ErrorLog) -> SharedErrorLog {
+        std::sync::Arc::new(std::sync::Mutex::new(log))
     }
 
     fn log_with_error() -> ErrorLog {
@@ -478,7 +461,13 @@ mod tests {
     fn description_field_is_editable(cx: &mut TestAppContext) {
         let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
         let (view, cx) = cx.add_window_view(|_, cx| {
-            ReportProblemDialog::new(env, log_with_error(), env_info(), ReportTarget::None, cx)
+            ReportProblemDialog::new(
+                env,
+                shared(log_with_error()),
+                env_info(),
+                ReportTarget::None,
+                cx,
+            )
         });
         cx.run_until_parked();
         view.update(cx, |d, cx| d.open(cx));
@@ -504,7 +493,13 @@ mod tests {
     fn scrim_click_closes_the_dialog(cx: &mut TestAppContext) {
         let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
         let (view, cx) = cx.add_window_view(|_, cx| {
-            ReportProblemDialog::new(env, log_with_error(), env_info(), ReportTarget::None, cx)
+            ReportProblemDialog::new(
+                env,
+                shared(log_with_error()),
+                env_info(),
+                ReportTarget::None,
+                cx,
+            )
         });
         let (events, _subscription) = collect(&view, cx);
         cx.run_until_parked();
@@ -526,7 +521,7 @@ mod tests {
                 url: "https://github.com/example/ferripost/issues/new".to_owned(),
             };
             let (view, cx) = cx.add_window_view(|_, cx| {
-                ReportProblemDialog::new(env, log_with_error(), env_info(), target, cx)
+                ReportProblemDialog::new(env, shared(log_with_error()), env_info(), target, cx)
             });
             let (events, _subscription) = collect(&view, cx);
             cx.run_until_parked();

@@ -329,10 +329,12 @@ impl ChatEngine {
         prompt: &str,
     ) -> Result<Vec<RetrievedMessage>, AppError> {
         let embedding = match &self.embedder {
-            Some(embedder) => {
-                let vector = embedder.embed_query(prompt).await?;
-                (!vector.is_empty()).then_some(vector)
-            }
+            // Without a vector the other ways to search still answer.
+            Some(embedder) => embedder
+                .embed_query(prompt)
+                .await
+                .ok()
+                .filter(|vector| !vector.is_empty()),
             None => None,
         };
         self.db

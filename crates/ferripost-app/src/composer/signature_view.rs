@@ -5,6 +5,7 @@
 //! (Circle | Rounded | Rect). Image content travels as raw bytes — never as a
 //! base64 data URL.
 
+use crate::type_scale::TypeScale as _;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -268,7 +269,7 @@ impl SignatureContent {
                     el.child(
                         div()
                             .debug_selector(|| "signature-image-has-bytes".into())
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .child(format!("{} B", byte_count)),
                     )
@@ -277,7 +278,7 @@ impl SignatureContent {
             .when(!has_bytes, |el| {
                 el.child(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .child(self.env.label("Bild", "Image")),
                 )
@@ -307,24 +308,24 @@ impl SignatureContent {
                     SignatureBlock::Title => div()
                         .debug_selector(|| "signature-title".into())
                         .italic()
-                        .text_sm()
+                        .fs_md()
                         .text_color(rgb(p.text2))
                         .child(self.value(block)),
                     SignatureBlock::Studio => div()
                         .debug_selector(|| "signature-studio".into())
-                        .text_xs()
+                        .fs_xs()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(rgb(p.text))
                         .child(self.value(block)),
                     SignatureBlock::Claim => div()
                         .debug_selector(|| "signature-claim".into())
                         .italic()
-                        .text_sm()
+                        .fs_md()
                         .text_color(rgb(p.text2))
                         .child(self.value(block)),
                     SignatureBlock::Contact(_) => div()
                         .debug_selector(|| "signature-contact".into())
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .child(self.value(block)),
                 }

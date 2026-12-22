@@ -15,19 +15,21 @@
 //! saved once its stream completes, and the retrieved sources of a question
 //! are pushed into the view so `[n]` citations and the SOURCES card work.
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use ferripost_ai::providers::{ApiStyle, LlmMessage, Role, registry::is_loopback_url};
-use ferripost_ai::triage::ChatComplete;
-use ferripost_core::{AccountId, TargetLocality};
+use ferripost_ai::providers::registry::ProfileRegistry;
+use ferripost_ai::providers::{LlmMessage, Role};
+use ferripost_ai::tasks::{AiTask, BlockReason, ResolvedTask, resolve_task};
+use ferripost_core::i18n::t;
+use ferripost_core::{AccountId, Lane, ProtectedMailClass};
 use ferripost_db::DbHandle;
 use gpui::Context;
 
-use crate::shell::{Shell, ShellView};
+use crate::settings_ui::rows::SettingsPageId;
+use crate::shell::Shell;
 use crate::views::{
-    FerrisConversationRow, FerrisConversationsEvent, FerrisHistoryTurn, FerrisMessage, FerrisPhase,
-    FerrisRole, FerrisSource, FerrisViewEvent, Mailbox,
+    DraftBlock, FerrisConversationRow, FerrisConversationsEvent, FerrisHistoryTurn, FerrisMessage,
+    FerrisPhase, FerrisReadiness, FerrisRole, FerrisSource, FerrisViewEvent, Mailbox,
 };
 
 /// One message on the stream channel: a text delta or the retrieved sources
@@ -283,28 +285,18 @@ impl Shell {
                 shell.jump_to_thread(thread_key, cx);
             }
             FerrisViewEvent::OpenIntelSettings => {
-                shell.set_view(ShellView::Settings, cx);
+                shell.open_settings_page(SettingsPageId::Ferris, cx);
             }
             FerrisViewEvent::Ask { question, history } => {
                 // Readiness is evaluated FRESH at ask time — the pushed
                 // state only drives the row's display. A blocked ferris opens
                 // Settings → Ferris instead of spending tokens; the question
                 // returns to the field untouched.
-                let blocked = {
-                    let settings = shell.settings.read(cx);
-                    matches!(
-                        ferris_readiness(
-                            settings.registry.as_deref(),
-                            settings.state.local_only,
-                            shell.services.vault(),
-                        ),
-                        Some(crate::views::FerrisReadiness::Blocked(_))
-                    )
-                };
+                let blocked = shell.resolve_drafting().is_err();
                 if blocked {
                     shell.push_ferris_status(cx);
                     view.update(cx, |v, cx| v.cancel_ask(cx));
-                    shell.set_view(ShellView::Settings, cx);
+                    shell.open_settings_page(SettingsPageId::Ferris, cx);
                 } else {
                     shell.dispatch_ask(view, question.clone(), history.clone(), cx);
                 }
@@ -372,22 +364,38 @@ impl Shell {
         }
     }
 
-    /// Pushes the live ask readiness and the search index status into the
-    /// Ferris view (footer + sleeping question row).
+    /// Tells the Ferris view whether questions can be answered and how far the
+    /// index is.
     pub(crate) fn push_ferris_status(&mut self, cx: &mut Context<Self>) {
-        let (readiness, index_status) = {
-            let settings = self.settings.read(cx);
-            let local_only = settings.state.local_only;
-            let registry = settings.registry.clone();
-            let readiness =
-                ferris_readiness(registry.as_deref(), local_only, self.services.vault());
-            let index_status = ferris_index_status(self.services.db());
-            (readiness, index_status)
-        };
-        self.ferris_view.update(cx, |view, cx| {
-            view.set_ask_readiness(readiness, cx);
-            view.set_index_status(index_status, cx);
-        });
+        let readiness = Some(ferris_readiness(self.services.ai_registry()));
+        self.ferris_view
+            .update(cx, |view, cx| view.set_ask_readiness(readiness, cx));
+        self.show_search_index(cx);
+    }
+
+    /// Shows in the settings and below the search how far the index is.
+    pub(crate) fn show_search_index(&mut self, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        let count = cx
+            .background_executor()
+            .spawn(async move { super::background::search_index::status(&services) });
+        self.index_status_task = Some(cx.spawn(async move |shell, cx| {
+            let status = count.await;
+            let _ = shell.update(cx, |shell, cx| {
+                shell.settings.update(cx, |view, cx| {
+                    view.search_model = status;
+                    cx.notify();
+                });
+                let coverage = (status.indexed * 100).checked_div(status.eligible);
+                let footer = crate::views::FerrisIndexStatus {
+                    searchable_messages: u64::try_from(status.eligible).unwrap_or(0),
+                    coverage_percent: coverage.and_then(|n| u8::try_from(n).ok()).unwrap_or(100),
+                };
+                shell.ferris_view.update(cx, |view, cx| {
+                    view.set_index_status(Some(footer), cx);
+                });
+            });
+        }));
     }
 
     /// Drives the streaming caret blink: one process-lifetime timer that
@@ -426,95 +434,35 @@ impl Shell {
         history: Vec<FerrisHistoryTurn>,
         cx: &mut Context<Self>,
     ) {
-        let settings = self.settings.read(cx);
-        let local_only = settings.state.local_only;
-        let registry = settings.registry.clone();
-        let vault = self.services.vault().clone();
+        match self.resolve_drafting() {
+            Ok(task) => self.stream_ask(task, question, history, cx),
+            Err(block) => view.update(cx, |view, cx| {
+                let message = t(view.env().language, block.note_key());
+                view.fail_ask(message, None, cx);
+            }),
+        }
+    }
 
-        let (preferred_profile, preferred_model) = self
-            .services
-            .db()
-            .read(|conn| {
-                let p = ferripost_db::repos::get_setting(conn, "ai.draftProfile")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
-                let m = ferripost_db::repos::get_setting(conn, "ai.draftModel")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
-                Ok((p, m))
-            })
-            .unwrap_or_default();
+    /// The writing model for requests of the user, or why there is none.
+    pub(crate) fn resolve_drafting(&self) -> Result<ResolvedTask, DraftBlock> {
+        drafting(self.services.ai_registry())
+    }
 
-        // Resolve a dispatchable profile + client: prefer `ai.draftProfile`,
-        // then fall back to other eligible profiles. Local-only forbids remote
-        // endpoints; a remote profile needs a stored key in the vault.
-        let resolved = registry.and_then(|registry| {
-            let mut profiles = registry.list_profiles().ok()?;
-            if !preferred_profile.is_empty()
-                && let Some(pos) = profiles.iter().position(|p| p.id == preferred_profile)
-            {
-                let pref = profiles.remove(pos);
-                profiles.insert(0, pref);
+    /// Like [`Self::resolve_drafting`], but tells the user what is missing.
+    pub(crate) fn drafting_model(&mut self, cx: &mut Context<Self>) -> Option<ResolvedTask> {
+        match self.resolve_drafting() {
+            Ok(task) => Some(task),
+            Err(block) => {
+                let message = t(self.state.read(cx).language, block.note_key()).to_owned();
+                self.push_info_toast(message, chrono::Local::now().timestamp_millis(), cx);
+                None
             }
-            for profile in profiles {
-                if local_only && !(profile.is_local && is_loopback_url(&profile.base_url)) {
-                    continue;
-                }
-                if !profile.is_local {
-                    let secret_key = ferripost_ai::providers::registry::profile_secret_key(
-                        &ferripost_ai::providers::registry::AiProfileLike::from(&profile),
-                    );
-                    if vault.get(&secret_key).ok().flatten().is_none() {
-                        continue;
-                    }
-                }
-                let model = if profile.id == preferred_profile && !preferred_model.trim().is_empty()
-                {
-                    preferred_model.trim().to_owned()
-                } else {
-                    profile.name.clone()
-                };
-                let client: Result<Arc<dyn ChatComplete>, _> = match profile.api_style {
-                    ApiStyle::Chat => registry
-                        .chat_client(&profile.id, &model)
-                        .map(|c| Arc::new(c) as Arc<dyn ChatComplete>),
-                    ApiStyle::Responses => registry
-                        .responses_client(&profile.id, &model)
-                        .map(|c| Arc::new(c) as Arc<dyn ChatComplete>),
-                };
-                if let Ok(client) = client {
-                    return Some((profile, model, client));
-                }
-            }
-            None
-        });
-
-        let Some((profile, model, client)) = resolved else {
-            let message = if local_only {
-                view.read(cx).env().label(
-                    "Kein lokales Modell konfiguriert. Richte eines in den Ferris-Einstellungen ein.",
-                    "No local model configured. Set one up in Ferris settings.",
-                )
-            } else {
-                view.read(cx).env().label(
-                    "Kein KI-Anbieter konfiguriert. Richte einen in den Ferris-Einstellungen ein.",
-                    "No AI provider configured. Set one up in Ferris settings.",
-                )
-            };
-            let message = message.to_owned();
-            view.update(cx, |view, cx| view.fail_ask(&message, None, cx));
-            return;
-        };
-        self.stream_ask(client, &profile, &model, question, history, cx);
+        }
     }
 
     pub(super) fn stream_ask(
         &mut self,
-        client: Arc<dyn ChatComplete>,
-        profile: &ferripost_ai::providers::AiProfile,
-        model: &str,
+        task: ResolvedTask,
         question: String,
         history: Vec<FerrisHistoryTurn>,
         cx: &mut Context<Self>,
@@ -552,11 +500,7 @@ impl Shell {
             });
             return;
         };
-        let locality = if profile.is_local && is_loopback_url(&profile.base_url) {
-            TargetLocality::Local
-        } else {
-            TargetLocality::Remote
-        };
+        let locality = task.context(ProtectedMailClass::Plain).locality;
         let history = history
             .into_iter()
             .map(|turn| LlmMessage {
@@ -567,9 +511,14 @@ impl Shell {
                 content: turn.content,
             })
             .collect();
-        let engine = ferripost_ai::chat::ChatEngine::new(self.services.db().clone(), client, model)
-            .with_target_locality(locality)
-            .with_history(history);
+        let engine = ferripost_ai::chat::ChatEngine::new(
+            self.services.db().clone(),
+            task.client,
+            &task.model,
+        )
+        .with_target_locality(locality)
+        .with_embedder(std::sync::Arc::clone(self.services.search_index.model()) as _)
+        .with_history(history);
         let seq = view.read(cx).store().ask_seq();
         let chat_id = seq.to_string();
         view.update(cx, |v, cx| v.set_chat_id(&chat_id, Some(seq), cx));
@@ -686,72 +635,18 @@ impl Shell {
     }
 }
 
-/// Ferris's drafting readiness for the question row (port of `ferrisAskState`
-/// over the configured profiles): ready when a dispatchable profile exists,
-/// otherwise the honest block reason.
-fn ferris_readiness(
-    registry: Option<&ferripost_ai::providers::registry::ProfileRegistry>,
-    local_only: bool,
-    vault: &Arc<dyn ferripost_db::vault::SecretVault>,
-) -> Option<crate::views::FerrisReadiness> {
-    use crate::views::{DraftBlock, FerrisReadiness};
-    let registry = registry?;
-    let profiles = registry.list_profiles().ok()?;
-    if profiles.is_empty() {
-        return Some(FerrisReadiness::Blocked(DraftBlock::NoModel));
-    }
-    let mut any_remote_key = false;
-    for profile in &profiles {
-        let local = profile.is_local && is_loopback_url(&profile.base_url);
-        if local_only && !local {
-            continue;
-        }
-        if local {
-            return Some(FerrisReadiness::Ready);
-        }
-        let secret_key = ferripost_ai::providers::registry::profile_secret_key(
-            &ferripost_ai::providers::registry::AiProfileLike::from(profile),
-        );
-        if vault.get(&secret_key).ok().flatten().is_some() {
-            any_remote_key = true;
-        }
-    }
-    if local_only {
-        Some(FerrisReadiness::Blocked(DraftBlock::LocalOnly))
-    } else if any_remote_key {
-        Some(FerrisReadiness::Ready)
-    } else {
-        Some(FerrisReadiness::Blocked(DraftBlock::NoKey))
+fn drafting(registry: &ProfileRegistry) -> Result<ResolvedTask, DraftBlock> {
+    match resolve_task(registry, AiTask::Draft, Lane::Foreground) {
+        Ok(Ok(task)) => Ok(task),
+        Ok(Err(BlockReason::Off)) => Err(DraftBlock::Off),
+        Ok(Err(BlockReason::LocalOnly)) => Err(DraftBlock::LocalOnly),
+        Ok(Err(BlockReason::NoKey)) => Err(DraftBlock::NoKey),
+        Ok(Err(BlockReason::NoModel | BlockReason::NoProfile)) | Err(_) => Err(DraftBlock::NoModel),
     }
 }
 
-/// The footer index status: searchable messages (with a plain-text body) and
-/// their coverage of all messages.
-fn ferris_index_status(db: &DbHandle) -> Option<crate::views::FerrisIndexStatus> {
-    db.read(|conn| {
-        let total = conn.query_row("SELECT COUNT(*) FROM messages", [], |row| {
-            row.get::<_, i64>(0)
-        })?;
-        let searchable = conn.query_row(
-            "SELECT COUNT(*) FROM messages m WHERE EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id AND length(trim(b.text_plain)) > 0)",
-            [],
-            |row| row.get::<_, i64>(0),
-        )?;
-        Ok((total, searchable))
-    })
-    .ok()
-    .map(|(total, searchable)| {
-        let total = u64::try_from(total).unwrap_or(0);
-        let searchable = u64::try_from(searchable).unwrap_or(0);
-        crate::views::FerrisIndexStatus {
-            searchable_messages: searchable,
-            coverage_percent: if total == 0 {
-                100
-            } else {
-                u8::try_from((searchable.saturating_mul(100)) / total.max(1)).unwrap_or(100)
-            },
-        }
-    })
+fn ferris_readiness(registry: &ProfileRegistry) -> FerrisReadiness {
+    drafting(registry).map_or_else(FerrisReadiness::Blocked, |_| FerrisReadiness::Ready)
 }
 
 #[cfg(test)]

@@ -26,6 +26,8 @@ pub struct CalAccountRow {
     pub user_addresses: String,
     pub auto_schedule: bool,
     pub itip_sender: Option<String>,
+    /// The mail account that sends and receives invitations for this one.
+    pub mail_account_id: Option<i64>,
     pub state: String,
     pub last_error: Option<String>,
     pub last_sync: Option<i64>,
@@ -114,6 +116,7 @@ fn row_to_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<CalAccountRow> {
         user_addresses: row.get("user_addresses")?,
         auto_schedule: row.get::<_, i64>("auto_schedule")? != 0,
         itip_sender: row.get("itip_sender")?,
+        mail_account_id: row.get("mail_account_id")?,
         state: row.get("state")?,
         last_error: row.get("last_error")?,
         last_sync: row.get("last_sync")?,
@@ -182,7 +185,7 @@ fn row_to_pending_op(row: &rusqlite::Row<'_>) -> rusqlite::Result<PendingOpRow> 
 }
 
 const ACCOUNT_COLS: &str = "id, name, server_url, principal_url, home_url, username, \
-    schedule_inbox_url, schedule_outbox_url, user_addresses, auto_schedule, itip_sender, state, \
+    schedule_inbox_url, schedule_outbox_url, user_addresses, auto_schedule, itip_sender, mail_account_id, state, \
     last_error, last_sync";
 const CALENDAR_COLS: &str = "id, account_id, url, display_name, color, components, \
     read_only, supports_sync, ctag, sync_token, visible, sort_order";

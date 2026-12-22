@@ -168,9 +168,21 @@ pub fn enrich_sources(sources: Vec<FerrisSource>, hits: &[SemanticHit]) -> Vec<F
 /// Why the drafting task (and with it Ferris's question row) is blocked.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DraftBlock {
+    Off,
     NoKey,
     LocalOnly,
     NoModel,
+}
+
+impl DraftBlock {
+    pub fn note_key(self) -> StringKey {
+        match self {
+            Self::Off => StringKey::FerrisAskOff,
+            Self::NoKey => StringKey::FerrisAskDisabled,
+            Self::LocalOnly => StringKey::FerrisAskLocalOnly,
+            Self::NoModel => StringKey::FerrisAskNoModel,
+        }
+    }
 }
 
 /// Readiness of Ferris's drafting provider, pushed by the host.
@@ -196,11 +208,7 @@ pub fn ferris_ask_state(status: Option<FerrisReadiness>) -> FerrisAskState {
         },
         Some(FerrisReadiness::Blocked(block)) => FerrisAskState {
             asleep: true,
-            note_key: match block {
-                DraftBlock::NoKey => StringKey::FerrisAskDisabled,
-                DraftBlock::LocalOnly => StringKey::FerrisAskLocalOnly,
-                DraftBlock::NoModel => StringKey::FerrisAskNoModel,
-            },
+            note_key: block.note_key(),
         },
     }
 }

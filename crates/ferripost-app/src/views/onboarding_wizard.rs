@@ -5,17 +5,16 @@
 //! step 4 shows honestly whether it is running, paused or failed.
 //!
 //! Pure step logic lives in [`super::onboarding`]; the step rendering lives
-//! in the [`connect_step`]/[`ai_step`]/[`training_step`] child modules. The
-//! wizard emits events; the host performs the IPC and pushes results back.
-
-use std::cell::Cell;
+//! in the child modules. The wizard emits events; the host does the work and
+//! pushes results back.
 
 use ferripost_core::OrgConfig;
 use ferripost_core::i18n::StringKey;
-use gpui::{Context, FocusHandle, Window, actions, div, prelude::*, px, rgb};
+use gpui::{Context, FocusHandle, SharedString, Window, actions, div, prelude::*, px, rgb};
 use zeroize::Zeroizing;
 
 use crate::composer::ComposerEnv;
+use crate::ui_kit::Look;
 
 use super::onboarding::{
     AiChoice, AiStepState, CloudKind, EnterAction, EnterContext, ObStep, TrainRowFlags,
@@ -23,12 +22,15 @@ use super::onboarding::{
     local_only_default, row_state,
 };
 
-mod ai_extras;
 mod ai_step;
 mod connect_step;
+mod endpoint;
+mod local_ai;
+mod parts;
 mod training_step;
 
 pub use connect_step::ImapConnectForm;
+pub use endpoint::Endpoint;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DetectedServerOption {
@@ -138,6 +140,8 @@ pub enum OnboardingEvent {
         account_name: String,
     },
     CancelOAuth,
+    /// Something to tell the user in a toast.
+    Notice(String),
     /// IMAP: connect with the validated form.
     ConnectImap(ImapConnectForm),
     /// Step 3: detect local OpenAI-compatible servers (Ollama, LM Studio, …).
@@ -157,11 +161,11 @@ pub enum OnboardingEvent {
         profile_id: String,
         key: Zeroizing<String>,
     },
+    /// Step 3: whether only local AI may run. Applies at once, because the
+    /// test of a cloud server depends on it.
+    LocalOnly(bool),
     /// Step 3: commit the chosen AI setup, then continue to training.
-    CommitAi {
-        choice: AiChoice,
-        local_only: bool,
-    },
+    CommitAi,
     /// Step 4: train one account's writing style.
     TrainRequested {
         account_id: i64,
@@ -174,6 +178,7 @@ impl std::fmt::Debug for OnboardingEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::CancelOAuth => f.write_str("CancelOAuth"),
+            Self::Notice(text) => f.debug_tuple("Notice").field(text).finish(),
             Self::DetectLocal => f.write_str("DetectLocal"),
             Self::ConnectOAuth {
                 provider,
@@ -196,11 +201,8 @@ impl std::fmt::Debug for OnboardingEvent {
                 .field("profile_id", profile_id)
                 .field("key", &"<redacted>")
                 .finish(),
-            Self::CommitAi { choice, local_only } => f
-                .debug_struct("CommitAi")
-                .field("choice", choice)
-                .field("local_only", local_only)
-                .finish(),
+            Self::LocalOnly(on) => f.debug_tuple("LocalOnly").field(on).finish(),
+            Self::CommitAi => f.write_str("CommitAi"),
             Self::TrainRequested { account_id } => f
                 .debug_struct("TrainRequested")
                 .field("account_id", account_id)
@@ -217,11 +219,46 @@ pub fn org_mode_from_config(config: &OrgConfig) -> bool {
     config.hide_open_router_onboarding == Some(true)
 }
 
+/// Which text field has the focus.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Field {
+    AccountName,
+    Address,
+    Host,
+    Port,
+    Password,
+    OpenRouterKey,
+    LocalUrl,
+    LocalKey,
+    LocalTriage,
+    LocalDraft,
+    CustomUrl,
+    CustomKey,
+    CustomTriage,
+    CustomDraft,
+    WhisperUrl,
+    WhisperKey,
+    WhisperModel,
+    OrgKey,
+}
+
+const FIELDS: usize = Field::OrgKey as usize + 1;
+
+/// The local server that is chosen in step 3.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LocalServer {
+    Detected(usize),
+    /// The user typed an address.
+    Manual,
+}
+
 pub struct OnboardingWizard {
     pub(crate) env: ComposerEnv,
     focus: FocusHandle,
     scroll: gpui::ScrollHandle,
-    inputs: [FocusHandle; 11],
+    fields: [FocusHandle; FIELDS],
+    /// The list of choices that is open.
+    open_select: Option<SharedString>,
     step: ObStep,
     accounts: Vec<OnboardingAccount>,
     /// `Some` → org mode: the organization's profiles instead of the AI choice.
@@ -234,31 +271,25 @@ pub struct OnboardingWizard {
     port: String,
     pass: Zeroizing<String>,
     busy: Option<FormKind>,
-    form_error: Option<String>,
-    notice: Option<String>,
     // Step 3 state.
     ai_choice: AiChoice,
-    ai_state: AiStepState,
+    apple_available: bool,
+    cloud_kind: CloudKind,
     local_only: bool,
+    openrouter_key: bool,
     key_input: Zeroizing<String>,
     key_error: Option<String>,
-    local_url: String,
-    local_key: Zeroizing<String>,
-    local_models: Vec<String>,
-    local_decision_models: Vec<String>,
-    local_decision_model: String,
+    local: Endpoint,
+    custom: Endpoint,
     detected_servers: Vec<DetectedServerOption>,
     detecting_local: bool,
-    custom_url: String,
-    custom_key: Zeroizing<String>,
-    custom_models: Vec<String>,
-    custom_api_style: ferripost_ai::providers::ApiStyle,
+    local_server: Option<LocalServer>,
     dict_open: bool,
-    dict_choice: DictationChoice,
+    /// `None` until the user picks one.
+    dict_choice: Option<DictationChoice>,
     whisper_url: String,
+    whisper_key: Zeroizing<String>,
     whisper_model: String,
-    endpoint_error: Option<String>,
-    pub(crate) endpoint_revision: u64,
     ai_error: Option<String>,
     /// Org mode: which profile's key field is being edited, and its input.
     org_key_profile: Option<String>,
@@ -276,7 +307,8 @@ impl OnboardingWizard {
             env,
             focus: cx.focus_handle(),
             scroll: gpui::ScrollHandle::new(),
-            inputs: std::array::from_fn(|_| cx.focus_handle()),
+            fields: std::array::from_fn(|_| cx.focus_handle()),
+            open_select: None,
             step: ObStep::Welcome,
             accounts,
             org_profiles: None,
@@ -285,35 +317,28 @@ impl OnboardingWizard {
             addr: String::new(),
             host: String::new(),
             port: String::new(),
-            pass: Zeroizing::new(String::new()),
+            pass: Zeroizing::default(),
             busy: None,
-            form_error: None,
-            notice: None,
             ai_choice: AiChoice::Local,
-            ai_state: AiStepState::default(),
+            apple_available: false,
+            cloud_kind: CloudKind::OpenRouter,
             local_only: local_only_default(AiChoice::Local),
-            key_input: Zeroizing::new(String::new()),
+            openrouter_key: false,
+            key_input: Zeroizing::default(),
             key_error: None,
-            local_url: "http://127.0.0.1:11434/v1".to_owned(),
-            local_key: Zeroizing::new(String::new()),
-            local_models: Vec::new(),
-            local_decision_models: Vec::new(),
-            local_decision_model: String::new(),
+            local: Endpoint::default(),
+            custom: Endpoint::default(),
             detected_servers: Vec::new(),
             detecting_local: false,
-            custom_url: String::new(),
-            custom_key: Zeroizing::new(String::new()),
-            custom_models: Vec::new(),
-            custom_api_style: ferripost_ai::providers::ApiStyle::Chat,
+            local_server: None,
             dict_open: false,
-            dict_choice: DictationChoice::None,
-            whisper_url: "http://127.0.0.1:8000/v1".to_owned(),
+            dict_choice: None,
+            whisper_url: String::new(),
+            whisper_key: Zeroizing::default(),
             whisper_model: "whisper-1".to_owned(),
-            endpoint_error: None,
-            endpoint_revision: 0,
             ai_error: None,
             org_key_profile: None,
-            org_key_input: Zeroizing::new(String::new()),
+            org_key_input: Zeroizing::default(),
             committing: false,
             train: Vec::new(),
             paused: false,
@@ -358,130 +383,50 @@ impl OnboardingWizard {
         self.org_profiles = profiles;
         cx.notify();
     }
-    pub fn custom_api_style(&self) -> ferripost_ai::providers::ApiStyle {
-        self.custom_api_style
+    fn look(&self) -> Look {
+        Look::new(self.env.theme, self.env.palette())
     }
-    pub fn toggle_custom_api_style(&mut self, cx: &mut Context<Self>) {
-        self.custom_api_style = match self.custom_api_style {
-            ferripost_ai::providers::ApiStyle::Chat => ferripost_ai::providers::ApiStyle::Responses,
-            ferripost_ai::providers::ApiStyle::Responses => ferripost_ai::providers::ApiStyle::Chat,
-        };
-        cx.notify();
+
+    fn field(&self, field: Field) -> &FocusHandle {
+        &self.fields[field as usize]
     }
-    pub fn local_decision_model(&self) -> &str {
-        &self.local_decision_model
+
+    /// Tells the user something in a toast.
+    fn notify_user(&self, key: StringKey, cx: &mut Context<Self>) {
+        cx.emit(OnboardingEvent::Notice(self.env.t(key).to_owned()));
     }
+
+    /// How the user wants to dictate. Apple's recognition runs on the Mac, so
+    /// it is the default where it exists.
     pub fn dictation_choice(&self) -> DictationChoice {
-        self.dict_choice
-    }
-    pub fn whisper_endpoint(&self) -> (&str, &str) {
-        (&self.whisper_url, &self.whisper_model)
-    }
-    pub fn trigger_detect_local(&mut self, cx: &mut Context<Self>) {
-        self.detecting_local = true;
-        cx.emit(OnboardingEvent::DetectLocal);
-        cx.notify();
-    }
-    pub fn set_detected_local_servers(
-        &mut self,
-        servers: Vec<DetectedServerOption>,
-        cx: &mut Context<Self>,
-    ) {
-        self.detecting_local = false;
-        self.detected_servers = servers;
-        if !self.detected_servers.is_empty() && !self.ai_state.local_profile {
-            self.select_detected_server(0, cx);
+        self.dict_choice.unwrap_or(if self.apple_available {
+            DictationChoice::Apple
         } else {
-            cx.notify();
-        }
+            DictationChoice::None
+        })
     }
-    pub fn select_detected_server(&mut self, idx: usize, cx: &mut Context<Self>) {
-        let Some(srv) = self.detected_servers.get(idx).cloned() else {
-            return;
-        };
-        self.local_url = srv.base_url;
-        self.set_local_models(srv.models, srv.decision_models, cx);
+
+    /// Address, key and model of the Whisper server.
+    pub fn whisper_endpoint(&self) -> (&str, &str, &str) {
+        (&self.whisper_url, &self.whisper_key, &self.whisper_model)
     }
-    pub fn set_local_models(
-        &mut self,
-        models: Vec<String>,
-        decision_models: Vec<String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.local_models = models.clone();
-        self.local_decision_models = decision_models.clone();
-        self.local_decision_model = decision_models
-            .iter()
-            .find(|m| m.to_ascii_lowercase().contains("clef-flash"))
-            .or_else(|| decision_models.first())
-            .cloned()
-            .unwrap_or_default();
-        if let Some(picked) = ferripost_ai::providers::local_detect::pick_local_models(&models) {
-            self.ai_state.local_profile = true;
-            self.ai_state.local_triage_model = picked.triage;
-            self.ai_state.local_draft_model = picked.draft;
-            self.endpoint_error = None;
-        } else if let Some(first) = models.first() {
-            self.ai_state.local_profile = true;
-            self.ai_state.local_triage_model = first.clone();
-            self.ai_state.local_draft_model = first.clone();
-            self.endpoint_error = None;
-        }
-        cx.notify();
-    }
-    pub fn set_custom_models(&mut self, models: Vec<String>, cx: &mut Context<Self>) {
-        self.custom_models = models.clone();
-        if let Some(first) = models.first() {
-            self.ai_state.custom_profile = true;
-            self.ai_state.custom_triage_model = first.clone();
-            self.ai_state.custom_draft_model = first.clone();
-            self.endpoint_error = None;
-        }
-        cx.notify();
-    }
-    pub(super) fn cycle_model(&mut self, kind: EndpointKind, triage: bool, cx: &mut Context<Self>) {
-        let list = match kind {
-            EndpointKind::Local => &self.local_models,
-            EndpointKind::Custom => &self.custom_models,
-        };
-        if list.is_empty() {
-            return;
-        }
-        let target = match (kind, triage) {
-            (EndpointKind::Local, true) => &mut self.ai_state.local_triage_model,
-            (EndpointKind::Local, false) => &mut self.ai_state.local_draft_model,
-            (EndpointKind::Custom, true) => &mut self.ai_state.custom_triage_model,
-            (EndpointKind::Custom, false) => &mut self.ai_state.custom_draft_model,
-        };
-        let pos = list.iter().position(|m| m == target).unwrap_or(0);
-        *target = list[(pos + 1) % list.len()].clone();
-        cx.notify();
-    }
-    pub(super) fn cycle_decision_model(&mut self, cx: &mut Context<Self>) {
-        if self.local_decision_models.is_empty() {
-            return;
-        }
-        if self.local_decision_model.is_empty() {
-            self.local_decision_model = self.local_decision_models[0].clone();
-        } else {
-            let pos = self
-                .local_decision_models
-                .iter()
-                .position(|m| m == &self.local_decision_model)
-                .unwrap_or(0);
-            if pos + 1 >= self.local_decision_models.len() {
-                self.local_decision_model.clear();
-            } else {
-                self.local_decision_model = self.local_decision_models[pos + 1].clone();
-            }
-        }
-        cx.notify();
-    }
+
     pub fn ai_choice(&self) -> AiChoice {
         self.ai_choice
     }
-    pub fn ai_state(&self) -> &AiStepState {
-        &self.ai_state
+    /// What is set up in step 3 so far.
+    pub fn ai_state(&self) -> AiStepState {
+        AiStepState {
+            apple_available: self.apple_available,
+            local_profile: self.local.verified,
+            local_triage_model: self.local.triage.trim().to_owned(),
+            local_draft_model: self.local.draft.trim().to_owned(),
+            cloud_kind: self.cloud_kind,
+            openrouter_key: self.openrouter_key,
+            custom_profile: self.custom.verified,
+            custom_triage_model: self.custom.triage.trim().to_owned(),
+            custom_draft_model: self.custom.draft.trim().to_owned(),
+        }
     }
     pub fn local_only(&self) -> bool {
         self.local_only
@@ -491,12 +436,6 @@ impl OnboardingWizard {
     }
     pub fn train_rows(&self) -> &[TrainRow] {
         &self.train
-    }
-    pub fn notice(&self) -> Option<&str> {
-        self.notice.as_deref()
-    }
-    pub fn form_error(&self) -> Option<&str> {
-        self.form_error.as_deref()
     }
     pub fn key_error(&self) -> Option<&str> {
         self.key_error.as_deref()
@@ -514,39 +453,22 @@ impl OnboardingWizard {
         cx.notify();
     }
 
-    pub fn update_account(
-        &mut self,
-        id: i64,
-        sync: SyncProgress,
-        message_count: u64,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(account) = self.accounts.iter_mut().find(|a| a.id == id) {
-            account.sync = sync;
-            account.message_count = message_count;
-            cx.notify();
-        }
-    }
-
     fn any_syncing(&self) -> bool {
         self.accounts
             .iter()
             .any(|a| matches!(a.sync, SyncProgress::Connecting | SyncProgress::Syncing))
     }
 
-    fn provider_connected(&self, kind: FormKind) -> bool {
-        self.accounts.iter().any(|a| match kind {
-            FormKind::Gmail => a.provider == AccountProvider::Gmail,
-            FormKind::Microsoft => a.provider == AccountProvider::Microsoft,
-            FormKind::Imap => matches!(a.provider, AccountProvider::Imap | AccountProvider::Proton),
-        })
-    }
-
     // ----- step navigation -------------------------------------------------
 
     pub fn go_step(&mut self, step: ObStep, cx: &mut Context<Self>) {
         self.step = step;
-        self.notice = None;
+        self.open_select = None;
+        self.scroll.set_offset(Default::default());
+        if step == ObStep::Ai && !self.org_mode() {
+            self.set_local_only(self.local_only, cx);
+            self.detect_local(cx);
+        }
         cx.notify();
     }
 
@@ -566,8 +488,7 @@ impl OnboardingWizard {
         match action {
             Some(EnterAction::ToConnect) => self.go_step(ObStep::Connect, cx),
             Some(EnterAction::ToastConnectOne) => {
-                self.notice = Some(self.env.t(StringKey::ToastConnectOne).to_owned());
-                cx.notify();
+                self.notify_user(StringKey::ToastConnectOne, cx);
             }
             Some(EnterAction::ToKey) => self.go_step(ObStep::Ai, cx),
             Some(EnterAction::ToTraining | EnterAction::ToTrainingPaused) => {
@@ -586,40 +507,33 @@ impl OnboardingWizard {
     // ----- step 3: AI setup -------------------------------------------------
 
     pub fn set_ai_choice(&mut self, choice: AiChoice, cx: &mut Context<Self>) {
-        self.endpoint_revision += 1;
+        if choice == self.ai_choice {
+            return;
+        }
         self.ai_choice = choice;
-        self.local_only = local_only_default(choice);
-        self.key_error = None;
-        cx.notify();
+        self.ai_error = None;
+        self.set_local_only(local_only_default(choice), cx);
     }
 
     pub fn set_cloud_kind(&mut self, kind: CloudKind, cx: &mut Context<Self>) {
-        self.ai_state.cloud_kind = kind;
+        self.cloud_kind = kind;
         cx.notify();
     }
 
     pub fn set_local_only(&mut self, local_only: bool, cx: &mut Context<Self>) {
         self.local_only = local_only;
+        cx.emit(OnboardingEvent::LocalOnly(local_only));
         cx.notify();
     }
 
     pub fn set_apple_available(&mut self, available: bool, cx: &mut Context<Self>) {
-        self.ai_state.apple_available = available;
+        self.apple_available = available;
         cx.notify();
     }
 
-    /// The host verified a local endpoint: profile set with both models.
-    pub fn set_local_profile(&mut self, triage: &str, draft: &str, cx: &mut Context<Self>) {
-        self.ai_state.local_profile = true;
-        self.ai_state.local_triage_model = triage.to_owned();
-        self.ai_state.local_draft_model = draft.to_owned();
-        cx.notify();
-    }
-
-    pub fn set_custom_profile(&mut self, triage: &str, draft: &str, cx: &mut Context<Self>) {
-        self.ai_state.custom_profile = true;
-        self.ai_state.custom_triage_model = triage.to_owned();
-        self.ai_state.custom_draft_model = draft.to_owned();
+    /// The OpenRouter key exists already.
+    pub fn set_openrouter_key_saved(&mut self, saved: bool, cx: &mut Context<Self>) {
+        self.openrouter_key = saved;
         cx.notify();
     }
 
@@ -629,91 +543,11 @@ impl OnboardingWizard {
         cx.notify();
     }
 
-    fn reset_endpoint(&mut self, kind: EndpointKind) {
-        self.endpoint_revision += 1;
-        self.endpoint_error = None;
-        match kind {
-            EndpointKind::Local => self.ai_state.local_profile = false,
-            EndpointKind::Custom => self.ai_state.custom_profile = false,
-        }
-    }
-
-    pub(crate) fn selected_endpoint(&self) -> Option<(&str, &str, &str)> {
-        match self.ai_choice {
-            AiChoice::Local if self.ai_state.local_profile => Some((
-                self.local_url.trim(),
-                &self.local_key,
-                &self.ai_state.local_draft_model,
-            )),
-            AiChoice::Cloud
-                if self.ai_state.cloud_kind == CloudKind::Custom
-                    && self.ai_state.custom_profile =>
-            {
-                Some((
-                    self.custom_url.trim(),
-                    &self.custom_key,
-                    &self.ai_state.custom_draft_model,
-                ))
-            }
-            _ => None,
-        }
-    }
-
-    pub fn set_local_url(&mut self, url: &str, cx: &mut Context<Self>) {
-        self.reset_endpoint(EndpointKind::Local);
-        self.local_url = url.to_owned();
-        self.endpoint_error = None;
-        cx.notify();
-    }
-    pub fn set_local_key(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.reset_endpoint(EndpointKind::Local);
-        self.local_key = Zeroizing::new(key.to_owned());
-        cx.notify();
-    }
-    pub fn set_custom_url(&mut self, url: &str, cx: &mut Context<Self>) {
-        self.reset_endpoint(EndpointKind::Custom);
-        self.custom_url = url.to_owned();
-        self.endpoint_error = None;
-        cx.notify();
-    }
-    pub fn set_custom_key(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.reset_endpoint(EndpointKind::Custom);
-        self.custom_key = Zeroizing::new(key.to_owned());
-        cx.notify();
-    }
-
-    /// Test the local/custom endpoint (the host verifies and then pushes
-    /// `set_local_profile`/`set_custom_profile` or `set_endpoint_error`).
-    pub fn test_endpoint(&mut self, kind: EndpointKind, cx: &mut Context<Self>) {
-        self.reset_endpoint(kind);
-        cx.notify();
-        let (url, key) = match kind {
-            EndpointKind::Local => (&self.local_url, &self.local_key),
-            EndpointKind::Custom => (&self.custom_url, &self.custom_key),
-        };
-        if url.trim().is_empty() {
-            return;
-        }
-        cx.emit(OnboardingEvent::TestEndpoint {
-            kind,
-            url: url.trim().to_owned(),
-            key: key.clone(),
-        });
-    }
-
-    pub fn set_endpoint_error(&mut self, message: &str, cx: &mut Context<Self>) {
-        self.endpoint_error = Some(message.to_owned());
-        cx.notify();
-    }
-
     /// Save the OpenRouter key (Enter in the field or the save button).
     /// Validated like the Intelligence sheet: `sk-or-` prefix and a minimum
     /// length, errors inline (no toast).
     pub fn save_key(&mut self, cx: &mut Context<Self>) {
         let key = self.key_input.trim();
-        if key.is_empty() {
-            return;
-        }
         if !key.starts_with("sk-or-") || key.chars().count() <= 14 {
             self.key_error = Some(self.env.t(StringKey::ToastKeyInvalid).to_owned());
             cx.notify();
@@ -727,24 +561,13 @@ impl OnboardingWizard {
     /// The host stored the key (or failed).
     pub fn mark_key_saved(&mut self, ok: bool, error: Option<String>, cx: &mut Context<Self>) {
         if ok {
-            self.ai_state.openrouter_key = true;
+            self.openrouter_key = true;
             self.key_input = Zeroizing::new(String::new());
             self.key_error = None;
         } else {
             self.key_error = error;
         }
         cx.notify();
-    }
-
-    /// Org mode: save a profile key.
-    pub fn save_org_key(&mut self, profile_id: &str, key: &str, cx: &mut Context<Self>) {
-        if key.trim().is_empty() {
-            return;
-        }
-        cx.emit(OnboardingEvent::SaveOrgProfileKey {
-            profile_id: profile_id.to_owned(),
-            key: Zeroizing::new(key.to_owned()),
-        });
     }
 
     /// Org mode: focus a profile's key field (the IME wiring types into it).
@@ -794,7 +617,7 @@ impl OnboardingWizard {
         if self.org_mode() {
             self.org_ready()
         } else {
-            ai_step_ready(self.ai_choice, &self.ai_state)
+            ai_step_ready(self.ai_choice, &self.ai_state())
         }
     }
 
@@ -802,7 +625,7 @@ impl OnboardingWizard {
         if self.org_mode() {
             self.org_ready()
         } else {
-            ai_training_runs(self.ai_choice, &self.ai_state)
+            ai_training_runs(self.ai_choice, &self.ai_state())
         }
     }
 
@@ -817,22 +640,20 @@ impl OnboardingWizard {
             return;
         }
         self.committing = true;
-        cx.emit(OnboardingEvent::CommitAi {
-            choice: self.ai_choice,
-            local_only: self.local_only,
-        });
+        self.ai_error = None;
+        cx.emit(OnboardingEvent::CommitAi);
         cx.notify();
     }
 
     /// The host committed the AI choice: advance to training on success.
-    pub fn mark_ai_committed(&mut self, ok: bool, error: Option<String>, cx: &mut Context<Self>) {
+    pub fn mark_ai_committed(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
         self.committing = false;
-        if ok {
-            let runs = self.ai_trains();
-            self.go_training(runs, cx);
-        } else {
-            self.ai_error = error;
-            cx.notify();
+        match result {
+            Ok(()) => self.go_training(self.ai_trains(), cx),
+            Err(error) => {
+                self.ai_error = Some(error);
+                cx.notify();
+            }
         }
     }
 
@@ -927,16 +748,35 @@ impl OnboardingWizard {
     }
 }
 
+const ALL_FIELDS: [Field; FIELDS] = [
+    Field::AccountName,
+    Field::Address,
+    Field::Host,
+    Field::Port,
+    Field::Password,
+    Field::OpenRouterKey,
+    Field::LocalUrl,
+    Field::LocalKey,
+    Field::LocalTriage,
+    Field::LocalDraft,
+    Field::CustomUrl,
+    Field::CustomKey,
+    Field::CustomTriage,
+    Field::CustomDraft,
+    Field::WhisperUrl,
+    Field::WhisperKey,
+    Field::WhisperModel,
+    Field::OrgKey,
+];
+
 impl gpui::Render for OnboardingWizard {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.env.palette();
-        let ids = Cell::new(0u64);
-        let step = self.step;
-        let card = match step {
-            ObStep::Welcome => connect_step::render_welcome(self, cx, &ids),
-            ObStep::Connect => connect_step::render_connect(self, cx, &ids),
-            ObStep::Ai => ai_step::render(self, cx, &ids),
-            ObStep::Training => training_step::render(self, cx, &ids),
+        let (body, actions) = match self.step {
+            ObStep::Welcome => self.render_welcome(cx),
+            ObStep::Connect => self.render_connect(cx),
+            ObStep::Ai => self.render_ai(cx),
+            ObStep::Training => self.render_training(cx),
         };
         div()
             .debug_selector(|| "onboarding".into())
@@ -944,52 +784,56 @@ impl gpui::Render for OnboardingWizard {
             .size_full()
             .flex()
             .flex_col()
+            .items_center()
+            .justify_center()
+            .p(px(24.))
             .bg(rgb(p.app))
             .text_color(rgb(p.text))
             .on_action(cx.listener(|this, _: &OnboardingEnter, window, cx| {
-                // Enter drives the steps only OUTSIDE the text inputs: while
-                // a step-2/3 field holds focus, Enter belongs to the field
-                // (save key, submit form) and must not advance the wizard.
-                if this.inputs.iter().any(|input| input.is_focused(window)) {
-                    return;
+                let field = ALL_FIELDS
+                    .into_iter()
+                    .find(|field| this.field(*field).is_focused(window));
+                match field {
+                    Some(field) => this.enter_in_field(field, cx),
+                    None => this.enter(cx),
                 }
-                this.enter(cx);
             }))
             .child(
-                div()
-                    .id("onboarding-scroll")
-                    .debug_selector(|| "onboarding-scroll".into())
+                self.look()
+                    .overlay()
+                    .debug_selector(|| "onboarding-card".into())
+                    .w(px(620.))
+                    .max_h_full()
+                    .flex_initial()
+                    .min_h_0()
                     .flex()
                     .flex_col()
-                    .flex_1()
-                    .h_full()
-                    .w_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
+                    .bg(rgb(p.content))
+                    // A step that is taller than the window scrolls behind the
+                    // buttons, so the way on is always in sight.
                     .child(
                         div()
+                            .id("onboarding-scroll")
+                            .debug_selector(|| "onboarding-scroll".into())
                             .flex()
                             .flex_col()
+                            .flex_initial()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .px(px(44.))
+                            .pt(px(40.))
+                            .child(body),
+                    )
+                    .child(
+                        actions
+                            .debug_selector(|| "ob-actions".into())
+                            .flex()
                             .flex_none()
                             .items_center()
-                            .justify_center()
-                            .w_full()
-                            .py_8()
-                            .px_5()
-                            .child(
-                                div()
-                                    .debug_selector(|| "onboarding-card".into())
-                                    .w(px(620.))
-                                    .flex_none()
-                                    .flex()
-                                    .flex_col()
-                                    .rounded(px(crate::chrome::control_radius(self.env.theme)))
-                                    .border_1()
-                                    .border_color(rgb(p.border))
-                                    .bg(rgb(p.content))
-                                    .p_5()
-                                    .child(card),
-                            ),
+                            .gap(px(16.))
+                            .px(px(44.))
+                            .pb(px(40.)),
                     ),
             )
     }

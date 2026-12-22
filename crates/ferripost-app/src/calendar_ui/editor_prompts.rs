@@ -1,583 +1,497 @@
-//! Inline footer & organizer prompts for `EventEditor`:
-//! - `SaveScope` / `DeleteScope` (recurring events)
-//! - `SendUpdatePrompt` (`Ask`)
-//! - `DeleteConfirm` / `CancelPrompt`
-//! - `RemindPrompt`
-//! - `PublishPrompt` (Send as information, METHOD:PUBLISH)
+//! Questions that take the place of the editor's buttons. The form stays
+//! visible above them.
+
+use std::rc::Rc;
 
 use ferripost_core::i18n::StringKey;
 use gpui::prelude::*;
-use gpui::{Context, Div, FontWeight, div, rgb};
+use gpui::{App, Context, Div, FontWeight, Stateful, Window, div, px, rgb};
 
-use crate::calendar_ui::event_editor::EventEditor;
-use crate::calendar_ui::send_preview::{DetailField, field_words, guest_words};
-use crate::calendar_ui::types::CalendarEditScope;
-use crate::theme::Palette;
+use super::address_input::AddressTarget;
+use super::editor_fields::{danger_button, field_label, link_button, scope_button};
+use super::event_editor::EventEditor;
+use super::send_preview::{SendPreview, field_words, guest_words};
+use super::types::CalendarEditScope;
+use crate::reader::ReaderEnv;
+use crate::text_edit::TextField;
+use crate::type_scale::TypeScale as _;
+use crate::ui_kit::Look;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditorPrompt {
     SaveScope,
+    /// Tell the guests about this change?
     Ask {
         scope: Option<CalendarEditScope>,
-        kept: usize,
-        fields: Vec<DetailField>,
     },
     DeleteScope,
     DeleteConfirm,
+    /// Delete an event with guests.
     Cancel {
         scope: Option<CalendarEditScope>,
-        guest_count: usize,
-        server_sends: bool,
     },
     Remind {
         emails: Vec<String>,
     },
+    /// Send the event for information.
     Publish,
 }
 
-fn prompt_card(selector: &'static str, p: &Palette) -> Div {
+/// "Only this event / This and following / All events" for a series.
+pub fn scope_choice(
+    env: &ReaderEnv,
+    deleting: bool,
+    on_choose: impl Fn(CalendarEditScope, &mut Window, &mut App) + 'static,
+    on_cancel: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    let look = Look::new(env.theme, env.palette());
+    let p = look.palette;
+    let head = if deleting {
+        StringKey::CvScopeDeleteHead
+    } else {
+        StringKey::CvScopeEditHead
+    };
+    let on_choose = Rc::new(on_choose);
+    let choices = [
+        (
+            "scope-btn-0",
+            StringKey::CvScopeThis,
+            CalendarEditScope::This,
+        ),
+        (
+            "scope-btn-1",
+            StringKey::CvScopeFollowing,
+            CalendarEditScope::Following,
+        ),
+        ("scope-btn-2", StringKey::CvScopeAll, CalendarEditScope::All),
+    ];
     div()
-        .debug_selector(move || selector.into())
-        .mt_3()
-        .p_3()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(p.border))
-        .bg(rgb(p.raised))
-        .flex()
-        .flex_col()
-        .gap_2()
+        .debug_selector(|| "scope-choice".into())
+        .child(
+            div()
+                .mb(px(8.))
+                .fs_sm()
+                .line_tight()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.accent))
+                .child(env.t(head)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .children(choices.map(|(id, label, scope)| {
+                    let on_choose = on_choose.clone();
+                    scope_button(id, env.t(label), p)
+                        .on_click(move |_, window, cx| on_choose(scope, window, cx))
+                })),
+        )
+        .child(
+            div().flex().mt(px(6.)).child(
+                look.text_button("scope-cancel", env.t(StringKey::Cancel))
+                    .on_click(move |_, window, cx| on_cancel(window, cx)),
+            ),
+        )
 }
 
 pub fn render_prompt(
     editor: &EventEditor,
     prompt: &EditorPrompt,
-    window: &gpui::Window,
+    cx: &mut Context<EventEditor>,
+) -> Div {
+    match prompt {
+        EditorPrompt::SaveScope => editor_scope_choice(editor, false, cx),
+        EditorPrompt::DeleteScope => editor_scope_choice(editor, true, cx),
+        EditorPrompt::DeleteConfirm => delete_confirm(editor, cx),
+        EditorPrompt::Ask { scope } => ask_prompt(editor, *scope, cx),
+        EditorPrompt::Cancel { scope } => cancel_prompt(editor, *scope, cx),
+        EditorPrompt::Remind { emails } => remind_prompt(editor, emails, cx),
+        EditorPrompt::Publish => publish_prompt(editor, cx),
+    }
+}
+
+fn editor_scope_choice(editor: &EventEditor, deleting: bool, cx: &mut Context<EventEditor>) -> Div {
+    let (choose, cancel) = (cx.weak_entity(), cx.weak_entity());
+    scope_choice(
+        &editor.env,
+        deleting,
+        move |scope, window, cx| {
+            let _ = choose.update(cx, |editor, cx| {
+                if deleting {
+                    editor.delete_with_scope(Some(scope), window, cx);
+                } else {
+                    editor.save_with_scope(Some(scope), window, cx);
+                }
+            });
+        },
+        move |_, cx| {
+            let _ = cancel.update(cx, |editor, cx| editor.close_prompt(cx));
+        },
+    )
+}
+
+fn delete_confirm(editor: &EventEditor, cx: &mut Context<EventEditor>) -> Div {
+    let env = &editor.env;
+    let look = Look::new(env.theme, env.palette());
+    div()
+        .debug_selector(|| "delete-dialog".into())
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(
+            div()
+                .min_w_0()
+                .fs_sm()
+                .italic()
+                .child(env.t(StringKey::CvDeleteConfirm)),
+        )
+        .child(
+            danger_button("delete-confirm", env.t(StringKey::CvDelete), look).on_click(
+                cx.listener(|editor, _, window, cx| {
+                    editor.submit_delete(None, None, window, cx);
+                }),
+            ),
+        )
+        .child(leave_button(
+            "delete-cancel",
+            env.t(StringKey::Cancel),
+            look,
+            cx,
+        ))
+}
+
+/// The text button that goes back to the form.
+fn leave_button(
+    id: &'static str,
+    label: &str,
+    look: Look,
+    cx: &mut Context<EventEditor>,
+) -> Stateful<Div> {
+    look.text_button(id, label)
+        .on_click(cx.listener(|editor, _, _, cx| editor.close_prompt(cx)))
+}
+
+/// The frame of a question. It covers the whole foot of the editor.
+fn question(id: &'static str, title: String, body: String, danger: bool, look: Look) -> Div {
+    let p = look.palette;
+    div()
+        .debug_selector(move || id.into())
+        .mt(px(-10.))
+        .mx(px(-18.))
+        .mb(px(-12.))
+        .px(px(18.))
+        .py(px(12.))
+        .border_t(px(3.))
+        .border_color(rgb(if danger { p.danger } else { p.accent }))
+        .bg(rgb(p.pane))
+        .child(
+            div()
+                .fs_base()
+                .line_height(gpui::relative(1.3))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.text))
+                .child(title),
+        )
+        .child(
+            div()
+                .mt(px(5.))
+                .mb(px(10.))
+                .fs_sm()
+                .line_height(gpui::relative(1.5))
+                .text_color(rgb(p.text2))
+                .child(body),
+        )
+}
+
+fn actions() -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(12.))
+        .gap_y(px(8.))
+}
+
+fn ask_prompt(
+    editor: &EventEditor,
+    scope: Option<CalendarEditScope>,
     cx: &mut Context<EventEditor>,
 ) -> Div {
     let env = &editor.env;
-    let p = env.palette();
-
-    match prompt {
-        EditorPrompt::SaveScope | EditorPrompt::DeleteScope => {
-            let is_delete = matches!(prompt, EditorPrompt::DeleteScope);
-            let title = if is_delete {
-                env.t(StringKey::CvScopeDeleteHead)
-            } else {
-                env.t(StringKey::CvScopeEditHead)
-            };
-            let btn =
-                |label: &'static str, scope: CalendarEditScope, id: &'static str, idx: usize| {
-                    div()
-                        .id(id)
-                        .debug_selector(move || format!("scope-btn-{idx}"))
-                        .cursor_pointer()
-                        .px_2p5()
-                        .py_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .text_xs()
-                        .text_color(rgb(p.text))
-                        .on_click(cx.listener(move |ed, _, window, cx| {
-                            if is_delete {
-                                ed.confirm_delete_scope(scope, window, cx);
-                            } else {
-                                ed.confirm_save_scope(scope, window, cx);
-                            }
-                        }))
-                        .child(label)
-                };
-            prompt_card("scope-choice", p)
+    let look = Look::new(env.theme, env.palette());
+    let p = look.palette;
+    let (to, fields) = match editor.current_preview() {
+        SendPreview::Ask { to, fields } => (to, fields),
+        _ => Default::default(),
+    };
+    let body = if to.len() == 1 {
+        StringKey::IvAskBody1
+    } else {
+        StringKey::IvAskBody
+    };
+    let body = env.fmt(
+        body,
+        &[
+            ("fields", &field_words(env, &fields, true)),
+            ("who", &guest_words(env, &to, &editor.guest_names())),
+        ],
+    );
+    let title = env.t(StringKey::IvAskTitle).to_owned();
+    let [tell, silent] = [true, false].map(|tell| {
+        cx.listener(
+            move |editor: &mut EventEditor, _: &gpui::ClickEvent, window, cx| {
+                editor.submit_save(scope, Some(tell), window, cx);
+            },
+        )
+    });
+    question("editor-ask-prompt", title, body, false, look)
+        .child(
+            actions()
                 .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.text))
-                        .child(title),
+                    look.small_primary("ask-send-update", env.t(StringKey::IvAskSend), true)
+                        .track_focus(&editor.prompt_focus)
+                        .on_click(tell),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(btn(
-                            env.t(StringKey::CvScopeThis),
-                            CalendarEditScope::This,
-                            "scope-this",
-                            0,
-                        ))
-                        .child(btn(
-                            env.t(StringKey::CvScopeFollowing),
-                            CalendarEditScope::Following,
-                            "scope-following",
-                            1,
-                        ))
-                        .child(btn(
-                            env.t(StringKey::CvScopeAll),
-                            CalendarEditScope::All,
-                            "scope-all",
-                            2,
-                        ))
-                        .child(
-                            div()
-                                .id("scope-cancel")
-                                .cursor_pointer()
-                                .px_2()
-                                .py_1()
-                                .text_xs()
-                                .text_color(rgb(p.text3))
-                                .on_click(cx.listener(|ed, _, _, cx| ed.close_prompt(cx)))
-                                .child(env.t(StringKey::Cancel)),
-                        ),
+                    scope_button("ask-save-silent", env.t(StringKey::IvSaveSilent), p)
+                        .on_click(silent),
                 )
-        }
-
-        EditorPrompt::Ask {
-            scope,
-            kept,
-            fields,
-        } => {
-            let fields_str = field_words(env, fields, true);
-            let who = guest_words(env, *kept);
-            let body = if *kept == 1 {
-                env.fmt(
-                    StringKey::IvAskBody1,
-                    &[("fields", &fields_str), ("who", &who)],
-                )
-            } else {
-                env.fmt(
-                    StringKey::IvAskBody,
-                    &[("fields", &fields_str), ("who", &who)],
-                )
-            };
-            let sc = *scope;
-            let has_settings = editor.has_open_invite_settings();
-
-            prompt_card("editor-ask-prompt", p)
+                .child(leave_button(
+                    "ask-cancel",
+                    env.t(StringKey::Cancel),
+                    look,
+                    cx,
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_x(px(4.))
+                .mt(px(9.))
+                .fs_xs()
+                .line_tight()
+                .text_color(rgb(p.text2))
+                .child(env.t(StringKey::IvAskFoot))
                 .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.text))
-                        .child(env.t(StringKey::IvAskTitle)),
-                )
-                .child(div().text_xs().text_color(rgb(p.text2)).child(body))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .id("ask-send-update")
-                                .debug_selector(|| "ask-send-update".into())
-                                .cursor_pointer()
-                                .px_2p5()
-                                .py_1()
-                                .rounded_md()
-                                .bg(rgb(p.accent))
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(p.on_accent))
-                                .on_click(cx.listener(move |ed, _, window, cx| {
-                                    ed.submit_save(sc, Some(true), window, cx);
-                                }))
-                                .child(env.t(StringKey::IvAskSend)),
-                        )
-                        .child(
-                            div()
-                                .id("ask-save-silent")
-                                .debug_selector(|| "ask-save-silent".into())
-                                .cursor_pointer()
-                                .px_2p5()
-                                .py_1()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(rgb(p.border))
-                                .text_xs()
-                                .text_color(rgb(p.text))
-                                .on_click(cx.listener(move |ed, _, window, cx| {
-                                    ed.submit_save(sc, Some(false), window, cx);
-                                }))
-                                .child(env.t(StringKey::IvSaveSilent)),
-                        )
-                        .child(
-                            div()
-                                .id("ask-cancel")
-                                .cursor_pointer()
-                                .px_2()
-                                .py_1()
-                                .text_xs()
-                                .text_color(rgb(p.text3))
-                                .on_click(cx.listener(|ed, _, _, cx| ed.close_prompt(cx)))
-                                .child(env.t(StringKey::Cancel)),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_xs()
-                        .text_color(rgb(p.text3))
-                        .child(env.t(StringKey::IvAskFoot))
-                        .when(has_settings, |el| {
-                            el.child(
-                                div()
-                                    .id("ask-open-settings")
-                                    .cursor_pointer()
-                                    .text_color(rgb(p.accent))
-                                    .on_click(cx.listener(|ed, _, window, cx| {
-                                        ed.open_invite_settings(window, cx);
-                                    }))
-                                    .child(env.t(StringKey::IvAskSettings)),
-                            )
+                    link_button("ask-open-settings", env.t(StringKey::IvAskSettings), p).on_click(
+                        cx.listener(|editor, _, window, cx| {
+                            editor.open_invite_settings(window, cx);
                         }),
-                )
-        }
-
-        EditorPrompt::DeleteConfirm => prompt_card("delete-dialog", p)
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.text))
-                    .child(env.t(StringKey::CvDeleteConfirm)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("delete-confirm")
-                            .debug_selector(|| "delete-confirm".into())
-                            .cursor_pointer()
-                            .px_2p5()
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(p.danger))
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(p.on_accent))
-                            .on_click(cx.listener(|ed, _, window, cx| {
-                                ed.submit_delete(None, false, window, cx);
-                            }))
-                            .child(env.t(StringKey::CvDelete)),
-                    )
-                    .child(
-                        div()
-                            .id("delete-cancel")
-                            .debug_selector(|| "delete-cancel".into())
-                            .cursor_pointer()
-                            .px_2()
-                            .py_1()
-                            .text_xs()
-                            .text_color(rgb(p.text3))
-                            .on_click(cx.listener(|ed, _, _, cx| ed.close_prompt(cx)))
-                            .child(env.t(StringKey::Cancel)),
                     ),
-            ),
+                ),
+        )
+}
 
-        EditorPrompt::Cancel {
-            scope,
-            guest_count,
-            server_sends,
-        } => {
-            let who = guest_words(env, *guest_count);
-            let title_key = match scope {
-                Some(CalendarEditScope::This) => StringKey::IvCancelTitleThis,
-                Some(CalendarEditScope::Following) => StringKey::IvCancelTitleFollowing,
-                _ => StringKey::IvCancelTitle,
-            };
-            let body = if *server_sends {
-                env.t(StringKey::IvCancelServer).to_owned()
-            } else if *guest_count == 1 {
-                env.fmt(StringKey::IvCancelBody1, &[("who", &who)])
-            } else {
-                env.fmt(StringKey::IvCancelBody, &[("who", &who)])
-            };
-            let sc = *scope;
-
-            prompt_card("editor-cancel-prompt", p)
+fn cancel_prompt(
+    editor: &EventEditor,
+    scope: Option<CalendarEditScope>,
+    cx: &mut Context<EventEditor>,
+) -> Div {
+    let env = &editor.env;
+    let look = Look::new(env.theme, env.palette());
+    let guests = editor.guests_to_cancel();
+    let server_sends = editor.server_sends();
+    let who = guest_words(env, &guests, &editor.guest_names());
+    let title = match scope {
+        Some(CalendarEditScope::This) => StringKey::IvCancelTitleThis,
+        Some(CalendarEditScope::Following) => StringKey::IvCancelTitleFollowing,
+        _ => StringKey::IvCancelTitle,
+    };
+    let body = match guests.len() {
+        _ if server_sends => StringKey::IvCancelServer,
+        1 => StringKey::IvCancelBody1,
+        _ => StringKey::IvCancelBody,
+    };
+    let (title, body) = (
+        env.fmt(title, &[("who", &who)]),
+        env.fmt(body, &[("who", &who)]),
+    );
+    let notify = if server_sends {
+        StringKey::IvCancelDelete
+    } else {
+        StringKey::IvCancelNotify
+    };
+    question("editor-cancel-prompt", title, body, true, look)
+        .when(!server_sends, |el| {
+            el.child(message_field(editor, StringKey::IvMessage, cx))
+        })
+        .child(
+            actions()
                 .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.text))
-                        .child(env.fmt(title_key, &[("who", &who)])),
+                    danger_button("cancel-notify", env.t(notify), look).on_click(cx.listener(
+                        move |editor, _, window, cx| {
+                            let notify = (!server_sends).then_some(true);
+                            editor.submit_delete(scope, notify, window, cx);
+                        },
+                    )),
                 )
-                .child(div().text_xs().text_color(rgb(p.text2)).child(body))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .id("cancel-notify")
-                                .debug_selector(|| "cancel-notify".into())
-                                .cursor_pointer()
-                                .px_2p5()
-                                .py_1()
-                                .rounded_md()
-                                .bg(rgb(p.danger))
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(p.on_accent))
-                                .on_click(cx.listener(move |ed, _, window, cx| {
-                                    ed.submit_delete(sc, true, window, cx);
-                                }))
-                                .child(if *server_sends {
-                                    env.t(StringKey::IvCancelDelete)
-                                } else {
-                                    env.t(StringKey::IvCancelNotify)
-                                }),
+                .when(!server_sends, |el| {
+                    el.child(
+                        scope_button(
+                            "cancel-silent",
+                            env.t(StringKey::IvCancelSilent),
+                            look.palette,
                         )
-                        .when(!*server_sends, |el| {
-                            el.child(
-                                div()
-                                    .id("cancel-silent")
-                                    .debug_selector(|| "cancel-silent".into())
-                                    .cursor_pointer()
-                                    .px_2p5()
-                                    .py_1()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(rgb(p.border))
-                                    .text_xs()
-                                    .text_color(rgb(p.text))
-                                    .on_click(cx.listener(move |ed, _, window, cx| {
-                                        ed.submit_delete(sc, false, window, cx);
-                                    }))
-                                    .child(env.t(StringKey::IvCancelSilent)),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id("cancel-keep")
-                                .cursor_pointer()
-                                .px_2()
-                                .py_1()
-                                .text_xs()
-                                .text_color(rgb(p.text3))
-                                .on_click(cx.listener(|ed, _, _, cx| ed.close_prompt(cx)))
-                                .child(env.t(StringKey::IvCancelKeep)),
-                        ),
-                )
-        }
-
-        EditorPrompt::Remind { emails } => {
-            let who = if emails.len() == 1 {
-                emails[0].clone()
-            } else {
-                guest_words(env, emails.len())
-            };
-            let title = if emails.len() == 1 {
-                env.fmt(StringKey::OtRemindTitle1, &[("who", &who)])
-            } else {
-                env.fmt(
-                    StringKey::OtRemindTitle,
-                    &[("n", &emails.len().to_string())],
-                )
-            };
-            let body = if emails.len() == 1 {
-                env.fmt(StringKey::OtRemindBody1, &[("who", &who)])
-            } else {
-                env.fmt(StringKey::OtRemindBody, &[("who", &who)])
-            };
-            let msg_focused = editor.prompt_msg_focus().is_focused(window);
-            let target_emails = emails.clone();
-
-            prompt_card("editor-remind-prompt", p)
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.text))
-                        .child(title),
-                )
-                .child(div().text_xs().text_color(rgb(p.text2)).child(body))
-                .child(
-                    editor
-                        .prompt_msg_buf()
-                        .render_box(env.t(StringKey::IvMessage), msg_focused, p)
-                        .id("remind-msg-input")
-                        .track_focus(editor.prompt_msg_focus())
-                        .cursor(gpui::CursorStyle::IBeam)
-                        .on_click(cx.listener(|ed, _, window, _| {
-                            ed.focus_prompt_msg(window);
-                        }))
-                        .on_key_down(cx.listener(|ed, ev: &gpui::KeyDownEvent, _, cx| {
-                            ed.handle_prompt_msg_key(ev, cx);
-                        })),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .id("remind-send-btn")
-                                .debug_selector(|| "remind-send-btn".into())
-                                .cursor_pointer()
-                                .px_2p5()
-                                .py_1()
-                                .rounded_md()
-                                .bg(rgb(p.accent))
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(p.on_accent))
-                                .on_click(cx.listener(move |ed, _, window, cx| {
-                                    ed.submit_remind(target_emails.clone(), window, cx);
-                                }))
-                                .child(env.t(StringKey::OtRemindSend)),
-                        )
-                        .child(
-                            div()
-                                .id("remind-cancel-btn")
-                                .cursor_pointer()
-                                .px_2()
-                                .py_1()
-                                .text_xs()
-                                .text_color(rgb(p.text3))
-                                .on_click(cx.listener(|ed, _, _, cx| ed.close_prompt(cx)))
-                                .child(env.t(StringKey::Cancel)),
-                        ),
-                )
-        }
-
-        EditorPrompt::Publish => {
-            let recipients = editor.publish_recipients().to_vec();
-            let to_focused = editor.publish_to_focus().is_focused(window);
-            let msg_focused = editor.prompt_msg_focus().is_focused(window);
-            let can_send =
-                !recipients.is_empty() || editor.publish_to_buf().text().trim().contains('@');
-
-            prompt_card("editor-publish-prompt", p)
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.text))
-                        .child(env.t(StringKey::OtInfoTitle)),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(p.text2))
-                        .child(env.t(StringKey::OtInfoBody)),
-                )
-                .when(!recipients.is_empty(), |el| {
-                    el.child(div().flex().flex_wrap().gap_1().children(
-                        recipients.iter().enumerate().map(|(i, addr)| {
-                            let a = addr.clone();
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .px_2()
-                                .py_0p5()
-                                .rounded_full()
-                                .bg(rgb(p.accent_subtle))
-                                .text_xs()
-                                .text_color(rgb(p.text))
-                                .child(addr.clone())
-                                .child(
-                                    div()
-                                        .id(("pub-rm", i))
-                                        .cursor_pointer()
-                                        .text_color(rgb(p.text3))
-                                        .on_click(cx.listener(move |ed, _, _, cx| {
-                                            ed.remove_publish_recipient(&a, cx);
-                                        }))
-                                        .child("×"),
-                                )
-                        }),
-                    ))
+                        .on_click(cx.listener(
+                            move |editor, _, window, cx| {
+                                editor.submit_delete(scope, Some(false), window, cx);
+                            },
+                        )),
+                    )
                 })
                 .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.text3))
-                        .child(env.t(StringKey::OtInfoTo)),
-                )
-                .child(
-                    editor
-                        .publish_to_buf()
-                        .render_box(env.t(StringKey::OtInfoToPh), to_focused, p)
-                        .id("publish-to-input")
-                        .debug_selector(|| "publish-to-input".into())
-                        .track_focus(editor.publish_to_focus())
-                        .cursor(gpui::CursorStyle::IBeam)
-                        .on_click(cx.listener(|ed, _, window, _| {
-                            ed.focus_publish_to(window);
+                    leave_button("cancel-keep", env.t(StringKey::IvCancelKeep), look, cx)
+                        .track_focus(&editor.prompt_focus),
+                ),
+        )
+}
+
+fn remind_prompt(editor: &EventEditor, emails: &[String], cx: &mut Context<EventEditor>) -> Div {
+    let env = &editor.env;
+    let look = Look::new(env.theme, env.palette());
+    let who = guest_words(env, emails, &editor.guest_names());
+    let title = if emails.len() <= 2 {
+        env.fmt(StringKey::OtRemindTitle1, &[("who", &who)])
+    } else {
+        env.fmt(
+            StringKey::OtRemindTitle,
+            &[("n", &emails.len().to_string())],
+        )
+    };
+    let body = if emails.len() == 1 {
+        StringKey::OtRemindBody1
+    } else {
+        StringKey::OtRemindBody
+    };
+    let to = emails.to_vec();
+    question(
+        "editor-remind-prompt",
+        title,
+        env.fmt(body, &[("who", &who)]),
+        false,
+        look,
+    )
+    .child(message_field(editor, StringKey::IvMessage, cx))
+    .child(
+        actions()
+            .child(
+                look.small_primary("remind-send-btn", env.t(StringKey::OtRemindSend), true)
+                    .track_focus(&editor.prompt_focus)
+                    .on_click(cx.listener(move |editor, _, window, cx| {
+                        editor.submit_remind(&to, window, cx);
+                    })),
+            )
+            .child(leave_button(
+                "remind-cancel-btn",
+                env.t(StringKey::Cancel),
+                look,
+                cx,
+            )),
+    )
+}
+
+fn publish_prompt(editor: &EventEditor, cx: &mut Context<EventEditor>) -> Div {
+    let env = &editor.env;
+    let look = Look::new(env.theme, env.palette());
+    let p = look.palette;
+    let to = editor.information_recipients();
+    let can_send = !to.is_empty();
+    let chips = to.iter().enumerate().map(|(i, address)| {
+        let remove = address.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .pl(px(7.))
+            .pr(px(2.))
+            .py(px(1.))
+            .rounded(look.small())
+            .border_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(p.hover))
+            .fs_xs()
+            .line_tight()
+            .child(address.clone())
+            .child(
+                div()
+                    .id(("publish-remove", i))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(20.))
+                    .fs_sm()
+                    .text_color(rgb(p.text2))
+                    .hover(|el| el.text_color(rgb(p.text)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |editor, _, _, cx| {
+                        editor.remove_information_recipient(&remove, cx);
+                    }))
+                    .child("×"),
+            )
+    });
+    let chips = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(4.))
+        .mb(px(4.))
+        .children(chips);
+    question(
+        "editor-publish-prompt",
+        env.t(StringKey::OtInfoTitle).to_owned(),
+        env.t(StringKey::OtInfoBody).to_owned(),
+        false,
+        look,
+    )
+    .child(
+        div()
+            .mb(px(10.))
+            .child(field_label(env, StringKey::OtInfoTo, false))
+            .when(can_send, |el| el.child(chips))
+            .child(editor.render_address_input(
+                AddressTarget::Information,
+                env.t(StringKey::OtInfoToPh),
+                cx,
+            )),
+    )
+    .child(message_field(editor, StringKey::OtInfoMessage, cx))
+    .child(
+        actions()
+            .child(
+                look.small_primary("publish-send-btn", env.t(StringKey::OtInfoSend), can_send)
+                    .when(can_send, |el| {
+                        el.on_click(cx.listener(|editor, _, window, cx| {
+                            editor.submit_publish(window, cx);
                         }))
-                        .on_key_down(cx.listener(|ed, ev: &gpui::KeyDownEvent, _, cx| {
-                            ed.handle_publish_to_key(ev, cx);
-                        })),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.text3))
-                        .child(env.t(StringKey::OtInfoMessage)),
-                )
-                .child(
-                    editor
-                        .prompt_msg_buf()
-                        .render_box(env.t(StringKey::OtInfoMessage), msg_focused, p)
-                        .id("publish-msg-input")
-                        .track_focus(editor.prompt_msg_focus())
-                        .cursor(gpui::CursorStyle::IBeam)
-                        .on_click(cx.listener(|ed, _, window, _| {
-                            ed.focus_prompt_msg(window);
-                        }))
-                        .on_key_down(cx.listener(|ed, ev: &gpui::KeyDownEvent, _, cx| {
-                            ed.handle_prompt_msg_key(ev, cx);
-                        })),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .id("publish-send-btn")
-                                .debug_selector(|| "publish-send-btn".into())
-                                .px_2p5()
-                                .py_1()
-                                .rounded_md()
-                                .bg(rgb(if can_send { p.accent } else { p.border }))
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(if can_send { p.on_accent } else { p.text3 }))
-                                .when(can_send, |el| el.cursor_pointer())
-                                .on_click(cx.listener(|ed, _, window, cx| {
-                                    ed.submit_publish(window, cx);
-                                }))
-                                .child(env.t(StringKey::OtInfoSend)),
-                        )
-                        .child(
-                            div()
-                                .id("publish-cancel-btn")
-                                .cursor_pointer()
-                                .px_2()
-                                .py_1()
-                                .text_xs()
-                                .text_color(rgb(p.text3))
-                                .on_click(cx.listener(|ed, _, _, cx| ed.close_prompt(cx)))
-                                .child(env.t(StringKey::Cancel)),
-                        ),
-                )
-        }
-    }
+                    }),
+            )
+            .child(leave_button(
+                "publish-cancel-btn",
+                env.t(StringKey::Cancel),
+                look,
+                cx,
+            )),
+    )
+}
+
+/// The optional text that goes out with the mail.
+fn message_field(editor: &EventEditor, label: StringKey, cx: &mut Context<EventEditor>) -> Div {
+    let env = &editor.env;
+    let input = TextField::bound(
+        &editor.prompt_msg_focus,
+        &editor.prompt_msg_text,
+        env.palette(),
+        cx,
+        |editor, text, _| editor.prompt_msg_text = text.to_owned(),
+    );
+    div()
+        .mb(px(10.))
+        .child(field_label(env, label, true))
+        .child(
+            div()
+                .debug_selector(|| "prompt-message".into())
+                .fs_sm()
+                .child(input.multiline().max_chars(2000).compact().min_height(54.)),
+        )
 }

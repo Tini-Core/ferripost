@@ -30,8 +30,7 @@ mod ferris_view_tests;
 mod onboarding_wizard_tests;
 
 pub use add_account_dialog::{
-    AccountKind, AddAccountDialog, AddAccountError, AddAccountEvent, ImapAccountForm, SyncRange,
-    validate_imap_form,
+    AccountKind, AddAccountDialog, AddAccountError, AddAccountEvent, SyncRange, validate_imap_form,
 };
 pub use app_lock_gate::{AppLockEvent, AppLockGate, LockScreenState, UnlockFailure};
 pub use ferris_conversations::{
@@ -63,72 +62,59 @@ pub use update_notices::{
 };
 
 pub use crate::composer::ComposerEnv;
+use crate::type_scale::TypeScale as _;
 
-use std::cell::Cell;
+use gpui::{div, prelude::*, rgb};
 
-use gpui::{ElementId, div, prelude::*, rgb};
-
-/// A text field display shared by the views (the IME `EntityInputHandler`
-/// wiring is a follow-up, as in the composer): a bordered box showing the
-/// value, the placeholder when empty, and bullets when masked. Each box
-/// takes a unique integer id from the render pass.
-pub(crate) fn input_box(
-    env: &ComposerEnv,
-    placeholder: &str,
-    value: &str,
-    masked: bool,
-    ids: &Cell<u64>,
-) -> gpui::Stateful<gpui::Div> {
-    let p = env.palette();
-    let id = ids.get();
-    ids.set(id + 1);
-    let shown = if masked {
-        "•".repeat(value.chars().count())
-    } else {
-        value.to_owned()
-    };
-    div()
-        .id(ElementId::Integer(id))
-        .px_3()
-        .py_2()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(p.border))
-        .bg(rgb(p.raised))
-        .text_sm()
-        .text_color(rgb(if shown.is_empty() { p.text3 } else { p.text }))
-        .child(if shown.is_empty() {
-            placeholder.to_owned()
-        } else {
-            shown
-        })
+/// A field for a password or a key. The value stays in the zeroizing buffer
+/// of its owner and only bullets reach the layout, so it has no selection.
+struct SecretInput<'a> {
+    focus: &'a gpui::FocusHandle,
+    chars: usize,
+    placeholder: gpui::SharedString,
+    palette: &'static crate::theme::Palette,
 }
 
-/// Give account and endpoint fields their own key target. Secret values
-/// stay in their owner's zeroizing buffer and only bullets reach layout.
-fn editable<V: 'static>(
-    input: gpui::Stateful<gpui::Div>,
-    focus: &gpui::FocusHandle,
-    cx: &gpui::Context<V>,
-    field: fn(&mut V) -> &mut String,
-) -> gpui::Stateful<gpui::Div> {
-    let handle = focus.clone();
-    input
-        .track_focus(focus)
-        .cursor_text()
-        .whitespace_nowrap()
-        .overflow_hidden()
-        .focus(|el| el.border_color(rgb(0x3569dd)))
-        .on_click(move |_, window, _| window.focus(&handle))
-        .on_key_down(cx.listener(move |view, event: &gpui::KeyDownEvent, _, cx| {
-            if event.keystroke.key == "backspace"
-                || crate::keyboard::typed_text(event).is_some()
-                || (event.keystroke.modifiers.platform && event.keystroke.key == "v")
-            {
-                let value = field(view);
-                crate::keyboard::edit_form_field(value, event, cx);
-                cx.stop_propagation();
-                cx.notify();
-            }
-        }))
+impl SecretInput<'_> {
+    fn render<V: 'static>(
+        self,
+        cx: &gpui::Context<V>,
+        value: impl Fn(&mut V) -> &mut String + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
+        let p = self.palette;
+        let handle = self.focus.clone();
+        div()
+            .id(self.focus)
+            .track_focus(self.focus)
+            .w_full()
+            .px(gpui::px(10.))
+            .py(gpui::px(7.))
+            .border_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(p.content))
+            .fs_xs()
+            .line_tight()
+            .text_color(rgb(if self.chars == 0 { p.text2 } else { p.text }))
+            .cursor_text()
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .focus(move |el| el.border_color(rgb(p.accent)))
+            .on_click(move |_, window, _| window.focus(&handle))
+            .on_key_down(cx.listener(move |view, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "backspace"
+                    || crate::keyboard::typed_text(event).is_some()
+                    || (event.keystroke.modifiers.platform && event.keystroke.key == "v")
+                {
+                    crate::keyboard::edit_form_field(value(view), event, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            // An empty line keeps its height.
+            .child(match self.chars {
+                0 if self.placeholder.is_empty() => " ".into(),
+                0 => self.placeholder,
+                n => "•".repeat(n).into(),
+            })
+    }
 }

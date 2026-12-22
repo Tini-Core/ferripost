@@ -1,6 +1,6 @@
 //! The composition root's service layer: [`LiveAppServices`] implements
 //! `ferripost_core::AppServices` backed by the real crates — one shared
-//! `Arc<DbHandle>` (SQLCipher, all 56 migrations), the `Arc<EventBus>`, the
+//! `Arc<DbHandle>` (SQLCipher, all migrations), the `Arc<EventBus>`, the
 //! `SecretVault` (Keychain on disk, `MemoryVault` in tests), the hardened
 //! `AppLockManager`, the `HybridSearchEngine` and the mail/Dav/AI domain
 //! engines. The shell shares the same handle for local view queries.
@@ -11,12 +11,19 @@
 //! `ferripost_dav::DbCalendarService` uses; the heavy hybrid search moves its
 //! work off the polling thread inside `ferripost_search` itself.
 
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use super::background::search_index::SearchIndex;
+use ferripost_ai::apple_fm::AppleFmSidecar;
+use ferripost_ai::providers::registry::ProfileRegistry;
+use ferripost_ai::queue::AiQueue;
 use ferripost_core::{
     AccountId, AccountsService, AiService, AppError, AppEvent, AppServices, CalendarService,
-    EventBus, FolderId, MailService, MessageId, SearchService, SecurityService, ServiceFuture,
-    SettingsKey, SettingsValue, SystemService,
+    ErrorLog, ErrorRecordInput, EventBus, FolderId, Language, MailService, MessageId,
+    SearchService, SecurityService, ServiceFuture, SettingsKey, SettingsValue, SharedErrorLog,
+    SystemService,
 };
 use ferripost_db::repos;
 use ferripost_db::{DbHandle, vault::SecretVault};
@@ -24,7 +31,7 @@ use ferripost_macos::file_picker::{FilePicker, MacOsFilePicker};
 use ferripost_macos::notifications::{MacOsNotificationSink, NativeNotification, NotificationSink};
 use ferripost_mail::loopback_tls::SqlitePinStore;
 use ferripost_mail::{JwzThreadingEngine, RichMimeParser};
-use ferripost_search::HybridSearchEngine;
+use ferripost_search::{HybridSearchEngine, QueryEmbedder};
 use ferripost_security::AppLockManager;
 use ferripost_security::pgp::keystore::SqlitePgpKeyStore;
 use ferripost_security::smime::certstore::SqliteCertStore;
@@ -81,7 +88,8 @@ impl AiService for DbAiService {
             let input = unavailable(db.read(|conn| {
                 ferripost_ai::triage::load_input(conn, message.0.get())
                     .map_err(|_| rusqlite::Error::InvalidQuery)
-            }))?;
+            }))?
+            .ok_or(AppError::InvalidInput)?;
             Ok(ferripost_ai::triage::extractive_summary(
                 input.subject.as_deref(),
                 Some(&input.body),
@@ -200,6 +208,7 @@ impl SystemService for DbSystemService {
 pub struct LiveAppServices {
     pub(super) oauth: super::oauth::Clients,
     pub(crate) outbox: ferripost_mail::outbox::EventDrivenOutboxWorker,
+    pub(crate) calendar_sync: super::caldav::CalendarSync,
     db: Arc<DbHandle>,
     events: Arc<EventBus>,
     vault: Arc<dyn SecretVault>,
@@ -208,6 +217,8 @@ pub struct LiveAppServices {
     pgp_key_store: Arc<SqlitePgpKeyStore>,
     cert_store: Arc<SqliteCertStore>,
     search: Arc<HybridSearchEngine>,
+    pub(crate) search_index: Arc<SearchIndex>,
+    pub(crate) error_log: SharedErrorLog,
     mime: RichMimeParser,
     threading: JwzThreadingEngine,
     mail: DbMailService,
@@ -215,12 +226,21 @@ pub struct LiveAppServices {
     ai: DbAiService,
     accounts: DbAccountsService,
     system: DbSystemService,
+    /// Providers and keys; views and background work share one instance, so a
+    /// privacy switch applies to both at once.
+    ai_registry: Arc<ProfileRegistry>,
+    ai_queue: Arc<AiQueue>,
+    /// The Mac's own model, if the app comes with the helper for it.
+    pub(super) apple: Option<Arc<AppleFmSidecar>>,
     notification_sink: Arc<dyn NotificationSink>,
     file_picker: Arc<dyn FilePicker>,
+    mail_sessions: super::intake::MailSessions,
+    pub(super) mail_sync: super::mail_sync_state::MailSyncStates,
+    pub(super) key_discovery: super::encryption::KeyDiscovery,
     /// The shared Tokio runtime for spawning reqwest-based AI chat streams
     /// (P1-6 — GPUI's foreground executor has no Tokio reactor). `None` in
     /// headless/test boots; set via [`Self::set_tokio`] after construction.
-    tokio: std::sync::Mutex<Option<tokio::runtime::Handle>>,
+    tokio: Mutex<Option<tokio::runtime::Handle>>,
 }
 
 impl LiveAppServices {
@@ -229,12 +249,14 @@ impl LiveAppServices {
         events: Arc<EventBus>,
         vault: Arc<dyn SecretVault>,
         lock: Arc<AppLockManager>,
+        root: &Path,
     ) -> Result<Self, AppError> {
         Self::with_platform(
             db,
             events,
             vault,
             lock,
+            root,
             Arc::new(MacOsNotificationSink::new()),
             Arc::new(MacOsFilePicker::new()),
         )
@@ -248,17 +270,38 @@ impl LiveAppServices {
         events: Arc<EventBus>,
         vault: Arc<dyn SecretVault>,
         lock: Arc<AppLockManager>,
+        root: &Path,
         notification_sink: Arc<dyn NotificationSink>,
         file_picker: Arc<dyn FilePicker>,
     ) -> Result<Self, AppError> {
         let pin_store = Arc::new(SqlitePinStore::new(Arc::clone(&db))?);
         let pgp_key_store = Arc::new(SqlitePgpKeyStore::new(Arc::clone(&db))?);
         let cert_store = Arc::new(SqliteCertStore::new(Arc::clone(&db))?);
+        // An unreadable setting counts as local only.
+        let local_only = db
+            .read_err(|conn| repos::get_setting(conn, "privacy.localOnly"))
+            .map_or(true, |value| value.is_some_and(|value| value != "0"));
+        let ai_registry = Arc::new(ProfileRegistry::new(
+            Arc::clone(&db),
+            Arc::clone(&vault),
+            Arc::new(AtomicBool::new(local_only)),
+        ));
+        let apple =
+            AppleFmSidecar::default_binary_path().map(|path| Arc::new(AppleFmSidecar::new(path)));
+        let ai_queue = Arc::new(AiQueue::new(
+            Arc::clone(&db),
+            Arc::clone(&ai_registry),
+            apple.clone(),
+        ));
+        let search_index = Arc::new(SearchIndex::new(&root.join("models")));
+        let question_model: Arc<dyn QueryEmbedder> = Arc::clone(search_index.model()) as _;
         Ok(Self {
+            ai_registry,
+            ai_queue,
+            apple,
             oauth: super::oauth::Clients::new(&vault),
-            outbox: ferripost_mail::outbox::EventDrivenOutboxWorker::new(
-                ferripost_mail::outbox::DEFAULT_UNDO_SECONDS,
-            ),
+            outbox: ferripost_mail::outbox::EventDrivenOutboxWorker::new(),
+            calendar_sync: super::caldav::CalendarSync::default(),
             mail: DbMailService {
                 db: Arc::clone(&db),
             },
@@ -276,7 +319,15 @@ impl LiveAppServices {
             pin_store,
             pgp_key_store,
             cert_store,
-            search: Arc::new(HybridSearchEngine::new(Arc::clone(&db), None)),
+            search: Arc::new(HybridSearchEngine::new(
+                Arc::clone(&db),
+                Some(question_model),
+            )),
+            search_index,
+            error_log: Arc::new(Mutex::new(ErrorLog::open(
+                root.join("errors.json"),
+                env!("CARGO_PKG_VERSION"),
+            ))),
             db,
             events,
             vault,
@@ -285,13 +336,38 @@ impl LiveAppServices {
             threading: JwzThreadingEngine::new(),
             notification_sink,
             file_picker,
-            tokio: std::sync::Mutex::new(None),
+            mail_sessions: super::intake::MailSessions::default(),
+            mail_sync: Default::default(),
+            key_discovery: super::encryption::KeyDiscovery::default(),
+            tokio: Mutex::new(None),
         })
     }
 
-    /// The one shared database handle (SQLCipher, WAL, all 56 migrations).
+    /// Remembers an error for "Report a problem".
+    pub fn record_error(&self, input: ErrorRecordInput) {
+        self.error_log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .record(input, chrono::Local::now().timestamp_millis());
+    }
+
+    /// The one shared database handle (SQLCipher, WAL, all migrations).
     pub fn db(&self) -> &Arc<DbHandle> {
         &self.db
+    }
+
+    pub fn ai_registry(&self) -> &Arc<ProfileRegistry> {
+        &self.ai_registry
+    }
+
+    /// Connections for mail the user is waiting for.
+    pub(crate) fn mail_sessions(&self) -> &super::intake::MailSessions {
+        &self.mail_sessions
+    }
+
+    /// Sorts new mail in the background.
+    pub fn ai_queue(&self) -> &Arc<AiQueue> {
+        &self.ai_queue
     }
 
     /// The invalidation bus views subscribe to.
@@ -374,36 +450,31 @@ impl LiveAppServices {
     /// failure (e.g. unbundled dev binary) propagates as `Err`.
     pub fn deliver_notification(
         &self,
-        id: &str,
         kind: NotificationKind,
         hide_content_setting: bool,
-        title: &str,
-        body: &str,
+        notification: NativeNotification,
     ) -> Result<NotificationContent, AppError> {
         // Authorization may block while the screen locks. Mask only afterwards.
         self.notification_sink.authorize()?;
-        let gated = gate_notification(&self.lock, hide_content_setting, kind, title, body);
+        let english = self
+            .db
+            .read_err(|conn| repos::get_setting(conn, "ui.language"))
+            .is_ok_and(|value| value.as_deref() == Some("en"));
+        let language = if english { Language::En } else { Language::De };
+        let gated = gate_notification(
+            &self.lock,
+            language,
+            hide_content_setting,
+            kind,
+            &notification.title,
+            &notification.body,
+        );
         self.notification_sink.deliver(&NativeNotification {
-            id: id.to_owned(),
             title: gated.title.clone(),
             body: gated.body.clone(),
-        })?;
-        Ok(gated)
-    }
-
-    /// Delivers one calendar reminder through the same lock gate as mail.
-    pub fn deliver_calendar_reminder(
-        &self,
-        id: &str,
-        hide_content_setting: bool,
-        notice: &ferripost_dav::calendar::ReminderNotice,
-    ) -> Result<NotificationContent, AppError> {
-        self.notification_sink.authorize()?;
-        let gated = gate_calendar_reminder(&self.lock, hide_content_setting, notice);
-        self.notification_sink.deliver(&NativeNotification {
-            id: id.to_owned(),
-            title: gated.title.clone(),
-            body: gated.body.clone(),
+            subtitle: notification.subtitle.filter(|_| !gated.masked),
+            button: notification.button.filter(|_| !gated.masked),
+            ..notification
         })?;
         Ok(gated)
     }
@@ -438,7 +509,11 @@ impl LiveAppServices {
                     .map_err(dav_sq)?;
                 let rows = ferripost_dav::calendar::repo::list_calendars(conn, account.0)
                     .map_err(dav_sq)?;
-                Ok((rows, origin.as_ref().and_then(super::caldav::organizer)))
+                let organizer = match &origin {
+                    Some(account) => ferripost_dav::itip::own_address_of(conn, account)?,
+                    None => None,
+                };
+                Ok((rows, organizer))
             }))?;
             summaries.extend(rows.into_iter().map(|row| {
                 crate::calendar_ui::CalendarSummary {
@@ -516,6 +591,7 @@ pub struct NotificationContent {
 /// subject, sender or event title ever reaches the lock screen.
 pub fn gate_notification(
     lock: &AppLockManager,
+    language: Language,
     hide_content_setting: bool,
     kind: NotificationKind,
     title: &str,
@@ -525,9 +601,12 @@ pub fn gate_notification(
         return NotificationContent {
             title: "Ferripost".to_owned(),
             body: match kind {
-                NotificationKind::Mail => "New mail".to_owned(),
-                NotificationKind::Calendar => "Upcoming reminder".to_owned(),
-            },
+                NotificationKind::Mail => language.pick("Neue E-Mail", "New email"),
+                NotificationKind::Calendar => {
+                    language.pick("Anstehende Erinnerung", "Upcoming reminder")
+                }
+            }
+            .to_owned(),
             masked: true,
         };
     }
@@ -536,22 +615,6 @@ pub fn gate_notification(
         body: body.to_owned(),
         masked: false,
     }
-}
-
-/// Gates a `ferripost_dav` calendar [`ReminderNotice`](ferripost_dav::calendar::ReminderNotice)
-/// through the same lock rule as mail notifications.
-pub fn gate_calendar_reminder(
-    lock: &AppLockManager,
-    hide_content_setting: bool,
-    notice: &ferripost_dav::calendar::ReminderNotice,
-) -> NotificationContent {
-    gate_notification(
-        lock,
-        hide_content_setting,
-        NotificationKind::Calendar,
-        &notice.title,
-        &notice.body,
-    )
 }
 
 /// Loads the 32-byte SQLCipher database key from the vault, creating and

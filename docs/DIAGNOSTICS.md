@@ -13,7 +13,7 @@ Use [GitHub Issues](https://github.com/Tini-Core/ferripost/issues) for public re
 
 ## Review before sharing
 
-The [report dialog](../crates/ferripost-app/src/views/report_problem.rs) lets you review the report, add a description and copy it or follow a configured support link. The [report formatter](../crates/ferripost-core/src/diagnostics/error_log.rs) includes environment details and up to eight recent error entries. The [scrubber](../crates/ferripost-core/src/diagnostics/scrub.rs) masks patterns such as addresses, home paths, hostnames and authorization headers. Review the result manually, especially free text and screenshots.
+The [report dialog](../crates/ferripost-app/src/views/report_problem.rs) lets you review the report, add a description and copy it or follow a configured support link. The [report formatter](../crates/ferripost-core/src/diagnostics/error_log.rs) includes environment details and up to eight recent error entries. The app keeps up to 200 scrubbed entries in `errors.json` in its data folder. The [scrubber](../crates/ferripost-core/src/diagnostics/scrub.rs) masks patterns such as addresses, home paths, hostnames and authorization headers. Review the result manually, especially free text and screenshots.
 
 ## Developer checks
 

@@ -19,9 +19,6 @@ row_ids!(
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ThreadKey(pub String);
-/// Migration 015 keys drafts by thread, not by an integer row ID.
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct DraftId(pub ThreadKey);
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct EmailAddress(String);
 
@@ -58,8 +55,16 @@ pub enum Language {
     De,
     En,
 }
+impl Language {
+    pub fn pick<T>(self, de: T, en: T) -> T {
+        match self {
+            Self::De => de,
+            Self::En => en,
+        }
+    }
+}
 
-#[derive(Debug, Error)]
+#[derive(Debug, Error, PartialEq, Eq)]
 #[error("{en}")]
 pub struct UserFacingError {
     pub de: String,
@@ -74,7 +79,7 @@ impl UserFacingError {
     }
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, Error, PartialEq, Eq)]
 pub enum AppError {
     #[error(transparent)]
     User(#[from] UserFacingError),

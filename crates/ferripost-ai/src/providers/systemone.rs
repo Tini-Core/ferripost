@@ -303,6 +303,7 @@ impl SystemOneClient {
         let root = ollama_root(base_url);
         // SEC: validate up front (loopback HTTP allowed, everything else HTTPS).
         super::validate_base_url(&root, local_only.is_active())?;
+        let client = ai_http_client(&root, COMPLETION_TIMEOUT)?;
         Ok(Self {
             root,
             api_key,
@@ -310,7 +311,7 @@ impl SystemOneClient {
             local_only,
             ai_policy: AiPolicyGate::new(AiPolicy::Local),
             lane: Lane::Background,
-            client: ai_http_client(COMPLETION_TIMEOUT)?,
+            client,
             gate: gated.then(|| Arc::new(TwoLaneResourceGate::new(LOCAL_LLM_POLICY))),
         })
     }
@@ -318,6 +319,12 @@ impl SystemOneClient {
     /// Sets the gate lane for decision requests (default: background).
     pub fn with_lane(mut self, lane: Lane) -> Self {
         self.lane = lane;
+        self
+    }
+
+    /// Uses this gate, shared with the other clients of the same server.
+    pub fn with_gate(mut self, gate: Option<Arc<TwoLaneResourceGate>>) -> Self {
+        self.gate = gate;
         self
     }
 
@@ -627,6 +634,12 @@ fn parse_answer(raw: &Value) -> Option<Answer> {
         }
         _ => None,
     }
+}
+
+/// The model is missing or cannot decide this at all: a setup problem that a
+/// retry does not solve. The caller then works without the decision model.
+pub fn is_decision_config_error(error: &ProviderError) -> bool {
+    matches!(error.status(), Some(400 | 404))
 }
 
 /// Response helpers (ref: `noulOf`/`scoreOf`/`choiceOf`).

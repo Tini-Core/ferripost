@@ -174,7 +174,31 @@ pub fn plan_outgoing_security_with_policy(
     policy: &OrgPolicy,
     now: SystemTime,
 ) -> Result<OutgoingSecurityPlan, AppError> {
-    Ok(resolve_outgoing_plan(pgp_store, vault, cert_store, input, policy, now)?.summary)
+    let purpose = PlanPurpose::Send;
+    Ok(resolve_outgoing_plan(pgp_store, vault, cert_store, input, policy, now, purpose)?.summary)
+}
+
+/// What a resolved plan is for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PlanPurpose {
+    /// Building a mail: refuses when required encryption is impossible.
+    Send,
+    /// Showing the plan in the composer.
+    Preview,
+}
+
+/// The plan for display. Unlike the send path it does not fail when a key is
+/// missing, but reports `possible: false` with the missing recipients.
+pub fn preview_outgoing_security(
+    pgp_store: &dyn PgpKeyStore,
+    vault: &dyn SecretVault,
+    cert_store: &dyn CertStore,
+    input: &PlanInput,
+    policy: &OrgPolicy,
+    now: SystemTime,
+) -> Result<OutgoingSecuritySummary, AppError> {
+    let purpose = PlanPurpose::Preview;
+    Ok(resolve_outgoing_plan(pgp_store, vault, cert_store, input, policy, now, purpose)?.summary)
 }
 
 /// Resolves the outgoing plan exactly once: sender keys, recipient keys and
@@ -189,6 +213,7 @@ pub(crate) fn resolve_outgoing_plan(
     input: &PlanInput,
     policy: &OrgPolicy,
     now: SystemTime,
+    purpose: PlanPurpose,
 ) -> Result<ResolvedOutgoingPlan, AppError> {
     let recipients = unique_recipients(&input.recipients);
     let from_address = input.from_address.to_ascii_lowercase();
@@ -230,7 +255,9 @@ pub(crate) fn resolve_outgoing_plan(
             .encrypt
             .unwrap_or(policy.encrypt_by_default.unwrap_or(true));
     let encrypt = possible && wanted;
-    if (required || input.encrypt == Some(true)) && !encrypt {
+    // A preview shows why encryption is missing. Everything else must stop
+    // here, so that no mail leaves in plain text against the user's choice.
+    if purpose == PlanPurpose::Send && (required || input.encrypt == Some(true)) && !encrypt {
         return Err(AppError::PolicyDenied);
     }
 
@@ -295,21 +322,21 @@ pub(crate) fn resolve_outgoing_plan(
         bcc_present: input.bcc_present,
     };
 
-    // Precompute the Autocrypt header for the PGP encrypt path so the build
-    // step needs no policy access.
-    let autocrypt = if encrypt
-        && method == Some(SecurityMethod::Pgp)
-        && input.autocrypt
-        && policy.autocrypt != Some(false)
-    {
-        let (secret, _) = pgp_sender.as_ref().ok_or(AppError::PolicyDenied)?;
-        Some(crate::pgp::outgoing::autocrypt_header(
-            &input.from_address,
-            &secret.to_public_key(),
-            policy.encrypt_by_default.unwrap_or(true),
-        )?)
-    } else {
-        None
+    // Precompute the Autocrypt header so the build step needs no policy
+    // access. Unencrypted mail carries it too: that is how the other side
+    // learns the key.
+    let smime_encrypted = encrypt && method == Some(SecurityMethod::Smime);
+    let autocrypt = match pgp_sender.as_ref() {
+        Some((secret, _))
+            if input.autocrypt && policy.autocrypt != Some(false) && !smime_encrypted =>
+        {
+            Some(crate::pgp::outgoing::autocrypt_header(
+                &input.from_address,
+                &secret.to_public_key(),
+                policy.encrypt_by_default.unwrap_or(true),
+            )?)
+        }
+        _ => None,
     };
 
     Ok(ResolvedOutgoingPlan {

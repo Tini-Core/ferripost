@@ -1,387 +1,399 @@
-//! Attendees section for `EventEditor`:
-//! - `GuestTally` + `RemindButton`
-//! - Attendee list with Required/Optional role toggle, PARTSTAT chip, delivery line,
-//!   Send-again & Copy-address actions, and proposal links
-//! - Contact autocomplete dropdown under the add-guest input
-//! - Inline RSVP buttons for foreign events (when `!editable` and linked to an invitation)
-//! - `AvailabilityStrip` for timed events with guests
+//! The Guests section of the event editor. The organizer adds and removes
+//! guests and sees who answered; everyone else sees the list and, when the
+//! event came from an invitation, the answer buttons.
+
+use std::collections::HashSet;
 
 use ferripost_core::i18n::StringKey;
-use ferripost_dav::itip::EventSchedulingInfo;
 use gpui::prelude::*;
-use gpui::{Context, Div, FontWeight, Window, div, px, rgb};
+use gpui::{Context, Div, FontWeight, SharedString, div, px, rgb};
 
-use crate::calendar_ui::availability_strip::render_availability_strip;
-use crate::calendar_ui::editor_fields::{field, partstat_label};
-use crate::calendar_ui::event_editor::EventEditor;
-use crate::calendar_ui::guest_tracking::{render_guest_subline, render_guest_tally};
-use crate::calendar_ui::send_preview::guests_besides_organizer;
-use crate::calendar_ui::types::RsvpPartstat;
-use crate::theme::Palette;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContactSuggestion {
-    pub email: String,
-    pub name: Option<String>,
-}
+use super::address_input::AddressTarget;
+use super::availability_strip::render_availability_strip;
+use super::editor_fields::{chip, partstat_label, scope_button};
+use super::event_editor::EventEditor;
+use super::guest_tracking::{
+    Tracking, delivery_failed, render_guest_lines, render_guest_tally, render_remind_button,
+};
+use super::types::{CalendarAttendee, RsvpPartstat};
+use crate::chrome::sidebar::tooltip_for;
+use crate::one_line::one_line;
+use crate::select::Select;
+use crate::type_scale::TypeScale as _;
+use crate::ui_kit::Look;
 
 pub fn render_attendees_section(
     editor: &EventEditor,
     unsaved: bool,
-    window: &Window,
     cx: &mut Context<EventEditor>,
 ) -> Div {
     let env = &editor.env;
     let p = env.palette();
     let can_edit = editor.is_organizer() && !editor.is_read_only();
-    let info: Option<&EventSchedulingInfo> = editor.scheduling_info();
-    let my_addresses: &[String] = info.map(|i| i.my_addresses.as_slice()).unwrap_or(&[]);
-    let other_guests = guests_besides_organizer(editor.attendees(), my_addresses);
+    let tracking = editor.tracking(unsaved);
+    let organizer = editor.organizer();
+    let is_organizer = |guest: &CalendarAttendee| {
+        organizer
+            .as_ref()
+            .is_some_and(|organizer| organizer.email.eq_ignore_ascii_case(&guest.email))
+    };
+    let known: HashSet<String> = editor
+        .baseline_attendees
+        .iter()
+        .filter(|_| editor.is_existing())
+        .map(|guest| guest.email.to_lowercase())
+        .collect();
+    let is_known = |guest: &CalendarAttendee| known.contains(&guest.email.to_lowercase());
+    let guests: Vec<&CalendarAttendee> = editor
+        .attendees()
+        .iter()
+        .filter(|guest| !is_organizer(guest))
+        .collect();
+    // The tally is about guests who were invited before this edit.
+    let invited: Vec<&CalendarAttendee> = guests.iter().copied().filter(|g| is_known(g)).collect();
+    let tally = tracking.filter(|_| !invited.is_empty());
 
-    let mut content = div()
-        .debug_selector(|| "attendees-list".into())
-        .flex()
-        .flex_col()
-        .gap_1p5();
-
-    // Organizer-you subtitle when organizer.
-    if editor.is_organizer()
-        && let Some(own) = editor.own_address()
-    {
-        content = content.child(
-            div()
-                .text_xs()
-                .text_color(rgb(p.text3))
-                .child(env.fmt(StringKey::IvOrganizerYou, &[("addr", own)])),
-        );
-    }
-
-    // Inline RSVP bar when viewing someone else's invitation in the calendar.
-    if !can_edit && let Some(inv_link) = info.and_then(|i| i.invitation.as_ref()) {
-        content = content.child(render_inline_rsvp(
-            editor,
-            inv_link.invitation_id,
-            inv_link.partstat.as_deref(),
-            p,
-            cx,
-        ));
-    }
-
-    // GuestTally + RemindButton.
-    if let Some(tally) = render_guest_tally(editor, &other_guests, info, unsaved, cx) {
-        content = content.child(tally);
-    }
-
-    // Guest rows.
-    for (idx, guest) in editor.attendees().iter().enumerate() {
-        let is_self = my_addresses
+    let count = tally.is_none().then(|| {
+        let accepted = guests
             .iter()
-            .any(|m| m.eq_ignore_ascii_case(&guest.email));
-        let label = match &guest.name {
-            Some(n) if !n.is_empty() => format!("{n} <{}>", guest.email),
-            _ => guest.email.clone(),
-        };
-        let role_upper = guest.role.to_ascii_uppercase();
-        let (role_text, toggleable_role) = match role_upper.as_str() {
-            "OPT-PARTICIPANT" => (env.t(StringKey::CvRoleOpt), true),
-            "REQ-PARTICIPANT" | "" => (env.t(StringKey::CvRoleReq), true),
-            _ => (env.t(StringKey::CvRoleOther), false),
-        };
-        let ps_text = partstat_label(env, &guest.partstat);
-        let ps_color = match guest.partstat.to_ascii_uppercase().as_str() {
-            "ACCEPTED" => p.success,
-            "DECLINED" => p.danger,
-            "TENTATIVE" => p.warning,
-            _ => p.text3,
-        };
-        let email_for_role = guest.email.clone();
-        let email_for_remove = guest.email.clone();
+            .filter(|guest| guest.partstat.eq_ignore_ascii_case("ACCEPTED"))
+            .count();
+        let accepted = (accepted > 0)
+            .then(|| env.fmt(StringKey::IvAcceptedN, &[("n", &accepted.to_string())]));
+        let total = (!guests.is_empty()).then(|| guests.len().to_string());
+        let parts: Vec<String> = total.into_iter().chain(accepted).collect();
+        parts.join(" · ")
+    });
+    let head = div()
+        .flex()
+        .items_baseline()
+        .justify_between()
+        .mb(px(5.))
+        .line_tight()
+        .text_color(rgb(p.text2))
+        .child(
+            div()
+                .fs_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(env.t(StringKey::IvGuests)),
+        )
+        .children(count.map(|count| div().fs_xs().child(count)));
 
-        let mut row = div()
-            .debug_selector(move || format!("attendee-chip-{idx}"))
-            .flex()
-            .flex_col()
-            .py_1()
-            .border_b_1()
-            .border_color(rgb(p.border))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .overflow_x_hidden()
-                            .child(div().text_sm().text_color(rgb(p.text)).child(if is_self {
-                                format!("{label} ({})", env.t(StringKey::CvYou))
-                            } else {
-                                label
-                            }))
-                            .child(div().text_xs().text_color(rgb(ps_color)).child(ps_text)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id(("attendee-role", idx))
-                                    .debug_selector(move || format!("attendee-role-{idx}"))
-                                    .px_1p5()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .border_1()
-                                    .border_color(rgb(p.border))
-                                    .text_xs()
-                                    .text_color(rgb(if role_upper == "OPT-PARTICIPANT" {
-                                        p.text3
-                                    } else {
-                                        p.text2
-                                    }))
-                                    .when(can_edit && toggleable_role && !is_self, |el| {
-                                        el.cursor_pointer().on_click(cx.listener(
-                                            move |ed, _, _, cx| {
-                                                ed.toggle_attendee_role(&email_for_role, cx);
-                                            },
-                                        ))
-                                    })
-                                    .child(role_text),
-                            )
-                            .when(can_edit && !is_self, |el| {
-                                el.child(
-                                    div()
-                                        .id(("attendee-remove", idx))
-                                        .debug_selector(move || format!("attendee-remove-{idx}"))
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .text_color(rgb(p.text3))
-                                        .on_click(cx.listener(move |ed, _, window, cx| {
-                                            ed.remove_attendee_clicked(
-                                                &email_for_remove,
-                                                window,
-                                                cx,
-                                            );
-                                        }))
-                                        .child("×"),
-                                )
-                            }),
-                    ),
-            );
-
-        if !is_self && let Some(sub) = render_guest_subline(editor, guest, idx, info, unsaved, cx) {
-            row = row.child(sub);
+    let rows: Vec<Div> = guests
+        .iter()
+        .enumerate()
+        .map(|(idx, guest)| guest_row(editor, guest, idx, is_known(guest), tracking, cx))
+        .collect();
+    let organizer_line = organizer.map(|organizer| {
+        if editor.is_my_address(&organizer.email) {
+            env.fmt(StringKey::IvOrganizerYou, &[("addr", &organizer.email)])
+        } else {
+            let who = match &organizer.name {
+                Some(name) => format!("{name} ({})", organizer.email),
+                None => organizer.email,
+            };
+            format!("{}: {who}", env.t(StringKey::CvOrganizer))
         }
+    });
+    let invitation = editor
+        .scheduling_info()
+        .and_then(|info| info.invitation.as_ref())
+        .filter(|_| !can_edit);
 
-        content = content.child(row);
-    }
+    div()
+        .debug_selector(|| "attendees-list".into())
+        .mt(px(14.))
+        .child(head)
+        .when_some(tally, |el, tracking| {
+            el.child(render_guest_tally(env, &invited, tracking))
+                .children(render_remind_button(env, &invited, tracking, cx))
+        })
+        .when(can_edit, |el| {
+            let placeholder = env.t(StringKey::CvAttendeeAddPh);
+            el.child(editor.render_address_input(AddressTarget::Guests, placeholder, cx))
+        })
+        .children(rows)
+        .children(organizer_line.map(|line| {
+            div()
+                .mt(px(6.))
+                .fs_xs()
+                .line_height(gpui::relative(1.45))
+                .text_color(rgb(p.text2))
+                .child(line)
+        }))
+        .when(!can_edit, |el| {
+            el.child(
+                div()
+                    .mt(px(5.))
+                    .fs_sm()
+                    .line_height(gpui::relative(1.45))
+                    .text_color(rgb(p.text3))
+                    .child(env.t(StringKey::CvOrganizerOnly)),
+            )
+        })
+        .children(invitation.map(|link| {
+            render_inline_rsvp(editor, link.invitation_id, link.partstat.as_deref(), cx)
+        }))
+        .children(render_availability_strip(editor, editor.look(), cx))
+}
 
-    // Add-guest input + contact autocomplete dropdown.
-    if can_edit {
-        let focused = editor.attendee_focus().is_focused(window);
-        let suggestions = editor.contact_suggestions();
-        let active_idx = editor.active_suggestion();
+fn guest_row(
+    editor: &EventEditor,
+    guest: &CalendarAttendee,
+    idx: usize,
+    // Invited before this edit.
+    known: bool,
+    tracking: Option<Tracking<'_>>,
+    cx: &mut Context<EventEditor>,
+) -> Div {
+    let env = &editor.env;
+    let can_edit = editor.is_organizer() && !editor.is_read_only();
+    let tracking = tracking.filter(|_| known);
+    let look = Look::new(env.theme, env.palette());
+    let p = look.palette;
+    let open = editor.is_guest_open(&guest.email);
+    let shown_name = guest.name.as_ref().unwrap_or(&guest.email).clone();
+    let has_actions = tracking.is_some_and(|tracking| tracking.has_actions(guest));
 
-        content = content.child(
+    let name = div()
+        .fs_md()
+        .line_tight()
+        .when(open && has_actions, |el| el.underline())
+        .child(one_line(shown_name.clone()));
+    let address = guest.name.is_some().then(|| {
+        div()
+            .fs_xs()
+            .line_tight()
+            .text_color(rgb(p.text2))
+            .child(one_line(guest.email.clone()))
+    });
+    let email = guest.email.clone();
+    let who = div()
+        .id(("guest-who", idx))
+        .debug_selector(move || format!("guest-who-{idx}"))
+        .flex_1()
+        .min_w(px(140.))
+        .child(name)
+        .children(address)
+        .when(has_actions, |el| {
+            let label = env.fmt(StringKey::OtActionsFor, &[("name", &shown_name)]);
+            el.cursor_pointer()
+                .tooltip(tooltip_for(label, None, env.lang))
+                .on_click(cx.listener(move |editor, _, _, cx| {
+                    editor.toggle_guest_open(&email, cx);
+                }))
+        });
+
+    let row = div()
+        .debug_selector(move || format!("attendee-chip-{idx}"))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_end()
+        .gap_x(px(8.))
+        .gap_y(px(4.))
+        .py(px(7.))
+        .when(idx > 0, |el| el.border_t_1().border_color(rgb(p.border)))
+        .child(who)
+        .child(
             div()
                 .flex()
-                .flex_col()
-                .gap_1()
-                .mt_1()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            div().flex_1().child(
-                                editor
-                                    .attendee_buf()
-                                    .render_box(env.t(StringKey::CvAttendeeAddPh), focused, p)
-                                    .id("attendee-add")
-                                    .debug_selector(|| "attendee-add".into())
-                                    .track_focus(editor.attendee_focus())
-                                    .cursor(gpui::CursorStyle::IBeam)
-                                    .on_click(cx.listener(|ed, _, window, _| {
-                                        ed.focus_attendee_input(window);
-                                    }))
-                                    .on_key_down(cx.listener(
-                                        |ed, ev: &gpui::KeyDownEvent, window, cx| {
-                                            ed.handle_attendee_input_key(ev, window, cx);
-                                        },
-                                    )),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .id("attendee-add-btn")
-                                .debug_selector(|| "attendee-add-btn".into())
-                                .cursor_pointer()
-                                .px_2p5()
-                                .py_1p5()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(rgb(p.border))
-                                .text_xs()
-                                .text_color(rgb(p.text))
-                                .on_click(cx.listener(|ed, _, window, cx| {
-                                    ed.commit_attendee_draft(window, cx);
-                                }))
-                                .child("+"),
-                        ),
-                )
-                .when(!suggestions.is_empty(), |el| {
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .child(role_field(editor, guest, idx, can_edit, look, cx))
+                .child(status_chip(editor, guest, known, tracking, look))
+                .when(can_edit, |el| {
+                    let label = env.fmt(StringKey::CvAttendeeRemove, &[("addr", &shown_name)]);
+                    let email = guest.email.clone();
                     el.child(
                         div()
-                            .debug_selector(|| "attendee-autocomplete".into())
-                            .p_1()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(rgb(p.border))
-                            .bg(rgb(p.raised))
+                            .id(("attendee-remove", idx))
+                            .debug_selector(move || format!("attendee-remove-{idx}"))
                             .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .children(suggestions.iter().enumerate().map(|(i, s)| {
-                                let email = s.email.clone();
-                                let name = s.name.clone();
-                                let selected = i == active_idx;
-                                div()
-                                    .id(("contact-suggest", i))
-                                    .debug_selector(move || format!("contact-suggest-{i}"))
-                                    .cursor_pointer()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_sm()
-                                    .bg(rgb(if selected { p.accent_subtle } else { p.raised }))
-                                    .on_click(cx.listener(move |ed, _, window, cx| {
-                                        ed.pick_contact_suggestion(
-                                            &email,
-                                            name.as_deref(),
-                                            window,
-                                            cx,
-                                        );
-                                    }))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(p.text))
-                                            .child(
-                                                s.name.clone().unwrap_or_else(|| s.email.clone()),
-                                            ),
-                                    )
-                                    .when(s.name.is_some(), |row| {
-                                        row.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(rgb(p.text3))
-                                                .child(s.email.clone()),
-                                        )
-                                    })
-                            })),
+                            .items_center()
+                            .justify_center()
+                            .size(px(24.))
+                            .fs_md()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.text3))
+                            .hover(|el| el.text_color(rgb(p.text)))
+                            .cursor_pointer()
+                            .tooltip(tooltip_for(label, None, env.lang))
+                            .on_click(cx.listener(move |editor, _, _, cx| {
+                                editor.remove_guest(&email, cx);
+                            }))
+                            .child("×"),
                     )
                 }),
         );
-    } else if !editor.is_organizer() {
-        content = content.child(
-            div()
-                .text_xs()
-                .text_color(rgb(p.text3))
-                .child(env.t(StringKey::CvOrganizerOnly)),
-        );
+    match tracking {
+        Some(tracking) => row.children(render_guest_lines(editor, guest, idx, tracking, cx)),
+        None => row,
     }
+}
 
-    // AvailabilityStrip beneath attendees when timed & has guests.
-    if let Some(strip) = render_availability_strip(editor, env, cx) {
-        content = content.child(strip);
+const ROLES: [(&str, StringKey); 2] = [
+    ("REQ-PARTICIPANT", StringKey::CvRoleReq),
+    ("OPT-PARTICIPANT", StringKey::CvRoleOpt),
+];
+
+fn role_field(
+    editor: &EventEditor,
+    guest: &CalendarAttendee,
+    idx: usize,
+    can_edit: bool,
+    look: Look,
+    cx: &mut Context<EventEditor>,
+) -> Div {
+    let env = &editor.env;
+    let role = guest.role.to_uppercase();
+    // Without a role a guest is required.
+    let chosen = ROLES
+        .iter()
+        .position(|(id, _)| *id == role || (role.is_empty() && *id == ROLES[0].0));
+    let label = chosen.map_or(StringKey::CvRoleOther, |i| ROLES[i].1);
+    if !can_edit || chosen.is_none() {
+        return div()
+            .fs_sm()
+            .line_height(gpui::relative(1.45))
+            .text_color(rgb(look.palette.text2))
+            .child(env.t(label));
     }
+    let id = SharedString::from(format!("attendee-role-{idx}"));
+    let (toggled, picked) = (cx.weak_entity(), cx.weak_entity());
+    let (menu, email) = (id.clone(), guest.email.clone());
+    let select = Select::new(
+        id.clone(),
+        look,
+        ROLES.map(|(_, label)| env.t(label).into()).to_vec(),
+    )
+    .chosen(chosen)
+    .small()
+    .open(editor.fields.is_menu_open(&id))
+    .on_toggle(move |open, _, cx| {
+        let _ = toggled.update(cx, |editor, cx| {
+            editor.fields.set_menu(open.then(|| menu.clone()));
+            cx.notify();
+        });
+    })
+    .on_pick(move |i, _, cx| {
+        let _ = picked.update(cx, |editor, cx| {
+            editor.fields.set_menu(None);
+            editor.set_guest_role(&email, ROLES[i].0, cx);
+        });
+    });
+    div().child(select)
+}
 
-    field(env.t(StringKey::CvAttendees), p, content)
+/// Where the guest stands: a proposal and a failed invitation come before
+/// the plain answer.
+fn status_chip(
+    editor: &EventEditor,
+    guest: &CalendarAttendee,
+    known: bool,
+    tracking: Option<Tracking<'_>>,
+    look: Look,
+) -> Div {
+    let env = &editor.env;
+    let p = look.palette;
+    if !known {
+        let label = if editor.is_from_thread(&guest.email) {
+            StringKey::OtFromThread
+        } else {
+            StringKey::CvPartNew
+        };
+        return chip(env.t(label), look).bg(rgb(p.selected));
+    }
+    let status = guest.partstat.to_uppercase();
+    if tracking.is_some_and(|t| t.proposal(&guest.email).is_some()) {
+        return chip(env.t(StringKey::OtProposes), look)
+            .bg(rgb(p.selected))
+            .text_color(rgb(p.accent));
+    }
+    let failed = tracking
+        .and_then(|t| t.delivery(&guest.email).map(delivery_failed))
+        .unwrap_or(false);
+    if failed && status == "NEEDS-ACTION" {
+        return chip(env.t(StringKey::IvDelNotDelivered), look)
+            .border_1()
+            .border_color(rgb(p.danger))
+            .text_color(rgb(p.danger));
+    }
+    answer_chip(editor, &status, look)
+}
+
+fn answer_chip(editor: &EventEditor, status: &str, look: Look) -> Div {
+    let p = look.palette;
+    let label = partstat_label(&editor.env, status);
+    chip(&label, look)
+        .text_color(rgb(match status {
+            "DECLINED" => p.accent,
+            "ACCEPTED" => p.text,
+            _ => p.text2,
+        }))
+        .when(status == "ACCEPTED", |el| {
+            el.border_1().border_color(rgb(p.border))
+        })
 }
 
 fn render_inline_rsvp(
     editor: &EventEditor,
     invitation_id: i64,
-    current_partstat: Option<&str>,
-    p: &Palette,
+    current: Option<&str>,
     cx: &mut Context<EventEditor>,
 ) -> Div {
     let env = &editor.env;
-    let cur = current_partstat.unwrap_or("").to_ascii_uppercase();
+    let p = env.palette();
+    let current = current.unwrap_or_default().to_uppercase();
     let busy = editor.rsvp_busy();
-
-    let btn = |label: &'static str, ps: RsvpPartstat, active: bool, id: &'static str| {
-        div()
-            .id(id)
-            .debug_selector(|| id.into())
-            .cursor_pointer()
-            .px_2p5()
-            .py_1()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(if active { p.accent } else { p.border }))
-            .bg(rgb(if active { p.accent_subtle } else { p.raised }))
-            .text_xs()
-            .font_weight(if active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::NORMAL
-            })
-            .text_color(rgb(if active { p.accent } else { p.text }))
-            .when(busy, |el| el.opacity(0.5))
-            .on_click(cx.listener(move |ed, _, window, cx| {
-                ed.send_inline_rsvp(invitation_id, ps, window, cx);
-            }))
-            .child(label)
-    };
-
+    let answers = [
+        (
+            "editor-rsvp-yes",
+            StringKey::CvRsvpYes,
+            RsvpPartstat::Accepted,
+            "ACCEPTED",
+        ),
+        (
+            "editor-rsvp-maybe",
+            StringKey::CvRsvpMaybe,
+            RsvpPartstat::Tentative,
+            "TENTATIVE",
+        ),
+        (
+            "editor-rsvp-no",
+            StringKey::CvRsvpNo,
+            RsvpPartstat::Declined,
+            "DECLINED",
+        ),
+    ];
     div()
         .debug_selector(|| "editor-inline-rsvp".into())
-        .mb_2()
-        .p_2()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(p.border))
-        .bg(rgb(p.raised))
-        .flex()
-        .flex_col()
-        .gap_1p5()
+        .mt(px(10.))
         .child(
             div()
-                .text_xs()
+                .mb(px(5.))
+                .fs_sm()
+                .line_tight()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(p.text3))
+                .text_color(rgb(p.text2))
                 .child(env.t(StringKey::CvRsvpHead)),
         )
         .child(
             div()
                 .flex()
-                .items_center()
-                .gap_2()
-                .min_h(px(24.))
-                .child(btn(
-                    env.t(StringKey::CvRsvpYes),
-                    RsvpPartstat::Accepted,
-                    cur == "ACCEPTED",
-                    "editor-rsvp-yes",
-                ))
-                .child(btn(
-                    env.t(StringKey::CvRsvpMaybe),
-                    RsvpPartstat::Tentative,
-                    cur == "TENTATIVE",
-                    "editor-rsvp-maybe",
-                ))
-                .child(btn(
-                    env.t(StringKey::CvRsvpNo),
-                    RsvpPartstat::Declined,
-                    cur == "DECLINED",
-                    "editor-rsvp-no",
-                )),
+                .gap(px(6.))
+                .children(answers.map(|(id, label, answer, status)| {
+                    scope_button(id, env.t(label), p)
+                        .flex_1()
+                        .text_center()
+                        .when(current == status, |el| {
+                            el.bg(rgb(p.selected)).border_color(rgb(p.accent))
+                        })
+                        .when(busy, |el| el.opacity(0.5))
+                        .on_click(cx.listener(move |editor, _, window, cx| {
+                            editor.send_inline_rsvp(invitation_id, answer, window, cx);
+                        }))
+                })),
         )
 }

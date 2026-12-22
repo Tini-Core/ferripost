@@ -20,7 +20,9 @@ pub use op_executor::*;
 pub use scheduler::*;
 pub use sync::*;
 pub use wire::*;
-pub use wire_transport::{probe_loopback_smtp_implicit_tls, probe_loopback_tls_mode};
+pub use wire_transport::{
+    probe_loopback_smtp_implicit_tls, probe_loopback_tls_mode, sign_in_rejected,
+};
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -180,6 +182,47 @@ pub trait ImapSession: Send + Sync {
         cancel: &CancellationToken,
     ) -> ServiceFuture<'_, Vec<u8>>;
 
+    /// Whole messages in one round trip. Messages that are gone are left out.
+    fn fetch_raw_batch(
+        &self,
+        path: &str,
+        uids: &[u32],
+        cancel: &CancellationToken,
+    ) -> ServiceFuture<'_, Vec<(u32, Vec<u8>)>> {
+        let path = path.to_owned();
+        let uids = uids.to_vec();
+        let cancel = cancel.clone();
+        Box::pin(async move {
+            let mut messages = Vec::with_capacity(uids.len());
+            for uid in uids {
+                messages.push((uid, self.fetch_raw(&path, uid, &cancel).await?));
+            }
+            Ok(messages)
+        })
+    }
+
+    /// The first UID that arrived on or after `since_ms`, or `None` when no
+    /// message is that recent.
+    fn first_uid_since(
+        &self,
+        _path: &str,
+        _since_ms: i64,
+        _cancel: &CancellationToken,
+    ) -> ServiceFuture<'_, Option<u32>> {
+        Box::pin(async { Ok(Some(1)) })
+    }
+
+    /// Waits up to `limit` for a change in the mailbox and returns whether
+    /// there was one. `PolicyDenied` when the server cannot do that.
+    fn wait_for_change(
+        &self,
+        _path: &str,
+        _limit: std::time::Duration,
+        _cancel: &CancellationToken,
+    ) -> ServiceFuture<'_, bool> {
+        Box::pin(async { Err(AppError::PolicyDenied) })
+    }
+
     fn fetch_bodystructure(
         &self,
         path: &str,
@@ -271,6 +314,7 @@ pub struct ImapSyncEngineHandle {
     pub scheduler: Arc<PriorityScheduler>,
     pub db: Arc<DbHandle>,
     cancel: CancellationToken,
+    since_ms: Option<i64>,
 }
 
 impl ImapSyncEngineHandle {
@@ -286,7 +330,14 @@ impl ImapSyncEngineHandle {
             scheduler,
             db,
             cancel: CancellationToken::new(),
+            since_ms: None,
         }
+    }
+
+    /// The first sync of a folder skips messages older than this.
+    pub fn since(mut self, since_ms: Option<i64>) -> Self {
+        self.since_ms = since_ms;
+        self
     }
 
     pub fn with_cancellation(mut self, cancel: CancellationToken) -> Self {
@@ -327,6 +378,7 @@ impl ImapSyncEngineHandle {
             &self.db,
             self.account,
             folder,
+            self.since_ms,
             active_cancel,
             &permit.preempted,
         )

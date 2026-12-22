@@ -4,14 +4,18 @@
 use std::time::SystemTime;
 
 use ferripost_ai::providers::ProfilePreset;
+use ferripost_core::i18n::StringKey;
 use ferripost_core::{
     AiConnectionInput, CalendarConnectionInput, MailConnectionInput, NetworkConnectionsInput,
-    ORG_CONFIG, Updates, build_network_connections, parse_meeting_rooms, parse_signature_config,
+    NetworkTask, ORG_CONFIG, Updates, build_network_connections, parse_meeting_rooms,
+    parse_signature_config,
 };
 use ferripost_dav::calendar::repo as cal_repo;
 use ferripost_dav::contacts as card_repo;
 use ferripost_db::repos;
-use ferripost_security::pgp::keystore::{PgpKeyStore, has_post_quantum_subkey};
+use ferripost_security::pgp::keystore::{
+    KeyOrigin, PeerKeySource, PgpKeyStore, has_post_quantum_subkey,
+};
 use ferripost_security::smime::certstore::CertStore;
 use gpui::Context;
 
@@ -47,7 +51,6 @@ impl Shell {
             guest_updates,
             jitsi_server,
             meeting_rooms,
-            diag_enabled,
         ) = db
             .read(|conn| {
                 let mut sigs = std::collections::HashMap::new();
@@ -64,32 +67,20 @@ impl Shell {
                     let instr =
                         repos::get_setting(conn, &format!("ai.styleInstructions.{}", a.id))?
                             .unwrap_or_default();
-                    let traits: Vec<String> =
-                        repos::get_setting(conn, &format!("ai.styleProfile.{}", a.id))?
-                            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-                            .and_then(|v| {
-                                v.get("traits").and_then(|t| t.as_array()).map(|arr| {
-                                    arr.iter()
-                                        .filter_map(|x| x.as_str().map(str::to_owned))
-                                        .collect()
-                                })
-                            })
-                            .unwrap_or_default();
-                    let sample_count = repos::get_setting(conn, &format!("ai.styleMeta.{}", a.id))?
+                    let traits = ferripost_ai::drafts::stored_profile(conn, a.id)
+                        .map(style_traits)
+                        .unwrap_or_default();
+                    let learned = repos::get_setting(conn, &format!("ai.styleMeta.{}", a.id))?
                         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-                        .and_then(|v| v.get("sampleCount").and_then(|n| n.as_u64()))
-                        .unwrap_or(0);
+                        .and_then(|v| Some((v["replies"].as_u64()?, v["updatedAt"].as_i64()?)));
                     styles.insert(
                         uid,
                         WritingStyleView {
                             learn_enabled: learn,
-                            sample_count,
-                            updated_at: None,
+                            learned,
                             traits,
                             instructions: instr,
-                            preview_reply: None,
-                            relearning: false,
-                            status_note: None,
+                            ..WritingStyleView::default()
                         },
                     );
                 }
@@ -109,7 +100,6 @@ impl Shell {
                     decision_model: get("ai.decisionModel"),
                     stt_profile: get("ai.sttProfile"),
                     stt_model: get("ai.sttModel"),
-                    embeddings_ready: false,
                 };
 
                 let rules: Vec<RuleItemView> = repos::list_rules(conn)
@@ -179,7 +169,8 @@ impl Shell {
                         carddav_error: card_acc.as_ref().and_then(|c| c.error.clone()),
                         carddav_last_sync: card_acc.and_then(|c| c.last_sync),
                         address_books: books,
-                        test_status: None,
+                        busy: false,
+                        problem: None,
                     });
                 }
 
@@ -201,8 +192,6 @@ impl Shell {
                 let meeting_rooms = repos::get_setting(conn, "meetings.rooms")?
                     .and_then(|raw| parse_meeting_rooms(Some(&raw)))
                     .unwrap_or_default();
-                let diag_enabled = repos::get_setting(conn, "diagnostics.enabled")?
-                    .is_some_and(|v| v == "1" || v == "true");
 
                 Ok((
                     sigs,
@@ -215,7 +204,6 @@ impl Shell {
                     guest_updates,
                     jitsi_server,
                     meeting_rooms,
-                    diag_enabled,
                 ))
             })
             .unwrap_or_default();
@@ -257,10 +245,10 @@ impl Shell {
                 OwnPgpKeyView {
                     fingerprint: k.fingerprint,
                     account_id: k.account_id.map(|id| id.0.get()),
-                    user_id: k.user_ids.first().cloned().unwrap_or_default(),
                     backed_up: k.backed_up_at.is_some(),
                     expired,
-                    expires_label: k.expires_at.map(|_| "Expires".into()),
+                    expires: k.expires_at.map(local_day),
+                    imported: k.origin == KeyOrigin::Imported,
                     has_pq,
                 }
             })
@@ -273,7 +261,12 @@ impl Shell {
             .map(|k| PeerPgpKeyView {
                 address: k.address,
                 fingerprint: k.fingerprint,
-                source: format!("{:?}", k.source),
+                source: match k.source {
+                    PeerKeySource::Autocrypt => StringKey::PgpSourceAutocrypt,
+                    PeerKeySource::Manual => StringKey::PgpSourceManual,
+                    PeerKeySource::Wkd => StringKey::PgpSourceWkd,
+                    PeerKeySource::Keyserver => StringKey::PgpSourceKeyserver,
+                },
             })
             .collect();
         let smime_certs: Vec<SmimeCertView> = self
@@ -283,14 +276,18 @@ impl Shell {
             .into_iter()
             .map(|c| SmimeCertView {
                 fingerprint: c.fingerprint,
-                subject: c.subject,
-                issuer: c.issuer,
-                valid_until: format!("{:?}", c.not_after),
+                name: if c.addresses.is_empty() {
+                    c.subject
+                } else {
+                    c.addresses.join(", ")
+                },
+                issuer: common_name(&c.issuer).to_owned(),
+                valid_until: local_day(c.not_after),
             })
             .collect();
 
         // NetworkConnections + DiagnosticsSnapshot
-        let mut diag_snap = diagnostics::collect_snapshot(&db, diag_enabled);
+        let mut diag_snap = diagnostics::collect_snapshot(&db);
         let st = self.settings.read(cx);
         let net_input = NetworkConnectionsInput {
             local_only: st.state.local_only,
@@ -303,7 +300,7 @@ impl Shell {
                 )),
                 _ => None,
             },
-            embeddings_cached: task_models.embeddings_ready,
+            embeddings_cached: self.services.search_index.is_cached(),
             pgp_key_lookup: match st.state.pgp_key_lookup {
                 0 => "off".into(),
                 1 => "wkd".into(),
@@ -331,16 +328,16 @@ impl Shell {
                 .map(|p| {
                     let mut tasks = Vec::new();
                     if task_models.triage_profile == p.id {
-                        tasks.push("sort".into());
+                        tasks.push(NetworkTask::Sort);
                     }
                     if task_models.draft_profile == p.id {
-                        tasks.push("write".into());
+                        tasks.push(NetworkTask::Write);
                     }
                     if task_models.decision_profile == p.id {
-                        tasks.push("decision".into());
+                        tasks.push(NetworkTask::Decide);
                     }
                     if task_models.stt_profile == p.id {
-                        tasks.push("dictation".into());
+                        tasks.push(NetworkTask::Dictate);
                     }
                     AiConnectionInput {
                         label: p.name.clone(),
@@ -352,8 +349,6 @@ impl Shell {
                 .collect(),
         };
         diag_snap.network = build_network_connections(&net_input);
-
-        let apple_avail = ferripost_ai::apple_fm::AppleFmSidecar::default_binary_path().is_some();
 
         let ai_enabled = db
             .read(|conn| {
@@ -374,12 +369,15 @@ impl Shell {
             crate::settings_ui::FerrisMode::Local
         };
 
+        let ferris_block = self.resolve_drafting().err();
+        let error_count = self.report_problem.read(cx).log_len();
+
         self.settings.update(cx, |v, cx| {
+            v.state.ferris_block = ferris_block;
             v.signature_configs = sigs;
             v.writing_styles = styles;
             v.ai_profiles = ai_profiles;
             v.task_models = task_models;
-            v.apple_available = apple_avail;
             v.rules = rules;
             v.cal_account_cards = cal_cards;
             v.vtodo_calendars = vtodo_cals;
@@ -388,10 +386,13 @@ impl Shell {
             v.peer_pgp_keys = peer_pgp_keys;
             v.smime_certs = smime_certs;
             v.diagnostics = diag_snap;
+            v.state.error_count = error_count;
             v.state.guest_updates = guest_updates;
-            v.state.jitsi_server = jitsi_server;
-            v.state.meeting_rooms = meeting_rooms;
-            v.state.diagnostics_enabled = diag_enabled;
+            // Not over something that is being typed.
+            if !v.timers.contains_key("calls") && !v.rooms_error {
+                v.state.jitsi_server = jitsi_server;
+                v.state.meeting_rooms = meeting_rooms;
+            }
             v.state.app_lock_biometrics = biometrics;
             v.state.app_lock_has_password = has_pw;
             v.state.ferris_mode = derived_ferris_mode;
@@ -400,4 +401,32 @@ impl Shell {
             cx.notify();
         });
     }
+}
+
+fn local_day(time: SystemTime) -> chrono::NaiveDate {
+    chrono::DateTime::<chrono::Local>::from(time).date_naive()
+}
+
+/// The `CN` of a certificate name, or all of it.
+fn common_name(name: &str) -> &str {
+    let part = name
+        .split("CN=")
+        .nth(1)
+        .and_then(|rest| rest.split(',').next());
+    part.unwrap_or(name)
+}
+
+/// What the settings page tells about a learned style.
+pub(super) fn style_traits(profile: ferripost_ai::drafts::StyleProfile) -> Vec<String> {
+    let mut traits: Vec<String> = profile
+        .style_notes
+        .into_iter()
+        .map(|note| note.trim_end_matches('.').to_owned())
+        .collect();
+    if profile.formality != "unknown" {
+        traits.push(profile.formality);
+    }
+    traits.push(profile.languages.join("/"));
+    traits.retain(|text| !text.is_empty());
+    traits
 }

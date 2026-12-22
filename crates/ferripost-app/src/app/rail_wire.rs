@@ -6,7 +6,7 @@
 //!   account voice note, the live Ferris pose) and wires every rail and agenda
 //!   callback. Refreshes run at startup and on `MessageChanged`,
 //!   `FolderChanged`, `CalendarChanged`, `CalendarsRefreshed`,
-//!   `AccountChanged`, `OutboxChanged` and compose/draft mutations.
+//!   `AccountChanged` and compose/draft mutations.
 //! * The agenda entity stays the shell's `rail_agenda` (owned by
 //!   `app/calendar.rs`'s loader); [`Shell::sync_rail_agenda`] reconciles it
 //!   into the rail's interior slot and re-attaches the callbacks whenever
@@ -23,10 +23,11 @@
 //!   profiles (HTTPS, or plain HTTP to loopback hosts only; no probe result,
 //!   no green dot).
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use ferripost_dav::calendar::{join_link, own_hosts};
+use std::time::Duration;
 
 use ferripost_core::AppEvent;
-use ferripost_core::i18n::{StringKey, fmt, t};
+use ferripost_core::i18n::{StringKey, t};
 use ferripost_db::DbError;
 use ferripost_db::repos;
 use gpui::{Context, Entity};
@@ -34,7 +35,7 @@ use gpui::{Context, Entity};
 use crate::calendar_ui::{CalendarInstance, RailAgenda};
 use crate::chrome::pane_frame::PaneId;
 use crate::chrome::swap_to_done;
-use crate::chrome::toast::{Countdown, Toast, ToastAction, ToastKind};
+use crate::chrome::toast::{Toast, ToastAction};
 use crate::composer::ComposerPhase;
 use crate::lists::WaitingRow;
 use crate::reader::{
@@ -44,7 +45,6 @@ use crate::shell::{Shell, ShellView};
 
 /// The toast id of the undo-send countdown (1 and 2 are the read-failed and
 /// dictation toasts; only one send can be pending at a time).
-const UNDO_TOAST_ID: u64 = 3;
 /// The toast ticker's period — fine enough for live countdown seconds.
 const TOAST_TICK_MS: u64 = 250;
 
@@ -96,52 +96,19 @@ fn first_recipient(to_json: Option<String>) -> String {
         .to_owned()
 }
 
-/// The HTTPS URL regex for the LOCATION/DESCRIPTION join-link fallback.
-fn url_regex() -> &'static regex::Regex {
-    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| regex::Regex::new(r#"https://[^\s<>"'\])]+"#).expect("valid url regex"))
-}
-
-/// The address "Join" opens for an event: the conference URL of its
-/// VEVENT — RFC 7986 CONFERENCE or URL first (`ferripost_dav`'s HTTPS-only
-/// extraction), then an HTTPS address in LOCATION or DESCRIPTION. Anything
-/// that is not a valid HTTPS address is never returned.
-fn join_link_of(ics: &str, recurrence_id: Option<&str>) -> Option<String> {
-    let root = ferripost_dav::calendar::parse_calendar(ics).ok()?;
-    let vevents: Vec<&ferripost_dav::calendar::Component> = root.children_named("VEVENT").collect();
-    let comp = recurrence_id
-        .and_then(|rid| {
-            vevents
-                .iter()
-                .find(|comp| {
-                    comp.prop_value("RECURRENCE-ID")
-                        .is_some_and(|value| value == rid)
-                })
-                .copied()
-        })
-        .or_else(|| vevents.first().copied())?;
-    if let Some(url) = ferripost_dav::calendar::reminders::extract_join_url(comp) {
-        return Some(url);
+/// Whose style Ferris writes in, with what is known about it.
+fn voice_note(account: &str, style: Option<&ferripost_ai::drafts::StyleProfile>) -> String {
+    let known = style.map(|style| {
+        let mut parts: Vec<String> = style.style_notes.iter().take(2).cloned().collect();
+        let languages = &style.languages[..style.languages.len().min(2)];
+        parts.push(languages.join("/"));
+        parts.retain(|part| !part.is_empty());
+        parts.join(" · ")
+    });
+    match known {
+        Some(known) if !known.is_empty() => format!("{account} — {known}"),
+        _ => account.to_owned(),
     }
-    for prop in ["LOCATION", "DESCRIPTION"] {
-        let Some(text) = comp.prop_value(prop) else {
-            continue;
-        };
-        for found in url_regex().find_iter(text) {
-            let candidate = found.as_str().trim_end_matches(['.', ',', ';', ':']);
-            if let Some(safe) = ferripost_dav::calendar::https_address(candidate) {
-                return Some(safe);
-            }
-        }
-    }
-    None
-}
-
-/// `SystemTime` → milliseconds on the UNIX epoch (the toast clock).
-fn epoch_ms(time: SystemTime) -> i64 {
-    time.duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 impl Shell {
@@ -216,11 +183,11 @@ impl Shell {
                 };
                 let _ = shell.update(cx, |shell, cx| match event {
                     AppEvent::MessageChanged(_)
+                    | AppEvent::AnnotationsChanged
                     | AppEvent::FolderChanged(_)
                     | AppEvent::CalendarChanged(_)
                     | AppEvent::CalendarsRefreshed
-                    | AppEvent::AccountChanged(_)
-                    | AppEvent::OutboxChanged => {
+                    | AppEvent::AccountChanged(_) => {
                         shell.refresh_rail(cx);
                         shell.refresh_rail_agenda(cx);
                     }
@@ -309,19 +276,36 @@ impl Shell {
     /// Populates the rail's data from the DB and the live compose buffer.
     pub(crate) fn refresh_rail(&mut self, cx: &mut Context<Self>) {
         let now_ms = chrono::Local::now().timestamp_millis();
-        let (phase, draft_key, live_text, subject) = {
+        let (phase, live_text, subject) = {
             let sheet = self.compose_sheet.read(cx);
             let editor = sheet.editor();
             (
                 sheet.phase(),
-                sheet.draft_key().to_owned(),
                 editor.read(cx).document().to_plain_text().to_owned(),
                 sheet.subject().to_owned(),
             )
         };
         let composing = !matches!(phase, ComposerPhase::Idle | ComposerPhase::Sending);
-        let live_key = (composing && !live_text.trim().is_empty()).then_some(draft_key);
+        let live_key = (composing && !live_text.trim().is_empty())
+            .then(|| crate::composer::NEW_MESSAGE_SLOT.to_owned());
 
+        // The style belongs to the account of the open conversation.
+        let account = {
+            let list = self.inbox_list.read(cx);
+            let selected = |row: &&crate::lists::MailRowData| {
+                list.selected_key.as_ref() == Some(&row.thread_key)
+            };
+            let open = list.rows.iter().find(selected).map(|row| row.account_id);
+            let accounts = &self.accounts;
+            let found = accounts
+                .iter()
+                .find(|account| Some(account.id.unsigned_abs()) == open);
+            found.or(accounts.first()).map(|account| {
+                let name = Some(&account.account_name).filter(|name| !name.is_empty());
+                (account.id, name.unwrap_or(&account.email).clone())
+            })
+        };
+        let account_id = account.as_ref().map(|(id, _)| *id);
         let db = self.services.db().clone();
         let live_key_read = live_key.clone();
         let read = db.read(|conn| {
@@ -362,9 +346,10 @@ impl Shell {
                     .ok(),
                 None => None,
             };
-            Ok((drafts, tasks, waiting, live_name))
+            let style = account_id.and_then(|id| ferripost_ai::drafts::stored_profile(conn, id));
+            Ok((drafts, tasks, waiting, live_name, style))
         });
-        let (drafts, tasks, waiting, live_name) = match read {
+        let (drafts, tasks, waiting, live_name, style) = match read {
             Ok(tuple) => tuple,
             Err(_) => {
                 self.read_failed(cx);
@@ -473,10 +458,8 @@ impl Shell {
             task_count,
             waiting: rail_waiting,
             waiting_count,
-            voice_note: self
-                .accounts
-                .first()
-                .map(|account| account.email.clone())
+            voice_note: account
+                .map(|(_, name)| voice_note(&name, style.as_ref()))
                 .unwrap_or_default(),
         };
         self.rail_draft_keys = draft_keys;
@@ -557,6 +540,7 @@ impl Shell {
             }
         };
         let calendars = self.services.calendar_summaries().unwrap_or_default();
+        let hosts = self.services.db().read(own_hosts).unwrap_or_default();
         let mut events: Vec<CalendarInstance> = Vec::new();
         let mut join_links: std::collections::HashMap<String, Option<String>> =
             std::collections::HashMap::new();
@@ -566,7 +550,7 @@ impl Shell {
             }
             join_links.insert(
                 instance.key.clone(),
-                join_link_of(&ics, instance.recurrence_id.as_deref()),
+                join_link(&ics, instance.recurrence_id.as_deref(), &hosts),
             );
             events.push(instance);
         }
@@ -587,13 +571,8 @@ impl Shell {
         let Some(key) = self.rail_draft_keys.get(index).cloned() else {
             return;
         };
-        let is_live = {
-            let sheet = self.compose_sheet.read(cx);
-            !matches!(sheet.phase(), ComposerPhase::Idle | ComposerPhase::Sending)
-                && sheet.draft_key() == key
-        };
-        if is_live {
-            self.set_view(ShellView::Compose, cx);
+        if key == crate::composer::NEW_MESSAGE_SLOT {
+            self.new_compose(cx);
         } else {
             self.jump_to_thread(&key, cx);
         }
@@ -668,7 +647,7 @@ impl Shell {
 
     /// Opens a join link after a scheme check — HTTPS addresses only, the
     /// same rule the extraction applies (`app:openExternal`).
-    fn open_join_url(&mut self, url: &str, cx: &mut Context<Self>) {
+    pub(super) fn open_join_url(&mut self, url: &str, cx: &mut Context<Self>) {
         let Ok(parsed) = url::Url::parse(url) else {
             return;
         };
@@ -721,81 +700,6 @@ impl Shell {
             changed = true;
         }
 
-        // The undo-send countdown mirrors the composer's pending send.
-        let pending = {
-            let sheet = self.compose_sheet.read(cx);
-            sheet.send_queue().pending().cloned()
-        }
-        .filter(|pending| now < epoch_ms(pending.send_at));
-        let showing = self
-            .toasts
-            .current
-            .as_ref()
-            .filter(|toast| toast.id == UNDO_TOAST_ID && toast.countdown.is_some())
-            .cloned();
-        match pending {
-            Some(pending) => {
-                let send_at_ms = epoch_ms(pending.send_at);
-                let current_until = showing
-                    .as_ref()
-                    .and_then(|toast| toast.countdown.as_ref())
-                    .map(|countdown| countdown.until_ms);
-                if current_until != Some(send_at_ms) {
-                    let lang = self.state.read(cx).language;
-                    let addr = pending.from_addr.clone();
-                    // "{n}" stays literal in the template; the host fills in
-                    // the live seconds at render time.
-                    let template = fmt(
-                        lang,
-                        StringKey::ToastSendingIn,
-                        &[("addr", addr.as_str()), ("n", "{n}")],
-                    );
-                    let done = fmt(lang, StringKey::ToastSentAs, &[("addr", addr.as_str())]);
-                    self.toasts.push(
-                        Toast {
-                            id: UNDO_TOAST_ID,
-                            kind: ToastKind::Countdown,
-                            text: template.clone(),
-                            action: Some(ToastAction {
-                                label: t(lang, StringKey::ToastUndo).to_owned(),
-                                kbd: Some("Z".to_owned()),
-                            }),
-                            secondary: Some(ToastAction {
-                                label: t(lang, StringKey::ToastSendNow).to_owned(),
-                                kbd: None,
-                            }),
-                            ferris: false,
-                            dismiss: false,
-                            created_at_ms: now,
-                            duration_ms: None,
-                            expires_at_ms: None,
-                            countdown: Some(Countdown {
-                                until_ms: send_at_ms,
-                                text_template: template,
-                                done_text: done,
-                            }),
-                        },
-                        now,
-                    );
-                    changed = true;
-                }
-            }
-            None => {
-                // No send inside its window: an ended countdown was already
-                // swapped to its done text above; a still-running countdown
-                // whose send finished early ("Send now") is dropped.
-                if let Some(showing) = showing
-                    && showing
-                        .countdown
-                        .as_ref()
-                        .is_some_and(|countdown| now < countdown.until_ms)
-                {
-                    self.toasts.dismiss(UNDO_TOAST_ID, now);
-                    changed = true;
-                }
-            }
-        }
-
         // Live countdown seconds need a repaint every tick.
         if self
             .toasts
@@ -810,42 +714,25 @@ impl Shell {
         }
     }
 
-    /// The host's primary button: the countdown's "Undo" cancels the send;
-    /// any other toast's action simply acknowledges it.
     pub(crate) fn toast_primary(&mut self, cx: &mut Context<Self>) {
-        let is_undo = self
-            .toasts
-            .current
-            .as_ref()
-            .is_some_and(|toast| toast.id == UNDO_TOAST_ID && toast.countdown.is_some());
-        if is_undo {
-            self.undo_send(cx);
-        }
-        self.dismiss_current_toast(cx);
+        self.press_toast(|toast| toast.action.as_ref(), cx);
     }
 
-    /// The host's secondary button: the countdown's "Send now" finishes the
-    /// undo window early so the outbox worker sends immediately.
     pub(crate) fn toast_secondary(&mut self, cx: &mut Context<Self>) {
-        let is_undo = self
-            .toasts
-            .current
-            .as_ref()
-            .is_some_and(|toast| toast.id == UNDO_TOAST_ID && toast.countdown.is_some());
-        if is_undo {
-            let outbox_id = {
-                let sheet = self.compose_sheet.read(cx);
-                sheet
-                    .send_queue()
-                    .pending()
-                    .map(|pending| pending.outbox_id)
-            };
-            if let Some(id) = outbox_id {
-                self.compose_sheet
-                    .update(cx, |sheet, cx| sheet.finish_undo_window(id, cx));
-            }
-        }
+        self.press_toast(|toast| toast.secondary.as_ref(), cx);
+    }
+
+    fn press_toast(
+        &mut self,
+        button: impl Fn(&Toast) -> Option<&ToastAction>,
+        cx: &mut Context<Self>,
+    ) {
+        let command = self.toasts.current.as_ref().and_then(button);
+        let command = command.map(|action| action.command);
         self.dismiss_current_toast(cx);
+        if let Some(command) = command {
+            self.run_toast_command(command, cx);
+        }
     }
 
     /// The host's dismiss button.
@@ -877,5 +764,24 @@ impl Shell {
     /// and the last probed health, then (re)runs the probe.
     pub(crate) fn connect_ai_status(&mut self, cx: &mut Context<Self>) {
         self.refresh_ai_status(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::voice_note;
+    use ferripost_ai::drafts::StyleProfile;
+
+    #[test]
+    fn voice_note_names_the_account_and_its_learned_style() {
+        assert_eq!(voice_note("Work", None), "Work");
+        assert_eq!(voice_note("Work", Some(&StyleProfile::default())), "Work");
+        let style = StyleProfile {
+            languages: ["de", "en", "fr"].map(str::to_owned).to_vec(),
+            style_notes: ["short", "warm", "no emoji"].map(str::to_owned).to_vec(),
+            ..Default::default()
+        };
+        let note = voice_note("Work", Some(&style));
+        assert_eq!(note, "Work — short · warm · de/en");
     }
 }

@@ -110,4 +110,7 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::ObAiPausedCalloutApple, "Apple Intelligence can sort your inbox, but drafting — and so voice training — needs a local server or a cloud provider.", "Apple Intelligence kann deinen Posteingang sortieren, aber für Entwürfe – und damit das Lernen deines Stils – brauchst du einen lokalen Server oder einen Cloud-Anbieter."),
     (StringKey::ObAiSetUp, "Set up AI", "KI einrichten"),
     (StringKey::ObAiPausedFootnote, "email works without AI — Ferris just sleeps", "E-Mail funktioniert auch ohne KI – nur Ferris schläft"),
+    (StringKey::AccountSignInFailed, "Sign-in failed. Please check your password.", "Anmeldung fehlgeschlagen. Bitte prüfe dein Passwort."),
+    (StringKey::AccountServerFailed, "Could not connect to the mail server. Please check the server and the port.", "Der Mailserver ist nicht erreichbar. Bitte prüfe Server und Port."),
+    (StringKey::AccountNameTaken, "Another account already has this name.", "Ein anderes Konto hat schon diesen Namen."),
 ];

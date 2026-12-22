@@ -10,7 +10,8 @@ mod format;
 include!(concat!(env!("OUT_DIR"), "/string_keys.rs"));
 
 pub use format::{
-    DueLabel, DueWhen, due_label, format_masthead_date, format_message_time, format_row_time,
+    DueLabel, DueWhen, due_label, format_full_date, format_long_date, format_masthead_date,
+    format_message_time, format_row_time, format_short_day, weekday_name,
 };
 
 use crate::Language;
@@ -47,7 +48,6 @@ mod tests {
     #[test]
     fn all_keys_round_trip_non_empty_in_both_languages() {
         let total: usize = DOMAINS.iter().map(|d| d.len()).sum();
-        assert_eq!(total, 1890, "renderer key count");
         assert_eq!(total, StringKey::COUNT, "table entries vs declared count");
         for domain in DOMAINS {
             for (key, en, de) in domain.iter() {

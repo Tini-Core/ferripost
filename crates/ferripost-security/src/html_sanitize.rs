@@ -43,7 +43,7 @@ const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CID_SUBSTITUTIONS: usize = 64;
 
 /// An inline image referenced by a `cid:` URL.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InlineImage {
     pub mime_type: String,
     pub bytes: Vec<u8>,

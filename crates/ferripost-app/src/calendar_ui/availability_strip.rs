@@ -1,402 +1,364 @@
-//! AvailabilityStrip and free-slot finder.
+//! Who is free on the day of the event, and the next time that suits everyone.
 
-use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone, Weekday};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use chrono::{Days, Local, NaiveDate, TimeZone};
+use ferripost_core::AppError;
 use ferripost_core::i18n::StringKey;
+use ferripost_dav::itip::BusyInterval;
 use gpui::prelude::*;
-use gpui::{Context, Div, FontWeight, div, px, rgb};
+use gpui::{App, Context, Div, FontWeight, Task, div, pattern_slash, px, relative, rgb, rgba};
 
-use crate::calendar_ui::event_editor::EventEditor;
+use super::editor_fields::tint_card;
+use super::event_editor::EventEditor;
+use super::free_slots::{Stretch, common_free_slot, is_tentative, local_hour, local_time};
+use crate::one_line::one_line;
 use crate::reader::ReaderEnv;
+use crate::theme::Palette;
+use crate::type_scale::TypeScale as _;
+use crate::ui_kit::Look;
 
-/// Working hours displayed on the horizontal bar (08:00–20:00).
-pub const STRIP_START_HOUR: i64 = 8;
-pub const STRIP_END_HOUR: i64 = 20;
-const WORK_START_MIN: i64 = 8 * 60;
-const WORK_END_MIN: i64 = 18 * 60;
-const SNAP_MINUTES: i64 = 15;
-const SEARCH_WORKDAYS: usize = 10;
+const FIRST_HOUR: u32 = 8;
+const LAST_HOUR: u32 = 20;
+const LOOK_AHEAD: Days = Days::new(21);
 
+/// Asks when the user and some guests are busy.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BusyInterval {
+pub struct BusyQuery {
+    pub account_id: i64,
+    pub guests: Vec<String>,
     pub start_utc: i64,
     pub end_utc: i64,
-    pub tentative: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AvailabilityStatus {
-    Ok,
-    Loading,
-    Unavailable,
+/// Guests without information are missing in `guests`.
+#[derive(Debug, Clone, Default)]
+pub struct BusyTimes {
+    pub own: Vec<BusyInterval>,
+    pub guests: HashMap<String, Vec<BusyInterval>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PersonAvailability {
-    pub email: String,
-    pub label: String,
-    pub is_self: bool,
-    pub status: AvailabilityStatus,
-    pub busy: Vec<BusyInterval>,
+pub type BusyLoader = Rc<dyn Fn(BusyQuery, &App) -> Task<Result<BusyTimes, AppError>>>;
+
+enum Shown {
+    Loading(#[allow(dead_code, reason = "dropping the task cancels it")] Task<()>),
+    Ready(BusyTimes),
+    Failed,
 }
 
-/// Merges overlapping or abutting intervals (preserving `tentative = false` when
-/// a definite busy block overlaps a tentative one).
-pub fn merge_intervals(mut intervals: Vec<BusyInterval>) -> Vec<BusyInterval> {
-    intervals.retain(|i| i.end_utc > i.start_utc);
-    intervals.sort_by_key(|i| (i.start_utc, i.end_utc));
-    let mut merged: Vec<BusyInterval> = Vec::new();
-    for cur in intervals {
-        if let Some(last) = merged.last_mut()
-            && cur.start_utc <= last.end_utc
-            && cur.tentative == last.tentative
-        {
-            last.end_utc = last.end_utc.max(cur.end_utc);
-            continue;
-        }
-        merged.push(cur);
+/// What the strip shows and what it waits for.
+#[derive(Default)]
+pub(super) struct Availability {
+    loader: Option<BusyLoader>,
+    day: Option<(BusyQuery, Shown)>,
+    search: Option<Task<()>>,
+    note: Option<String>,
+}
+
+impl EventEditor {
+    pub fn set_busy_loader(&mut self, loader: BusyLoader, cx: &mut Context<Self>) {
+        self.availability.loader = Some(loader);
+        cx.notify();
     }
-    merged
-}
 
-/// Returns up to `count` weekday dates starting from `from_date` (inclusive).
-pub fn working_day_starts(from_date: NaiveDate, count: usize) -> Vec<NaiveDate> {
-    let mut out = Vec::with_capacity(count);
-    let mut day = from_date;
-    while out.len() < count {
-        if !matches!(day.weekday(), Weekday::Sat | Weekday::Sun) {
-            out.push(day);
-        }
-        day += chrono::Duration::days(1);
+    /// Everyone but the user, in lower case. Empty without a calendar account
+    /// that could ask.
+    fn asked_guests(&self) -> Vec<String> {
+        let Some(info) = &self.scheduling_info else {
+            return Vec::new();
+        };
+        self.attendees
+            .iter()
+            .map(|guest| guest.email.to_lowercase())
+            .filter(|email| !info.my_addresses.contains(email))
+            .collect()
     }
-    out
-}
 
-/// Finds the next common free slot across all `people` (with `status == Ok`)
-/// within the next 10 workdays (08:00–18:00 local time), snapped to 15 minutes.
-pub fn find_common_free_slot(
-    people: &[PersonAvailability],
-    from_date: NaiveDate,
-    min_start_utc: i64,
-    duration_ms: i64,
-) -> Option<(NaiveDate, String)> {
-    let dur = duration_ms.max(15 * 60 * 1000);
-    let mut all_busy: Vec<(i64, i64)> = people
-        .iter()
-        .filter(|p| p.status == AvailabilityStatus::Ok)
-        .flat_map(|p| p.busy.iter().map(|b| (b.start_utc, b.end_utc)))
-        .collect();
-    all_busy.sort_by_key(|&(s, e)| (s, e));
-
-    let snap_ms = SNAP_MINUTES * 60 * 1000;
-    for day in working_day_starts(from_date, SEARCH_WORKDAYS) {
-        let day_start = local_ms(day, WORK_START_MIN)?;
-        let day_end = local_ms(day, WORK_END_MIN)?;
-        let mut cursor = day_start.max(min_start_utc);
-        // Round up to next 15-minute boundary.
-        let rem = (cursor - day_start).rem_euclid(snap_ms);
-        if rem != 0 {
-            cursor += snap_ms - rem;
-        }
-        while cursor + dur <= day_end {
-            let slot_end = cursor + dur;
-            if let Some(&(_, busy_end)) = all_busy
-                .iter()
-                .find(|&&(bs, be)| bs < slot_end && be > cursor)
-            {
-                cursor = busy_end;
-                let rem = (cursor - day_start).rem_euclid(snap_ms);
-                if rem != 0 {
-                    cursor += snap_ms - rem;
-                }
-            } else {
-                let dt = Local.timestamp_millis_opt(cursor).single()?;
-                return Some((dt.date_naive(), dt.format("%H:%M").to_string()));
-            }
-        }
-    }
-    None
-}
-
-fn local_ms(date: NaiveDate, minutes: i64) -> Option<i64> {
-    let h = (minutes / 60) as u32;
-    let m = (minutes % 60) as u32;
-    let naive = date.and_time(NaiveTime::from_hms_opt(h, m, 0)?);
-    Local
-        .from_local_datetime(&naive)
-        .earliest()
-        .map(|dt| dt.timestamp_millis())
-}
-
-/// Segment position on the 08:00–20:00 strip in normalized `[0.0, 1.0]` coordinates.
-#[derive(Debug, Clone, PartialEq)]
-pub struct StripSegment {
-    pub left: f32,
-    pub width: f32,
-    pub tentative: bool,
-}
-
-pub fn strip_segments(day: NaiveDate, busy: &[BusyInterval]) -> Vec<StripSegment> {
-    let Some(start) = local_ms(day, STRIP_START_HOUR * 60) else {
-        return Vec::new();
-    };
-    let Some(end) = local_ms(day, STRIP_END_HOUR * 60) else {
-        return Vec::new();
-    };
-    let span = (end - start).max(1) as f32;
-    merge_intervals(busy.to_vec())
-        .into_iter()
-        .filter_map(|b| {
-            let lo = b.start_utc.max(start);
-            let hi = b.end_utc.min(end);
-            (hi > lo).then_some(StripSegment {
-                left: (lo - start) as f32 / span,
-                width: ((hi - lo) as f32 / span).max(0.01),
-                tentative: b.tentative,
-            })
+    fn busy_query(&self, from: NaiveDate, until: NaiveDate) -> Option<BusyQuery> {
+        let guests = self.asked_guests();
+        (!guests.is_empty() && !self.form.all_day).then_some(())?;
+        Some(BusyQuery {
+            account_id: self.scheduling_info.as_ref()?.account_id,
+            guests,
+            start_utc: local_hour(from, 0)?,
+            end_utc: local_hour(until, 0)?,
         })
-        .collect()
-}
+    }
 
-pub fn event_marker_and_conflict(
-    day: NaiveDate,
-    event_start_utc: i64,
-    event_end_utc: i64,
-    people: &[PersonAvailability],
-) -> (Option<(f32, f32)>, bool) {
-    let conflict = people
-        .iter()
-        .filter(|p| p.status == AvailabilityStatus::Ok)
-        .any(|p| {
-            p.busy
-                .iter()
-                .any(|b| b.start_utc < event_end_utc && b.end_utc > event_start_utc)
+    /// Runs after each change of the editor and asks again when the day or the
+    /// guests are different.
+    pub(super) fn refresh_availability(&mut self, cx: &mut Context<Self>) {
+        let Some(loader) = self.availability.loader.clone() else {
+            return;
+        };
+        let day = self.form.start_date;
+        let query = day.succ_opt().and_then(|next| self.busy_query(day, next));
+        if self.availability.day.as_ref().map(|(shown, _)| shown) == query.as_ref() {
+            return;
+        }
+        self.availability.day = query.map(|query| {
+            let asked = loader(query.clone(), cx);
+            let task = cx.spawn(async move |editor, cx| {
+                let shown = match asked.await {
+                    Ok(times) => Shown::Ready(times),
+                    Err(_) => Shown::Failed,
+                };
+                let _ = editor.update(cx, |editor, cx| {
+                    if let Some((_, day)) = &mut editor.availability.day {
+                        *day = shown;
+                    }
+                    cx.notify();
+                });
+            });
+            (query, Shown::Loading(task))
         });
-    let (Some(start), Some(end)) = (
-        local_ms(day, STRIP_START_HOUR * 60),
-        local_ms(day, STRIP_END_HOUR * 60),
-    ) else {
-        return (None, conflict);
-    };
-    let span = (end - start).max(1) as f32;
-    let lo = event_start_utc.max(start);
-    let hi = event_end_utc.min(end);
-    let marker = (hi > lo).then_some(((lo - start) as f32 / span, (hi - lo) as f32 / span));
-    (marker, conflict)
+        cx.notify();
+    }
+
+    /// Moves the event to the next time at which everyone is free.
+    pub(super) fn find_free_slot(&mut self, cx: &mut Context<Self>) {
+        let now = Local::now();
+        let today = now.date_naive();
+        let until = today.checked_add_days(LOOK_AHEAD);
+        let query = until.and_then(|until| self.busy_query(today, until));
+        let (Some(loader), Some(query), Some((start, end)), None) = (
+            self.availability.loader.clone(),
+            query,
+            self.event_range(),
+            &self.availability.search,
+        ) else {
+            return;
+        };
+        let guests = query.guests.len();
+        let asked = loader(query, cx);
+        self.availability.note = None;
+        self.availability.search = Some(cx.spawn(async move |editor, cx| {
+            let found = asked.await;
+            let _ = editor.update(cx, |editor, cx| {
+                editor.availability.search = None;
+                editor.availability.note = match found {
+                    Ok(times) => {
+                        let busy = times.guests.values().flatten().chain(&times.own);
+                        let slot = common_free_slot(busy, end - start, now.timestamp_millis());
+                        match slot.and_then(|slot| Local.timestamp_millis_opt(slot).single()) {
+                            Some(slot) => {
+                                let time = slot.format("%H:%M").to_string();
+                                let form =
+                                    super::with_start(&editor.form, slot.date_naive(), &time);
+                                editor.set_form(form, cx);
+                                let unknown = guests - times.guests.len();
+                                let n = unknown.to_string();
+                                (unknown > 0)
+                                    .then(|| editor.env.fmt(StringKey::CvFbUnknown, &[("n", &n)]))
+                            }
+                            None => Some(editor.env.t(StringKey::CvFbNone).to_owned()),
+                        }
+                    }
+                    Err(_) => Some(editor.env.t(StringKey::CvFbFailed).to_owned()),
+                };
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn event_range(&self) -> Option<(i64, i64)> {
+        let start = local_time(self.form.start_date, &self.form.start_time)?;
+        let end = local_time(self.form.end_date, &self.form.end_time)?;
+        (start < end).then_some((start, end))
+    }
 }
 
-/// Renders the `AvailabilityStrip` for timed events with guests.
-pub fn render_availability_strip(
+pub(super) fn render_availability_strip(
     editor: &EventEditor,
-    env: &ReaderEnv,
+    look: Look,
     cx: &mut Context<EventEditor>,
 ) -> Option<Div> {
-    let form = editor.form();
-    if form.all_day {
-        return None;
-    }
-    let people = editor.availability();
-    if people.is_empty() {
-        return None;
-    }
-    let p = env.palette();
-    let day = form.start_date;
-    let (ev_start, ev_end) = form_utc_range(form)?;
-    let (marker, conflict) = event_marker_and_conflict(day, ev_start, ev_end, people);
-    let bar_w = 220.0_f32;
-    let any_loading = people
-        .iter()
-        .any(|r| r.status == AvailabilityStatus::Loading);
-    let can_jump = !editor.is_read_only() && !any_loading;
+    let env = &editor.env;
+    let p = look.palette;
+    let (_, shown) = editor.availability.day.as_ref()?;
+    let day = editor.form.start_date;
+    let window = (local_hour(day, FIRST_HOUR)?, local_hour(day, LAST_HOUR)?);
+    let event = editor
+        .event_range()
+        .and_then(|(start, end)| Stretch::of(start, end, window));
 
-    let mut rows: Vec<Div> = Vec::new();
-    for person in people {
-        let segs = strip_segments(day, &person.busy);
-        let note = match person.status {
-            AvailabilityStatus::Loading => Some(env.t(StringKey::CvFbLoading)),
-            AvailabilityStatus::Unavailable => Some(env.t(StringKey::CvFbUnavailable)),
-            AvailabilityStatus::Ok => None,
-        };
-        let mut track = div()
-            .relative()
-            .w(px(bar_w))
-            .h(px(12.))
-            .rounded_sm()
-            .bg(rgb(p.content))
-            .border_1()
-            .border_color(rgb(p.border));
-        for seg in segs {
-            track = track.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(seg.left * bar_w))
-                    .w(px((seg.width * bar_w).max(2.)))
-                    .bg(rgb(if seg.tentative {
-                        p.warning_subtle
-                    } else {
-                        p.text3
-                    })),
-            );
+    let bar = |busy: Option<&Vec<BusyInterval>>| match (shown, busy) {
+        (Shown::Loading(_), _) => note_bar(env, StringKey::CvFbLoading, false),
+        (_, None) => note_bar(env, StringKey::CvFbUnavailable, true),
+        (_, Some(busy)) => busy_bar(p, busy, event, window),
+    };
+    let times = match shown {
+        Shown::Ready(times) => Some(times),
+        Shown::Loading(_) | Shown::Failed => None,
+    };
+    let own = bar(times.map(|times| &times.own)).debug_selector(|| "fb-own".into());
+    let mine = &editor.scheduling_info.as_ref()?.my_addresses;
+    let guests = editor.attendees.iter().filter_map(|guest| {
+        let email = guest.email.to_lowercase();
+        if mine.contains(&email) {
+            return None;
         }
-        if let Some((ml, mw)) = marker {
-            track = track.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(ml * bar_w))
-                    .w(px((mw * bar_w).max(2.)))
-                    .border_1()
-                    .border_color(rgb(if conflict { p.danger } else { p.accent })),
-            );
-        }
-
-        let name = if person.is_self {
-            env.t(StringKey::CvYou).to_owned()
-        } else {
-            person.label.clone()
-        };
-
-        rows.push(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .w(px(88.))
-                        .text_xs()
-                        .text_color(rgb(p.text2))
-                        .overflow_x_hidden()
-                        .child(name),
-                )
-                .child(match note {
-                    Some(msg) => div().text_xs().text_color(rgb(p.text3)).child(msg),
-                    None => track,
-                }),
-        );
-    }
-
+        let name = guest.name.as_deref().unwrap_or(&guest.email);
+        let bar = bar(times.and_then(|times| times.guests.get(&email)));
+        Some(row(
+            p,
+            name,
+            bar.debug_selector(move || format!("fb-{email}")),
+        ))
+    });
+    let blocked = editor.availability.search.is_some() || matches!(shown, Shown::Failed);
     Some(
         div()
             .debug_selector(|| "availability-strip".into())
-            .mt_3()
-            .px_2p5()
-            .py_2()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(p.border))
-            .bg(rgb(p.raised))
-            .flex()
-            .flex_col()
-            .gap_1p5()
+            .mt(px(10.))
             .child(
                 div()
+                    .mb(px(5.))
+                    .fs_sm()
+                    .line_tight()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.text2))
+                    .child(env.t(StringKey::CvFbHead)),
+            )
+            .child(
+                tint_card(look)
                     .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(row(p, env.t(StringKey::CvYou), own))
+                    .children(guests)
+                    .child(row(p, "", axis(p))),
+            )
+            .child(
+                div()
+                    .mt(px(6.))
+                    .flex()
+                    .flex_wrap()
                     .items_center()
-                    .justify_between()
+                    .gap_x(px(12.))
+                    .gap_y(px(4.))
                     .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.text3))
-                            .child(env.t(StringKey::CvFbHead)),
-                    )
-                    .when(can_jump, |el| {
-                        el.child(
-                            div()
-                                .id("fb-next-slot")
-                                .debug_selector(|| "fb-next-slot".into())
-                                .cursor_pointer()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(p.accent))
-                                .on_click(cx.listener(|ed, _, _, cx| {
-                                    ed.jump_to_next_free_slot(cx);
+                        look.text_button("fb-next-slot", env.t(StringKey::CvFbNext))
+                            .when(blocked, |el| el.opacity(0.5).cursor_default())
+                            .when(!blocked, |el| {
+                                el.on_click(cx.listener(|editor, _, _, cx| {
+                                    editor.find_free_slot(cx);
                                 }))
-                                .child(env.t(StringKey::CvFbNext)),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().w(px(88.)))
-                    .child(
+                            }),
+                    )
+                    .children(editor.availability.note.clone().map(|note| {
                         div()
-                            .w(px(bar_w))
-                            .flex()
-                            .justify_between()
-                            .text_xs()
+                            .debug_selector(|| "fb-note".into())
+                            .fs_sm()
+                            .line_height(relative(1.45))
                             .text_color(rgb(p.text3))
-                            .child("08")
-                            .child("12")
-                            .child("16")
-                            .child("20"),
-                    ),
-            )
-            .children(rows)
-            .when(editor.no_free_slot_found(), |el| {
-                el.child(
-                    div()
-                        .debug_selector(|| "fb-no-slot".into())
-                        .text_xs()
-                        .text_color(rgb(p.text3))
-                        .child(env.t(StringKey::CvFbNone)),
-                )
-            }),
+                            .child(note)
+                    })),
+            ),
     )
 }
 
-pub fn form_utc_range(form: &crate::calendar_ui::types::EventForm) -> Option<(i64, i64)> {
-    let parse = |date: NaiveDate, hm: &str| -> Option<i64> {
-        let (h, m) = hm.split_once(':')?;
-        let mins = h.parse::<i64>().ok()? * 60 + m.parse::<i64>().ok()?;
-        local_ms(date, mins)
-    };
-    let s = parse(form.start_date, &form.start_time)?;
-    let e = parse(form.end_date, &form.end_time)?;
-    (e > s).then_some((s, e))
+fn row(p: &Palette, name: &str, content: Div) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex_none()
+                .w(px(84.))
+                .fs_xs()
+                .line_tight()
+                .text_color(rgb(p.text))
+                .child(one_line(name.to_owned())),
+        )
+        .child(content.flex_1().min_w_0())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn frame(p: &Palette) -> Div {
+    div()
+        .relative()
+        .h(px(14.))
+        .border_1()
+        .border_color(rgb(p.border))
+}
 
-    #[test]
-    fn finds_common_free_slot_skipping_busy_overlap() {
-        let day = NaiveDate::from_ymd_opt(2026, 12, 21).expect("monday");
-        let s9 = local_ms(day, 9 * 60).expect("9:00");
-        let s10 = local_ms(day, 10 * 60).expect("10:00");
-        let s1030 = local_ms(day, 10 * 60 + 30).expect("10:30");
-        let people = vec![
-            PersonAvailability {
-                email: "me@example.invalid".into(),
-                label: "Me".into(),
-                is_self: true,
-                status: AvailabilityStatus::Ok,
-                busy: vec![BusyInterval {
-                    start_utc: s9,
-                    end_utc: s10,
-                    tentative: false,
-                }],
-            },
-            PersonAvailability {
-                email: "alice@example.invalid".into(),
-                label: "Alice".into(),
-                is_self: false,
-                status: AvailabilityStatus::Ok,
-                busy: vec![BusyInterval {
-                    start_utc: s10,
-                    end_utc: s1030,
-                    tentative: false,
-                }],
-            },
-        ];
-        let found = find_common_free_slot(&people, day, s9, 30 * 60 * 1000);
-        assert_eq!(found, Some((day, "10:30".to_owned())));
-    }
+fn note_bar(env: &ReaderEnv, note: StringKey, striped: bool) -> Div {
+    let p = env.palette();
+    let stripes = pattern_slash(rgba((p.border << 8) | 0xb3).into(), 1., 4.);
+    frame(p)
+        .map(|el| match striped {
+            true => el.bg(stripes),
+            false => el.bg(rgb(p.content)),
+        })
+        .flex()
+        .items_center()
+        .px(px(6.))
+        .fs_xs()
+        .line_tight()
+        .text_color(rgb(p.text2))
+        .child(one_line(env.t(note).to_owned()))
+}
+
+fn busy_bar(p: &Palette, busy: &[BusyInterval], event: Option<Stretch>, window: (i64, i64)) -> Div {
+    let stretches: Vec<_> = busy
+        .iter()
+        .filter_map(|busy| {
+            let stretch = Stretch::of(busy.start_utc, busy.end_utc, window)?;
+            Some((stretch, is_tentative(busy)))
+        })
+        .collect();
+    let place = |stretch: Stretch| {
+        div()
+            .absolute()
+            .left(relative(stretch.from))
+            .w(relative(stretch.to - stretch.from))
+    };
+    frame(p)
+        .bg(rgb(p.content))
+        .children([0.25, 0.5, 0.75].map(|at| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(relative(at))
+                .w(px(1.))
+                .bg(rgb(p.border))
+        }))
+        .children(stretches.iter().map(|(stretch, tentative)| {
+            let fill = place(*stretch).top_0().bottom_0();
+            if *tentative {
+                fill.bg(pattern_slash(rgba((p.text2 << 8) | 0xb3).into(), 2., 2.))
+            } else {
+                fill.bg(rgba((p.text2 << 8) | 0x8c))
+            }
+        }))
+        .children(event.map(|event| {
+            let clash = stretches.iter().any(|(busy, _)| busy.overlaps(event));
+            let (line, fill) = if clash {
+                (p.accent, (p.accent << 8) | 0x24)
+            } else {
+                (p.border_strong, (p.text << 8) | 0x14)
+            };
+            place(event)
+                .top(px(-2.))
+                .bottom(px(-2.))
+                .border(px(1.5))
+                .border_color(rgb(line))
+                .bg(rgba(fill))
+        }))
+}
+
+/// The hours below the bars.
+fn axis(p: &Palette) -> Div {
+    div()
+        .flex()
+        .justify_between()
+        .h(px(10.))
+        .fs_xs()
+        .line_height(px(10.))
+        .text_color(rgb(p.text3))
+        .children(["08", "12", "16", "20"])
 }

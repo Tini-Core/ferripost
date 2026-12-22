@@ -223,7 +223,7 @@ fn list_pending_body_backfill_uses_partial_index() {
         }
     }
 
-    let pending = list_pending_body_backfill(&db, folder, 10, 5).expect("pending");
+    let pending = list_pending_body_backfill(&db, folder, 0, 10).expect("pending");
     assert_eq!(pending.len(), 2); // uid 1 and 3 (uid 2 has body)
     assert_eq!(pending[0].uid, 1);
     assert_eq!(pending[1].uid, 3);
@@ -266,4 +266,26 @@ fn apply_flag_updates_returns_changed_threads() {
     .expect("apply flags again");
     assert!(changed2.is_empty());
     tx.commit().expect("commit");
+}
+
+#[test]
+fn html_to_text_keeps_only_visible_text() {
+    for (html, expected) in [
+        ("<p>Hallo <b>Welt</b></p>", "Hallo Welt"),
+        (
+            "<html><head><title>x</title><style>p{color:red}</style></head><body>Text</body>",
+            "Text",
+        ),
+        ("a<script>var a = '<b>';</script>b", "a b"),
+        ("a<!-- <b>hidden</b> -->b", "a b"),
+        (
+            "Gr&uuml;&szlig;e &amp; mehr&nbsp;5&#8364; &unknown; &",
+            "Grüße & mehr 5€ &",
+        ),
+        ("1 < 2 und 3 > 2", "1 < 2 und 3 > 2"),
+        ("<style>never closed", ""),
+        ("Ende <a href=", "Ende"),
+    ] {
+        assert_eq!(html_to_text(html), expected, "{html}");
+    }
 }

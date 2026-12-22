@@ -1,17 +1,35 @@
 //! Writing style settings rows for Settings › Accounts
 
+use ferripost_core::Language;
 use ferripost_core::i18n::{self, StringKey, t};
-use gpui::{Context, Div, div, prelude::*, px, rgb};
+use gpui::{Context, Div, div, prelude::*, px};
 
 use super::SettingsView;
 use super::events::SettingsAction;
-use super::rows::{MIN_FONT, link_text, setting_row, switch_track};
+use super::rows::{NoteTone, example, link_text, note_line, setting_row, stack, switch_track};
+use crate::text_edit::TextField;
 use crate::theme::Palette;
+
+/// When the style was learned, in calendar days.
+fn freshness(lang: Language, at: i64) -> String {
+    let day = |ms| {
+        chrono::DateTime::from_timestamp_millis(ms)
+            .map(|time| time.with_timezone(&chrono::Local).date_naive())
+    };
+    let days = day(at)
+        .map(|day| (chrono::Local::now().date_naive() - day).num_days())
+        .unwrap_or(0);
+    match days {
+        ..=0 => t(lang, StringKey::UpdatedToday).to_owned(),
+        1 => t(lang, StringKey::UpdatedYesterday).to_owned(),
+        n => i18n::fmt(lang, StringKey::UpdatedDaysAgo, &[("n", &n.to_string())]),
+    }
+}
 
 pub fn render_writing_style_rows(
     view: &SettingsView,
     account_id: u64,
-    p: &Palette,
+    p: &'static Palette,
     cx: &mut Context<SettingsView>,
 ) -> Vec<Div> {
     let s = &view.state;
@@ -22,27 +40,18 @@ pub fn render_writing_style_rows(
         .cloned()
         .unwrap_or_default();
 
-    let learn_desc = if style.sample_count > 0 {
-        let mut parts = vec![i18n::fmt(
+    let mut learn_desc = match style.learned {
+        Some((replies, at)) => i18n::fmt(
             lang,
-            StringKey::Replies,
-            &[("n", &style.sample_count.to_string())],
-        )];
-        if !style.traits.is_empty() {
-            parts.push(
-                style
-                    .traits
-                    .iter()
-                    .take(4)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(" · "),
-            );
-        }
-        parts.join(" — ")
-    } else {
-        t(lang, StringKey::NoProfileYet).to_owned()
+            StringKey::SetStyleLearned,
+            &[("n", &replies.to_string()), ("when", &freshness(lang, at))],
+        ),
+        None => t(lang, StringKey::NoProfileYet).to_owned(),
     };
+    if !style.traits.is_empty() {
+        let traits: Vec<&str> = style.traits.iter().take(4).map(String::as_str).collect();
+        learn_desc = format!("{learn_desc} · {}", traits.join(", "));
+    }
 
     let mut rows = Vec::new();
 
@@ -57,7 +66,7 @@ pub fn render_writing_style_rows(
         false,
         s.focused_setting == "style",
         Some(
-            switch_track(p, s.theme, learn_on, false)
+            switch_track(p, learn_on, false)
                 .id(("style-learn", account_id))
                 .cursor_pointer()
                 .debug_selector(move || format!("style-learn-{account_id}"))
@@ -78,94 +87,56 @@ pub fn render_writing_style_rows(
         None,
     ));
 
-    // 2. Writing style instructions (editable)
-    let editing_instr = view.style_instr_editing == Some(account_id);
-    let instr_val = style.instructions.clone();
+    // 2. The user's own rules
+    let hint = if view.rules_saved == Some(account_id) {
+        StringKey::VoiceRulesSaved
+    } else {
+        StringKey::SetStyleRulesDesc
+    };
+    let rules = TextField::bound(
+        &view.field(format!("style-rules-{account_id}"), cx),
+        &style.instructions,
+        p,
+        cx,
+        move |v, text, cx| v.type_style_rules(account_id, text, cx),
+    )
+    .placeholder(t(lang, StringKey::VoiceRulesPh))
+    .placeholder_color(p.text2)
+    .multiline()
+    .filled();
     rows.push(setting_row(
         p,
         lang,
         "styleRules",
         t(lang, StringKey::VoiceRulesLabel),
-        Some(t(lang, StringKey::SetStyleRulesDesc)),
+        Some(t(lang, hint)),
         false,
         s.focused_setting == "styleRules",
+        None,
         Some(
-            div()
-                .id(("style-instr-toggle", account_id))
-                .cursor_pointer()
-                .on_click(cx.listener(move |v, _, window, cx| {
-                    v.toggle_style_instructions(account_id, window, cx);
-                }))
-                .child(link_text(
-                    p,
-                    t(
-                        lang,
-                        if editing_instr {
-                            StringKey::SetDone
-                        } else {
-                            StringKey::SetEdit
-                        },
-                    ),
-                    false,
-                    false,
-                ))
+            stack()
+                .debug_selector(move || format!("style-rules-{account_id}"))
+                .child(rules)
                 .into_any_element(),
         ),
-        editing_instr.then(|| {
-            div()
-                .id(("style-instr-input", account_id))
-                .debug_selector(move || format!("style-instr-input-{account_id}"))
-                .track_focus(&view.style_instr_focus)
-                .w_full()
-                .mt_1()
-                .p_2()
-                .rounded_md()
-                .border_1()
-                .border_color(rgb(p.accent))
-                .bg(rgb(p.raised))
-                .text_size(px(MIN_FONT))
-                .text_color(rgb(if instr_val.is_empty() {
-                    p.text3
-                } else {
-                    p.text
-                }))
-                .cursor_text()
-                .on_click(cx.listener(|v, _, window, _| {
-                    window.focus(&v.style_instr_focus);
-                }))
-                .on_key_down(cx.listener(move |v, ev: &gpui::KeyDownEvent, _, cx| {
-                    v.handle_style_instr_key(account_id, ev, cx);
-                }))
-                .child(if instr_val.is_empty() {
-                    t(lang, StringKey::VoiceRulesPh).to_owned()
-                } else {
-                    instr_val
-                })
-                .into_any_element()
-        }),
     ));
 
     // 3. Expert row: Sample reply + Relearn now
     if s.expert {
         let relearning = style.relearning;
-        let preview_el = style
-            .preview_reply
-            .clone()
-            .or(style.status_note.clone())
-            .map(|txt| {
-                div()
-                    .w_full()
-                    .mt_1()
-                    .pl_3()
-                    .py_1()
-                    .border_l_2()
-                    .border_color(rgb(p.accent))
-                    .text_size(px(MIN_FONT))
-                    .italic()
-                    .text_color(rgb(p.text2))
-                    .child(txt)
-                    .into_any_element()
-            });
+        let previewing = style.previewing;
+        let failure = style
+            .failure
+            .as_deref()
+            .map(|text| note_line(p, text, NoteTone::Danger));
+        let sample = style.preview_reply.as_deref().map(|text| example(p, text));
+        let below = (failure.is_some() || sample.is_some()).then(|| {
+            div()
+                .mt(px(-10.))
+                .children(failure)
+                .children(sample)
+                .into_any_element()
+        });
         rows.push(setting_row(
             p,
             lang,
@@ -178,22 +149,37 @@ pub fn render_writing_style_rows(
                 div()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap(px(4.))
                     .child(
                         div()
                             .id(("style-preview", account_id))
                             .debug_selector(move || format!("style-preview-{account_id}"))
                             .cursor_pointer()
-                            .on_click(cx.listener(move |_, _, _, cx| {
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                if previewing {
+                                    return;
+                                }
+                                let style = v.writing_styles.entry(account_id).or_default();
+                                style.previewing = true;
+                                style.preview_reply = None;
+                                style.failure = None;
                                 cx.emit(SettingsAction::PreviewStyle {
                                     account_id: account_id as i64,
                                 });
+                                cx.notify();
                             }))
                             .child(link_text(
                                 p,
-                                t(lang, StringKey::SetSampleReply),
+                                t(
+                                    lang,
+                                    if previewing {
+                                        StringKey::PreviewRunning
+                                    } else {
+                                        StringKey::SetSampleReply
+                                    },
+                                ),
                                 false,
-                                false,
+                                previewing,
                             )),
                     )
                     .child(
@@ -216,7 +202,7 @@ pub fn render_writing_style_rows(
                                 t(
                                     lang,
                                     if relearning {
-                                        StringKey::SetChecking
+                                        StringKey::Reading
                                     } else {
                                         StringKey::SetRelearnNow
                                     },
@@ -227,7 +213,7 @@ pub fn render_writing_style_rows(
                     )
                     .into_any_element(),
             ),
-            preview_el,
+            below,
         ));
     }
 

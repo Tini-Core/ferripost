@@ -335,54 +335,44 @@ pub fn next_due_timestamp(db: &Connection) -> Result<Option<i64>> {
     Ok(row.flatten())
 }
 
-/// Recover rows that were `sending` at shutdown: if the Message-ID is in
-/// the local Sent folder they are `sent`, otherwise `unknown`.
-pub fn recover_interrupted_outbox(db: &Connection) -> Result<Vec<(i64, OutboxState)>> {
-    let rows: Vec<(i64, i64, Option<String>, String)> = {
-        let mut stmt = db.prepare(
-            "SELECT id, account_id, message_id, state FROM outbox
-             WHERE state IN ('sending', 'unknown')",
-        )?;
-        stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, Option<String>>(2)?,
-                r.get::<_, String>(3)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-    };
-
-    let mut notifications = Vec::new();
-    for (id, account_id, message_id, state) in rows {
-        let in_sent = match &message_id {
-            Some(mid) => {
-                let bare = mid.trim_start_matches('<').trim_end_matches('>');
-                let found: Option<i64> = db
-                    .query_row(
-                        "SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id
-                         WHERE m.account_id = ?1 AND f.special_use = '\\Sent'
-                           AND m.message_id IN (?2, ?3) LIMIT 1",
-                        params![account_id, bare, format!("<{bare}>")],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                found.is_some()
-            }
+/// Settles rows that were `sending` at shutdown: `sent` when the Message-ID
+/// is in the local Sent folder, otherwise `unknown`. A row that is already
+/// `unknown` turns to `sent` once its copy shows up there. Returns the rows
+/// that changed, each with whether the copy was found.
+pub fn recover_interrupted_outbox(db: &Connection) -> Result<Vec<(OutboxRecord, bool)>> {
+    let rows = db
+        .prepare(&format!(
+            "SELECT {OUTBOX_COLS} FROM outbox WHERE state IN ('sending', 'unknown')"
+        ))?
+        .query_map([], row_to_outbox)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut settled = Vec::new();
+    for row in rows {
+        let in_sent = match &row.message_id {
+            Some(id) => is_in_sent_folder(db, row.account_id, id)?,
             None => false,
         };
         if in_sent {
-            mark_outbox_sent(db, id)?;
-            notifications.push((id, OutboxState::Sent));
-        } else if state == "sending" {
-            mark_outbox_unknown(db, id, "Versand unterbrochen — Ausgang ungewiss")?;
-            notifications.push((id, OutboxState::Unknown));
+            mark_outbox_sent(db, row.id)?;
+        } else if row.state == OutboxState::Sending {
+            mark_outbox_unknown(db, row.id, "interrupted while sending")?;
         } else {
-            notifications.push((id, OutboxState::Unknown));
+            continue;
         }
+        settled.push((row, in_sent));
     }
-    Ok(notifications)
+    Ok(settled)
+}
+
+fn is_in_sent_folder(db: &Connection, account_id: i64, message_id: &str) -> Result<bool> {
+    let bare = message_id.trim_start_matches('<').trim_end_matches('>');
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id
+          WHERE m.account_id = ?1 AND f.special_use = '\\Sent'
+            AND m.message_id IN (?2, ?3))",
+        params![account_id, bare, format!("<{bare}>")],
+        |row| row.get(0),
+    )?)
 }
 
 // ---------------------------------------------------------------------------
@@ -453,6 +443,7 @@ const OP_COLS: &str =
 
 /// Maximum op attempts before dead-lettering.
 pub const MAX_OP_ATTEMPTS: i64 = 10;
+const DEAD_OP_RETENTION_MS: i64 = 14 * 24 * 3_600_000;
 
 /// Base delay for the persisted op backoff (doubles per attempt).
 pub const OP_RETRY_BASE_MS: i64 = 1_000;
@@ -466,6 +457,19 @@ impl OpQueueRecord {
     pub fn next_attempt_at(&self) -> Option<i64> {
         let payload: serde_json::Value = serde_json::from_str(&self.payload_json).ok()?;
         payload.get("nextAttemptAt")?.as_i64()
+    }
+
+    /// The messages the op changes, as folder and UID.
+    pub fn targets(&self) -> Vec<(i64, i64)> {
+        let payload: serde_json::Value =
+            serde_json::from_str(&self.payload_json).unwrap_or_default();
+        let (Some(folder), Some(uids)) = (payload["folderId"].as_i64(), payload["uids"].as_array())
+        else {
+            return Vec::new();
+        };
+        uids.iter()
+            .filter_map(|uid| Some((folder, uid.as_i64()?)))
+            .collect()
     }
 }
 
@@ -546,7 +550,14 @@ pub fn list_ready_ops(db: &Connection, account_id: i64, now_ms: i64) -> Result<V
     let mut uidvalidity_cache: std::collections::HashMap<i64, Option<i64>> =
         std::collections::HashMap::new();
     let mut ready = Vec::new();
+    // Changes to one message keep their order: while one of them waits for
+    // its next try, the later ones wait too.
+    let mut waiting = std::collections::HashSet::new();
     for op in rows {
+        let targets = op.targets();
+        if targets.iter().any(|target| waiting.contains(target)) {
+            continue;
+        }
         let Ok(payload) = serde_json::from_str::<serde_json::Value>(&op.payload_json) else {
             continue; // malformed legacy payload: not dispatchable
         };
@@ -559,6 +570,7 @@ pub fn list_ready_ops(db: &Connection, account_id: i64, now_ms: i64) -> Result<V
             .and_then(|v| v.as_i64())
             .unwrap_or(0);
         if next_attempt_at > now_ms {
+            waiting.extend(targets);
             continue;
         }
         // UIDVALIDITY enforcement for UID-dependent kinds.
@@ -625,6 +637,7 @@ pub fn record_op_failure(db: &Connection, id: i64, error: &str, now_ms: i64) -> 
         return Ok(false);
     };
     if status == "dead" {
+        fetch_again_after_dead_op(db, id)?;
         return Ok(true);
     }
     // Persist the backoff into the payload JSON (only for object payloads).
@@ -655,12 +668,57 @@ pub fn mark_op_done(db: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Why a queued change never reached the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeadReason {
+    /// Refused too often, or not readable.
+    Attempts,
+    /// The server rebuilt the folder; the UIDs mean other messages now.
+    Uidvalidity,
+    /// There is no Archive or Trash folder to move to.
+    NoTarget,
+    FolderGone,
+}
+
+impl DeadReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Attempts => "attempts",
+            Self::Uidvalidity => "uidvalidity",
+            Self::NoTarget => "no-target",
+            Self::FolderGone => "folder-gone",
+        }
+    }
+
+    /// Reads the reason back from `last_error`, where it stands in front.
+    pub fn of(last_error: &str) -> Self {
+        [Self::Uidvalidity, Self::NoTarget, Self::FolderGone]
+            .into_iter()
+            .find(|reason| last_error.starts_with(reason.as_str()))
+            .unwrap_or(Self::Attempts)
+    }
+}
+
 /// Dead-letter an op: mark it `dead` with a reason so it stays traceable.
-pub fn dead_letter_op(db: &Connection, id: i64, reason: &str) -> Result<()> {
-    let truncated: String = reason.chars().take(500).collect();
+pub fn dead_letter_op(db: &Connection, id: i64, reason: DeadReason, detail: &str) -> Result<()> {
     db.execute(
         "UPDATE op_queue SET status = 'dead', last_error = ?1 WHERE id = ?2",
-        params![truncated, id],
+        params![format!("{}: {detail}", reason.as_str()), id],
+    )?;
+    fetch_again_after_dead_op(db, id)
+}
+
+/// A move removes the local rows right away. When the server never carries it
+/// out, the folder is read again from there, so the mail shows up again.
+fn fetch_again_after_dead_op(db: &Connection, op_id: i64) -> Result<()> {
+    db.execute(
+        "UPDATE folders SET uidnext = min(uidnext, wanted.uid)
+         FROM (SELECT json_extract(o.payload_json, '$.folderId') AS folder_id,
+                      (SELECT min(value) FROM json_each(o.payload_json, '$.uids')) AS uid
+               FROM op_queue o
+               WHERE o.id = ?1 AND o.kind IN ('move', 'delete') AND json_valid(o.payload_json)) wanted
+         WHERE folders.id = wanted.folder_id AND wanted.uid > 0",
+        params![op_id],
     )?;
     Ok(())
 }
@@ -678,13 +736,45 @@ pub fn list_dead_ops(db: &Connection, account_id: i64) -> Result<Vec<OpQueueReco
     Ok(rows)
 }
 
-/// Purge dead ops older than the retention window.
-pub fn purge_old_dead_ops(db: &Connection, older_than_ms: i64) -> Result<usize> {
-    let changed = db.execute(
+/// Marks changes that can never be sent as dead, and forgets dead ones after
+/// two weeks.
+pub fn bury_undeliverable_ops(db: &Connection, account_id: i64, now_ms: i64) -> Result<()> {
+    db.execute(
         "DELETE FROM op_queue WHERE status = 'dead' AND created_at < ?1",
-        params![older_than_ms],
+        params![now_ms - DEAD_OP_RETENTION_MS],
     )?;
-    Ok(changed)
+    let lost = db
+        .prepare(
+            "SELECT o.id, CASE WHEN f.id IS NULL THEN 1 ELSE 0 END
+             FROM op_queue o LEFT JOIN folders f
+               ON f.id = json_extract(o.payload_json, '$.folderId')
+             WHERE o.account_id = ?1 AND o.status = 'pending' AND o.kind != 'append'
+               AND json_valid(o.payload_json)
+               AND json_extract(o.payload_json, '$.folderId') IS NOT NULL
+               AND (f.id IS NULL
+                    OR f.uidvalidity != json_extract(o.payload_json, '$.uidValidity'))",
+        )?
+        .query_map(params![account_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, bool)>>>()?;
+    for (id, gone) in lost {
+        let reason = if gone {
+            DeadReason::FolderGone
+        } else {
+            DeadReason::Uidvalidity
+        };
+        dead_letter_op(db, id, reason, "found while sending")?;
+    }
+    let broken = db
+        .prepare(
+            "SELECT id FROM op_queue
+             WHERE account_id = ?1 AND status = 'pending' AND NOT json_valid(payload_json)",
+        )?
+        .query_map(params![account_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    for id in broken {
+        dead_letter_op(db, id, DeadReason::Attempts, "unreadable")?;
+    }
+    Ok(())
 }
 
 /// Run a function inside a transaction on the connection.

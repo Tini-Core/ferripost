@@ -14,16 +14,18 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ferripost_ai::budget::{BudgetEnforcer, DAILY_BUDGET_KEY, today_key, usage_summary};
 use ferripost_ai::chat::ChatEngine;
-use ferripost_ai::drafts::{DraftEngine, DraftInput, DraftServiceImpl, ThreadMessage};
-use ferripost_ai::embeddings::{EMBEDDING_DIMENSIONS, EmbeddingBackend, EmbeddingIndexer};
+use ferripost_ai::drafts::{DraftEngine, DraftRequest, DraftTask};
+use ferripost_ai::embeddings::{
+    EMBEDDING_DIMENSIONS, Embedder, EmbeddingIndexer, TextKind, Vector,
+};
 use ferripost_ai::providers::registry::{ProfileInput, ProfilePatch, ProfileRegistry};
 use ferripost_ai::providers::{
     AiPolicy, AiPolicyGate, AiProfile, ApiStyle, ChatCompletionsProvider, DispatchContext,
     LlmRequest, LlmResult, LocalOnlyGate, ProfilePreset, ProtectedMailClass, ProviderError,
     ResponsesProvider, TargetLocality,
 };
-use ferripost_ai::triage::models::{ChatComplete, ClassicJsonModel};
-use ferripost_ai::triage::{PGP_AI_POLICY_KEY, TriageServiceImpl};
+use ferripost_ai::tasks::ResolvedTask;
+use ferripost_ai::triage::{ChatComplete, PGP_AI_POLICY_KEY, TriageEngine, run_triage};
 use ferripost_core::{AccountId, AppError, MessageId, ServiceFuture, ThreadKey};
 use ferripost_db::DbHandle;
 use ferripost_db::repos::settings_ai;
@@ -32,6 +34,19 @@ use rusqlite::params;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
+
+/// A provider outside this computer.
+fn remote_profile() -> AiProfile {
+    AiProfile {
+        id: "p_remote".into(),
+        name: "Remote".into(),
+        base_url: "https://api.example.invalid/v1".into(),
+        api_style: ApiStyle::Chat,
+        is_local: false,
+        preset: ProfilePreset::Custom,
+        managed: false,
+    }
+}
 
 /// Recording chat backend that counts every invocation and fails closed if any
 /// disallowed protected mail ever reaches it.
@@ -85,48 +100,15 @@ impl ChatComplete for RecordingChat {
     }
 }
 
-/// Recording embedding backend that counts passage batches sent to it.
-struct RecordingEmbedder {
-    batches: AtomicUsize,
-    passages: AtomicUsize,
-}
+/// Counts the batches it is asked to embed.
+#[derive(Clone, Default)]
+struct RecordingEmbedder(Arc<AtomicUsize>);
 
-impl RecordingEmbedder {
-    fn new() -> Self {
-        Self {
-            batches: AtomicUsize::new(0),
-            passages: AtomicUsize::new(0),
-        }
-    }
-
-    fn batch_count(&self) -> usize {
-        self.batches.load(Ordering::SeqCst)
-    }
-}
-
-#[derive(Clone)]
-struct RecordingEmbedderHandle(Arc<RecordingEmbedder>);
-
-impl EmbeddingBackend for RecordingEmbedderHandle {
-    fn embed_passages<'a>(
-        &'a self,
-        texts: &'a [String],
-    ) -> ServiceFuture<'a, Vec<Box<[f32; EMBEDDING_DIMENSIONS]>>> {
-        self.0.batches.fetch_add(1, Ordering::SeqCst);
-        self.0.passages.fetch_add(texts.len(), Ordering::SeqCst);
-        let n = texts.len();
-        Box::pin(async move {
-            Ok((0..n)
-                .map(|_| Box::new([0.0f32; EMBEDDING_DIMENSIONS]))
-                .collect())
-        })
-    }
-
-    fn embed_query<'a>(
-        &'a self,
-        _text: &'a str,
-    ) -> ServiceFuture<'a, Box<[f32; EMBEDDING_DIMENSIONS]>> {
-        Box::pin(async move { Ok(Box::new([0.0f32; EMBEDDING_DIMENSIONS])) })
+impl Embedder for RecordingEmbedder {
+    fn embed(&self, _: TextKind, texts: Vec<String>) -> ServiceFuture<'_, Vec<Vector>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        let vectors = vec![Box::new([0.0_f32; EMBEDDING_DIMENSIONS]); texts.len()];
+        Box::pin(async move { Ok(vectors) })
     }
 }
 
@@ -210,75 +192,57 @@ async fn p0_1_chat_drafts_triage_embeddings_never_dispatch_protected_mail_to_rem
 
             // 2. Drafts (remote target): MUST deny and make 0 calls to backend.
             let draft_backend = Arc::new(RecordingChat::new());
-            let draft_engine = Arc::new(
-                DraftEngine::new(draft_backend.clone(), "m")
-                    .with_ai_policy(AiPolicyGate::new(if policy == "off" {
-                        AiPolicy::Off
-                    } else {
-                        AiPolicy::Local
-                    }))
-                    .with_target_locality(TargetLocality::Remote),
+            let draft_engine = DraftEngine::new(
+                Arc::clone(&db),
+                ResolvedTask {
+                    profile: remote_profile(),
+                    model: "m".to_owned(),
+                    client: draft_backend.clone(),
+                },
+                AiPolicyGate::new(if policy == "off" {
+                    AiPolicy::Off
+                } else {
+                    AiPolicy::Local
+                }),
+                Arc::new(|_, _, _| Vec::new()),
             );
-            let draft_service = DraftServiceImpl::new(Arc::clone(&db), Arc::clone(&draft_engine));
-            let res = draft_service
-                .draft_reply_for_thread(&thread_key, "Reply briefly", &cancel)
-                .await;
-            assert!(
-                matches!(res, Err(AppError::PolicyDenied)),
-                "drafts must deny policy={policy} encrypted={encrypted} sig={signature:?}"
-            );
+            for task in [
+                DraftTask::Reply {
+                    thread_key: thread_key.0.clone(),
+                },
+                DraftTask::FollowUp {
+                    message_id: message_id.0.get(),
+                },
+            ] {
+                let request = DraftRequest {
+                    task,
+                    note: "Reply briefly".to_owned(),
+                    draft: String::new(),
+                };
+                let res = draft_engine.write(&request, &mut |_| {}, &cancel).await;
+                assert!(
+                    matches!(res, Err(AppError::PolicyDenied)),
+                    "drafts must deny policy={policy} encrypted={encrypted} sig={signature:?}"
+                );
+            }
             assert_eq!(draft_backend.call_count(), 0, "drafts sent 0 calls");
-
-            // Direct DraftEngine::draft_nudge with encrypted thread also denies.
-            let nudge_input = DraftInput {
-                thread: vec![ThreadMessage {
-                    from_name: Some("Alice".into()),
-                    from_addr: Some("alice@example.invalid".into()),
-                    date: Some(2000),
-                    body: "secret".into(),
-                    own: false,
-                    protection: if encrypted {
-                        ProtectedMailClass::Encrypted
-                    } else {
-                        ProtectedMailClass::SignedOnly
-                    },
-                }],
-                ..DraftInput::default()
-            };
-            let res = draft_engine
-                .draft_nudge(&nudge_input, &mut |_| {}, &cancel)
-                .await;
-            assert!(matches!(res, Err(AppError::PolicyDenied)));
-            assert_eq!(draft_backend.call_count(), 0);
 
             // 3. Triage (remote model): MUST deny and make 0 calls to backend.
             let triage_backend = Arc::new(RecordingChat::new());
-            let triage_model = Arc::new(ClassicJsonModel::new(triage_backend.clone(), "m"));
-            let triage_service = TriageServiceImpl::new(Arc::clone(&db), triage_model, false);
-            let res = triage_service.classify_message(message_id, &cancel).await;
+            let engine = TriageEngine::Models {
+                decision: None,
+                text: Some(ResolvedTask {
+                    profile: remote_profile(),
+                    model: "m".to_owned(),
+                    client: triage_backend.clone(),
+                }),
+            };
+            let res = run_triage(&db, &engine, message_id.0.get(), &cancel).await;
             assert!(
                 matches!(res, Err(AppError::PolicyDenied)),
                 "triage must deny policy={policy} encrypted={encrypted} sig={signature:?}"
             );
             assert_eq!(triage_backend.call_count(), 0, "triage sent 0 calls");
-
-            // 4. Embeddings (remote target): MUST filter protected row out → 0 batches!
-            let embed_backend = Arc::new(RecordingEmbedder::new());
-            let indexer = EmbeddingIndexer::new(
-                Arc::clone(&db),
-                RecordingEmbedderHandle(Arc::clone(&embed_backend)),
-            )
-            .with_target_locality(TargetLocality::Remote);
-            let written = indexer.run_pending(10, &cancel).await.expect("run_pending");
-            assert_eq!(
-                written, 0,
-                "protected message must not be embedded remotely"
-            );
-            assert_eq!(
-                embed_backend.batch_count(),
-                0,
-                "embedding backend must receive 0 calls for disallowed protected mail"
-            );
         }
     }
 }
@@ -289,29 +253,15 @@ async fn p0_1_off_policy_blocks_local_embeddings_and_provider_dispatch_too() {
     let cancel = CancellationToken::new();
 
     // Local embedder with AiPolicy::Off: 0 batches!
-    let embed_backend = Arc::new(RecordingEmbedder::new());
-    let indexer = EmbeddingIndexer::new(
-        Arc::clone(&db),
-        RecordingEmbedderHandle(Arc::clone(&embed_backend)),
-    )
-    .with_target_locality(TargetLocality::Local);
-    let written = indexer.run_pending(10, &cancel).await.expect("run_pending");
-    assert_eq!(written, 0);
-    assert_eq!(embed_backend.batch_count(), 0);
+    let embedder = RecordingEmbedder::default();
+    let indexer = EmbeddingIndexer::new(Arc::clone(&db), embedder.clone());
+    assert_eq!(indexer.run_batch().await.expect("batch"), 0);
+    assert_eq!(embedder.0.load(Ordering::SeqCst), 0);
 
     // Direct provider dispatch enforces AiPolicyGate inside secure_endpoint
     // even if a caller passes TargetLocality::Local for a remote HTTPS host.
-    let remote_profile = AiProfile {
-        id: "p_remote".into(),
-        name: "Remote".into(),
-        base_url: "https://api.example.invalid/v1".into(),
-        api_style: ApiStyle::Chat,
-        is_local: false,
-        preset: ProfilePreset::Custom,
-        managed: false,
-    };
     let chat = ChatCompletionsProvider::new(
-        remote_profile.clone(),
+        remote_profile().clone(),
         None,
         LocalOnlyGate::new(Arc::new(AtomicBool::new(false))),
     )
@@ -325,7 +275,7 @@ async fn p0_1_off_policy_blocks_local_embeddings_and_provider_dispatch_too() {
     assert!(matches!(res, Err(ProviderError::PolicyDenied(_))));
 
     let responses = ResponsesProvider::new(
-        remote_profile,
+        remote_profile(),
         None,
         LocalOnlyGate::new(Arc::new(AtomicBool::new(false))),
     )

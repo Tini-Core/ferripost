@@ -60,7 +60,9 @@ fn is_embedding_model(name: &str) -> bool {
 /// Identifies models intended for System-One yes/no decisions (e.g. `clef-flash`).
 pub fn is_decision_model_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.contains("clef-flash") || lower.contains("noul") || lower.starts_with("decision")
+    ["clef", "nimble", "tev1"]
+        .iter()
+        .any(|family| lower.contains(family))
 }
 
 /// Parses an approximate parameter count in billions from a model tag (e.g. `qwen2.5:7b` -> `7.0`).
@@ -224,7 +226,7 @@ pub async fn detect_with_probes(
     probes: &[Probe],
     cancel: &CancellationToken,
 ) -> Vec<DetectedLocalServer> {
-    let Ok(client) = ai_http_client(LOCAL_PROBE_TIMEOUT) else {
+    let Ok(client) = ai_http_client("http://127.0.0.1", LOCAL_PROBE_TIMEOUT) else {
         return Vec::new();
     };
     let futures = probes.iter().map(|probe| probe_one(&client, probe, cancel));

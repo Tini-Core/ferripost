@@ -1,347 +1,335 @@
+use super::domains::{is_homoglyph_host, lookalike_brand, same_domain};
 use super::*;
 
-fn analyzer() -> LocalThreatAnalyzer {
-    LocalThreatAnalyzer::new()
+fn from(name: &str, address: &str) -> ThreatInput {
+    ThreatInput {
+        sender_name: Some(name.to_owned()),
+        sender_address: Some(address.to_owned()),
+        ..ThreatInput::default()
+    }
 }
 
-/// Assembles a string from fragments (payloads are often built dynamically).
-fn asm(parts: &[&str]) -> String {
-    parts.concat()
+fn with_html(html: &str) -> ThreatInput {
+    ThreatInput {
+        html: html.to_owned(),
+        text: "x".repeat(200),
+        ..from("Bob", "bob@example.com")
+    }
 }
 
-fn brands() -> HashMap<String, Vec<String>> {
-    let mut m = HashMap::new();
-    m.insert("paypal".to_string(), vec!["paypal.com".to_string()]);
-    m
+fn codes(input: &ThreatInput) -> Vec<String> {
+    mail_signals(input).codes()
+}
+
+fn assess(input: &ThreatInput) -> ThreatAssessment {
+    ThreatAssessment::new(mail_signals(input), None, false)
 }
 
 #[test]
-fn clean_mail_is_clear() {
+fn an_ordinary_mail_has_no_signals() {
     let input = ThreatInput {
-        sender_name: Some("Bob".to_string()),
-        sender_address: Some("bob@example.com".to_string()),
+        subject: "Lunch tomorrow?".to_owned(),
+        text: "Are you free at noon?".to_owned(),
         spf: AuthResult::Pass,
         dkim: AuthResult::Pass,
         dmarc: AuthResult::Pass,
-        subject: "Lunch tomorrow?".to_string(),
-        text: "Are you free at noon?".to_string(),
-        ..Default::default()
+        ..from("Bob", "bob@example.com")
     };
-    let a = analyzer().assess(&input);
-    assert!(
-        a.level == ThreatLevel::Clear,
-        "expected Clear, score {}",
-        a.score
-    );
-    assert!(a.signals.is_empty());
+    assert_eq!(mail_signals(&input), MailSignals::default());
+    assert_eq!(assess(&input).phishing.level, ThreatLevel::Clear);
 }
 
 #[test]
-fn reply_to_mismatch_is_suspicious() {
+fn an_organization_newsletter_with_unsubscribe_text_stays_clear() {
     let input = ThreatInput {
-        sender_address: Some("alice@corp.example".to_string()),
-        reply_to: Some("bob@evil.example".to_string()),
-        ..Default::default()
+        subject: "Our March digest".to_owned(),
+        ..with_html(r#"<a href="https://news.example.com/x">Read more</a>"#)
     };
-    let a = analyzer().assess(&input);
-    assert!(a.level == ThreatLevel::Suspicious, "score {}", a.score);
+    assert!(codes(&input).is_empty());
+}
+
+#[test]
+fn sender_checks() {
+    let mut reply = from("Alice", "alice@corp.example");
+    reply.reply_to = vec!["bob@evil.example".to_owned()];
+    assert_eq!(codes(&reply), ["reply_to_differs"]);
+    reply.reply_to = vec!["bob@mail.corp.example".to_owned()];
+    assert!(codes(&reply).is_empty());
+
+    for (name, address, expected) in [
+        (
+            "service@bank.example",
+            "x@evil.example",
+            "display_name_domain",
+        ),
+        ("PayPal Service", "service@gmail.com", "brand_freemail"),
+        (
+            "PayPal Service",
+            "service@evil.example",
+            "brand_other_domain",
+        ),
+        ("Anna Berg, CEO", "anna@gmx.de", "executive_freemail"),
+        ("Support", "x@paypa1.com", "lookalike_sender"),
+        ("Support", "x@xn--pypal-4ve.com", "homoglyph_sender"),
+    ] {
+        assert_eq!(codes(&from(name, address)), [expected], "{name} {address}");
+    }
+    for (name, address) in [
+        ("PayPal", "service@mail.paypal.com"),
+        ("Support", "x@paypal-community.com"),
+        ("Почта", "x@xn--e1afmkfd.xn--p1ai"),
+    ] {
+        assert!(codes(&from(name, address)).is_empty(), "{name} {address}");
+    }
+}
+
+#[test]
+fn authentication_and_server_flags() {
+    let mut input = from("Bob", "bob@example.com");
+    input.spf = AuthResult::Softfail;
+    assert_eq!(codes(&input), ["auth_fail"]);
+    input.dmarc = AuthResult::Fail;
+    input.server_spam_flag = true;
+    assert_eq!(codes(&input), ["dmarc_fail", "server_spam"]);
+}
+
+#[test]
+fn link_checks_count_their_findings() {
+    for (html, expected) in [
+        (
+            r#"<a href="https://evil.example/a">https://paypal.com</a> <a class=x href='https://evil.example/b'><b>www.paypal.com</b></a>"#,
+            "link_mismatch:2",
+        ),
+        (r#"<a href="http://192.0.2.7/login">Login</a>"#, "ip_link:1"),
+        (
+            r#"<a href="https://xn--mnchen-3ya.example/">x</a>"#,
+            "punycode_link:1",
+        ),
+        (
+            r#"<a href="https://xn--pypal-4ve.com/">x</a>"#,
+            "homoglyph_link:1",
+        ),
+        (r#"<a href="https://g00gle.de/">x</a>"#, "lookalike_link:1"),
+        (
+            r#"<a href="https://bank.example@evil.example/">x</a>"#,
+            "userinfo_link:1",
+        ),
+        (r#"<a href="javascript:alert(1)">x</a>"#, "script_link:1"),
+        (r#"<a href="https://bit.ly/abc">x</a>"#, "shortener_link:1"),
+    ] {
+        assert_eq!(codes(&with_html(html)), [expected], "{html}");
+    }
+    // An `@` in the path is not a user name.
     assert!(
-        a.signals
-            .iter()
-            .any(|s| s.kind == ThreatSignalKind::ReplyToMismatch)
+        codes(&with_html(
+            r#"<a href="https://example.com/@user/post">x</a>"#
+        ))
+        .is_empty()
     );
 }
 
 #[test]
-fn forged_brand_mismatch_link_and_double_ext_is_dangerous() {
-    let attachment = asm(&["invoice.pdf", ".exe"]);
-    let input = ThreatInput {
-        sender_name: Some("PayPal Support".to_string()),
-        sender_address: Some("support@evil.example".to_string()),
-        links: vec![(
-            asm(&["https://paypal.com"]),
-            asm(&["https://evil.example/phish"]),
-        )],
-        attachment_names: vec![attachment],
-        brands: brands(),
-        ..Default::default()
-    };
-    let a = analyzer().assess(&input);
-    assert!(a.level == ThreatLevel::Dangerous, "score {}", a.score);
-    assert!(
-        a.signals
-            .iter()
-            .any(|s| s.kind == ThreatSignalKind::BrandImpersonation)
+fn links_are_read_from_anchor_tags_only() {
+    let links = extract_links(
+        "<article><abbr href=\"x\">no</abbr><A HREF=\"https://a.example/?x=1&amp;y=2\">One&nbsp;<b>two</b></A><a name=x>no</a><a href=https://b.example>ü",
     );
-    assert!(
-        a.signals
-            .iter()
-            .any(|s| s.kind == ThreatSignalKind::LinkMismatch)
-    );
-    assert!(
-        a.signals
-            .iter()
-            .any(|s| s.kind == ThreatSignalKind::DangerousAttachment)
+    assert_eq!(
+        links,
+        [
+            (
+                "One two".to_owned(),
+                "https://a.example/?x=1&y=2".to_owned()
+            ),
+            ("ü".to_owned(), "https://b.example".to_owned()),
+        ]
     );
 }
 
 #[test]
-fn dmarc_failure_is_flagged() {
-    let input = ThreatInput {
-        sender_address: Some("a@example.com".to_string()),
-        dmarc: AuthResult::Fail,
-        ..Default::default()
-    };
-    let a = analyzer().assess(&input);
-    assert!(
-        a.signals
-            .iter()
-            .any(|s| s.kind == ThreatSignalKind::AuthFailure)
-    );
-}
-
-#[test]
-fn active_content_in_html_is_flagged() {
-    let input = ThreatInput {
-        html: asm(&["<scr", "ipt>alert(1)</scr", "ipt>"]),
-        ..Default::default()
-    };
-    let a = analyzer().assess(&input);
-    assert!(
-        a.signals
-            .iter()
-            .any(|s| s.kind == ThreatSignalKind::ScriptInHtml)
-    );
-}
-
-// ----- P1: hosted-tenant sibling domains are NOT same-site (PSL-backed) -----
-
-#[test]
-fn sibling_hosted_tenants_are_not_same_domain() {
-    // Direct unit checks of the PSL-backed same_domain rule: private
-    // suffixes make each tenant its own registrable domain.
-    assert!(!same_domain("evil.github.io", "trusted.github.io"));
-    assert!(!same_domain("a.pages.dev", "b.pages.dev"));
-    assert!(!same_domain("x.netlify.app", "y.netlify.app"));
-    assert!(!same_domain("myapp.herokuapp.com", "other.herokuapp.com"));
-    assert!(!same_domain("a.appspot.com", "b.appspot.com"));
-    assert!(!same_domain(
-        "bucket.s3.amazonaws.com",
-        "other.s3.amazonaws.com"
-    ));
-    assert!(!same_domain("a.vercel.app", "b.vercel.app"));
-    assert!(!same_domain("a.web.app", "b.web.app"));
-    // Exact same tenant is still same-site.
-    assert!(same_domain("evil.github.io", "evil.github.io"));
-    // Non-hosted domains keep the registrable-domain behavior.
+fn hosted_tenants_are_different_sites() {
+    for (a, b) in [
+        ("evil.github.io", "trusted.github.io"),
+        ("a.pages.dev", "b.pages.dev"),
+        ("a.vercel.app", "b.vercel.app"),
+        ("evil.example", "paypal.com"),
+        ("shop.example.co.uk", "other.co.uk"),
+    ] {
+        assert!(!same_domain(a, b), "{a} {b}");
+    }
     assert!(same_domain("mail.paypal.com", "paypal.com"));
-    assert!(same_domain("a.example.com", "b.example.com"));
-    assert!(!same_domain("evil.example", "paypal.com"));
-    // A lookalike that merely ends with the suffix string is not a tenant:
-    // `notgithub.io` is its own registrable domain under the plain `io` rule.
-    assert!(same_domain("notgithub.io", "notgithub.io"));
-    assert!(same_domain("www.notgithub.io", "notgithub.io"));
-}
-
-#[test]
-fn psl_handles_private_and_multi_label_suffixes() {
-    // Regression tests for the real Public Suffix List (review finding 20):
-    // private suffixes and multi-label public suffixes must not collapse
-    // distinct sites into one registrable domain.
+    assert!(same_domain("evil.github.io", "evil.github.io"));
     assert_eq!(
-        registrable_domain("evil.github.io").as_deref(),
-        Some("evil.github.io")
+        codes(&with_html(
+            r#"<a href="https://evil.github.io/login">https://trusted.github.io</a>"#
+        )),
+        ["link_mismatch:1"]
     );
+}
+
+#[test]
+fn text_tricks() {
+    let mut input = from("Bob", "bob@example.com");
+    input.subject = "P\u{430}ypal".to_owned();
+    assert_eq!(codes(&input), ["mixed_script:1"]);
+    input.subject = "Pass\u{200b}word".to_owned();
+    assert_eq!(codes(&input), ["invisible_chars"]);
+    input.subject = "Hello".to_owned();
+    input.attachment_names = vec!["report\u{202e}fdp.exe".to_owned()];
+    assert_eq!(codes(&input), ["bidi_control", "dangerous_attachment:1"]);
+}
+
+#[test]
+fn attachments() {
+    let names = ["a.exe", "b.docm", "c.html", "invoice.pdf.scr", "d.pdf"];
+    let input = ThreatInput {
+        attachment_names: names.map(str::to_owned).to_vec(),
+        ..from("Bob", "bob@example.com")
+    };
     assert_eq!(
-        registrable_domain("bucket.s3.amazonaws.com").as_deref(),
-        Some("bucket.s3.amazonaws.com")
-    );
-    assert_eq!(
-        registrable_domain("service.co.uk").as_deref(),
-        Some("service.co.uk")
-    );
-    assert_eq!(
-        registrable_domain("www.service.co.uk").as_deref(),
-        Some("service.co.uk")
-    );
-    assert_eq!(
-        registrable_domain("a.service.co.uk").as_deref(),
-        Some("service.co.uk")
-    );
-    // Subdomains of one registrable domain are same-site even under a
-    // multi-label suffix; distinct registrable domains are not.
-    assert!(same_domain("a.service.co.uk", "b.service.co.uk"));
-    assert!(!same_domain("service.co.uk", "other.co.uk"));
-    assert!(same_domain("mail.service.co.uk", "service.co.uk"));
-    // Plain two-label domains behave as before.
-    assert_eq!(
-        registrable_domain("mail.paypal.com").as_deref(),
-        Some("paypal.com")
+        codes(&input),
+        [
+            "dangerous_attachment:2",
+            "macro_attachment:1",
+            "html_attachment:1",
+            "double_extension:1"
+        ]
     );
 }
 
 #[test]
-fn sibling_github_io_tenant_link_mismatch_is_flagged() {
-    // Link text shows a trusted github.io tenant; the href goes to a
-    // sibling (attacker) tenant. Must be flagged, not treated as same-site.
-    let input = ThreatInput {
-        links: vec![(
-            "https://trusted.github.io/project".to_string(),
-            "https://evil.github.io/phish".to_string(),
-        )],
-        ..Default::default()
+fn pressure_requests_and_spam_wording() {
+    let mut input = from("Bob", "bob@example.com");
+    // Pressure alone is no signal; it needs a link.
+    input.text = "Ihr Konto wurde gesperrt.".to_owned();
+    assert!(codes(&input).is_empty());
+    input.text.push_str(" https://example.com/x");
+    assert_eq!(codes(&input), ["urgency_language"]);
+
+    for (text, expected) in [
+        ("Bitte senden Sie uns Ihre Kontodaten.", "sensitive_request"),
+        (
+            "The payment is confidential, tell nobody.",
+            "confidential_payment",
+        ),
+        ("You have won the big prize", "spam_phrases:1"),
+    ] {
+        input.text = text.to_owned();
+        assert_eq!(codes(&input), [expected], "{text}");
+    }
+    input.text = "Unsere Bankverbindung steht auf der Rechnung.".to_owned();
+    assert!(codes(&input).is_empty());
+
+    input.subject = "GEWINNEN SIE JETZT".to_owned();
+    assert_eq!(codes(&input), ["shouting_subject"]);
+}
+
+#[test]
+fn html_layout_signals() {
+    let mut input = with_html("<form action=x><input type=password></form>");
+    assert_eq!(codes(&input), ["credential_form"]);
+    input.html = "<span style=\"font-size:0px;\">x</span>".repeat(5);
+    assert_eq!(codes(&input), ["hidden_text"]);
+    input.html = "<img src=x>".to_owned();
+    input.text = "Hi".to_owned();
+    assert_eq!(codes(&input), ["image_only"]);
+}
+
+#[test]
+fn a_known_sender_lowers_only_the_spam_score() {
+    let mut input = from("Bob", "bob@example.com");
+    input.dmarc = AuthResult::Fail;
+    let before = mail_signals(&input);
+    input.known_sender = true;
+    let after = mail_signals(&input);
+    assert_eq!(before.phishing_score, after.phishing_score);
+    assert_eq!((before.spam_score, after.spam_score), (2, 0));
+}
+
+#[test]
+fn levels_combine_rules_and_model() {
+    use ThreatLevel::{Clear, Dangerous, Suspicious};
+    for (model, rules, expected) in [
+        (None, 0, Clear),
+        (None, 2, Clear),
+        (None, 3, Suspicious),
+        (None, 6, Dangerous),
+        (Some(0.0), 3, Suspicious),
+        (Some(0.79), 0, Clear),
+        (Some(0.8), 0, Suspicious),
+        (Some(0.8), 3, Dangerous),
+        (Some(1.4), 0, Dangerous),
+        (Some(f64::NAN), 0, Clear),
+    ] {
+        assert_eq!(
+            combined_level(model, rules, RULES_PHISHING_HIGH),
+            expected,
+            "{model:?} {rules}"
+        );
+    }
+}
+
+#[test]
+fn a_higher_score_never_lowers_the_level() {
+    let rank = |level| match level {
+        ThreatLevel::Clear => 0,
+        ThreatLevel::Suspicious => 1,
+        ThreatLevel::Dangerous => 2,
     };
-    let a = analyzer().assess(&input);
-    assert!(
-        a.signals
-            .iter()
-            .any(|s| s.kind == ThreatSignalKind::LinkMismatch),
-        "sibling github.io tenants must trigger LinkMismatch: {:?}",
-        a.signals
-    );
+    let models: Vec<Option<f64>> = std::iter::once(None)
+        .chain((0..=20).map(|step| Some(f64::from(step) / 10.0)))
+        .collect();
+    for high in [RULES_PHISHING_HIGH, RULES_SPAM_HIGH] {
+        for rules in 0..MAX_SCORE {
+            for pair in models.windows(2) {
+                assert!(
+                    rank(combined_level(pair[0], rules, high))
+                        <= rank(combined_level(pair[1], rules, high))
+                );
+            }
+            for model in &models {
+                assert!(
+                    rank(combined_level(*model, rules, high))
+                        <= rank(combined_level(*model, rules + 1, high))
+                );
+            }
+        }
+    }
 }
 
 #[test]
-fn sibling_hosted_tenant_reply_to_mismatch_is_flagged() {
+fn only_the_model_can_confirm_a_move_to_junk() {
+    let mut input = from("PayPal", "x@paypa1.com");
+    input.dmarc = AuthResult::Fail;
+    let rules_only = assess(&input);
+    assert_eq!(rules_only.phishing.level, ThreatLevel::Dangerous);
+    assert!(!rules_only.phishing.confirmed_by_model());
+    let confirmed = ThreatAssessment::new(
+        mail_signals(&input),
+        Some(("clef".to_owned(), Some(0.9), Some(0.1))),
+        false,
+    );
+    assert!(confirmed.phishing.confirmed_by_model());
+    assert!(!confirmed.spam.confirmed_by_model());
+}
+
+#[test]
+fn hostile_input_is_bounded() {
     let input = ThreatInput {
-        sender_address: Some("alice@trusted.github.io".to_string()),
-        reply_to: Some("bob@evil.github.io".to_string()),
-        ..Default::default()
+        html: "<a href=ü".repeat(100_000),
+        text: "ü".repeat(100_000),
+        subject: "<a".repeat(1_000),
+        sender_name: Some("ü".repeat(10_000)),
+        sender_address: Some("@".repeat(100)),
+        ..ThreatInput::default()
     };
-    let a = analyzer().assess(&input);
-    assert!(
-        a.signals
-            .iter()
-            .any(|s| s.kind == ThreatSignalKind::ReplyToMismatch),
-        "sibling hosted tenants must not count as same domain"
-    );
-}
-
-// ----- P1: punycode/IDN homoglyph scoring -----
-
-#[test]
-fn punycode_idn_homoglyph_scores_suspicious_or_dangerous() {
-    // `xn--pypal-4ve.com` decodes to `pаypal.com` with a Cyrillic `а`.
-    // The punycode signal (1.0) plus the decoded mixed-script homoglyph
-    // signal (4.0) must push the score well past Clear.
-    let input = ThreatInput {
-        links: vec![(
-            "https://paypal.com".to_string(),
-            "https://xn--pypal-4ve.com/".to_string(),
-        )],
-        ..Default::default()
-    };
-    let a = analyzer().assess(&input);
-    assert!(
-        a.level == ThreatLevel::Suspicious || a.level == ThreatLevel::Dangerous,
-        "punycode IDN homoglyph must not be Clear, got {:?} (score {})",
-        a.level,
-        a.score
-    );
-    assert!(
-        a.signals
-            .iter()
-            .any(|s| s.kind == ThreatSignalKind::PunycodeLink),
-        "punycode link signal expected"
-    );
-    assert!(
-        a.signals
-            .iter()
-            .any(|s| s.kind == ThreatSignalKind::HomoglyphDomain),
-        "decoded IDN must trigger the mixed-script homoglyph check: {:?}",
-        a.signals
-    );
+    let signals = mail_signals(&input);
+    assert!(signals.phishing_score <= MAX_SCORE && signals.spam_score <= MAX_SCORE);
 }
 
 #[test]
-fn punycode_sender_domain_homoglyph_is_flagged() {
-    // Sender domain is a punycode-encoded IDN lookalike of paypal.com.
-    let input = ThreatInput {
-        sender_address: Some("support@xn--pypal-4ve.com".to_string()),
-        sender_name: Some("PayPal Support".to_string()),
-        brands: brands(),
-        ..Default::default()
-    };
-    let a = analyzer().assess(&input);
-    assert!(
-        a.signals
-            .iter()
-            .any(|s| s.kind == ThreatSignalKind::HomoglyphDomain),
-        "IDN-decoded sender domain must trigger homoglyph check: {:?}",
-        a.signals
-    );
-    assert!(
-        a.level == ThreatLevel::Suspicious || a.level == ThreatLevel::Dangerous,
-        "got {:?} (score {})",
-        a.level,
-        a.score
-    );
-}
-
-#[test]
-fn idn_decode_helper_decodes_punycode() {
-    let decoded = decode_idn_host("xn--pypal-4ve.com");
-    assert!(
-        !decoded.is_ascii(),
-        "decoded IDN must contain non-ASCII chars, got {decoded}"
-    );
-    // Plain ASCII hosts pass through unchanged.
-    assert_eq!(decode_idn_host("example.com"), "example.com");
-}
-
-// ----- P1: `@` in URL path is NOT userinfo credentials -----
-
-#[test]
-fn url_path_at_user_is_not_flagged_as_credentials() {
-    // `https://example.com/@user/post` has the `@` in the path, not in the
-    // userinfo part. Proper URL parsing must not flag it.
-    let input = ThreatInput {
-        links: vec![(
-            "https://example.com/@user/post".to_string(),
-            "https://example.com/@user/post".to_string(),
-        )],
-        ..Default::default()
-    };
-    let a = analyzer().assess(&input);
-    assert!(
-        !a.signals
-            .iter()
-            .any(|s| s.kind == ThreatSignalKind::UserinfoLink),
-        "@ in URL path must not trigger userinfo detection: {:?}",
-        a.signals
-    );
-}
-
-#[test]
-fn real_userinfo_credentials_are_still_flagged() {
-    // `https://bank.example@evil.example/` puts the fake host in userinfo.
-    let input = ThreatInput {
-        links: vec![(
-            "https://bank.example".to_string(),
-            "https://bank.example@evil.example/".to_string(),
-        )],
-        ..Default::default()
-    };
-    let a = analyzer().assess(&input);
-    assert!(
-        a.signals
-            .iter()
-            .any(|s| s.kind == ThreatSignalKind::UserinfoLink),
-        "real userinfo credentials must still be flagged: {:?}",
-        a.signals
-    );
-}
-
-#[test]
-fn raw_ip_link_is_flagged() {
-    let input = ThreatInput {
-        links: vec![("click".to_string(), "https://192.168.0.1/".to_string())],
-        ..Default::default()
-    };
-    let a = analyzer().assess(&input);
-    assert!(
-        a.signals.iter().any(|s| s.kind == ThreatSignalKind::IpLink),
-        "raw IP host must be flagged: {:?}",
-        a.signals
-    );
+fn lookalike_helpers() {
+    assert_eq!(lookalike_brand("rnicrosoft-login.net"), Some("microsoft"));
+    assert_eq!(lookalike_brand("microsoft.com"), None);
+    assert!(is_homoglyph_host("p\u{430}ypal.com"));
+    assert!(!is_homoglyph_host("пример.рф"));
 }

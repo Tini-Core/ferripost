@@ -1,250 +1,188 @@
-//! The month grid: 6-row × 7-column
-//! month grid (Mon–Sun weeks) with per-day event pills and a "+N more"
-//! overflow indicator that opens the day view.
-
-use std::rc::Rc;
+//! The month view: weeks from Monday to Sunday with the events of each day.
+//! What does not fit is behind "+n more", which opens the day.
 
 use chrono::{Datelike, NaiveDate};
 use ferripost_core::i18n::StringKey;
 use gpui::prelude::*;
-use gpui::{App, Context, Div, FontWeight, Window, div, px, rgb};
+use gpui::{
+    Bounds, Context, Div, FontWeight, Pixels, Stateful, Window, div, point, px, relative, rgb,
+    rgba, size,
+};
 
-use crate::calendar_ui::blocks::month_chip;
+use crate::calendar_ui::blocks::{month_chip, named_id};
 use crate::calendar_ui::format::weekday_short_upper;
+use crate::calendar_ui::grid::{GridData, GridEvent, Slot};
 use crate::calendar_ui::layout::{events_by_day, is_banner};
 use crate::calendar_ui::types::CalendarInstance;
 use crate::reader::ReaderEnv;
+use crate::type_scale::TypeScale as _;
+use crate::ui_kit::measure;
 
-/// Fallback visible entries per cell before the first measure.
-pub const FALLBACK_ROWS: usize = 3;
+/// Entries per cell before the first measure.
+const FALLBACK_ROWS: usize = 3;
+/// Height of an entry with its gap.
+const CHIP_H: f32 = 19.;
+/// Height of the day number with its gap.
+const DAY_HEAD_H: f32 = 24.;
+/// Narrower cells leave out the times.
+const NARROW_CELL_PX: f32 = 100.;
 
-/// A month-grid callback passing an event.
-pub type MonthEventHandler = Rc<dyn Fn(&CalendarInstance, &mut Window, &mut App)>;
-/// A month-grid callback passing a day (day-number or "+N more" click).
-pub type MonthDayHandler = Rc<dyn Fn(NaiveDate, &mut Window, &mut App)>;
-/// A month-grid callback passing a quick-create slot (all-day on that day).
-pub type MonthSlotHandler = Rc<dyn Fn(NaiveDate, &mut Window, &mut App)>;
-
-/// The 6×7 month grid.
 pub struct MonthGrid {
-    env: ReaderEnv,
-    weeks: Vec<Vec<NaiveDate>>,
-    anchor: NaiveDate,
-    events: Vec<CalendarInstance>,
-    colors: std::collections::HashMap<i64, u32>,
-    sel_key: Option<String>,
-    can_create: bool,
-    /// Visible event rows per cell (measured by the composition root).
-    per_cell: usize,
-    on_select: Option<MonthEventHandler>,
-    on_open: Option<MonthEventHandler>,
-    on_create: Option<MonthSlotHandler>,
-    on_day_click: Option<MonthDayHandler>,
+    pub(super) env: ReaderEnv,
+    pub(super) data: GridData,
+    /// A day of the month that is shown; days of other months are pale.
+    pub(super) anchor: NaiveDate,
+    body: Bounds<Pixels>,
 }
 
+impl gpui::EventEmitter<GridEvent> for MonthGrid {}
+
 impl MonthGrid {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        env: ReaderEnv,
-        weeks: Vec<Vec<NaiveDate>>,
-        anchor: NaiveDate,
-        events: Vec<CalendarInstance>,
-        colors: std::collections::HashMap<i64, u32>,
-        sel_key: Option<String>,
-        can_create: bool,
-        _cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(env: ReaderEnv, data: GridData, anchor: NaiveDate) -> Self {
         Self {
             env,
-            weeks,
+            data,
             anchor,
-            events,
-            colors,
-            sel_key,
-            can_create,
-            per_cell: FALLBACK_ROWS,
-            on_select: None,
-            on_open: None,
-            on_create: None,
-            on_day_click: None,
+            body: Bounds::default(),
         }
     }
 
-    pub fn on_select(
-        mut self,
-        f: impl Fn(&CalendarInstance, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_select = Some(Rc::new(f));
-        self
+    fn weeks(&self) -> usize {
+        (self.data.days.len() / 7).max(1)
     }
 
-    pub fn on_open(
-        mut self,
-        f: impl Fn(&CalendarInstance, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_open = Some(Rc::new(f));
-        self
+    fn cell_size(&self) -> gpui::Size<Pixels> {
+        let body = self.body.size;
+        size(body.width / 7., body.height / self.weeks() as f32)
     }
 
-    pub fn on_create(mut self, f: impl Fn(NaiveDate, &mut Window, &mut App) + 'static) -> Self {
-        self.on_create = Some(Rc::new(f));
-        self
+    /// How many entries fit into a cell.
+    pub fn rows_per_cell(&self) -> usize {
+        let height = f32::from(self.cell_size().height);
+        if height <= 0. {
+            return FALLBACK_ROWS;
+        }
+        (((height - DAY_HEAD_H - 4.) / CHIP_H).floor() as usize).max(1)
     }
 
-    pub fn on_day_click(mut self, f: impl Fn(NaiveDate, &mut Window, &mut App) + 'static) -> Self {
-        self.on_day_click = Some(Rc::new(f));
-        self
-    }
-
-    /// Set the measured visible rows per cell.
-    pub fn set_per_cell(&mut self, rows: usize, cx: &mut Context<Self>) {
-        self.per_cell = rows.max(1);
-        cx.notify();
-    }
-
-    /// Set the visible rows per cell at construction (measured by the sheet).
-    pub(super) fn with_per_cell(mut self, rows: usize) -> Self {
-        self.per_cell = rows.max(1);
-        self
-    }
-
-    fn color_of(&self, calendar_id: i64) -> u32 {
-        self.colors
-            .get(&calendar_id)
-            .copied()
-            .unwrap_or(crate::calendar_ui::palette::CALENDAR_PALETTE[0])
-    }
-
-    fn cell(&self, day: NaiveDate, index: usize, cx: &mut Context<Self>) -> Div {
+    fn cell(
+        &self,
+        day: NaiveDate,
+        index: usize,
+        list: &[CalendarInstance],
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let env = &self.env;
         let p = env.palette();
-        let today = env.now.date_naive();
-        let is_today = day == today;
+        let is_today = day == env.now.date_naive();
         let outside = day.month() != self.anchor.month();
-        let all_days: Vec<NaiveDate> = self.weeks.iter().flatten().copied().collect();
-        let by_day = events_by_day(&self.events, &all_days, &chrono::Local);
-        let list = by_day.get(&day).cloned().unwrap_or_default();
-        // "+k more" takes up a row itself → show one row less.
-        let overflow = list.len() > self.per_cell;
-        let shown = if overflow {
-            &list[..self.per_cell.saturating_sub(1)]
+        let cell = self.cell_size();
+        let narrow = cell.width > px(0.) && cell.width < px(NARROW_CELL_PX);
+        let (column, row) = ((index % 7) as f32, (index / 7) as f32);
+        let origin = self.body.origin + point(cell.width * column, cell.height * row);
+        let bounds = Bounds::new(origin, cell);
+        // "+n more" takes up a row itself.
+        let rows = self.rows_per_cell();
+        let shown = if list.len() > rows {
+            rows - 1
         } else {
-            &list[..]
+            list.len()
         };
-        let hidden = list.len() - shown.len();
+        let hidden = list.len() - shown;
+        let show_day =
+            move |_: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<_>| {
+                cx.stop_propagation();
+                cx.emit(GridEvent::ShowDay(day));
+            };
 
-        let on_create = self.on_create.clone();
-        let on_day_click = self.on_day_click.clone();
-        let on_open = self.on_open.clone();
-        let can_create = self.can_create;
-        let sel_key = self.sel_key.clone();
-
-        let mut chips: Vec<Div> = Vec::new();
-        for (i, ev) in shown.iter().enumerate() {
-            let color = self.color_of(ev.calendar_id);
-            let selected = sel_key.as_deref() == Some(ev.key.as_str());
-            let banner = is_banner(ev);
-            let on_open = on_open.clone();
-            let item = ev.clone();
-            chips.push(
-                div().w_full().child(
-                    div()
-                        .id(crate::calendar_ui::blocks::named_id(
-                            "cal-chip",
-                            index * 10 + i,
-                        ))
-                        .debug_selector(|| format!("cal-chip-{index}-{i}"))
-                        .w_full()
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
-                            if let Some(cb) = &on_open {
-                                cb(&item, window, cx);
-                            }
-                        }))
-                        .child(month_chip(env, ev, color, selected, banner, day, p)),
-                ),
-            );
-        }
-
-        let more_label = (hidden > 0).then(|| {
-            let on_day_click = on_day_click.clone();
+        let chips = list[..shown].iter().enumerate().map(|(i, event)| {
+            let item = event.clone();
             div()
-                .id(crate::calendar_ui::blocks::named_id("cal-more", index))
-                .debug_selector(|| format!("cal-more-{index}"))
+                .id(named_id("cal-chip", index * 100 + i))
+                .debug_selector(|| format!("cal-chip-{index}-{i}"))
+                .flex_none()
+                .w_full()
+                .h(px(18.))
                 .cursor_pointer()
-                .text_xs()
-                .text_color(rgb(p.accent))
-                .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
-                    if let Some(cb) = &on_day_click {
-                        cb(day, window, cx);
-                    }
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(GridEvent::Open(Box::new(item.clone())));
                 }))
-                .child(env.fmt(StringKey::CvMore, &[("n", &hidden.to_string())]))
+                .child(month_chip(
+                    env,
+                    event,
+                    self.data.color_of(event),
+                    self.data.is_selected(event),
+                    is_banner(event),
+                    narrow,
+                    day,
+                ))
         });
+        let chips: Vec<_> = chips.collect();
 
         div()
+            .id(named_id("cal-cell", index))
             .debug_selector(|| format!("cal-cell-{index}"))
             .flex_1()
+            .min_w_0()
+            .h_full()
             .flex()
             .flex_col()
-            .gap_0p5()
-            .min_h(px(0.))
+            .gap(px(1.))
+            .px(px(4.))
+            .py(px(3.))
             .overflow_hidden()
-            .border_l_1()
             .border_t_1()
+            .when(!index.is_multiple_of(7), |el| el.border_l_1())
             .border_color(rgb(p.border))
-            .when(outside, |el| el.bg(rgb(p.app)).opacity(0.6))
-            .when(is_today, |el| el.bg(rgb(p.accent_subtle)))
+            .when(outside, |el| el.bg(rgba((p.pane << 8) | 0xb3)))
+            .when(is_today, |el| el.bg(rgba((p.selected << 8) | 0x73)))
+            .when(self.data.can_create, |el| {
+                el.cursor_pointer()
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(GridEvent::Create(Slot::all_day(day, bounds)));
+                    }))
+            })
             .child(
-                div().flex().items_center().px_1().py_0p5().child(
+                div().flex().flex_none().child(
                     div()
-                        .id(crate::calendar_ui::blocks::named_id("cal-cell-num", index))
+                        .id(named_id("cal-cell-num", index))
                         .debug_selector(|| format!("cal-cell-num-{index}"))
-                        .cursor_pointer()
-                        .text_xs()
+                        .flex_none()
+                        .h(px(18.))
+                        .px(px(5.))
+                        .fs_xs()
+                        .line_height(px(18.))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(if is_today {
-                            p.on_accent
-                        } else if outside {
-                            p.text3
-                        } else {
-                            p.text
-                        }))
+                        .text_color(rgb(if outside { p.text3 } else { p.text }))
+                        .when(!is_today, |el| el.hover(|el| el.bg(rgb(p.selected))))
                         .when(is_today, |el| {
-                            el.rounded_full().bg(rgb(p.accent)).px_1p5().py_0p5()
+                            el.bg(rgb(p.accent))
+                                .text_color(rgb(p.on_accent))
+                                .hover(|el| el.bg(rgb(p.accent_hover)))
                         })
-                        .on_click({
-                            let on_day_click = on_day_click.clone();
-                            cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
-                                if let Some(cb) = &on_day_click {
-                                    cb(day, window, cx);
-                                }
-                            })
-                        })
+                        .cursor_pointer()
+                        .on_click(cx.listener(show_day))
                         .child(day.day().to_string()),
                 ),
             )
             .children(chips)
-            .when_some(more_label, |el, more| el.child(more))
-            .when(can_create, |el| {
-                let on_create = on_create.clone();
+            .when(hidden > 0, |el| {
                 el.child(
                     div()
-                        .id(crate::calendar_ui::blocks::named_id(
-                            "cal-cell-create",
-                            index,
-                        ))
-                        .debug_selector(|| format!("cal-cell-create-{index}"))
+                        .id(named_id("cal-more", index))
+                        .debug_selector(|| format!("cal-more-{index}"))
+                        .flex_none()
+                        .h(px(16.))
+                        .px(px(5.))
+                        .fs_xs()
+                        .line_height(px(16.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.text2))
+                        .hover(|el| el.bg(rgb(p.selected)))
                         .cursor_pointer()
-                        .text_xs()
-                        .text_color(rgb(p.text3))
-                        .px_1()
-                        .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
-                            if let Some(cb) = &on_create {
-                                cb(day, window, cx);
-                            }
-                        }))
-                        .child("+"),
+                        .on_click(cx.listener(show_day))
+                        .child(env.fmt(StringKey::CvMore, &[("n", &hidden.to_string())])),
                 )
             })
     }
@@ -252,45 +190,41 @@ impl MonthGrid {
 
 impl gpui::Render for MonthGrid {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let env = self.env.clone();
-        let p = env.palette();
-        let weeks = self.weeks.clone();
-
-        // Weekday header from the first week.
-        let header: Vec<Div> = weeks
-            .first()
-            .map(|w| {
-                w.iter()
-                    .map(|&d| {
-                        div()
-                            .flex_1()
-                            .text_center()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.text3))
-                            .py_1()
-                            .child(weekday_short_upper(env.lang, d))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let mut rows: Vec<Div> = Vec::new();
-        for (wi, week) in weeks.iter().enumerate() {
-            let mut cells: Vec<Div> = Vec::new();
-            for (di, &d) in week.iter().enumerate() {
-                cells.push(self.cell(d, wi * 7 + di, cx));
+        let p = self.env.palette();
+        let days = self.data.days.clone();
+        let by_day = events_by_day(&self.data.events, &days, &chrono::Local);
+        let head = days.iter().take(7).enumerate().map(|(i, &day)| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .px(px(8.))
+                .py(px(6.))
+                .when(i > 0, |el| el.border_l_1())
+                .border_color(rgb(p.border))
+                .fs_xs()
+                .line_tight()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(p.text2))
+                .child(weekday_short_upper(self.env.lang, day))
+        });
+        let head: Vec<_> = head.collect();
+        let mut rows = Vec::new();
+        for (week, days) in days.chunks(7).enumerate() {
+            let mut cells = Vec::new();
+            for (i, &day) in days.iter().enumerate() {
+                let list = by_day.get(&day).map_or(&[][..], Vec::as_slice);
+                cells.push(self.cell(day, week * 7 + i, list, cx));
             }
-            rows.push(div().flex().flex_1().min_h(px(0.)).children(cells));
+            let height = relative(1. / self.weeks() as f32);
+            rows.push(div().flex().w_full().h(height).children(cells));
         }
 
         div()
-            .id("month-grid")
             .debug_selector(|| "month-grid".into())
             .flex()
             .flex_col()
             .flex_1()
-            .min_h(px(0.))
+            .min_h_0()
             .child(
                 div()
                     .debug_selector(|| "cal-month-head".into())
@@ -298,7 +232,7 @@ impl gpui::Render for MonthGrid {
                     .flex_none()
                     .border_b_1()
                     .border_color(rgb(p.border))
-                    .children(header),
+                    .children(head),
             )
             .child(
                 div()
@@ -306,9 +240,14 @@ impl gpui::Render for MonthGrid {
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .min_h(px(0.))
-                    .children(rows),
+                    .min_h_0()
+                    .relative()
+                    .children(rows)
+                    .child(measure(cx, |grid, bounds| {
+                        let changed = grid.body != bounds;
+                        grid.body = bounds;
+                        changed
+                    })),
             )
-            .text_color(rgb(p.text))
     }
 }

@@ -2,6 +2,10 @@
 //! month for navigation and the calendar legend with visibility and color
 //! choice, plus the Declined Vault link.
 
+use crate::corners::Corners as _;
+use crate::icons::{IconKind, icon};
+use crate::one_line::one_line;
+use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
 use chrono::{Datelike, NaiveDate};
@@ -9,13 +13,15 @@ use ferripost_core::i18n::StringKey;
 use gpui::prelude::*;
 use gpui::{App, Context, Div, FontWeight, Window, div, px, rgb};
 
+use crate::calendar_ui::blocks::named_id;
+use crate::calendar_ui::calendar_sheet::nav_button;
 use crate::calendar_ui::dates::{add_months, month_grid, view_days};
 use crate::calendar_ui::format::{month_year, weekday_short_upper};
 use crate::calendar_ui::palette::{CALENDAR_PALETTE, calendar_color, parse_hex_color};
 use crate::calendar_ui::state::{CalendarState, CalendarViewMode};
 use crate::calendar_ui::types::CalendarSummary;
 use crate::reader::ReaderEnv;
-use crate::theme::Palette;
+use crate::ui_kit::Look;
 
 /// A sidebar callback passing a calendar ID.
 pub type CalIdHandler = Rc<dyn Fn(i64, &mut Window, &mut App)>;
@@ -168,6 +174,10 @@ impl CalendarSidebar {
         cx.notify();
     }
 
+    fn look(&self) -> Look {
+        Look::new(self.env.theme, self.env.palette())
+    }
+
     fn account_name(&self, account_id: i64) -> &str {
         self.account_names
             .iter()
@@ -176,414 +186,398 @@ impl CalendarSidebar {
             .unwrap_or("")
     }
 
-    fn mini_month(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn mini_month(&self, cx: &mut Context<Self>) -> Div {
         let env = &self.env;
+        let look = self.look();
+        let p = look.palette;
         let state = &self.state;
         let anchor = state.anchor_date;
-        let first_of_month =
-            NaiveDate::from_ymd_opt(anchor.year(), anchor.month(), 1).unwrap_or(anchor);
-        let month_date = add_months(first_of_month, self.shown_offset);
-        let weeks = month_grid(month_date);
+        let month = add_months(anchor.with_day(1).unwrap_or(anchor), self.shown_offset);
+        let weeks = month_grid(month);
         let today = env.now.date_naive();
-        let in_view: std::collections::HashSet<NaiveDate> = if state.mode == CalendarViewMode::Month
-        {
-            std::collections::HashSet::new()
+        let in_view = if state.mode == CalendarViewMode::Month {
+            Vec::new()
         } else {
-            view_days(state.mode, anchor).into_iter().collect()
+            view_days(state.mode, anchor)
         };
 
-        let weekday_header: Vec<Div> = weeks
-            .first()
-            .map(|w| {
-                w.iter()
-                    .map(|&d| {
-                        div()
-                            .flex_1()
-                            .text_center()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.text3))
-                            .child(
-                                weekday_short_upper(env.lang, d)
-                                    .chars()
-                                    .take(2)
-                                    .collect::<String>(),
-                            )
+        let row = || div().flex().gap(px(1.));
+        let cell = || {
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .fs_xs()
+        };
+        let names = weeks[0].iter().map(|day| {
+            let name: String = weekday_short_upper(env.lang, *day)
+                .chars()
+                .take(2)
+                .collect();
+            cell()
+                .py(px(2.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(p.text3))
+                .child(name)
+        });
+        let days = weeks.iter().enumerate().map(|(w, week)| {
+            row().children(
+                week.iter()
+                    .enumerate()
+                    .map(|(d, &day)| {
+                        let i = w * 7 + d;
+                        let is_today = day == today;
+                        let color = if day == anchor {
+                            p.on_accent
+                        } else if is_today {
+                            p.accent
+                        } else if day.month() != month.month() {
+                            p.text3
+                        } else {
+                            p.text
+                        };
+                        cell()
+                            .id(named_id("mini-day", i))
+                            .debug_selector(move || format!("mini-day-{i}"))
+                            .h(px(26.))
+                            .text_color(rgb(color))
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .when(is_today, |el| {
+                                el.font_weight(FontWeight::SEMIBOLD)
+                                    .border_color(rgb(p.accent))
+                            })
+                            .map(|el| {
+                                if day == anchor {
+                                    el.bg(rgb(p.accent))
+                                } else if in_view.contains(&day) {
+                                    el.bg(rgb(p.selected))
+                                } else {
+                                    el.hover(|el| el.bg(rgb(p.selected)))
+                                }
+                            })
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |sidebar, _, window, cx| {
+                                if let Some(select) = &sidebar.on_select_day {
+                                    select(day, window, cx);
+                                }
+                            }))
+                            .child(day.day().to_string())
                     })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let mut week_rows: Vec<Div> = Vec::new();
-        for (wi, week) in weeks.iter().enumerate() {
-            let mut cells: Vec<Div> = Vec::new();
-            for (di, &d) in week.iter().enumerate() {
-                let is_today = d == today;
-                let outside = d.month() != month_date.month();
-                let inview = state.mode != CalendarViewMode::Month && in_view.contains(&d);
-                let is_anchor = d == anchor;
-                let on_select = self.on_select_day.clone();
-                let idx = wi * 7 + di;
-                cells.push(
-                    div()
-                        .flex_1()
-                        .h(px(24.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_xs()
-                        .rounded_full()
-                        .when(is_today, |el| {
-                            el.border_1()
-                                .border_color(rgb(p.accent))
-                                .text_color(rgb(p.accent))
-                        })
-                        .when(is_anchor && !is_today, |el| {
-                            el.bg(rgb(p.selected)).text_color(rgb(p.accent))
-                        })
-                        .when(outside, |el| el.text_color(rgb(p.text3)).opacity(0.5))
-                        .when(!outside && !is_today && !is_anchor, |el| {
-                            el.text_color(rgb(p.text))
-                        })
-                        .when(inview && !is_anchor && !is_today, |el| {
-                            el.bg(rgb(p.accent_subtle))
-                        })
-                        .child(
-                            div()
-                                .id(crate::calendar_ui::blocks::named_id("mini-day", idx))
-                                .debug_selector(|| format!("mini-day-{idx}"))
-                                .cursor_pointer()
-                                .on_click(cx.listener(
-                                    move |_, _: &gpui::ClickEvent, window, cx| {
-                                        if let Some(cb) = &on_select {
-                                            cb(d, window, cx);
-                                        }
-                                    },
-                                ))
-                                .child(d.day().to_string()),
-                        ),
-                );
-            }
-            week_rows.push(div().flex().gap_0p5().children(cells));
-        }
+                    .collect::<Vec<_>>(),
+            )
+        });
+        let days: Vec<Div> = days.collect();
 
         div()
             .debug_selector(|| "cal-mini".into())
-            .px_4()
-            .pt_3()
-            .pb_2()
+            .pt(px(12.))
+            .px(px(18.))
+            .pb(px(10.))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .mb_1()
+                    .gap(px(4.))
+                    .mb(px(6.))
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_sm()
+                            .min_w_0()
+                            .fs_md()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.text))
-                            .child(month_year(env.lang, month_date)),
+                            .child(one_line(month_year(env.lang, month))),
                     )
                     .child(
-                        div()
-                            .id("mini-prev")
-                            .debug_selector(|| "mini-prev".into())
-                            .cursor_pointer()
-                            .px_1()
-                            .text_color(rgb(p.text3))
-                            .on_click(cx.listener(
-                                |this: &mut Self, _: &gpui::ClickEvent, _, cx| {
-                                    this.page_month(-1, cx);
-                                },
-                            ))
-                            .child("‹"),
+                        nav_button("mini-prev", "‹", look)
+                            .on_click(cx.listener(|sidebar, _, _, cx| sidebar.page_month(-1, cx))),
                     )
                     .child(
-                        div()
-                            .id("mini-next")
-                            .debug_selector(|| "mini-next".into())
-                            .cursor_pointer()
-                            .px_1()
-                            .text_color(rgb(p.text3))
-                            .on_click(cx.listener(
-                                |this: &mut Self, _: &gpui::ClickEvent, _, cx| {
-                                    this.page_month(1, cx);
-                                },
-                            ))
-                            .child("›"),
+                        nav_button("mini-next", "›", look)
+                            .on_click(cx.listener(|sidebar, _, _, cx| sidebar.page_month(1, cx))),
                     ),
             )
-            .child(div().flex().gap_0p5().children(weekday_header))
-            .child(div().flex().flex_col().gap_0p5().mt_1().children(week_rows))
+            .child(row().children(names.collect::<Vec<_>>()))
+            .child(div().flex().flex_col().gap(px(1.)).children(days))
     }
 
-    fn calendar_row(
-        &self,
-        cal: &CalendarSummary,
-        index: usize,
-        p: &Palette,
+    /// `None` goes back to the color of the server.
+    fn pick_color(
+        &mut self,
+        id: i64,
+        color: Option<u32>,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) {
+        self.picking = None;
+        cx.notify();
+        if let Some(pick) = self.on_pick_color.clone() {
+            pick(id, color.map(|c| format!("#{c:06x}")), window, cx);
+        }
+    }
+
+    /// The colors to choose from, below the row of the calendar.
+    fn color_picker(&self, id: i64, active: Option<u32>, cx: &mut Context<Self>) -> Div {
+        let look = self.look();
+        let p = look.palette;
+        let swatches: Vec<_> = CALENDAR_PALETTE
+            .iter()
+            .enumerate()
+            .map(|(i, &color)| {
+                let on = active == Some(color);
+                div()
+                    .p(px(1.))
+                    .border_2()
+                    .border_color(if on {
+                        gpui::Hsla::from(rgb(p.text))
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .child(
+                        div()
+                            .id(named_id("cal-swatch", i))
+                            .debug_selector(move || format!("cal-swatch-{i}"))
+                            .size(px(18.))
+                            .bg(rgb(color))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |sidebar, _, window, cx| {
+                                sidebar.pick_color(id, Some(color), window, cx);
+                            })),
+                    )
+            })
+            .collect();
+        let default = self.env.t(StringKey::CvColorDefault);
+        div()
+            .debug_selector(|| "cal-swatch-row".into())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(3.))
+            .mt(px(4.))
+            .ml(px(22.))
+            .children(swatches)
+            .child(
+                look.text_button("cal-swatch-default", default)
+                    .ml(px(3.))
+                    .on_click(cx.listener(move |sidebar, _, window, cx| {
+                        sidebar.pick_color(id, None, window, cx);
+                    })),
+            )
+    }
+
+    fn calendar_row(&self, cal: &CalendarSummary, index: usize, cx: &mut Context<Self>) -> Div {
         let env = &self.env;
-        let state = &self.state;
-        let color = state
+        let look = self.look();
+        let p = look.palette;
+        let id = cal.id;
+        let chosen = self
+            .state
             .color_overrides
-            .get(&cal.id)
-            .and_then(|c| c.as_deref())
+            .get(&id)
+            .and_then(|c| c.as_deref());
+        let color = chosen
             .and_then(parse_hex_color)
             .unwrap_or_else(|| calendar_color(cal.color.as_deref(), index));
-        let visible = state.is_visible(cal.id);
-        let picking = self.picking == Some(cal.id);
-        let on_toggle = self.on_toggle_visible.clone();
-        let on_color = self.on_pick_color.clone();
-        let cal_id = cal.id;
-
-        // The active swatch follows the user's override when set, otherwise
-        // the server/default color.
-        let active_hex = state
-            .color_overrides
-            .get(&cal.id)
-            .and_then(|c| c.as_deref())
-            .or(cal.color.as_deref())
-            .and_then(parse_hex_color);
-        let swatch_row = picking.then(|| {
-            let mut swatches: Vec<Div> = Vec::new();
-            for (i, &c) in CALENDAR_PALETTE.iter().enumerate() {
-                let on_color = on_color.clone();
-                let hex = format!("#{c:06x}");
-                let is_on = active_hex == Some(c);
-                swatches.push(
-                    div().child(
-                        div()
-                            .id(crate::calendar_ui::blocks::named_id("cal-swatch", i))
-                            .debug_selector(|| format!("cal-swatch-{i}"))
-                            .w(px(16.))
-                            .h(px(16.))
-                            .rounded_full()
-                            .cursor_pointer()
-                            .bg(rgb(c))
-                            .when(is_on, |el| el.border_2().border_color(rgb(p.focus)))
-                            .on_click(cx.listener(
-                                move |this: &mut Self, _: &gpui::ClickEvent, window, cx| {
-                                    if let Some(cb) = &on_color {
-                                        cb(cal_id, Some(hex.clone()), window, cx);
-                                    }
-                                    // Choosing a swatch closes the picker.
-                                    this.picking = None;
-                                    cx.notify();
-                                },
-                            )),
-                    ),
-                );
-            }
-            let on_default = on_color.clone();
-            div()
-                .debug_selector(|| "cal-swatch-row".into())
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_1p5()
-                .mt_1()
-                .ml_6()
-                .children(swatches)
-                .child(
-                    div()
-                        .id("cal-swatch-default")
-                        .debug_selector(|| "cal-swatch-default".into())
-                        .cursor_pointer()
-                        .text_xs()
-                        .text_color(rgb(p.accent))
-                        .on_click(cx.listener(
-                            move |this: &mut Self, _: &gpui::ClickEvent, window, cx| {
-                                if let Some(cb) = &on_default {
-                                    cb(cal_id, None, window, cx);
-                                }
-                                this.picking = None;
-                                cx.notify();
-                            },
-                        ))
-                        .child(env.t(StringKey::CvColorDefault)),
-                )
-        });
+        let visible = self.state.is_visible(id);
+        let picking = self.picking == Some(id);
 
         div()
-            .debug_selector(|| format!("cal-row-{}", cal.id))
-            .px_4()
-            .py_1p5()
+            .debug_selector(move || format!("cal-row-{id}"))
+            .px(px(18.))
+            .py(px(6.))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(10.))
                     .child(
                         div()
-                            .id(crate::calendar_ui::blocks::named_id(
-                                "cal-check",
-                                cal.id as usize,
-                            ))
-                            .debug_selector(|| format!("cal-check-{}", cal.id))
-                            .flex_none()
-                            .w(px(14.))
-                            .h(px(14.))
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(rgb(p.border_strong))
-                            .cursor_pointer()
-                            .when(visible, |el| el.bg(rgb(color)).border_color(rgb(color)))
-                            .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
-                                if let Some(cb) = &on_toggle {
-                                    cb(cal_id, window, cx);
-                                }
-                            })),
-                    )
-                    .child(
-                        div()
+                            .id(named_id("cal-check", id as usize))
+                            .debug_selector(move || format!("cal-check-{id}"))
+                            .flex()
                             .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_sm()
-                            .text_color(rgb(if visible { p.text } else { p.text3 }))
-                            .child(cal.display_name.clone()),
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(10.))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |sidebar, _, window, cx| {
+                                if let Some(toggle) = &sidebar.on_toggle_visible {
+                                    toggle(id, window, cx);
+                                }
+                            }))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .size(px(12.))
+                                    .border(px(1.5))
+                                    .border_color(rgb(color))
+                                    .when(visible, |el| el.bg(rgb(color))),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .fs_md()
+                                    .line_tight()
+                                    .text_color(rgb(if visible { p.text } else { p.text3 }))
+                                    .child(one_line(cal.display_name.clone())),
+                            ),
                     )
                     .when(cal.read_only, |el| {
                         el.child(
                             div()
                                 .flex_none()
-                                .text_xs()
-                                .text_color(rgb(p.text3))
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded(look.small())
                                 .border_1()
                                 .border_color(rgb(p.border))
-                                .rounded_sm()
-                                .px_1()
+                                .fs_xs()
+                                .line_tight()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(p.text2))
                                 .child(env.t(StringKey::CalReadOnly)),
                         )
                     })
                     .child(
                         div()
-                            .id(crate::calendar_ui::blocks::named_id(
-                                "cal-swatch-btn",
-                                cal.id as usize,
-                            ))
-                            .debug_selector(|| format!("cal-swatch-btn-{}", cal.id))
+                            .id(named_id("cal-swatch-btn", id as usize))
+                            .debug_selector(move || format!("cal-swatch-btn-{id}"))
                             .flex_none()
-                            .w(px(14.))
-                            .h(px(14.))
-                            .rounded_full()
-                            .cursor_pointer()
+                            .size(px(12.))
+                            .corner_full()
                             .bg(rgb(color))
-                            .when(picking, |el| el.border_2().border_color(rgb(p.focus)))
-                            .on_click(cx.listener(
-                                move |this: &mut Self, _: &gpui::ClickEvent, _, cx| {
-                                    this.toggle_picking(cal_id, cx);
-                                },
-                            )),
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |sidebar, _, _, cx| {
+                                sidebar.toggle_picking(id, cx);
+                            })),
                     ),
             )
-            .when_some(swatch_row, |el, row| el.child(row))
+            .when(picking, |el| {
+                el.child(self.color_picker(id, Some(color), cx))
+            })
     }
 }
 
 impl gpui::Render for CalendarSidebar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.env.palette();
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let env = self.env.clone();
-        let state = self.state.clone();
-        let calendars = self.calendars.clone();
-        let declined_count = self.declined_count;
-        let declined_open = state.declined_open;
+        let look = self.look();
+        let p = look.palette;
+        let declined_open = self.state.declined_open;
 
-        // Group calendars by account, sorted by order.
-        let mut groups: Vec<(i64, Vec<(usize, CalendarSummary)>)> = Vec::new();
-        for (i, cal) in calendars.iter().enumerate() {
+        // The colors count over all calendars, not per account.
+        let mut groups: Vec<(i64, Vec<(usize, &CalendarSummary)>)> = Vec::new();
+        for (i, cal) in self.calendars.iter().enumerate() {
             match groups.iter_mut().find(|(id, _)| *id == cal.account_id) {
-                Some((_, list)) => list.push((i, cal.clone())),
-                None => groups.push((cal.account_id, vec![(i, cal.clone())])),
+                Some((_, list)) => list.push((i, cal)),
+                None => groups.push((cal.account_id, vec![(i, cal)])),
             }
         }
-        for (_, list) in groups.iter_mut() {
-            list.sort_by_key(|(_, c)| c.order);
-        }
-        let group_count = groups.len();
-
+        let named = groups.len() > 1;
         let mut group_views: Vec<Div> = Vec::new();
-        for (account_id, list) in &groups {
-            let name = self.account_name(*account_id).to_owned();
-            let mut rows: Vec<Div> = Vec::new();
-            for (i, cal) in list {
-                rows.push(self.calendar_row(cal, *i, p, cx));
+        for (account, mut list) in groups {
+            list.sort_by_key(|(_, cal)| cal.order);
+            let name = self.account_name(account).to_owned();
+            let mut group = div();
+            if named && !name.is_empty() {
+                group = group.child(
+                    div()
+                        .px(px(18.))
+                        .pt(px(6.))
+                        .pb(px(2.))
+                        .fs_xs()
+                        .text_color(rgb(p.text2))
+                        .child(name),
+                );
             }
-            group_views.push(
-                div()
-                    .when(group_count > 1 && !name.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .px_4()
-                                .pt_2()
-                                .text_xs()
-                                .text_color(rgb(p.text3))
-                                .child(name.clone()),
-                        )
-                    })
-                    .children(rows),
-            );
+            for (i, cal) in list {
+                group = group.child(self.calendar_row(cal, i, cx));
+            }
+            group_views.push(group);
         }
 
-        let on_open_declined = self.on_open_declined.clone();
-        let on_close_declined = self.on_close_declined.clone();
-        let on_refresh = self.on_refresh.clone();
+        let label = |text: &'static str| {
+            div()
+                .fs_sm()
+                .line_tight()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.text2))
+                .child(text)
+        };
+        let section = || div().border_t_1().border_color(rgb(p.border));
+        let refresh = if self.syncing {
+            env.t(StringKey::CalSyncing).to_owned()
+        } else {
+            format!("↻ {}", env.t(StringKey::CalRefresh))
+        };
         let syncing = self.syncing;
+        let declined = (self.declined_count > 0).then(|| {
+            let count = self.declined_count.to_string();
+            section().px(px(18.)).py(px(8.)).child(
+                div()
+                    .id("declined-link")
+                    .debug_selector(|| "declined-link".into())
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .py(px(4.))
+                    .fs_md()
+                    .text_color(rgb(p.text))
+                    .when(declined_open, |el| el.font_weight(FontWeight::SEMIBOLD))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |sidebar, _, window, cx| {
+                        let act = if declined_open {
+                            &sidebar.on_close_declined
+                        } else {
+                            &sidebar.on_open_declined
+                        };
+                        if let Some(act) = act {
+                            act(window, cx);
+                        }
+                    }))
+                    .child(icon(IconKind::Trash, 16., rgb(p.text2)))
+                    .child(env.fmt(StringKey::DcEntry, &[("n", &count)])),
+            )
+        });
 
         div()
             .id("calendar-sidebar")
             .debug_selector(|| "calendar-sidebar".into())
             .flex()
             .flex_col()
-            .h_full()
-            .w_full()
+            .size_full()
             .bg(rgb(p.sidebar()))
             .child(
                 div()
                     .debug_selector(|| "cal-sidebar-head".into())
                     .flex_none()
+                    .pt(px(9.))
+                    .px(px(18.))
+                    .pb(px(7.))
                     .border_b_1()
                     .border_color(rgb(p.border))
-                    .px_4()
-                    .py_2()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.text3))
-                    .child(env.t(StringKey::CvHead)),
+                    .child(label(env.t(StringKey::CvHead))),
             )
             .child(
                 div()
                     .id("cal-sidebar-scroll")
                     .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
-                    .child(self.mini_month(p, cx))
+                    .child(self.mini_month(cx))
                     .child(
-                        div()
-                            .border_t_1()
-                            .border_color(rgb(p.border))
-                            .py_2()
-                            .child(
-                                div()
-                                    .px_4()
-                                    .pb_1()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.text3))
-                                    .child(env.t(StringKey::CvCalendars)),
-                            )
-                            .when(calendars.is_empty(), |el| {
+                        section()
+                            .py(px(8.))
+                            .child(label(env.t(StringKey::CvCalendars)).px(px(18.)).pb(px(4.)))
+                            .when(self.calendars.is_empty(), |el| {
                                 el.child(
                                     div()
-                                        .px_4()
-                                        .py_1()
-                                        .text_sm()
+                                        .px(px(18.))
+                                        .py(px(4.))
+                                        .fs_sm()
                                         .italic()
                                         .text_color(rgb(p.text3))
                                         .child(env.t(StringKey::CvNoCalendars)),
@@ -591,78 +585,23 @@ impl gpui::Render for CalendarSidebar {
                             })
                             .children(group_views),
                     )
-                    .when(declined_count > 0, |el| {
-                        el.child(
-                            div()
-                                .border_t_1()
-                                .border_color(rgb(p.border))
-                                .px_4()
-                                .py_2()
-                                .child(
-                                    div()
-                                        .id("declined-link")
-                                        .debug_selector(|| "declined-link".into())
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .cursor_pointer()
-                                        .text_sm()
-                                        .text_color(rgb(if declined_open {
-                                            p.accent
-                                        } else {
-                                            p.text2
-                                        }))
-                                        .on_click(cx.listener(
-                                            move |_, _: &gpui::ClickEvent, window, cx| {
-                                                if declined_open {
-                                                    if let Some(cb) = &on_close_declined {
-                                                        cb(window, cx);
-                                                    }
-                                                } else if let Some(cb) = &on_open_declined {
-                                                    cb(window, cx);
-                                                }
-                                            },
-                                        ))
-                                        .child("🗑")
-                                        .child(env.fmt(
-                                            StringKey::DcEntry,
-                                            &[("n", &declined_count.to_string())],
-                                        )),
-                                ),
-                        )
-                    }),
+                    .children(declined),
             )
-            // Footer: manual refresh with the account sync state.
             .child(
-                div()
+                section()
                     .debug_selector(|| "cal-sidebar-foot".into())
-                    .flex_none()
                     .flex()
-                    .items_center()
-                    .border_t_1()
-                    .border_color(rgb(p.border))
-                    .px_4()
-                    .py_2()
+                    .flex_none()
+                    .px(px(18.))
+                    .py(px(8.))
                     .child(
-                        div()
-                            .id("cal-refresh")
-                            .debug_selector(|| "cal-refresh".into())
-                            .cursor_pointer()
-                            .text_xs()
-                            .text_color(rgb(if syncing { p.text3 } else { p.accent }))
+                        look.text_button("cal-refresh", &refresh)
                             .when(!syncing, |el| {
-                                el.on_click(cx.listener(
-                                    move |_, _: &gpui::ClickEvent, window, cx| {
-                                        if let Some(cb) = &on_refresh {
-                                            cb(window, cx);
-                                        }
-                                    },
-                                ))
-                            })
-                            .child(if syncing {
-                                env.t(StringKey::CalSyncing).to_owned()
-                            } else {
-                                format!("↻ {}", env.t(StringKey::CalRefresh))
+                                el.on_click(cx.listener(|sidebar, _, window, cx| {
+                                    if let Some(refresh) = &sidebar.on_refresh {
+                                        refresh(window, cx);
+                                    }
+                                }))
                             }),
                     ),
             )

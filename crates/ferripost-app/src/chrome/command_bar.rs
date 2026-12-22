@@ -3,6 +3,7 @@
 //! at ≤ 520 px only icons remain. It fires the same actions as the keys, so the
 //! reading pane stays the only place that changes threads.
 
+use crate::type_scale::TypeScale as _;
 use gpui::{
     AnyElement, Context, FocusHandle, IntoElement, Render, SharedString, Window, div, prelude::*,
     px, rgb,
@@ -14,6 +15,7 @@ use ferripost_core::i18n::{StringKey, t};
 use crate::chrome::sidebar::tooltip_for;
 use crate::icons::{IconKind, icon};
 use crate::theme::{Mode, Palette, Theme};
+use crate::ui_kit::Look;
 
 /// The bar height.
 pub const COMMAND_BAR_HEIGHT: f32 = 48.;
@@ -328,65 +330,58 @@ impl CommandBar {
         self.theme.palette(self.mode)
     }
 
-    fn button(&self, item: &CmdItem, density: CommandBarMode, palette: &Palette) -> AnyElement {
-        let radius = super::control_radius(self.theme);
+    fn button(
+        &self,
+        item: &CmdItem,
+        density: CommandBarMode,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = look.palette;
         let name = t(self.lang, label_for(item, &self.thread)).to_owned();
-        let kbd = match density {
-            CommandBarMode::Full => key_shown(item.kbd, self.single_keys),
-            _ => None,
-        };
-        let labelled = item.labelled && density == CommandBarMode::Full;
-        let color = if item.accent {
-            palette.accent
-        } else if self.has_thread {
-            palette.text2
-        } else {
+        let key = key_shown(item.kbd, self.single_keys);
+        let labelled = item.labelled && density != CommandBarMode::IconOnly;
+        let usable = self.has_thread;
+        let icon_color = if !usable {
             palette.text3
+        } else if item.accent {
+            palette.accent
+        } else {
+            palette.text2
         };
+        let action = item.action;
+        let id = SharedString::from(format!("cmd-click-{action:?}").to_lowercase());
+        let selector = id.to_string();
         div()
-            .id(SharedString::from(
-                format!("cmd-{:?}", item.action).to_lowercase(),
-            ))
+            .id(id)
+            .debug_selector(move || selector)
+            .flex_none()
             .flex()
             .items_center()
-            .gap_1()
-            .h(px(30.))
-            .px_2()
-            .rounded(px(radius))
-            .cursor_pointer()
-            .tooltip(tooltip_for(name.clone(), kbd, self.lang))
-            // Labelled buttons absorb the shrink (their labels truncate) so
-            // the icon-only buttons never overflow out of the bar; icon
-            // buttons keep their size and stay clickable at any width.
-            .when(labelled, |el| el.min_w(px(0.)))
-            .when(!labelled, |el| el.flex_none())
-            .when(self.has_thread, |el| {
-                el.hover(|el| el.bg(rgb(palette.hover)))
+            .justify_center()
+            .gap(px(5.))
+            .h(px(34.))
+            .min_w(px(34.))
+            .px(px(7.))
+            .rounded(look.control())
+            .fs_md()
+            .whitespace_nowrap()
+            .text_color(rgb(if usable { palette.text } else { palette.text3 }))
+            .tooltip(tooltip_for(name.clone(), key, self.lang))
+            .when(usable, |el| {
+                el.cursor_pointer()
+                    .hover(|el| el.bg(rgb(palette.hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.last_action = Some(action);
+                        cx.emit(action);
+                        cx.notify();
+                    }))
             })
-            .when(!self.has_thread, |el| el.opacity(0.45))
-            .when(item.accent, |el| el.bg(rgb(palette.accent_subtle)))
-            .child(div().flex_none().child(icon(item.icon, 18., rgb(color))))
+            .child(icon(item.icon, 18., rgb(icon_color)))
             .when(labelled, |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .min_w(px(0.))
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .min_w(px(0.))
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .text_sm()
-                                .text_color(rgb(color))
-                                .child(name.clone()),
-                        )
-                        .when_some(kbd, |el, kbd| {
-                            el.child(crate::chrome::top_bar::kbd_hint(kbd, palette, radius))
-                        }),
+                el.child(name).when_some(
+                    key.filter(|_| density == CommandBarMode::Full),
+                    |el, key| el.child(look.kbd(key)),
                 )
             })
             .into_any_element()
@@ -396,13 +391,14 @@ impl CommandBar {
 impl Render for CommandBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette();
+        let look = Look::new(self.theme, palette);
         // The stored center-column width, clamped by the window so the
         // responsive density still engages when the host has not pushed an
         // updated width yet.
         let width = self.width.min(f32::from(window.viewport_size().width));
         let density = mode_for_width(width);
         let groups = items_for(self.mbox);
-        let mut bar = div()
+        div()
             .debug_selector(|| "command-bar".into())
             .id("command-bar")
             .when_some(self.focus.clone(), |el, focus| el.track_focus(&focus))
@@ -411,42 +407,30 @@ impl Render for CommandBar {
             .flex_none()
             .flex()
             .items_center()
-            .gap_1()
-            .px_3()
+            .gap(px(2.))
+            .px(px(10.))
             .overflow_hidden()
             .border_b_1()
             .border_color(rgb(palette.border))
-            .bg(rgb(palette.content));
-
-        for group in &groups {
-            let mut group_el = div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .h_full()
-                .min_w(px(0.))
-                .when(!group.is_empty(), |el| {
-                    el.border_r_1().border_color(rgb(palette.border)).pr_2()
-                });
-            for item in group {
-                let action = item.action;
-                group_el = group_el.child(
-                    div()
-                        .id(SharedString::from(
-                            format!("cmd-click-{action:?}").to_lowercase(),
-                        ))
-                        .debug_selector(move || format!("cmd-click-{action:?}").to_lowercase())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.last_action = Some(action);
-                            cx.emit(action);
-                            cx.notify();
-                        }))
-                        .child(self.button(item, density, palette)),
-                );
-            }
-            bar = bar.child(group_el);
-        }
-        bar
+            .bg(rgb(palette.content))
+            .children(groups.iter().enumerate().map(|(index, group)| {
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(1.))
+                    .when(index > 0, |el| {
+                        el.ml(px(6.))
+                            .pl(px(7.))
+                            .border_l_1()
+                            .border_color(rgb(palette.border))
+                    })
+                    .children(
+                        group
+                            .iter()
+                            .map(|item| self.button(item, density, look, cx)),
+                    )
+            }))
     }
 }
 

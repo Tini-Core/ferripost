@@ -57,6 +57,8 @@ struct Opts {
     reject_starttls: bool,
     refuse_qresync: bool,
     hang: bool,
+    /// What the server reports while the client waits with IDLE.
+    idle_news: Option<&'static str>,
     messages: Vec<MockMsg>,
 }
 
@@ -114,6 +116,7 @@ fn default_opts() -> Opts {
         reject_starttls: false,
         refuse_qresync: false,
         hang: false,
+        idle_news: None,
         messages: fixture_messages(),
     }
 }
@@ -340,6 +343,21 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
             .await;
         } else if upper.starts_with("UID FETCH") {
             handle_fetch(io, tag, cmd, &opts, qresync_enabled).await;
+        } else if upper.starts_with("UID SEARCH") {
+            let hits = if upper.contains("RETURN (MIN)") {
+                format!("* ESEARCH (TAG \"{tag}\") UID MIN 2\r\n")
+            } else {
+                "* SEARCH 7 2 5\r\n".to_owned()
+            };
+            write_str(io, &format!("{hits}{tag} OK search done\r\n")).await;
+        } else if upper == "IDLE" {
+            // Status lines that say nothing about new mail come first.
+            write_str(io, "+ idling\r\n* OK still here\r\n").await;
+            if let Some(news) = opts.idle_news {
+                write_str(io, news).await;
+            }
+            assert_eq!(read_line(io).await.as_deref(), Some("DONE"));
+            write_str(io, &format!("{tag} OK idle done\r\n")).await;
         } else if upper.starts_with("APPEND") {
             let n: usize = cmd
                 .rfind('{')
@@ -900,4 +918,76 @@ async fn oversized_envelope_drains_literals_and_recovers_uid_without_losing_newe
         "(UID FLAGS RFC822.SIZE)"
     ));
     assert_eq!(ok(session.list_folders(&cancel).await).len(), 2);
+}
+
+#[tokio::test]
+async fn whole_messages_arrive_in_one_batch() {
+    let server = spawn_server(default_opts()).await;
+    let session = WireImapSession::new(test_config(server.port, true, false));
+    let cancel = CancellationToken::new();
+
+    let batch = ok(session.fetch_raw_batch("INBOX", &[1, 2, 9], &cancel).await);
+    assert_eq!(batch, vec![(1, RAW_1.to_vec()), (2, RAW_2.to_vec())]);
+    let fetches = get_commands(&server)
+        .iter()
+        .filter(|line| line.contains("UID FETCH"))
+        .count();
+    assert_eq!(fetches, 1);
+}
+
+#[tokio::test]
+async fn period_search_works_with_and_without_esearch() {
+    const SINCE_MS: i64 = 1_683_331_200_000; // 6 May 2023
+    let cancel = CancellationToken::new();
+    for (caps, command) in [
+        (CAPS_PLAIN, "UID SEARCH SINCE 06-May-2023"),
+        (
+            "IMAP4rev1 AUTH=PLAIN ESEARCH",
+            "UID SEARCH RETURN (MIN) SINCE 06-May-2023",
+        ),
+    ] {
+        let server = spawn_server(Opts {
+            caps,
+            ..default_opts()
+        })
+        .await;
+        let session = WireImapSession::new(test_config(server.port, true, false));
+        let first = ok(session.first_uid_since("INBOX", SINCE_MS, &cancel).await);
+        assert_eq!(first, Some(2), "{caps}");
+        assert!(has_command(&get_commands(&server), command), "{caps}");
+    }
+}
+
+#[tokio::test]
+async fn idle_reports_new_mail_and_ends_after_the_limit() {
+    const CAPS_IDLE: &str = "IMAP4rev1 AUTH=PLAIN IDLE";
+    let cancel = CancellationToken::new();
+    for (news, changed) in [
+        (Some("* 3 EXISTS\r\n"), true),
+        (Some("* 1 EXPUNGE\r\n"), true),
+        (None, false),
+    ] {
+        let server = spawn_server(Opts {
+            caps: CAPS_IDLE,
+            idle_news: news,
+            ..default_opts()
+        })
+        .await;
+        let session = WireImapSession::new(test_config(server.port, true, false));
+        let limit = Duration::from_millis(300);
+        let seen = ok(session.wait_for_change("INBOX", limit, &cancel).await);
+        assert_eq!(seen, changed, "{news:?}");
+        // The connection stays usable.
+        assert_eq!(ok(session.fetch_raw("INBOX", 1, &cancel).await), RAW_1);
+    }
+}
+
+#[tokio::test]
+async fn idle_needs_a_server_that_supports_it() {
+    let server = spawn_server(default_opts()).await;
+    let session = WireImapSession::new(test_config(server.port, true, false));
+    let cancel = CancellationToken::new();
+    let limit = Duration::from_secs(5);
+    let error = err(session.wait_for_change("INBOX", limit, &cancel).await);
+    assert_eq!(error, AppError::PolicyDenied);
 }

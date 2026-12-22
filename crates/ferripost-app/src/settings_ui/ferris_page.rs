@@ -4,17 +4,25 @@
 //! . The OpenRouter key field
 //! is write-only: it stores into [`Zeroizing`] and never echoes a saved key.
 
-use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, px, rgb};
+use crate::type_scale::TypeScale as _;
+use gpui::{
+    AnyElement, Context, FontWeight, IntoElement, SharedString, Window, div, prelude::*, px,
+    relative, rgb,
+};
 
 use ferripost_core::Language;
-use ferripost_core::i18n::{StringKey, t};
+use ferripost_core::i18n::{StringKey, fmt, t};
 
+use crate::chrome::ai_status::AiHealthState;
 use crate::theme::Palette;
+use crate::views::DraftBlock;
 
+use super::events::{ModelState, SettingsAction};
 use super::rows::{
-    MIN_FONT, NoteTone, StatusTone, link_text, note_line, org_locked_badge, page_head,
-    section_header, segment, segmented_track, setting_row, status_line, switch_track,
+    NoteTone, StatusTone, block_row, link_text, note_line, org_locked_badge, page_head,
+    section_header, segment, segmented_track, setting_row, status_line, sub_row, switch_track,
 };
+use super::task_models::{ModelTask, task_model_row};
 use super::text_field::Edit;
 use super::{FerrisMode, SettingsState, SettingsView};
 
@@ -49,7 +57,7 @@ fn save_api_key(view: &mut SettingsView, cx: &mut Context<SettingsView>) {
 #[allow(clippy::too_many_arguments)]
 fn toggle_row(
     s: &SettingsState,
-    p: &Palette,
+    p: &'static Palette,
     id: &str,
     label: &str,
     desc: Option<&str>,
@@ -65,7 +73,7 @@ fn toggle_row(
             on_toggle(view);
             cx.notify();
         }))
-        .child(switch_track(p, s.theme, checked, false))
+        .child(switch_track(p, checked, false))
         .into_any_element();
     setting_row(
         p,
@@ -81,10 +89,86 @@ fn toggle_row(
     .into_any_element()
 }
 
+/// Whether Ferris works, and with what.
+fn status(view: &SettingsView) -> (StatusTone, String, String) {
+    let s = &view.state;
+    let lang = s.language;
+    if s.ferris_mode == FerrisMode::Off {
+        return (
+            StatusTone::Off,
+            t(lang, StringKey::SetFerrisOffTitle).to_owned(),
+            t(lang, StringKey::SetFerrisOffDetail).to_owned(),
+        );
+    }
+    let models = &view.task_models;
+    let writer = view
+        .ai_profiles
+        .iter()
+        .find(|p| p.id == models.draft_profile)
+        .map_or("", |p| p.name.as_str());
+    // `provider/model` without the provider.
+    let short = |model: &str| match model.rsplit('/').next() {
+        Some(name) if !name.is_empty() => name.to_owned(),
+        _ => "—".to_owned(),
+    };
+    let write = short(&models.draft_model);
+    let sort = match models.triage_profile.as_str() {
+        "apple" => "Apple".to_owned(),
+        _ => short(&models.triage_model),
+    };
+    let detail = if sort == write {
+        fmt(
+            lang,
+            StringKey::SetFerrisSortsWrites,
+            &[("who", writer), ("model", &write)],
+        )
+    } else {
+        fmt(
+            lang,
+            StringKey::SetFerrisSortsAndWrites,
+            &[("who", writer), ("sort", &sort), ("write", &write)],
+        )
+    };
+    let down: Vec<&str> = s
+        .ferris_health
+        .iter()
+        .filter(|health| health.state == AiHealthState::Unreachable)
+        .flat_map(|health| &health.providers)
+        .filter(|provider| !provider.ok)
+        .map(|provider| provider.name.as_str())
+        .collect();
+    let (tone, title) = match s.ferris_block {
+        Some(DraftBlock::NoKey) => (
+            StatusTone::Down,
+            t(lang, StringKey::SetFerrisNeedsKey).to_owned(),
+        ),
+        Some(_) => (
+            StatusTone::Down,
+            t(lang, StringKey::SetFerrisBlocked).to_owned(),
+        ),
+        None if !down.is_empty() => {
+            let names = down.join(", ");
+            (
+                StatusTone::Down,
+                fmt(lang, StringKey::SetFerrisDown, &[("names", &names)]),
+            )
+        }
+        None if s.ferris_mode == FerrisMode::Local => (
+            StatusTone::Ok,
+            t(lang, StringKey::SetFerrisWorkingLocal).to_owned(),
+        ),
+        None => (
+            StatusTone::Cloud,
+            t(lang, StringKey::SetFerrisWorkingCloud).to_owned(),
+        ),
+    };
+    (tone, title, detail)
+}
+
 /// Render Ferris page.
 pub fn render(
     view: &SettingsView,
-    p: &Palette,
+    p: &'static Palette,
     _window: &mut Window,
     cx: &mut Context<SettingsView>,
     api_key_display: &SharedString,
@@ -101,28 +185,7 @@ pub fn render(
     ));
 
     // ── Status banner ───────────────────────────────────────────
-    let (tone, title, default_detail) = match mode {
-        FerrisMode::Off => (
-            StatusTone::Off,
-            t(lang, StringKey::SetFerrisOffTitle),
-            Some(t(lang, StringKey::SetFerrisOffDetail)),
-        ),
-        FerrisMode::Local => (
-            StatusTone::Ok,
-            t(lang, StringKey::SetFerrisWorkingLocal),
-            None,
-        ),
-        FerrisMode::Cloud => (
-            StatusTone::Cloud,
-            t(lang, StringKey::SetFerrisWorkingCloud),
-            None,
-        ),
-    };
-    let tone = match s.ferris_health_ok {
-        Some(false) if mode != FerrisMode::Off => StatusTone::Down,
-        _ => tone,
-    };
-    let detail = s.ferris_health_detail.as_deref().or(default_detail);
+    let (tone, title, detail) = status(view);
     let test_action = div()
         .id("ferris-test")
         .debug_selector(|| "ferris-test".into())
@@ -147,7 +210,8 @@ pub fn render(
             s.ferris_testing,
         ))
         .into_any_element();
-    page = page.child(status_line(p, tone, title, detail, Some(test_action)));
+    let action = (mode != FerrisMode::Off).then_some(test_action);
+    page = page.child(status_line(p, tone, &title, Some(&detail), action));
 
     // ── Where Ferris runs ──────────────────────────────────────
     page = page.child(section_header(
@@ -243,7 +307,10 @@ pub fn render(
                         return;
                     }
                     match view.api_key.apply_key(event) {
-                        Edit::Changed => cx.notify(),
+                        Edit::Changed => {
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
                         Edit::Submitted => save_api_key(view, cx),
                         // Esc is handled by the SettingsEsc action (bindings
                         // dispatch before key-down listeners).
@@ -264,7 +331,7 @@ pub fn render(
                         .border_1()
                         .border_color(rgb(p.border))
                         .bg(rgb(p.content))
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .text_color(rgb(p.text3))
                         .child(api_key_display.clone()),
                 )
@@ -350,49 +417,37 @@ pub fn render(
             cx,
         ));
         if s.followups {
-            let days_label = ferripost_core::i18n::fmt(
-                lang,
-                StringKey::FollowupDays,
-                &[("n", &s.followup_days.to_string())],
-            );
-            let cur_idx = WAIT_DAYS
-                .iter()
-                .position(|d| *d == s.followup_days)
-                .unwrap_or(1);
-            let next_days = WAIT_DAYS[(cur_idx + 1) % WAIT_DAYS.len()];
-            page = page.child(
-                setting_row(
-                    p,
+            let mut waits = WAIT_DAYS.to_vec();
+            if !waits.contains(&s.followup_days) {
+                waits.insert(0, s.followup_days);
+            }
+            let label = |days: &u32| {
+                ferripost_core::i18n::fmt(
                     lang,
-                    "followupDays",
-                    t(lang, StringKey::SetRemindAfter),
-                    None,
-                    false,
-                    s.focused_setting == "followupDays",
-                    Some(
-                        div()
-                            .id("followup-days")
-                            .debug_selector(|| "followup-days".into())
-                            .cursor_pointer()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(rgb(p.border))
-                            .bg(rgb(p.raised))
-                            .text_size(px(MIN_FONT))
-                            .text_color(rgb(p.text))
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                v.state.followup_days = next_days;
-                                cx.notify();
-                            }))
-                            .child(days_label)
-                            .into_any_element(),
-                    ),
-                    None,
+                    StringKey::FollowupDays,
+                    &[("n", &days.to_string())],
                 )
-                .into_any_element(),
+                .into()
+            };
+            let choice = view.select(
+                "followup-days",
+                p,
+                waits.iter().map(label).collect(),
+                waits.iter().position(|days| *days == s.followup_days),
+                cx,
+                move |v, i, _| v.state.followup_days = waits[i],
             );
+            page = page.child(sub_row(setting_row(
+                p,
+                lang,
+                "followupDays",
+                t(lang, StringKey::SetRemindAfter),
+                None,
+                false,
+                s.focused_setting == "followupDays",
+                Some(choice.into_any_element()),
+                None,
+            )));
         }
         page = page.child(toggle_row(
             s,
@@ -513,43 +568,8 @@ pub fn render(
             t(lang, StringKey::SetModelsHead),
             true,
         ));
-        for (id, task, label, desc) in [
-            (
-                "modelSort",
-                "triage",
-                StringKey::SetModelSort,
-                StringKey::SetModelSortDesc,
-            ),
-            (
-                "modelWrite",
-                "draft",
-                StringKey::SetModelWrite,
-                StringKey::SetModelWriteDesc,
-            ),
-            (
-                "modelDecision",
-                "decision",
-                StringKey::SetModelDecision,
-                StringKey::SetModelDecisionDesc,
-            ),
-        ] {
-            page = page.child(
-                setting_row(
-                    p,
-                    lang,
-                    id,
-                    t(lang, label),
-                    Some(t(lang, desc)),
-                    true,
-                    s.focused_setting == id,
-                    Some(
-                        super::task_models::render_task_model_picker(view, task, p, cx)
-                            .into_any_element(),
-                    ),
-                    None,
-                )
-                .into_any_element(),
-            );
+        for task in [ModelTask::Sort, ModelTask::Write, ModelTask::Decide] {
+            page = page.child(task_model_row(view, task, p, cx));
         }
 
         // ── Expert: dictation model ─────────────────────────────
@@ -559,23 +579,7 @@ pub fn render(
             t(lang, StringKey::SetModelDictationHead),
             true,
         ));
-        page = page.child(
-            setting_row(
-                p,
-                lang,
-                "modelDictation",
-                t(lang, StringKey::SetModelDictationHead),
-                None,
-                true,
-                s.focused_setting == "modelDictation",
-                Some(
-                    super::task_models::render_task_model_picker(view, "stt", p, cx)
-                        .into_any_element(),
-                ),
-                None,
-            )
-            .into_any_element(),
-        );
+        page = page.child(task_model_row(view, ModelTask::Dictate, p, cx));
 
         // ── Expert: fine-tuning ─────────────────────────────────
         page = page.child(section_header(
@@ -606,36 +610,110 @@ pub fn render(
             |view| view.state.local_thinking = !view.state.local_thinking,
             cx,
         ));
-        let search_status = if view.task_models.embeddings_ready {
-            "ONNX ready"
-        } else if s.local_only {
-            "Local only"
-        } else {
-            "On demand"
-        };
-        page = page.child(
-            setting_row(
-                p,
-                lang,
-                "searchModel",
-                t(lang, StringKey::SetSearchModel),
-                None,
-                true,
-                s.focused_setting == "searchModel",
-                Some(
-                    div()
-                        .id("search-model")
-                        .text_size(px(MIN_FONT))
-                        .text_color(rgb(p.text2))
-                        .child(search_status)
-                        .into_any_element(),
-                ),
-                None,
-            )
-            .into_any_element(),
-        );
+        page = page.child(block_row(
+            p,
+            "searchModel",
+            s.focused_setting == "searchModel",
+            search_model_block(view, p, lang, cx),
+        ));
     }
 
     let _ = Edit::Ignored;
     page.into_any_element()
+}
+
+/// The search model: whether it is there, how far the index is, and the
+/// button that fetches it.
+fn search_model_block(
+    view: &SettingsView,
+    p: &'static Palette,
+    lang: Language,
+    cx: &mut Context<SettingsView>,
+) -> AnyElement {
+    let local_only = view.state.local_only;
+    let model = view.search_model;
+    let line = match model.state {
+        ModelState::Ready => fmt(
+            lang,
+            StringKey::EmbedReady,
+            &[
+                ("n", &model.indexed.to_string()),
+                ("total", &model.eligible.to_string()),
+            ],
+        ),
+        ModelState::Broken => format!("✗ {}", t(lang, StringKey::EmbedBroken)),
+        ModelState::DownloadFailed => format!("✗ {}", t(lang, StringKey::EmbedFailed)),
+        _ if local_only => t(lang, StringKey::EmbedMissingLocal).to_owned(),
+        _ => t(lang, StringKey::EmbedMissing).to_owned(),
+    };
+    let loading = model.state == ModelState::Downloading;
+    let missing = !matches!(model.state, ModelState::Ready | ModelState::Broken);
+    let label = t(
+        lang,
+        if loading {
+            StringKey::EmbedDownloading
+        } else {
+            StringKey::EmbedDownload
+        },
+    );
+    let filled = local_only && !loading;
+    let button = div()
+        .id("download-search-model")
+        .debug_selector(|| "download-search-model".into())
+        .flex_none()
+        .py(px(6.))
+        .fs_md()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(p.accent))
+        .when(filled, |el| {
+            el.px(px(14.))
+                .rounded(crate::ui_kit::Look::new(view.state.theme, p).control())
+                .bg(rgb(p.accent))
+                .text_color(rgb(p.on_accent))
+        })
+        .when(loading, |el| el.opacity(0.6))
+        .when(!loading, |el| {
+            el.cursor_pointer().on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(SettingsAction::DownloadSearchModel);
+            }))
+        })
+        .child(label);
+    let heading = |key, color| {
+        div()
+            .flex_none()
+            .fs_base()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(color))
+            .child(t(lang, key))
+    };
+    div()
+        .flex()
+        .flex_col()
+        .child(heading(StringKey::OnDemandHead, p.accent))
+        .child(
+            div()
+                .mt(px(6.))
+                .line_height(relative(1.5))
+                .text_color(rgb(p.text2))
+                .child(t(
+                    lang,
+                    if local_only {
+                        StringKey::OnDemandNoteLocal
+                    } else {
+                        StringKey::OnDemandNote
+                    },
+                )),
+        )
+        .child(
+            div()
+                .mt(px(10.))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(10.))
+                .child(heading(StringKey::EmbedHead, p.text2))
+                .child(div().fs_xs().text_color(rgb(p.text2)).child(line))
+                .when(missing, |el| el.child(button)),
+        )
+        .into_any_element()
 }

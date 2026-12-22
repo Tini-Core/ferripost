@@ -9,6 +9,7 @@
 
 use rusqlite::{Connection, params};
 
+use super::sidebar::NEEDS_YOU_PRIORITY;
 use super::thread_merge::ThreadKeyMerge;
 use crate::Result;
 use crate::repos::messages::Recipient;
@@ -40,7 +41,7 @@ pub struct ThreadListQuery {
     pub account_id: Option<i64>,
     /// Unified mailbox when no `folder_id` is given.
     pub mailbox: Mailbox,
-    /// Only threads with at least one message needing a reply.
+    /// Only threads that Ferris rates as important ([`NEEDS_YOU_PRIORITY`]).
     pub needs_you_only: bool,
     /// Only threads with unread messages.
     pub unread_only: bool,
@@ -278,7 +279,11 @@ fn collect_eligible(
         if query.flagged_only && agg.flagged != 1 {
             continue;
         }
-        if query.needs_you_only && !ai.get(&key).is_some_and(|(_, _, _, nr)| *nr) {
+        if query.needs_you_only
+            && ai
+                .get(&key)
+                .is_none_or(|(_, priority, _, _)| *priority < Some(NEEDS_YOU_PRIORITY))
+        {
             continue;
         }
         eligible.push(key);

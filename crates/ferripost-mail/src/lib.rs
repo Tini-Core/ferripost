@@ -39,9 +39,6 @@ pub trait ThreadingEngine: Send + Sync {
 pub trait ImapSyncEngine: Send + Sync {
     fn sync(&self, folder: FolderId) -> ServiceFuture<'_, ()>;
 }
-pub trait OutboxWorker: Send + Sync {
-    fn drain(&self, account: AccountId) -> ServiceFuture<'_, ()>;
-}
 pub trait LoopbackTlsVerifier: Send + Sync {
     /// Reject non-loopback peers and missing or mismatched pins.
     fn verify(

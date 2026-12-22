@@ -11,45 +11,7 @@
 //! Wrap all untrusted input, including chat sender inventories and examples from
 //! sent mail.
 
-/// Invisible characters that can hide instructions from the user: soft hyphen,
-/// CGJ, ALM, Mongolian vowel separator, zero-width/directional marks
-/// (200B–200F), bidi embeddings/overrides (202A–202E), word joiner & invisible
-/// operators (2060–2064), bidi isolates (2066–2069), BOM, Variation Selectors
-/// Supplement and the Unicode tag block (E0000–E007F, "ASCII smuggling").
-/// Emoji variation selectors (FE00–FE0F) are kept.
-fn is_invisible(c: char) -> bool {
-    matches!(c,
-        '\u{00AD}'   // soft hyphen
-        | '\u{034F}' // combining grapheme joiner
-        | '\u{061C}' // Arabic letter mark
-        | '\u{180E}' // Mongolian vowel separator
-        | '\u{200B}'..='\u{200F}'
-        | '\u{202A}'..='\u{202E}'
-        | '\u{2060}'..='\u{2064}'
-        | '\u{2066}'..='\u{2069}'
-        | '\u{FEFF}' // BOM / zero-width no-break space
-        | '\u{E0000}'..='\u{E007F}'
-        | '\u{E0100}'..='\u{E01EF}')
-}
-
-/// C0/C1 control characters except tab, LF and CR (which are kept so mail
-/// structure survives).
-fn is_stripped_control(c: char) -> bool {
-    matches!(c,
-        '\u{0000}'..='\u{0008}'
-        | '\u{000B}'
-        | '\u{000C}'
-        | '\u{000E}'..='\u{001F}'
-        | '\u{007F}'..='\u{009F}')
-}
-
-/// Removes invisible formatting/control characters (line breaks and tabs are
-/// kept, emoji variation selectors FE00–FE0F survive).
-pub fn strip_invisible(text: &str) -> String {
-    text.chars()
-        .filter(|&c| !is_invisible(c) && !is_stripped_control(c))
-        .collect()
-}
+pub use ferripost_core::mail_request::strip_invisible;
 
 /// Cleaned, truncated mail text for prompts.
 pub fn sanitize_untrusted(text: &str, max_length: usize) -> String {

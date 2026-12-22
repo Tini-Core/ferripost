@@ -6,7 +6,9 @@
 use ferripost_core::Language;
 use ferripost_core::{ORG_CONFIG, policy_locked};
 
+use crate::chrome::ai_status::AiHealth;
 use crate::theme::{Mode, Palette, Theme};
+use crate::views::DraftBlock;
 
 /// The color mode choice (`ColorMode`): light, dark, or follow the system.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,6 +57,8 @@ pub struct AccountEntry {
     pub email: String,
     pub color: u32,
     pub sync_state: SyncState,
+    /// Why the sync fails.
+    pub error: Option<String>,
     pub message_count: u64,
     pub signature: String,
     pub sync_days: Option<u32>,
@@ -94,6 +98,7 @@ pub const DISCONNECT_CONFIRM_WINDOW_MS: u64 = 5_000;
 /// wires real services; every field mirrors a renderer setting key.
 pub struct SettingsState {
     pub language: Language,
+    pub open_select: Option<gpui::SharedString>,
     pub theme: Theme,
     pub color_mode: ColorMode,
     pub system_mode: Mode,
@@ -109,8 +114,9 @@ pub struct SettingsState {
     pub auto_junk: bool,
     pub ferris_mode: FerrisMode,
     pub ferris_testing: bool,
-    pub ferris_health_detail: Option<String>,
-    pub ferris_health_ok: Option<bool>,
+    pub ferris_health: Option<AiHealth>,
+    /// Why the writing model can't be used.
+    pub ferris_block: Option<DraftBlock>,
     pub local_only: bool,
     pub block_images: bool,
     pub verified_only: bool,
@@ -143,7 +149,6 @@ pub struct SettingsState {
     pub pgp_key_lookup: u8,
     /// AI policy for encrypted mail: 0 = off, 1 = local only, 2 = all.
     pub pgp_ai_policy: u8,
-    pub diagnostics_enabled: bool,
     pub report_open: bool,
     pub help_open: bool,
     pub error_count: usize,
@@ -172,6 +177,7 @@ impl SettingsState {
         };
         Self {
             language,
+            open_select: None,
             theme: Theme::Ferripost,
             color_mode: ColorMode::System,
             system_mode: Mode::Light,
@@ -183,12 +189,12 @@ impl SettingsState {
             update_checking: false,
             update_status: None,
             pane_widths_reset: false,
-            show_folders: true,
+            show_folders: false,
             auto_junk: false,
             ferris_mode: FerrisMode::Local,
             ferris_testing: false,
-            ferris_health_detail: None,
-            ferris_health_ok: None,
+            ferris_health: None,
+            ferris_block: None,
             local_only: false,
             block_images: true,
             verified_only: true,
@@ -219,7 +225,6 @@ impl SettingsState {
             pgp_post_quantum: true,
             pgp_key_lookup: 2,
             pgp_ai_policy: 1,
-            diagnostics_enabled: false,
             report_open: false,
             help_open: false,
             error_count: 0,

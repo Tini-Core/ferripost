@@ -61,16 +61,26 @@ pub enum WireError {
     Protocol(AppError),
 }
 
+/// The server refused the password or token. Only the user can fix that.
+pub fn sign_in_rejected() -> AppError {
+    use ferripost_core::Language;
+    use ferripost_core::i18n::{StringKey::SyncNeedsReauthHint, t};
+    AppError::User(ferripost_core::UserFacingError {
+        de: t(Language::De, SyncNeedsReauthHint).to_owned(),
+        en: t(Language::En, SyncNeedsReauthHint).to_owned(),
+    })
+}
+
 impl WireError {
     /// Convert to the public `AppError`. `Protocol` violations map to
     /// `Unavailable` so the connection is dropped (a hostile or malformed
-    /// frame poisons the stream); `Rejected` maps to `PolicyDenied` (the
+    /// frame poisons the stream); `Rejected` keeps its error (the
     /// connection stays alive); `Transport` passes through unchanged.
     pub fn into_app_error(self) -> AppError {
         match self {
             Self::Transport(e) => e,
             Self::Protocol(_) => AppError::Unavailable,
-            Self::Rejected(_) => AppError::PolicyDenied,
+            Self::Rejected(e) => e,
         }
     }
 
@@ -153,6 +163,20 @@ where
         offset = end;
     }
     imap_io(timeout, cancel, writer.flush()).await
+}
+
+/// Whether an untagged line reports new, removed or changed messages
+/// (`* 5 EXISTS`, `* 3 EXPUNGE`, `* VANISHED 7`, `* 2 FETCH (...)`).
+fn is_mailbox_change(frame: &[u8]) -> bool {
+    let line = String::from_utf8_lossy(frame).to_ascii_uppercase();
+    let mut words = line.split_ascii_whitespace().skip(1);
+    match words.next() {
+        Some("VANISHED") => true,
+        Some(number) if number.bytes().all(|byte| byte.is_ascii_digit()) => {
+            matches!(words.next(), Some("EXISTS" | "EXPUNGE" | "FETCH"))
+        }
+        _ => false,
+    }
 }
 
 /// Extract the literal length from a line ending in `{N}\r\n` (or `{N+}\r\n`
@@ -487,6 +511,50 @@ impl SecuredImapStream {
         }
     }
 
+    /// Waits with IDLE (RFC 2177) until the server reports a change in the
+    /// selected mailbox or `limit` passes. Returns whether something changed.
+    pub async fn idle(
+        &mut self,
+        limit: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<bool, WireError> {
+        let tag = self.next_tag();
+        self.write_all(format!("{tag} IDLE\r\n").as_bytes(), cancel)
+            .await?;
+        let deadline = tokio::time::Instant::now() + limit;
+        let mut accepted = false;
+        let changed = loop {
+            // Waiting for the first byte can be given up safely; a frame that
+            // has begun is always read to its end.
+            let waited = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(WireError::Transport(AppError::Cancelled)),
+                waited = tokio::time::timeout_at(deadline, self.reader.fill_buf()) => waited,
+            };
+            match waited {
+                Err(_) => break false,
+                Ok(Ok(bytes)) if !bytes.is_empty() => {}
+                Ok(_) => return Err(WireError::Transport(AppError::Unavailable)),
+            }
+            let frame = self.read_response_frame(cancel).await?;
+            if frame.starts_with(b"+") {
+                accepted = true;
+            } else if frame.starts_with(tag.as_bytes()) {
+                return Err(WireError::Rejected(AppError::PolicyDenied));
+            } else if frame.len() >= 6 && frame[..6].eq_ignore_ascii_case(b"* BYE ") {
+                return Err(WireError::Transport(AppError::Unavailable));
+            } else if is_mailbox_change(&frame) {
+                break true;
+            }
+        };
+        if !accepted {
+            return Err(WireError::Transport(AppError::Unavailable));
+        }
+        self.write_all(b"DONE\r\n", cancel).await?;
+        Self::require_ok(&self.read_until_tagged(&tag, cancel).await?)?;
+        Ok(changed)
+    }
+
     /// Send a tagged command and collect untagged `* ` frames until the
     /// matching tagged completion arrives (capped at `MAX_UNTAGGED_FRAMES` —
     /// P2 #10). Tagged NO/BAD are returned as `Ok` so callers can inspect
@@ -709,9 +777,7 @@ impl SecuredImapStream {
                 let response = wire_parse::parse_frame(&frame).map_err(WireError::Protocol)?;
                 return match wire_parse::tagged_status(&response) {
                     Some(imap_proto::Status::Ok) => Ok(()),
-                    Some(imap_proto::Status::No) => {
-                        Err(WireError::Rejected(AppError::PolicyDenied))
-                    }
+                    Some(imap_proto::Status::No) => Err(WireError::Rejected(sign_in_rejected())),
                     _ => Err(WireError::Protocol(AppError::Unavailable)),
                 };
             }
@@ -760,9 +826,7 @@ impl SecuredImapStream {
                 let response = wire_parse::parse_frame(&frame).map_err(WireError::Protocol)?;
                 return match wire_parse::tagged_status(&response) {
                     Some(imap_proto::Status::Ok) => Ok(()),
-                    Some(imap_proto::Status::No) => {
-                        Err(WireError::Rejected(AppError::PolicyDenied))
-                    }
+                    Some(imap_proto::Status::No) => Err(WireError::Rejected(sign_in_rejected())),
                     _ => Err(WireError::Protocol(AppError::Unavailable)),
                 };
             }

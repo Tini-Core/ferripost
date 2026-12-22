@@ -185,3 +185,16 @@ fn extract_attachment_matches_part_id_and_filename_fallback() {
         .expect("extract by filename");
     assert_eq!(by_name, b"%PDF-1.4 test");
 }
+
+#[test]
+fn images_inside_the_text_are_not_listed_as_attachments() {
+    let html = Some("<img src=\"cid:logo@x\">");
+    let visible = |mime, name, cid| is_visible_attachment(Some(mime), name, cid, html);
+    assert!(!visible("image/png", Some("logo.png"), Some("logo@x")));
+    // The same kind of part that the text does not show can be opened.
+    assert!(visible("image/png", Some("photo.png"), Some("photo@x")));
+    assert!(visible("application/pdf", Some("a.pdf"), None));
+    // Invitations are shown as a card; a file the sender named stays.
+    assert!(!visible("text/calendar", None, None));
+    assert!(visible("text/calendar", Some("plan.ics"), None));
+}

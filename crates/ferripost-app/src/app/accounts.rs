@@ -7,14 +7,18 @@
 //! `account:<id>:password` for the IMAP/SMTP password; the OAuth labels are
 //! removed on disconnect so no token survives the account row.
 
-use ferripost_core::{AppError, AppEvent, SettingsKey};
+use ferripost_core::i18n::{StringKey, t};
+use ferripost_core::{AppError, AppEvent, SettingsKey, UserFacingError};
 use ferripost_db::repos::{self, CredentialType, NewAccount, Provider};
 use gpui::Context;
 use zeroize::Zeroizing;
 
+use super::services::LiveAppServices;
+use crate::settings_ui::{AccountEntry, SyncState};
 use crate::shell::Shell;
 use crate::views::{
-    AccountProvider, AddAccountEvent, OnboardingAccount, OnboardingEvent, SyncProgress,
+    AccountProvider, AddAccountEvent, ImapConnectForm, OnboardingAccount, OnboardingEvent,
+    SyncProgress,
 };
 
 /// Vault label of an account's IMAP/SMTP password (`accountSecretKey`).
@@ -31,35 +35,22 @@ pub(crate) fn oauth_refresh_label(account_id: i64) -> String {
 pub(crate) fn oauth_access_label(account_id: i64) -> String {
     format!("account:{account_id}:oauth_access")
 }
-/// The validated IMAP fields shared by the onboarding wizard and the
-/// add-account dialog (groups the `create_imap_account` parameters).
-pub(crate) struct ImapForm<'a> {
-    pub account_name: &'a str,
-    pub email: &'a str,
-    pub password: &'a Zeroizing<String>,
-    pub imap_host: &'a str,
-    pub imap_port: u16,
-    pub smtp_host: &'a str,
-    pub smtp_port: u16,
-    pub sync_days: Option<u32>,
-}
-
 /// Creates the account row and stores the password in the vault. A vault
 /// failure after the insert removes the row again — no account without its
 /// credential.
 pub(crate) fn create_imap_account(
     services: &crate::app::services::LiveAppServices,
-    form: &ImapForm<'_>,
+    form: &ImapConnectForm,
 ) -> Result<i64, AppError> {
     let new = NewAccount {
-        email: form.email.to_owned(),
-        account_name: form.account_name.to_owned(),
+        email: form.email.clone(),
+        account_name: form.account_name.clone(),
         display_name: None,
         provider: Provider::Imap,
         credential_type: CredentialType::Password,
-        imap_host: form.imap_host.to_owned(),
+        imap_host: form.imap_host.clone(),
         imap_port: i64::from(form.imap_port),
-        smtp_host: form.smtp_host.to_owned(),
+        smtp_host: form.smtp_host.clone(),
         smtp_port: i64::from(form.smtp_port),
         tls_fingerprint256: None,
         ai_enabled: true,
@@ -90,16 +81,12 @@ pub(crate) fn create_imap_account(
 /// onboarding wizard, compose picker and settings accounts page.
 pub(crate) fn reload_accounts(shell: &mut Shell, cx: &mut Context<Shell>) {
     let accounts = shell.services.account_records().unwrap_or_default();
-    let counts = shell
-        .services
-        .db()
-        .read(|conn| {
-            repos::message_counts_by_account(conn).map_err(ferripost_db::DbError::into_rusqlite)
-        })
-        .unwrap_or_default();
+    let language = shell.state.read(cx).language;
+    let entries = account_entries(&shell.services, &accounts, language);
     let onboarding: Vec<OnboardingAccount> = accounts
         .iter()
-        .map(|a| OnboardingAccount {
+        .zip(&entries)
+        .map(|(a, entry)| OnboardingAccount {
             id: a.id,
             name: a.account_name.clone(),
             email: a.email.clone(),
@@ -109,8 +96,12 @@ pub(crate) fn reload_accounts(shell: &mut Shell, cx: &mut Context<Shell>) {
                 Provider::Proton => AccountProvider::Proton,
                 Provider::Imap => AccountProvider::Imap,
             },
-            sync: SyncProgress::Ready,
-            message_count: counts.get(&a.id).copied().unwrap_or(0),
+            sync: if entry.sync_state == SyncState::Syncing {
+                SyncProgress::Syncing
+            } else {
+                SyncProgress::Ready
+            },
+            message_count: entry.message_count,
         })
         .collect();
     let senders = accounts
@@ -130,30 +121,47 @@ pub(crate) fn reload_accounts(shell: &mut Shell, cx: &mut Context<Shell>) {
     shell
         .onboarding
         .update(cx, |w, cx| w.set_accounts(onboarding, cx));
-    let entries: Vec<crate::settings_ui::AccountEntry> = shell
-        .accounts
-        .iter()
-        .enumerate()
-        .map(|(i, a)| crate::settings_ui::AccountEntry {
-            id: a.id.unsigned_abs(),
-            name: a.account_name.clone(),
-            email: a.email.clone(),
-            color: crate::calendar_ui::calendar_color(a.color.as_deref(), i),
-            sync_state: crate::settings_ui::SyncState::Synced,
-            message_count: counts.get(&a.id).copied().unwrap_or(0),
-            signature: a.signature.clone().unwrap_or_default(),
-            sync_days: a.sync_days.and_then(|d| d.try_into().ok()),
-            oauth: matches!(
-                a.credential_type,
-                CredentialType::OauthGoogle | CredentialType::OauthMs
-            ),
-        })
-        .collect();
     shell.settings.update(cx, |s, cx| {
         s.state.accounts = entries;
         cx.notify();
     });
     cx.notify();
+}
+
+/// The accounts as the settings page shows them.
+pub(super) fn account_entries(
+    services: &LiveAppServices,
+    accounts: &[repos::AccountRecord],
+    language: ferripost_core::Language,
+) -> Vec<AccountEntry> {
+    let counts = services
+        .db()
+        .read(|conn| {
+            repos::message_counts_by_account(conn).map_err(ferripost_db::DbError::into_rusqlite)
+        })
+        .unwrap_or_default();
+    accounts
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let (sync_state, error) = services.mail_sync.shown(a.id, language);
+            AccountEntry {
+                id: a.id.unsigned_abs(),
+                name: a.account_name.clone(),
+                email: a.email.clone(),
+                color: crate::calendar_ui::calendar_color(a.color.as_deref(), i),
+                sync_state,
+                error,
+                message_count: counts.get(&a.id).copied().unwrap_or(0),
+                signature: a.signature.clone().unwrap_or_default(),
+                sync_days: a.sync_days.and_then(|d| d.try_into().ok()),
+                oauth: matches!(
+                    a.credential_type,
+                    CredentialType::OauthGoogle | CredentialType::OauthMs
+                ),
+            }
+        })
+        .collect()
 }
 
 /// Publishes `AccountChanged` for the account id when it is a valid row id.
@@ -166,30 +174,185 @@ pub(super) fn publish_account_changed(shell: &Shell, account_id: i64) {
     }
 }
 
-/// The shared IMAP-submit result: on success reloads accounts, publishes the
-/// event and returns the new account record; on failure returns `None`.
-fn handle_imap_submit(
-    shell: &mut Shell,
-    form: &ImapForm<'_>,
-    cx: &mut Context<Shell>,
-) -> Option<repos::AccountRecord> {
-    let account_id = create_imap_account(&shell.services, form).ok()?;
-    reload_accounts(shell, cx);
-    publish_account_changed(shell, account_id);
-    shell
-        .services
-        .db()
-        .read(|conn| {
-            repos::get_account(conn, account_id).map_err(ferripost_db::DbError::into_rusqlite)
-        })
-        .ok()
-        .flatten()
+/// Providers show app passwords in groups of four letters, and copying them
+/// brings the spaces along.
+fn without_spaces(password: &str) -> Zeroizing<String> {
+    let joined: Zeroizing<String> = Zeroizing::new(password.split_whitespace().collect());
+    let app_password = joined.len() == 16 && joined.chars().all(|c| c.is_ascii_lowercase());
+    if app_password {
+        joined
+    } else {
+        Zeroizing::new(password.to_owned())
+    }
+}
+
+/// Signs in once, so that a wrong password shows up before the account exists.
+async fn check_login(form: &ImapConnectForm) -> Result<(), UserFacingError> {
+    use ferripost_mail::imap::{
+        IMAP_CONNECT_TIMEOUT, IMAP_IO_TIMEOUT, ImapAuth, ImapSession as _, LoopbackPinning,
+        WireImapConfig, WireImapSession, probe_loopback_tls_mode, sign_in_rejected,
+    };
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let (host, port) = (form.imap_host.as_str(), form.imap_port);
+    // A bridge on this machine has its own certificate. The account pins it
+    // with its first sync.
+    let loopback_pinning = ferripost_core::is_loopback_host(host).then(|| LoopbackPinning {
+        pin_store: std::sync::Arc::new(ferripost_mail::loopback_tls::MemoryPinStore::default()),
+        account_id: 0,
+    });
+    let session = WireImapSession::new(WireImapConfig {
+        host: host.to_owned(),
+        port,
+        tls_mode: probe_loopback_tls_mode(host, port, IMAP_CONNECT_TIMEOUT, &cancel).await,
+        auth: ImapAuth::Password {
+            user: form.email.clone(),
+            password: form.password.clone(),
+        },
+        loopback_pinning,
+        connect_timeout: IMAP_CONNECT_TIMEOUT,
+        io_timeout: IMAP_IO_TIMEOUT,
+        max_literal_bytes: 64 * 1024 * 1024,
+    });
+    match session.list_folders(&cancel).await {
+        Ok(_) => Ok(()),
+        Err(error) if error == sign_in_rejected() => Err(both(StringKey::AccountSignInFailed)),
+        Err(_) => Err(both(StringKey::AccountServerFailed)),
+    }
+}
+
+pub(super) fn both(key: StringKey) -> UserFacingError {
+    use ferripost_core::Language;
+    UserFacingError {
+        de: t(Language::De, key).to_owned(),
+        en: t(Language::En, key).to_owned(),
+    }
+}
+
+/// Where an account is added from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AddedFrom {
+    Onboarding,
+    Dialog,
 }
 
 impl Shell {
+    /// Another account already has this name.
+    pub(super) fn account_name_taken(&self, name: &str) -> bool {
+        self.services
+            .db()
+            .read_err(|conn| repos::account_name_taken(conn, name, None))
+            .unwrap_or(false)
+    }
+
+    /// Checks the password with the server and adds the account then.
+    fn add_imap_account(&self, form: &ImapConnectForm, from: AddedFrom, cx: &mut Context<Self>) {
+        if self.account_name_taken(&form.account_name) {
+            self.account_failed(from, &both(StringKey::AccountNameTaken), cx);
+            return;
+        }
+        let Some(runtime) = self.services.tokio() else {
+            self.account_failed(from, &both(StringKey::AccountServerFailed), cx);
+            return;
+        };
+        let mut form = form.clone();
+        form.password = without_spaces(&form.password);
+        let checked = runtime.spawn(async move { (check_login(&form).await, form) });
+        cx.spawn(async move |shell, cx| {
+            let Ok((result, form)) = checked.await else {
+                return;
+            };
+            let _ = shell.update(cx, |shell, cx| match result {
+                Ok(()) => shell.save_imap_account(&form, from, cx),
+                Err(error) => shell.account_failed(from, &error, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// The server accepted the password.
+    pub(crate) fn save_imap_account(
+        &mut self,
+        form: &ImapConnectForm,
+        from: AddedFrom,
+        cx: &mut Context<Self>,
+    ) {
+        match create_imap_account(&self.services, form) {
+            Ok(id) => self.account_added(id, from, cx),
+            Err(_) => self.account_failed(from, &both(StringKey::AccountServerFailed), cx),
+        }
+    }
+
+    pub(super) fn account_added(&mut self, id: i64, from: AddedFrom, cx: &mut Context<Self>) {
+        reload_accounts(self, cx);
+        publish_account_changed(self, id);
+        match from {
+            AddedFrom::Onboarding => self.onboarding.update(cx, |w, cx| w.mark_connected(id, cx)),
+            AddedFrom::Dialog => self.add_account.update(cx, |d, cx| d.mark_connected(cx)),
+        }
+        self.load_mailbox(cx);
+    }
+
+    pub(super) fn account_failed(
+        &self,
+        from: AddedFrom,
+        error: &UserFacingError,
+        cx: &mut Context<Self>,
+    ) {
+        let text = error.localized(self.state.read(cx).language).to_owned();
+        match from {
+            AddedFrom::Onboarding => self
+                .onboarding
+                .update(cx, |w, cx| w.mark_connect_failed(&text, cx)),
+            AddedFrom::Dialog => self.add_account.update(cx, |d, cx| {
+                d.set_busy(false, cx);
+                d.set_error(Some(text), cx);
+            }),
+        }
+    }
+
+    /// Stores whether the AI and the network stay on this machine.
+    fn set_local_only(&mut self, on: bool, cx: &mut Context<Self>) {
+        let value = if on { "1" } else { "0" };
+        let stored = self
+            .services
+            .db()
+            .write_err(|tx| repos::set_setting(tx, "privacy.localOnly", value));
+        if stored.is_err() {
+            self.read_failed(cx);
+            return;
+        }
+        self.reload_settings(cx);
+        self.services
+            .events()
+            .publish(AppEvent::SettingsChanged(SettingsKey::LocalOnly));
+    }
+
+    /// Asks the Mac whether its own model can be used.
+    fn check_apple_model(&self, cx: &mut Context<Self>) {
+        let Some((apple, runtime)) = self.services.apple.clone().zip(self.services.tokio()) else {
+            return;
+        };
+        let status = runtime.spawn(async move { apple.check().await });
+        cx.spawn(async move |shell, cx| {
+            let usable = status.await.is_ok_and(|status| {
+                status.state == ferripost_ai::apple_fm::AppleFmState::Available
+            });
+            let _ = shell.update(cx, |shell, cx| {
+                shell
+                    .onboarding
+                    .update(cx, |w, cx| w.set_apple_available(usable, cx));
+                shell.settings.update(cx, |settings, cx| {
+                    settings.apple_available = usable;
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
     /// Applies the persisted onboarding boot decision (port of
     /// `onboardingBootDecision`): `ferripost.onboarded` wins, an interrupted
-    /// flow (`ferripost.onboardingStarted`) resumes at the right step, accounts
+    /// flow (`ferripost.onboardingStarted`) resumes with the accounts, accounts
     /// that exist without any onboarding mark it done silently, and a real
     /// first start shows the wizard and records that it started.
     fn apply_onboarding_boot(&mut self, cx: &mut Context<Self>) {
@@ -220,13 +383,7 @@ impl Shell {
             }
             OnboardingBootDecision::Resume => {
                 self.show_onboarding = true;
-                // Resume at the right step: without an account the connect
-                // step, with one the AI step.
-                let step = if account_count == 0 {
-                    crate::views::ObStep::Connect
-                } else {
-                    crate::views::ObStep::Ai
-                };
+                let step = crate::views::ObStep::Connect;
                 self.onboarding
                     .update(cx, |wizard, cx| wizard.go_step(step, cx));
             }
@@ -263,55 +420,30 @@ impl Shell {
             self.onboarding
                 .update(cx, |w, cx| w.set_org_profiles(Some(managed), cx));
         }
-        let apple_ok = ferripost_ai::apple_fm::AppleFmSidecar::default_binary_path().is_some();
+        self.check_apple_model(cx);
+        let registry = self.settings.read(cx).registry.clone();
+        let has_key = registry
+            .and_then(|registry| registry.api_key_for("openrouter").ok())
+            .is_some_and(|key| key.is_some());
         self.onboarding
-            .update(cx, |w, cx| w.set_apple_available(apple_ok, cx));
-        if self.show_onboarding && !crate::views::org_mode_from_config(&ferripost_core::ORG_CONFIG)
-        {
-            self.detect_local_ai(cx);
-        }
+            .update(cx, |w, cx| w.set_openrouter_key_saved(has_key, cx));
         cx.subscribe(&self.onboarding, |shell, wizard, event, cx| match event {
             OnboardingEvent::ConnectImap(form) => {
-                let form = form.clone();
-                let imap = ImapForm {
-                    account_name: &form.account_name,
-                    email: &form.email,
-                    password: &form.password,
-                    imap_host: &form.imap_host,
-                    imap_port: form.imap_port,
-                    smtp_host: &form.smtp_host,
-                    smtp_port: form.smtp_port,
-                    sync_days: None,
-                };
-                match handle_imap_submit(shell, &imap, cx) {
-                    Some(record) => wizard.update(cx, |w, cx| {
-                        w.mark_connected(
-                            OnboardingAccount {
-                                id: record.id,
-                                name: record.account_name.clone(),
-                                email: record.email.clone(),
-                                provider: AccountProvider::Imap,
-                                sync: SyncProgress::Ready,
-                                message_count: 0,
-                            },
-                            cx,
-                        );
-                    }),
-                    None => {
-                        let msg = wizard
-                            .read(cx)
-                            .env()
-                            .t(ferripost_core::i18n::StringKey::SyncFailed)
-                            .to_owned();
-                        wizard.update(cx, |w, cx| w.mark_connect_failed(&msg, cx));
-                        shell.read_failed(cx);
-                    }
-                }
+                shell.add_imap_account(form, AddedFrom::Onboarding, cx);
+            }
+            OnboardingEvent::Notice(text) => {
+                let now = chrono::Local::now().timestamp_millis();
+                shell.push_info_toast(text.clone(), now, cx);
             }
             OnboardingEvent::SaveOpenRouterKey { key } => {
                 let saved = save_openrouter_key(&shell.services, key);
+                let failed = wizard
+                    .read(cx)
+                    .env()
+                    .t(StringKey::KeyActionFailed)
+                    .to_owned();
                 wizard.update(cx, |w, cx| {
-                    w.mark_key_saved(saved.is_ok(), saved.err().map(|_| "save failed".into()), cx);
+                    w.mark_key_saved(saved.is_ok(), saved.err().map(|_| failed.clone()), cx);
                 });
             }
             OnboardingEvent::SaveOrgProfileKey { profile_id, key } => {
@@ -323,30 +455,23 @@ impl Shell {
                     .is_some_and(|r| r.set_profile_key(profile_id, key).is_ok());
                 wizard.update(cx, |w, cx| w.mark_org_key_saved(profile_id, saved, cx));
             }
-            OnboardingEvent::CommitAi { local_only, .. } => {
-                let stored = if *local_only { "1" } else { "0" };
-                let ok = super::ai_setup::commit_ai(
+            OnboardingEvent::LocalOnly(on) => shell.set_local_only(*on, cx),
+            OnboardingEvent::CommitAi => {
+                let result = super::ai_setup::commit_ai(
                     wizard.read(cx),
                     shell.settings.read(cx).registry.as_deref(),
                     shell.services.db(),
-                    stored,
-                )
-                .is_ok();
-                if ok {
-                    shell
-                        .services
-                        .events()
-                        .publish(AppEvent::SettingsChanged(SettingsKey::LocalOnly));
-                    shell.settings.update(cx, |s, cx| {
-                        s.state.local_only = *local_only;
-                        if let Some(r) = &s.registry {
-                            r.set_local_only(*local_only);
-                        }
-                        cx.notify();
-                    });
+                );
+                if result.is_ok() {
+                    shell.reload_settings(cx);
                 }
                 wizard.update(cx, |w, cx| {
-                    w.mark_ai_committed(ok, (!ok).then(|| "save failed".into()), cx);
+                    let language = w.env().language;
+                    let error = result.map_err(|error| match error {
+                        AppError::User(error) => error.localized(language).to_owned(),
+                        _ => t(language, StringKey::KeyActionFailed).to_owned(),
+                    });
+                    w.mark_ai_committed(error, cx);
                 });
             }
             OnboardingEvent::Finish => {
@@ -360,6 +485,7 @@ impl Shell {
                         .map_err(ferripost_db::DbError::into_rusqlite)
                 });
                 shell.show_onboarding = false;
+                shell.toast_key(StringKey::ToastWelcome, cx);
                 shell.load_mailbox(cx);
                 shell.load_calendar(cx);
                 cx.notify();
@@ -372,46 +498,22 @@ impl Shell {
             OnboardingEvent::ConnectOAuth {
                 provider,
                 account_name,
-            } => shell.login(*provider, account_name.clone(), None, true, cx),
+            } => shell.login(
+                *provider,
+                account_name.clone(),
+                None,
+                AddedFrom::Onboarding,
+                cx,
+            ),
             OnboardingEvent::CancelOAuth => shell.oauth_task = None,
         })
         .detach();
-        cx.subscribe(&self.add_account, |shell, dialog, event, cx| match event {
+        cx.subscribe(&self.add_account, |shell, _, event, cx| match event {
             AddAccountEvent::SubmitImap(form) => {
-                let form = form.clone();
-                let imap = ImapForm {
-                    account_name: &form.account_name,
-                    email: &form.email,
-                    password: &form.password,
-                    imap_host: &form.imap_host,
-                    imap_port: form.imap_port,
-                    smtp_host: &form.smtp_host,
-                    smtp_port: form.smtp_port,
-                    sync_days: form.sync_days,
-                };
-                match handle_imap_submit(shell, &imap, cx) {
-                    Some(_) => {
-                        dialog.update(cx, |d, cx| d.mark_connected(cx));
-                        shell.load_mailbox(cx);
-                    }
-                    None => {
-                        let msg = dialog
-                            .read(cx)
-                            .env()
-                            .t(ferripost_core::i18n::StringKey::SyncFailed)
-                            .to_owned();
-                        dialog.update(cx, |d, cx| {
-                            d.set_busy(false, cx);
-                            d.set_error(Some(msg), cx);
-                        });
-                        shell.read_failed(cx);
-                    }
-                }
+                shell.add_imap_account(form, AddedFrom::Dialog, cx);
             }
-            AddAccountEvent::Close | AddAccountEvent::CancelOAuth => {
+            AddAccountEvent::Close => {
                 shell.oauth_task = None;
-                dialog.update(cx, |d, cx| d.set_busy(false, cx));
-                shell.sync_overlay_active(cx);
             }
             AddAccountEvent::StartOAuth {
                 kind,
@@ -424,7 +526,13 @@ impl Shell {
                     AccountKind::Microsoft => OAuthProvider::Microsoft,
                     AccountKind::Imap => return,
                 };
-                shell.login(provider, account_name.clone(), *sync_days, false, cx);
+                shell.login(
+                    provider,
+                    account_name.clone(),
+                    *sync_days,
+                    AddedFrom::Dialog,
+                    cx,
+                );
             }
         })
         .detach();

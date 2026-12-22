@@ -1,5 +1,7 @@
 //! Interactive structured signature builder for Settings › Accounts
 
+use crate::corners::Corners as _;
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::{StringKey, t};
 use ferripost_core::{
     ALL_SIGNATURE_BLOCKS, SIGNATURE_BG_SWATCHES, SignatureConfig, SignatureImagePos,
@@ -9,7 +11,7 @@ use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
 
 use super::SettingsView;
 use super::events::SettingsAction;
-use super::rows::MIN_FONT;
+use crate::text_edit::TextField;
 use crate::theme::Palette;
 
 fn block_label(lang: ferripost_core::Language, kind: &str) -> &'static str {
@@ -29,7 +31,7 @@ fn block_label(lang: ferripost_core::Language, kind: &str) -> &'static str {
 pub fn render_signature_editor(
     view: &SettingsView,
     account_id: u64,
-    p: &Palette,
+    p: &'static Palette,
     cx: &mut Context<SettingsView>,
 ) -> Div {
     let lang = view.state.language;
@@ -58,7 +60,7 @@ pub fn render_signature_editor(
         .gap_2()
         .mt_2()
         .p_3()
-        .rounded_md()
+        .corner(6.)
         .border_1()
         .border_color(rgb(p.border))
         .bg(rgb(p.raised));
@@ -80,7 +82,7 @@ pub fn render_signature_editor(
             .child(
                 div()
                     .w(px(84.))
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(p.text3))
                     .child(block_label(lang, block)),
@@ -100,25 +102,34 @@ pub fn render_signature_editor(
                 div()
                     .id(("sig-field", (account_id * 32) + idx as u64))
                     .flex_1()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(rgb(if is_editing { p.accent } else { p.border }))
-                    .bg(rgb(p.content))
-                    .text_size(px(MIN_FONT))
-                    .text_color(rgb(if val.is_empty() { p.text3 } else { p.text }))
-                    .cursor_text()
-                    .on_click(cx.listener(move |v, _, window, cx| {
-                        v.focus_sig_block(account_id, b_click.clone(), window, cx);
-                    }))
-                    .when(is_editing, |el| {
-                        el.track_focus(&view.sig_field_focus)
-                            .on_key_down(cx.listener(move |v, ev: &gpui::KeyDownEvent, _, cx| {
-                                v.handle_sig_block_key(account_id, &b_key, ev, cx);
+                    .map(|el| {
+                        if is_editing {
+                            el.on_key_down(cx.listener(|v, ev: &gpui::KeyDownEvent, _, cx| {
+                                v.handle_sig_block_key(ev, cx);
                             }))
-                    })
-                    .child(display),
+                            .child(
+                                TextField::bound(&view.sig_field_focus, &val, p, cx, {
+                                    move |v, text, cx| v.set_sig_value(account_id, &b_key, text, cx)
+                                })
+                                .placeholder(block_label(lang, block))
+                                .boxed(),
+                            )
+                        } else {
+                            el.px_2p5()
+                                .py_1p5()
+                                .corner(6.)
+                                .border_1()
+                                .border_color(rgb(p.border))
+                                .bg(rgb(p.raised))
+                                .fs_md()
+                                .text_color(rgb(if val.is_empty() { p.text3 } else { p.text }))
+                                .cursor_text()
+                                .on_click(cx.listener(move |v, _, window, cx| {
+                                    v.focus_sig_block(account_id, b_click.clone(), window, cx);
+                                }))
+                                .child(display)
+                        }
+                    }),
             );
         }
 
@@ -129,7 +140,7 @@ pub fn render_signature_editor(
                     .id(("sig-up", (account_id * 32) + idx as u64))
                     .cursor_pointer()
                     .px_1()
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .text_color(rgb(if idx > 0 { p.text2 } else { p.text3 }))
                     .when(idx > 0, |el| {
                         el.on_click(cx.listener(move |v, _, _, cx| {
@@ -143,7 +154,7 @@ pub fn render_signature_editor(
                     .id(("sig-dn", (account_id * 32) + idx as u64))
                     .cursor_pointer()
                     .px_1()
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .text_color(rgb(if idx + 1 < len { p.text2 } else { p.text3 }))
                     .when(idx + 1 < len, |el| {
                         el.on_click(cx.listener(move |v, _, _, cx| {
@@ -157,7 +168,7 @@ pub fn render_signature_editor(
                     .id(("sig-rm", (account_id * 32) + idx as u64))
                     .cursor_pointer()
                     .px_1()
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .text_color(rgb(p.danger))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         v.remove_sig_block(account_id, idx, cx);
@@ -182,10 +193,10 @@ pub fn render_signature_editor(
                     .cursor_pointer()
                     .px_2()
                     .py_0p5()
-                    .rounded_sm()
+                    .corner(4.)
                     .border_1()
                     .border_color(rgb(p.border))
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .text_color(rgb(p.accent))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         v.add_sig_block(account_id, kind, cx);
@@ -211,10 +222,10 @@ pub fn render_signature_editor(
                     .cursor_pointer()
                     .px_2()
                     .py_0p5()
-                    .rounded_sm()
+                    .corner(4.)
                     .border_1()
                     .border_color(rgb(if img_on { p.accent } else { p.border }))
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .text_color(rgb(if img_on { p.accent } else { p.text2 }))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         v.mutate_sig(account_id, |c| c.img = !c.img, cx);
@@ -226,7 +237,7 @@ pub fn render_signature_editor(
                     div()
                         .id(("sig-img-pick", account_id))
                         .cursor_pointer()
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .text_color(rgb(p.accent))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(SettingsAction::PickSignatureImage {
@@ -243,7 +254,7 @@ pub fn render_signature_editor(
                     div()
                         .id(("sig-img-shape", account_id))
                         .cursor_pointer()
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .text_color(rgb(p.text2))
                         .on_click(cx.listener(move |v, _, _, cx| {
                             v.mutate_sig(
@@ -268,7 +279,7 @@ pub fn render_signature_editor(
                     div()
                         .id(("sig-img-pos", account_id))
                         .cursor_pointer()
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .text_color(rgb(p.text2))
                         .on_click(cx.listener(move |v, _, _, cx| {
                             v.mutate_sig(
@@ -300,7 +311,7 @@ pub fn render_signature_editor(
                         .cursor_pointer()
                         .w(px(16.))
                         .h(px(16.))
-                        .rounded_full()
+                        .corner_full()
                         .bg(rgb(fill))
                         .border_1()
                         .border_color(rgb(if selected { p.accent } else { p.border }))
@@ -325,14 +336,14 @@ pub fn render_signature_editor(
             .gap_0p5()
             .child(
                 div()
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text3))
                     .child(t(lang, StringKey::SigPreview)),
             )
             .child(
                 div()
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .text_color(rgb(if preview_lines.is_empty() {
                         p.text3
                     } else {

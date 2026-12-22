@@ -360,13 +360,12 @@ fn follow_up_turns_render_as_inverted_ferris_turn_you_chips(cx: &mut TestAppCont
             );
         });
         cx.run_until_parked();
-        // The follow-up user turn renders as Ferris-turn-you chip...
-        assert!(
-            cx.debug_bounds("ferris-turn-you").is_some(),
-            "follow-up turn chip missing in {theme:?}"
-        );
-        assert!(cx.debug_bounds("ferris-turn-you-label").is_some());
-        assert!(cx.debug_bounds("ferris-turn-you-text").is_some());
+        // The newest question stands above the older one.
+        let newest = cx
+            .debug_bounds("ferris-conversation")
+            .expect("conversation");
+        let oldest = cx.debug_bounds("ferris-question").expect("question");
+        assert!(oldest.top() > newest.top() + gpui::px(60.));
         // ...and the answer's SOURCES card renders below it.
         assert!(cx.debug_bounds("ferris-sources").is_some());
         assert!(cx.debug_bounds("ferris-source-1").is_some());

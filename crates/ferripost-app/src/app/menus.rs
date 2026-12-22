@@ -7,9 +7,10 @@ use gpui::{KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
 
 use crate::Quit;
 use crate::keyboard::{
-    ArchiveMail, DeleteMail, EscapeCascade, ForwardMail, GoCalendar, GoFerris, GoInbox, GoTasks,
-    GoWaiting, NewCompose, OpenHelp, OpenOverrideMenu, OpenPalette, OpenSettings, ReplyAllMail,
-    ReplyMail, TextSizeDown, TextSizeReset, TextSizeUp, UndoAction, key_allowed,
+    ArchiveMail, CopyText, CutText, DeleteMail, Dictate, EscapeCascade, ForwardMail, GoCalendar,
+    GoFerris, GoInbox, GoTasks, GoWaiting, NewCompose, OpenHelp, OpenPalette, OpenSettings,
+    PasteText, ReplyAllMail, ReplyMail, SelectAllText, TextSizeDown, TextSizeReset, TextSizeUp,
+    ToggleFerrisBar, UndoAction,
 };
 use crate::shell::{NextTheme, ToggleMode, ToggleSidebar};
 
@@ -26,12 +27,9 @@ actions!(
     ]
 );
 
-/// The keyboard binding table. Character chords are dropped while
-/// `single_keys` is off (WCAG 2.1.4) — `key_allowed` is the same predicate
-/// the help overlay's `SHORTCUTS` table uses, so a key that works is a key
-/// that is listed.
-pub fn key_bindings(single_keys: bool) -> Vec<KeyBinding> {
-    let mut bindings: Vec<KeyBinding> = vec![
+/// The shortcuts with ⌘ and Esc. Single letters are in `single_keys.rs`.
+pub fn key_bindings() -> Vec<KeyBinding> {
+    vec![
         KeyBinding::new("cmd-b", ToggleSidebar, None),
         KeyBinding::new("cmd-alt-t", NextTheme, None),
         KeyBinding::new("cmd-shift-l", ToggleMode, None),
@@ -39,6 +37,8 @@ pub fn key_bindings(single_keys: bool) -> Vec<KeyBinding> {
         KeyBinding::new("cmd-f", OpenPalette, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-n", NewCompose, None),
+        KeyBinding::new("cmd-j", ToggleFerrisBar, None),
+        KeyBinding::new("cmd-d", Dictate, None),
         KeyBinding::new("cmd-1", GoInbox, None),
         KeyBinding::new("cmd-2", GoWaiting, None),
         KeyBinding::new("cmd-3", GoTasks, None),
@@ -46,20 +46,14 @@ pub fn key_bindings(single_keys: bool) -> Vec<KeyBinding> {
         KeyBinding::new("cmd-5", GoFerris, None),
         KeyBinding::new("cmd-/", OpenHelp, None),
         KeyBinding::new("escape", EscapeCascade, None),
+        KeyBinding::new("cmd-x", CutText, None),
+        KeyBinding::new("cmd-c", CopyText, None),
+        KeyBinding::new("cmd-v", PasteText, None),
+        KeyBinding::new("cmd-a", SelectAllText, None),
         KeyBinding::new("cmd-=", TextSizeUp, None),
         KeyBinding::new("cmd--", TextSizeDown, None),
         KeyBinding::new("cmd-0", TextSizeReset, None),
-    ];
-    if key_allowed("/", single_keys) {
-        bindings.push(KeyBinding::new("/", OpenPalette, Some("SingleKeys")));
-    }
-    if key_allowed("?", single_keys) {
-        bindings.push(KeyBinding::new("?", OpenHelp, Some("SingleKeys")));
-    }
-    if key_allowed("l", single_keys) {
-        bindings.push(KeyBinding::new("l", OpenOverrideMenu, Some("SingleKeys")));
-    }
-    bindings
+    ]
 }
 
 /// The application menu bar. Menu items dispatch the shared actions; the
@@ -93,6 +87,11 @@ pub fn app_menus() -> Vec<Menu> {
             name: "Edit".into(),
             items: vec![
                 MenuItem::os_action("Undo", UndoAction, OsAction::Undo),
+                MenuItem::separator(),
+                MenuItem::os_action("Cut", CutText, OsAction::Cut),
+                MenuItem::os_action("Copy", CopyText, OsAction::Copy),
+                MenuItem::os_action("Paste", PasteText, OsAction::Paste),
+                MenuItem::os_action("Select All", SelectAllText, OsAction::SelectAll),
                 MenuItem::separator(),
                 MenuItem::action("Text Size Up", TextSizeUp),
                 MenuItem::action("Text Size Down", TextSizeDown),

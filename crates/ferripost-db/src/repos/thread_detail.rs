@@ -27,6 +27,8 @@ pub struct ThreadMessageDetail {
     pub list_unsubscribe: bool,
     /// Remote images allowed per the allowlist policy (SEC-9).
     pub remote_images_allowed: bool,
+    /// The mail server confirmed that the sender's domain sent this mail.
+    pub sender_domain_verified: bool,
     /// `true` when the message is end-to-end encrypted.
     pub e2e_encrypted: bool,
 }
@@ -37,6 +39,21 @@ pub struct MailboxCounts {
     pub inbox: i64,
     pub sent: i64,
     pub spam: i64,
+}
+
+/// The names under which the mail servers of a thread's accounts report
+/// sender checks.
+pub fn thread_authserv_ids(db: &Connection, thread_key: &str) -> Result<Vec<String>> {
+    let mut stmt =
+        db.prepare_cached("SELECT DISTINCT account_id FROM messages WHERE thread_key = ?1")?;
+    let accounts = stmt
+        .query_map([thread_key], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    let mut names = Vec::new();
+    for account in accounts {
+        names.extend(super::own_authserv_ids(db, account)?);
+    }
+    Ok(names)
 }
 
 /// All messages of a thread, oldest first, with bodies and the remote-image
@@ -137,14 +154,21 @@ pub fn get_thread_messages(
             .as_deref()
             .is_some_and(|a| allowlist.contains(a));
 
-        let remote_images_allowed = {
+        let (remote_images_allowed, sender_domain_verified) = {
             let headers = raw_headers.map(|raw| crate::repos::headers::MessageHeaderDetails {
                 message_id: id,
                 raw_headers: raw,
                 raw_headers_truncated: raw_headers_truncated == Some(1),
                 ..Default::default()
             });
-            crate::repos::headers::is_remote_images_allowed(
+            let verified = headers.as_ref().is_some_and(|headers| {
+                crate::repos::headers::is_sender_domain_verified(
+                    headers,
+                    from_addr.as_deref(),
+                    trusted_authserv_ids,
+                )
+            });
+            let allowed = crate::repos::headers::is_remote_images_allowed(
                 local_only,
                 remote_default,
                 verified_only,
@@ -153,7 +177,8 @@ pub fn get_thread_messages(
                 headers.as_ref(),
                 from_addr.as_deref(),
                 trusted_authserv_ids,
-            )
+            );
+            (allowed, verified)
         };
 
         out.push(ThreadMessageDetail {
@@ -184,6 +209,7 @@ pub fn get_thread_messages(
             body_html: html_raw,
             list_unsubscribe: list_unsubscribe != 0,
             remote_images_allowed,
+            sender_domain_verified,
             e2e_encrypted,
         });
     }

@@ -6,6 +6,7 @@ mod diagnostics;
 mod domain;
 pub mod i18n;
 mod link_check;
+pub mod mail_request;
 mod network_connections;
 mod org;
 mod priority_gate;
@@ -38,15 +39,47 @@ pub enum AppEvent {
     AccountChanged(AccountId),
     FolderChanged(FolderId),
     MessageChanged(MessageId),
+    /// Background AI stored a new annotation, suggestion or waiting mail.
+    /// Nothing changed on the server, so this never triggers a sync.
+    AnnotationsChanged,
+    /// The mail sync of this account started, worked or failed.
+    SyncStateChanged(AccountId),
+    /// The user asked to look for new mail now.
+    SyncRequested,
+    /// The user clicked the notification of this thread.
+    OpenThread(String),
+    /// The user clicked a calendar reminder.
+    OpenEvent {
+        object_id: i64,
+        recurrence_id: Option<String>,
+        /// The "Join" button, not the reminder itself.
+        join: bool,
+    },
     CalendarChanged(CalendarId),
     /// A sync may also create or remove entire calendar collections.
     CalendarsRefreshed,
     SettingsChanged(SettingsKey),
     LockChanged(bool),
-    /// The outbox gained or lost a row (enqueue, cancel, send, failure).
-    OutboxChanged,
+    /// A mail left the outbox or finally failed.
+    MailFinished {
+        outbox_id: i64,
+        outcome: MailOutcome,
+        /// A calendar message, not a mail the user wrote.
+        invitation: bool,
+    },
+    /// The search model was fetched or failed, or the index has grown.
+    SearchIndexChanged,
     /// A newer release is available; carries the latest version string.
     UpdateAvailable(String),
+}
+
+/// What became of a mail in the outbox.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MailOutcome {
+    Sent,
+    /// The server may have taken it.
+    Unknown,
+    Failed,
 }
 
 #[derive(Clone)]

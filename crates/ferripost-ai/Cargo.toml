@@ -10,12 +10,6 @@ repository.workspace = true
 [lints]
 workspace = true
 
-[features]
-# Wires the real ONNX runtime backend (ort). Off by default so `cargo test`
-# never needs the ~270 MB model binary or the native runtime; the pluggable
-# `EmbeddingBackend` seam is exercised with mocks instead.
-ort = []
-
 [dependencies]
 ferripost-core.workspace = true
 ferripost-db.workspace = true
@@ -31,8 +25,18 @@ tempfile.workspace = true
 sha2 = "=0.10.9"
 getrandom = "0.2"
 regex = "=1.13.2"
+# Runs the search model. The build fetches ONNX Runtime and checks its hash;
+# ORT_LIB_PATH points to an installed copy instead.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = [
+  "std",
+  "download-binaries",
+  "tls-rustls",
+  "api-22",
+] }
+tokenizers = { version = "=0.23.1", default-features = false, features = ["fancy-regex"] }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 futures-util = "=0.3.34"
+jiff = { version = "=0.2.35", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 tokio = { workspace = true, features = [
   "macros",
   "rt",

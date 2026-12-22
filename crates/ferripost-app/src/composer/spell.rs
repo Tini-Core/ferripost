@@ -1,7 +1,7 @@
 //! Pluggable spellchecking for the composer.
 //!
-//! [`SpellChecker`] is the seam for a macOS `NSSpellChecker` / `spellbook`
-//! backend: object-safe, `Send + Sync`, DE+EN. The tokenizer ports the
+//! [`DictionaryChecker`] knows German and English at once: a word is correct
+//! when one of the dictionaries has it. The tokenizer ports the
 //! renderer's word/skip regexes; URLs and mail addresses are never checked.
 //! German clitics are stripped before lookup (`geht's` → `geht`,
 //! `geht’s` → `geht`) so the stem is checked against the dictionary.
@@ -9,7 +9,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::LazyLock;
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use regex::Regex;
 
@@ -76,67 +77,159 @@ pub fn tokenize_words(text: &str) -> Vec<SpellMark> {
     tokens
 }
 
-/// The spellcheck backend seam. Ready for macOS `NSSpellChecker` or a
-/// `spellbook` dictionary; implementations must be `Send + Sync` so the
-/// checker can live next to the GPUI views.
+/// Knows which words are right. [`DictionaryChecker`] is the real one.
 pub trait SpellChecker: Send + Sync {
-    /// `true` when the word is spelled correctly (DE+EN dictionaries).
+    /// `true` when the word is spelled correctly in German or English.
     fn check_word(&self, word: &str) -> bool;
-    /// Orthographic suggestions for a misspelled word.
+    /// Corrections for a misspelled word, best first.
     fn suggest(&self, word: &str) -> Vec<String>;
 }
 
-/// Cache spelling results, suggestions and ignored words for the session.
+/// The Hunspell dictionaries that come with the app. They are loaded with the
+/// first word that is checked.
+pub struct DictionaryChecker {
+    dictionaries: LazyLock<Vec<spellbook::Dictionary>>,
+}
+
+impl DictionaryChecker {
+    /// The checker of the app.
+    pub fn shared() -> Arc<dyn SpellChecker> {
+        static SHARED: LazyLock<Arc<DictionaryChecker>> = LazyLock::new(|| {
+            Arc::new(DictionaryChecker {
+                dictionaries: LazyLock::new(load_dictionaries),
+            })
+        });
+        SHARED.clone()
+    }
+}
+
+fn load_dictionaries() -> Vec<spellbook::Dictionary> {
+    let Some(folder) = dictionary_folder() else {
+        return Vec::new();
+    };
+    let load = |language: &str| {
+        let aff = std::fs::read_to_string(folder.join(format!("{language}.aff"))).ok()?;
+        let dic = std::fs::read_to_string(folder.join(format!("{language}.dic"))).ok()?;
+        spellbook::Dictionary::new(&aff, &dic).ok()
+    };
+    ["de", "en"].into_iter().filter_map(load).collect()
+}
+
+/// In the app bundle, or in the repository for development builds.
+fn dictionary_folder() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    let bundled = program.parent()?.parent()?.join("Resources/dictionaries");
+    if bundled.is_dir() {
+        return Some(bundled);
+    }
+    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/../../resources/dictionaries");
+    cfg!(debug_assertions).then(|| PathBuf::from(source))
+}
+
+impl SpellChecker for DictionaryChecker {
+    fn check_word(&self, word: &str) -> bool {
+        // Without dictionaries nothing is wrong.
+        self.dictionaries.is_empty() || self.dictionaries.iter().any(|d| d.check(word))
+    }
+
+    fn suggest(&self, word: &str) -> Vec<String> {
+        let mut candidates = Vec::new();
+        for dictionary in self.dictionaries.iter() {
+            let mut found = Vec::new();
+            dictionary.suggest(word, &mut found);
+            candidates.append(&mut found);
+        }
+        rank_suggestions(word, candidates)
+    }
+}
+
+/// Sorts corrections from both languages by how close they are to the typo.
+/// Swapped letters count as one mistake. On a tie the same case of the first
+/// letter wins, then the order of the dictionary.
+fn rank_suggestions(word: &str, candidates: Vec<String>) -> Vec<String> {
+    let upper = |text: &str| text.chars().next().is_some_and(char::is_uppercase);
+    let mut seen = HashSet::new();
+    let mut scored: Vec<(usize, bool, String)> = candidates
+        .into_iter()
+        .filter(|candidate| candidate != word && seen.insert(candidate.clone()))
+        .map(|candidate| {
+            let other_case = upper(&candidate) != upper(word);
+            (edit_distance(word, &candidate), other_case, candidate)
+        })
+        .collect();
+    scored.sort_by_key(|(distance, other_case, _)| (*distance, *other_case));
+    scored
+        .into_iter()
+        .map(|(_, _, text)| text)
+        .take(5)
+        .collect()
+}
+
+/// Damerau-Levenshtein distance that ignores case.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.to_lowercase().chars().collect();
+    let b: Vec<char> = b.to_lowercase().chars().collect();
+    let mut before = vec![0; b.len() + 1];
+    let mut last: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut row = vec![i; b.len() + 1];
+        for j in 1..=b.len() {
+            let change = usize::from(a[i - 1] != b[j - 1]);
+            row[j] = (last[j] + 1).min(row[j - 1] + 1).min(last[j - 1] + change);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                row[j] = row[j].min(before[j - 2] + 1);
+            }
+        }
+        before = std::mem::replace(&mut last, row);
+    }
+    last[b.len()]
+}
+
+/// What is known about words. All editors share one until the app quits.
 #[derive(Default)]
 pub struct SpellSession {
+    state: Mutex<SessionState>,
+}
+
+#[derive(Default)]
+struct SessionState {
     verdicts: HashMap<String, bool>,
     ignored: HashSet<String>,
-    suggestions: HashMap<String, Vec<String>>,
 }
 
 impl SpellSession {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn shared() -> Arc<Self> {
+        static SHARED: LazyLock<Arc<SpellSession>> = LazyLock::new(Arc::default);
+        SHARED.clone()
     }
 
-    pub fn ignore_word(&mut self, word: &str) {
-        self.ignored.insert(word.to_owned());
+    fn state(&self) -> std::sync::MutexGuard<'_, SessionState> {
+        // The state is only a cache, so it stays usable after a panic.
+        self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    pub fn is_ignored(&self, word: &str) -> bool {
-        self.ignored.contains(word)
+    pub fn ignore_word(&self, word: &str) {
+        self.state().ignored.insert(word.to_owned());
     }
 
-    /// Checks the text and returns the misspelled tokens (squiggle spans).
-    /// German clitics are stripped before the dictionary lookup; the reported
-    /// span always covers the original word form.
-    pub fn find_misspellings(&mut self, text: &str, checker: &dyn SpellChecker) -> Vec<SpellMark> {
-        let tokens = tokenize_words(text);
+    /// Checks the text and returns the misspelled words. German endings like
+    /// the one in `geht's` are cut before the lookup; the reported range still
+    /// covers the whole word.
+    pub fn find_misspellings(&self, text: &str, checker: &dyn SpellChecker) -> Vec<SpellMark> {
+        let mut tokens = tokenize_words(text);
         for token in &tokens {
-            if self.verdicts.contains_key(&token.word) {
+            if self.state().verdicts.contains_key(&token.word) {
                 continue;
             }
-            let stem = strip_german_clitic(&token.word);
-            let correct = checker.check_word(stem);
-            self.verdicts.insert(token.word.clone(), correct);
+            let correct = checker.check_word(&token.word)
+                || checker.check_word(strip_german_clitic(&token.word));
+            self.state().verdicts.insert(token.word.clone(), correct);
         }
+        let state = self.state();
+        tokens.retain(|token| {
+            state.verdicts.get(&token.word) == Some(&false) && !state.ignored.contains(&token.word)
+        });
         tokens
-            .into_iter()
-            .filter(|token| {
-                self.verdicts.get(&token.word) == Some(&false) && !self.is_ignored(&token.word)
-            })
-            .collect()
-    }
-
-    /// Cached suggestions for a word (checked form: clitic-stripped).
-    pub fn suggestions_for(&mut self, word: &str, checker: &dyn SpellChecker) -> Vec<String> {
-        let stem = strip_german_clitic(word).to_owned();
-        if let Some(cached) = self.suggestions.get(&stem) {
-            return cached.clone();
-        }
-        let suggestions = checker.suggest(&stem);
-        self.suggestions.insert(stem, suggestions.clone());
-        suggestions
     }
 }
 
@@ -212,7 +305,7 @@ mod tests {
     #[test]
     fn misspellings_use_clitic_stem_and_report_original_span() {
         let checker = TestChecker::new(&["geht", "das", "haus"]);
-        let mut session = SpellSession::new();
+        let session = SpellSession::default();
         let text = "Geht's das Haus qxz";
         let marks = session.find_misspellings(text, &checker);
         assert_eq!(marks.len(), 1);
@@ -223,18 +316,40 @@ mod tests {
     }
 
     #[test]
-    fn ignored_words_and_cached_suggestions() {
-        let checker = TestChecker::new(&["haus", "haut", "geht"]);
-        let mut session = SpellSession::new();
-        let marks = session.find_misspellings("qxz", &checker);
-        assert_eq!(marks.len(), 1);
+    fn ignored_words_are_not_marked() {
+        let checker = TestChecker::new(&["haus"]);
+        let session = SpellSession::default();
+        assert_eq!(session.find_misspellings("qxz", &checker).len(), 1);
         session.ignore_word("qxz");
         assert!(session.find_misspellings("qxz", &checker).is_empty());
-        // "hauser" is unknown; its two-char prefix matches known words.
-        let suggestions = session.suggestions_for("hauser", &checker);
-        assert!(!suggestions.is_empty());
-        assert!(suggestions.iter().all(|s| s.starts_with("ha")));
-        // Second call hits the cache and returns the same list.
-        assert_eq!(session.suggestions_for("hauser", &checker), suggestions);
+    }
+
+    #[test]
+    fn the_dictionaries_know_german_and_english() {
+        let checker = DictionaryChecker::shared();
+        for word in [
+            "Terminvorschlag",
+            "Rechtschreibprüfung",
+            "meeting",
+            "don't",
+            "schöne",
+        ] {
+            assert!(checker.check_word(word), "{word}");
+        }
+        assert!(!checker.check_word("Terminvorschalg"));
+        assert_eq!(checker.suggest("Terminvorschalg")[0], "Terminvorschlag");
+        assert_eq!(checker.suggest("occured")[0], "occurred");
+        let marks = SpellSession::default().find_misspellings("Geht's dir guht?", &*checker);
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].word, "guht");
+    }
+
+    #[test]
+    fn swapped_letters_are_one_mistake() {
+        assert_eq!(edit_distance("vorschalg", "Vorschlag"), 1);
+        assert_eq!(edit_distance("", "ab"), 2);
+        assert_eq!(edit_distance("haus", "maus"), 1);
+        let ranked = rank_suggestions("Hsus", vec!["hub".into(), "haus".into(), "Haus".into()]);
+        assert_eq!(ranked[..2], ["Haus", "haus"]);
     }
 }

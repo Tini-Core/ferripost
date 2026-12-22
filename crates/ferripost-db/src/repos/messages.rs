@@ -115,7 +115,8 @@ fn flag_int(flag: bool) -> i64 {
     if flag { 1 } else { 0 }
 }
 
-fn recipients_json(list: &[Recipient]) -> String {
+/// Recipients as stored in the `*_json` columns.
+pub fn recipients_json(list: &[Recipient]) -> String {
     serde_json::to_string(list).unwrap_or_else(|_| "[]".to_string())
 }
 
@@ -329,23 +330,112 @@ fn recipients_for_search(to_json: Option<&str>, cc_json: Option<&str>) -> String
         .join(" ")
 }
 
-/// Minimal HTML-to-text for search indexing (strips tags, collapses
-/// whitespace). Not a sanitizer — rendering sanitizes separately.
-fn html_to_text(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
-    let mut in_tag = false;
-    for c in html.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
-                out.push(' ');
-            }
-            _ if !in_tag => out.push(c),
-            _ => {}
+/// HTML beyond this many bytes adds nothing to search or prompts.
+const MAX_HTML_TO_TEXT: usize = 2 * 1024 * 1024;
+
+/// Minimal HTML-to-text for search indexing and prompts: drops tags, comments
+/// and the contents of `head`, `style` and `script`, decodes the common
+/// entities and collapses whitespace. Not a sanitizer: rendering sanitizes
+/// separately.
+pub fn html_to_text(html: &str) -> String {
+    let mut rest = ferripost_core::truncate_utf8(html, MAX_HTML_TO_TEXT);
+    let mut out = String::with_capacity(rest.len() / 2);
+    while let Some(start) = rest.find('<') {
+        push_decoded(&mut out, &rest[..start]);
+        let tag = &rest[start + 1..];
+        let is_tag =
+            tag.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'));
+        if !is_tag {
+            out.push('<');
+            rest = tag;
+            continue;
+        }
+        out.push(' ');
+        let end_marker = if tag.starts_with("!--") { "-->" } else { ">" };
+        let Some(end) = tag.find(end_marker) else {
+            return collapse_whitespace(&out);
+        };
+        rest = &tag[end + end_marker.len()..];
+        let name = tag
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .next()
+            .unwrap_or("");
+        if let Some(hidden) = ["head", "style", "script"]
+            .into_iter()
+            .find(|hidden| name.eq_ignore_ascii_case(hidden))
+        {
+            // Without a closing tag nothing after it is visible text either.
+            rest = find_closing_tag(rest, hidden).map_or("", |at| &rest[at..]);
         }
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    push_decoded(&mut out, rest);
+    collapse_whitespace(&out)
+}
+
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn find_closing_tag(html: &str, name: &str) -> Option<usize> {
+    html.match_indices("</").map(|(at, _)| at).find(|at| {
+        html.as_bytes()
+            .get(at + 2..at + 2 + name.len())
+            .is_some_and(|found| found.eq_ignore_ascii_case(name.as_bytes()))
+    })
+}
+
+/// Appends `text` with its entities decoded. Unknown entities become a space.
+fn push_decoded(out: &mut String, text: &str) {
+    let mut rest = text;
+    while let Some(start) = rest.find('&') {
+        out.push_str(&rest[..start]);
+        let entity = &rest[start + 1..];
+        let length = entity
+            .bytes()
+            .take(12)
+            .position(|b| !b.is_ascii_alphanumeric() && b != b'#');
+        let Some(length) = length.filter(|&at| at > 0 && entity.as_bytes()[at] == b';') else {
+            out.push('&');
+            rest = entity;
+            continue;
+        };
+        out.push(decode_entity(&entity[..length]).unwrap_or(' '));
+        rest = &entity[length + 1..];
+    }
+    out.push_str(rest);
+}
+
+fn decode_entity(name: &str) -> Option<char> {
+    if let Some(number) = name.strip_prefix('#') {
+        let code = match number.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+            None => number.parse().ok()?,
+        };
+        return char::from_u32(code).filter(|c| !c.is_control());
+    }
+    Some(match name {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "auml" => 'ä',
+        "ouml" => 'ö',
+        "uuml" => 'ü',
+        "Auml" => 'Ä',
+        "Ouml" => 'Ö',
+        "Uuml" => 'Ü',
+        "szlig" => 'ß',
+        "euro" => '€',
+        "ndash" => '–',
+        "mdash" => '—',
+        "hellip" => '…',
+        "bdquo" => '„',
+        "ldquo" => '“',
+        "rdquo" => '”',
+        "rsquo" => '’',
+        _ => return None,
+    })
 }
 
 fn now_ms() -> i64 {
@@ -629,37 +719,59 @@ pub fn delete_messages_by_ids(tx: &Transaction<'_>, ids: &[i64]) -> Result<()> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingBodyBackfill {
     pub id: i64,
-    pub folder_id: i64,
     pub uid: i64,
-    pub eff_date: i64,
-    pub body_attempts: i64,
+    pub size: i64,
+}
+
+/// After this many failures a body is only fetched when the mail is opened.
+const MAX_BODY_ATTEMPTS: i64 = 3;
+const MAX_BACKFILL_BYTES: i64 = 64 * 1024 * 1024;
+
+/// Queues mail for another download that could not be decrypted so far, for
+/// after the user added a key.
+pub fn retry_undecrypted_mail(tx: &Transaction<'_>) -> Result<usize> {
+    Ok(tx.execute(
+        "UPDATE messages SET body_state = 'none', body_attempts = 0
+         WHERE id IN (SELECT message_id FROM message_security WHERE decryption = 'failed')",
+        [],
+    )?)
 }
 
 /// List messages of a folder that still need their body fetched, newest
 /// first. Uses the partial index `idx_msg_body_pending` (`body_state='none'`).
+/// Messages older than `since_ms` or larger than 64 MiB wait until opened.
 pub fn list_pending_body_backfill(
     db: &Connection,
     folder_id: i64,
+    since_ms: i64,
     limit: usize,
-    max_attempts: i64,
 ) -> Result<Vec<PendingBodyBackfill>> {
     let mut stmt = db.prepare(
-        "SELECT id, folder_id, uid, coalesce(date, internal_date, 0) AS eff_date, body_attempts
+        "SELECT id, uid, coalesce(size, 0)
          FROM messages
          WHERE folder_id = ?1 AND body_state = 'none' AND body_attempts < ?2
+           AND coalesce(date, internal_date, ?3) >= ?3
+           AND coalesce(size, 0) <= ?4
          ORDER BY coalesce(date, internal_date, 0) DESC
-         LIMIT ?3",
+         LIMIT ?5",
     )?;
     let rows = stmt
-        .query_map(params![folder_id, max_attempts, limit as i64], |r| {
-            Ok(PendingBodyBackfill {
-                id: r.get(0)?,
-                folder_id: r.get(1)?,
-                uid: r.get(2)?,
-                eff_date: r.get(3)?,
-                body_attempts: r.get(4)?,
-            })
-        })?
+        .query_map(
+            params![
+                folder_id,
+                MAX_BODY_ATTEMPTS,
+                since_ms,
+                MAX_BACKFILL_BYTES,
+                limit as i64
+            ],
+            |r| {
+                Ok(PendingBodyBackfill {
+                    id: r.get(0)?,
+                    uid: r.get(1)?,
+                    size: r.get(2)?,
+                })
+            },
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }

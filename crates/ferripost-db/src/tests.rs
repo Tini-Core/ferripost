@@ -73,7 +73,7 @@ fn encrypted_backup_precedes_upgrade_and_survives_reopen() -> Result<()> {
     let db = DbHandle::open(&path, fixture_key())?;
     assert_eq!(
         db.read(|c| c.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0)))?,
-        57
+        58
     );
     let backup = dir.path().join("mail.db.bak-v55");
     assert_encrypted(&backup)?;
@@ -90,12 +90,12 @@ fn encrypted_backup_precedes_upgrade_and_survives_reopen() -> Result<()> {
 #[test]
 fn downgrade_is_refused_and_migration_failure_restores_foreign_keys() -> Result<()> {
     let mut db = open_in_memory()?;
-    db.pragma_update(None, "user_version", 58)?;
+    db.pragma_update(None, "user_version", 59)?;
     assert!(matches!(
         migrate::run(&mut db, None),
         Err(DbError::DatabaseTooNew {
-            found: 58,
-            supported: 57
+            found: 59,
+            supported: 58
         })
     ));
     db.execute_batch(

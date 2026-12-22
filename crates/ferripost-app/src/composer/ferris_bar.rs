@@ -5,14 +5,25 @@
 //! (`reply:<threadKey>`, `new`, `nudge:<messageId>`) and are cleared when the
 //! mail is sent or discarded. Enter/⌘↵ asks Ferris, ⌘J returns to the mail,
 //! and an unused note warns before sending.
+//!
+//! The bar also puts what Ferris writes into the mail editor and keeps the
+//! text from before, for Undo, Try again and errors. The shell only delivers
+//! the text.
 
+use crate::type_scale::TypeScale as _;
 use std::collections::HashMap;
 
 use ferripost_core::i18n::StringKey;
 use gpui::{App, Context, Entity, FocusHandle, Window, actions, div, prelude::*, px, rgb};
 
-use super::ComposerEnv;
 use super::dictation_strip::{DictationState, DictationStrip};
+use super::{ComposerEnv, parts};
+use super::{RichDocument, RichEditorView};
+use crate::text_edit::TextField;
+use crate::ui_kit::ListenerAction as _;
+
+/// Below this width the bar drops its label and shortens the placeholder.
+const NARROW_BAR: f32 = 400.;
 
 /// Session slot of the new-message composer.
 pub const NEW_NOTE_SLOT: &str = "new";
@@ -47,6 +58,18 @@ pub struct FerrisNoteStore {
 impl FerrisNoteStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The store that all composers of the app share.
+    pub fn shared(cx: &mut App) -> Entity<Self> {
+        struct Shared(Entity<FerrisNoteStore>);
+        impl gpui::Global for Shared {}
+        if let Some(shared) = cx.try_global::<Shared>() {
+            return shared.0.clone();
+        }
+        let store = cx.new(|_| Self::new());
+        cx.set_global(Shared(store.clone()));
+        store
     }
 
     pub fn set_note(&mut self, slot: &str, note: &str) {
@@ -102,22 +125,28 @@ pub enum FerrisVariant {
 /// Events the bar emits to its composer.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FerrisBarEvent {
-    /// Enter/⌘↵ or the ask button: request an AI draft/rewrite. The note (if
-    /// any) is the instruction, the email text the draft.
-    Ask {
-        slot: String,
-        note: String,
-    },
-    Undo {
-        slot: String,
-    },
-    TryAgain {
-        slot: String,
-    },
-    /// ⌘J / Esc: move focus back to the mail editor.
-    ToMail,
+    /// Write or rewrite the mail. The note (if any) is the instruction, the
+    /// draft is what is in the editor. The receiver answers with
+    /// [`FerrisBar::begin`].
+    Ask { note: String, draft: String },
+    /// Esc while Ferris writes: stop. The text is back already.
+    Stopped,
+    /// Ferris finished or was undone, so there is other text in the editor.
+    TextChanged,
     /// ⌘D or the mic button: start/stop dictating the note.
     DictateRequested,
+}
+
+/// What Ferris is doing for this composer.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Activity {
+    #[default]
+    Idle,
+    /// Asked, but there is no text yet.
+    Waiting,
+    /// A local model is thinking first.
+    Thinking,
+    Writing,
 }
 
 impl gpui::EventEmitter<FerrisBarEvent> for FerrisBar {}
@@ -129,6 +158,7 @@ actions!(
         FerrisUndo,
         FerrisTryAgain,
         FerrisToMail,
+        FerrisLeave,
         FerrisDictate
     ]
 );
@@ -140,13 +170,15 @@ pub struct FerrisBar {
     store: Entity<FerrisNoteStore>,
     slot: String,
     variant: FerrisVariant,
+    editor: Entity<RichEditorView>,
+    activity: Activity,
+    /// The mail from before Ferris wrote.
+    original: Option<RichDocument>,
     /// Ferris wrote the text below: shows Undo and Try again.
     written: bool,
-    /// The composer is transcribing, writing or sending.
-    busy: bool,
-    /// The email editor has text (Enter on an empty bar then polishes it).
-    has_text: bool,
+    failed: bool,
     dictation: Entity<DictationStrip>,
+    narrow: bool,
 }
 
 impl FerrisBar {
@@ -155,6 +187,7 @@ impl FerrisBar {
         store: Entity<FerrisNoteStore>,
         slot: &str,
         variant: FerrisVariant,
+        editor: Entity<RichEditorView>,
         cx: &mut Context<Self>,
     ) -> Self {
         let dictation = cx.new(|cx| DictationStrip::new(env, cx));
@@ -164,17 +197,24 @@ impl FerrisBar {
             gpui::KeyBinding::new("cmd-j", FerrisToMail, Some("FerrisNote")),
             gpui::KeyBinding::new("cmd-d", FerrisDictate, Some("FerrisNote")),
             gpui::KeyBinding::new("enter", FerrisAsk, Some("FerrisNote")),
+            gpui::KeyBinding::new("cmd-enter", FerrisAsk, Some("FerrisNote")),
+            gpui::KeyBinding::new("escape", FerrisLeave, Some("FerrisNote")),
         ]);
+        // An empty bar can ask as soon as the mail has text.
+        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
         Self {
             env,
             focus: cx.focus_handle(),
             store,
             slot: slot.to_owned(),
             variant,
+            editor,
+            activity: Activity::Idle,
+            original: None,
             written: false,
-            busy: false,
-            has_text: false,
+            failed: false,
             dictation,
+            narrow: false,
         }
     }
 
@@ -189,9 +229,7 @@ impl FerrisBar {
     pub fn set_slot(&mut self, slot: String, cx: &mut Context<Self>) {
         if self.slot != slot {
             self.slot = slot;
-            self.written = false;
-            self.busy = false;
-            cx.notify();
+            self.reset(cx);
         }
     }
 
@@ -209,19 +247,90 @@ impl FerrisBar {
         cx.notify();
     }
 
-    pub fn set_written(&mut self, written: bool, cx: &mut Context<Self>) {
-        self.written = written;
+    pub fn is_busy(&self) -> bool {
+        self.activity != Activity::Idle
+    }
+
+    pub fn is_written(&self) -> bool {
+        self.written
+    }
+
+    /// Forgets what Ferris wrote, for a new or another mail.
+    pub fn reset(&mut self, cx: &mut Context<Self>) {
+        self.original = None;
+        self.written = false;
+        self.failed = false;
+        self.set_activity(Activity::Idle, cx);
+    }
+
+    /// The mail is locked while Ferris writes into it.
+    fn set_activity(&mut self, activity: Activity, cx: &mut Context<Self>) {
+        self.activity = activity;
+        let locked = activity != Activity::Idle;
+        self.editor
+            .update(cx, |editor, _| editor.set_locked(locked));
         cx.notify();
     }
 
-    pub fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
-        self.busy = busy;
-        cx.notify();
+    /// Ferris starts to write.
+    pub fn begin(&mut self, cx: &mut Context<Self>) {
+        let note = self.note(cx);
+        self.store
+            .update(cx, |store, _| store.mark_asked(&self.slot, &note));
+        self.original = Some(self.editor.read(cx).document().clone());
+        self.written = false;
+        self.failed = false;
+        self.set_activity(Activity::Waiting, cx);
     }
 
-    pub fn set_has_text(&mut self, has_text: bool, cx: &mut Context<Self>) {
-        self.has_text = has_text;
-        cx.notify();
+    /// The model thinks before it writes.
+    pub fn show_thinking(&mut self, cx: &mut Context<Self>) {
+        if self.activity == Activity::Waiting {
+            self.set_activity(Activity::Thinking, cx);
+        }
+    }
+
+    /// Shows all text that arrived so far.
+    pub fn show_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if !self.is_busy() {
+            return;
+        }
+        self.set_activity(Activity::Writing, cx);
+        self.set_document(RichDocument::from_plain_text(text), cx);
+    }
+
+    /// Ferris is done. After an error the text from before is back.
+    pub fn finish(&mut self, success: bool, cx: &mut Context<Self>) {
+        if !self.is_busy() {
+            return;
+        }
+        if !success {
+            self.restore_original(cx);
+        }
+        self.written = success;
+        self.failed = !success;
+        self.set_activity(Activity::Idle, cx);
+        cx.emit(FerrisBarEvent::TextChanged);
+    }
+
+    /// Stops Ferris and brings the text from before back.
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.is_busy() {
+            self.restore_original(cx);
+            self.set_activity(Activity::Idle, cx);
+            cx.emit(FerrisBarEvent::Stopped);
+        }
+    }
+
+    fn restore_original(&mut self, cx: &mut Context<Self>) {
+        if let Some(original) = self.original.take() {
+            self.set_document(original, cx);
+        }
+    }
+
+    fn set_document(&mut self, document: RichDocument, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.set_document(document, cx));
     }
 
     /// A note Ferris has not acted on yet (warn before sending).
@@ -237,94 +346,86 @@ impl FerrisBar {
 
     /// Enter and ⌘↵ ask Ferris — nothing in this bar sends the email.
     pub fn can_ask(&self, cx: &App) -> bool {
-        let speaking = self.dictation.read(cx).state() != DictationState::Idle;
-        !self.busy && !speaking && (!self.note(cx).trim().is_empty() || self.has_text)
+        let has_text = || {
+            let mail = self.editor.read(cx).document();
+            !mail.to_plain_text().trim().is_empty()
+        };
+        self.is_free(cx) && (!self.note(cx).trim().is_empty() || has_text())
     }
 
-    /// Applies one key press to the editable note. Returns `true` when the
-    /// key was consumed (typing, Backspace, ⌘V paste, Shift+Enter newline,
-    /// ⌘↵ ask). Plain Enter returns `false` so the `enter → FerrisAsk` key
-    /// binding fires exactly one ask; ⌘J/⌘D fall through to their bindings.
-    pub fn handle_note_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        let key = &event.keystroke;
-        // ⌘↵ asks Ferris from the note (never sends the email).
-        if key.modifiers.platform && key.key == "enter" {
-            self.ask(cx);
-            return true;
-        }
-        // ⌘V pastes clipboard text into the note.
-        if key.modifiers.platform && key.key == "v" {
-            let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
-                return false;
-            };
-            let mut note = self.note(cx);
-            note.push_str(&text);
-            self.set_note(&note, cx);
-            return true;
-        }
-        // Other ⌘/ctrl chords (⌘J, ⌘D, …) belong to the key bindings.
-        if key.modifiers.platform || key.modifiers.control {
-            return false;
-        }
-        match key.key.as_str() {
-            // Shift+Enter inserts a newline; plain Enter is left to the
-            // FerrisAsk binding (returns false).
-            "enter" => {
-                if key.modifiers.shift {
-                    let mut note = self.note(cx);
-                    note.push('\n');
-                    self.set_note(&note, cx);
-                    true
-                } else {
-                    false
-                }
-            }
-            "backspace" => {
-                let mut note = self.note(cx);
-                let changed = note.pop().is_some();
-                if changed {
-                    self.set_note(&note, cx);
-                }
-                changed
-            }
-            _ => {
-                let mut note = self.note(cx);
-                if !crate::keyboard::edit_line(&mut note, event) {
-                    return false;
-                }
-                self.set_note(&note, cx);
-                true
-            }
-        }
+    /// Ferris is not writing and nobody dictates.
+    fn is_free(&self, cx: &App) -> bool {
+        !self.is_busy() && self.dictation.read(cx).state() == DictationState::Idle
     }
 
     pub fn ask(&mut self, cx: &mut Context<Self>) {
-        if !self.can_ask(cx) {
-            return;
+        if self.can_ask(cx) {
+            self.emit_ask(cx);
         }
-        let note = self.note(cx);
-        self.store
-            .update(cx, |store, _| store.mark_asked(&self.slot, &note));
+    }
+
+    fn emit_ask(&mut self, cx: &mut Context<Self>) {
         cx.emit(FerrisBarEvent::Ask {
-            slot: self.slot.clone(),
-            note,
+            note: self.note(cx),
+            draft: self.editor.read(cx).document().to_plain_text().to_owned(),
         });
+    }
+
+    /// Another version, or a first one without any note.
+    pub fn redraft(&mut self, cx: &mut Context<Self>) {
+        if self.written {
+            self.try_again(cx);
+        } else if self.is_free(cx) {
+            self.emit_ask(cx);
+        }
     }
 
     pub fn undo(&mut self, cx: &mut Context<Self>) {
-        cx.emit(FerrisBarEvent::Undo {
-            slot: self.slot.clone(),
-        });
+        if self.written && self.is_free(cx) {
+            self.restore_original(cx);
+            self.reset(cx);
+            cx.emit(FerrisBarEvent::TextChanged);
+        }
     }
 
+    /// The same note on the text from before Ferris wrote.
     pub fn try_again(&mut self, cx: &mut Context<Self>) {
-        cx.emit(FerrisBarEvent::TryAgain {
-            slot: self.slot.clone(),
-        });
+        if self.is_free(cx) {
+            if self.written {
+                self.restore_original(cx);
+            }
+            self.emit_ask(cx);
+        }
     }
 
-    pub fn to_mail(&mut self, cx: &mut Context<Self>) {
-        cx.emit(FerrisBarEvent::ToMail);
+    pub fn dismiss_error(&mut self, cx: &mut Context<Self>) {
+        self.failed = false;
+        cx.notify();
+    }
+
+    fn focus_mail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.editor.read(cx).focus_handle());
+    }
+
+    /// Adds a dictated sentence to the note.
+    pub fn append_to_note(&mut self, text: &str, cx: &mut Context<Self>) {
+        let note = self.note(cx);
+        let note = format!("{} {}", note.trim_end(), text.trim());
+        self.set_note(note.trim(), cx);
+    }
+
+    /// What Ferris is doing right now, with an explanation if it takes long.
+    fn status(&self) -> Option<(&'static str, Option<&'static str>)> {
+        match self.activity {
+            Activity::Idle => None,
+            Activity::Thinking => Some((
+                self.env.t(StringKey::ComposerThinking),
+                Some(self.env.t(StringKey::ComposerThinkingNote)),
+            )),
+            Activity::Waiting | Activity::Writing => {
+                Some((self.env.t(StringKey::ComposerGenerating), None))
+            }
+        }
     }
 
     fn wrote_label(&self) -> &'static str {
@@ -342,157 +443,297 @@ impl gpui::Render for FerrisBar {
         let note = self.note(cx);
         let can_ask = self.can_ask(cx);
         let written = self.written;
-        let busy = self.busy;
+        let busy = self.is_busy();
+        // ⌘J from outside a composer focuses the bar once it is on screen.
+        if self.store.update(cx, |store, _| store.take_pending_focus()) {
+            window.focus(&self.focus);
+        }
+        let look = self.env.look();
+        let narrow = self.narrow;
+        let ask_label = if !can_ask {
+            StringKey::FerrisBarNeedsText
+        } else if note.trim().is_empty() {
+            StringKey::FerrisBarAskPolish
+        } else {
+            StringKey::FerrisBarAsk
+        };
         let wrote_label = self.wrote_label();
         let listening = self.dictation.read(cx).state() == DictationState::Listening;
         let note_focused = self.focus.is_focused(window);
         div()
             .debug_selector(|| "ferris-bar-wrap".into())
-            .track_focus(&self.focus)
             .key_context("FerrisNote")
             .flex_none()
             .flex()
             .flex_col()
-            .gap_1()
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if this.handle_note_key(event, cx) {
-                    cx.stop_propagation();
-                }
-            }))
             .on_action(cx.listener(|this, _: &FerrisAsk, _, cx| this.ask(cx)))
             .on_action(cx.listener(|this, _: &FerrisUndo, _, cx| this.undo(cx)))
             .on_action(cx.listener(|this, _: &FerrisTryAgain, _, cx| this.try_again(cx)))
-            .on_action(cx.listener(|this, _: &FerrisToMail, _, cx| this.to_mail(cx)))
+            .on_action(
+                cx.listener(|this, _: &FerrisToMail, window, cx| this.focus_mail(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &FerrisLeave, window, cx| {
+                if this.is_busy() {
+                    this.stop(cx);
+                } else {
+                    this.focus_mail(window, cx);
+                }
+            }))
             .on_action(cx.listener(|_, _: &FerrisDictate, _, cx| {
                 cx.emit(FerrisBarEvent::DictateRequested);
             }))
+            .pt(px(10.))
             .child(
                 div()
                     .debug_selector(|| "ferris-bar".into())
+                    .relative()
                     .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(rgb(p.ferris_line))
+                    .items_start()
+                    .gap(px(10.))
+                    .pl(px(12.))
+                    .pr(px(8.))
+                    .py(px(8.))
+                    .rounded(look.control())
+                    .when(written && !busy, |el| {
+                        el.rounded_bl(px(0.)).rounded_br(px(0.))
+                    })
+                    .border(px(1.5))
+                    .when(!note_focused, |el| el.border_dashed())
+                    .border_color(rgb(if note_focused {
+                        p.ferris
+                    } else {
+                        p.ferris_line
+                    }))
                     .bg(rgb(p.ferris_bg))
-                    .child(div().debug_selector(|| "ferris-bar-icon".into()).child(
-                        crate::icons::ferris_when_working(
-                            ("ferris-bar-mascot", self.slot.len() as u64),
-                            if listening {
-                                crate::icons::FerrisPose::Listen
-                            } else if busy {
-                                crate::icons::FerrisPose::Scan
-                            } else {
-                                crate::icons::FerrisPose::Awake
-                            },
-                            18.,
-                            rgb(p.ferris),
-                        ),
-                    ))
+                    .child(crate::ui_kit::measure_width({
+                        let bar = cx.entity().downgrade();
+                        move |width, cx| {
+                            let _ = bar.update(cx, |bar, cx| {
+                                let narrow = width < NARROW_BAR;
+                                if bar.narrow != narrow {
+                                    bar.narrow = narrow;
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    }))
                     .child(
                         div()
-                            .debug_selector(|| "ferris-bar-label".into())
+                            .debug_selector(|| "ferris-bar-icon".into())
                             .flex_none()
-                            .text_xs()
-                            .text_color(rgb(p.text3))
-                            .child(format!("{} ⌘J", self.env.t(StringKey::FerrisBarLabel))),
+                            .mt(px(if narrow { 2. } else { 7. }))
+                            .child(crate::icons::ferris_when_working(
+                                ("ferris-bar-mascot", self.slot.len() as u64),
+                                if listening {
+                                    crate::icons::FerrisPose::Listen
+                                } else if busy {
+                                    crate::icons::FerrisPose::Scan
+                                } else {
+                                    crate::icons::FerrisPose::Awake
+                                },
+                                18.,
+                                rgb(p.ferris),
+                            )),
                     )
                     .child(
                         div()
-                            .debug_selector(|| "ferris-bar-note".into())
                             .flex_1()
-                            .min_w(px(80.))
-                            .text_sm()
-                            .border_b_1()
-                            .border_color(rgb(if note_focused {
-                                p.ferris
-                            } else {
-                                p.ferris_line
-                            }))
-                            .text_color(rgb(if note.is_empty() { p.text3 } else { p.text }))
-                            .child(if note.is_empty() {
-                                self.env.t(StringKey::FerrisBarPlaceholder).to_owned()
-                            } else {
-                                note
-                            }),
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .when(!narrow, |el| {
+                                el.child(
+                                    div()
+                                        .debug_selector(|| "ferris-bar-label".into())
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .fs_xs()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(p.ferris))
+                                        .child(self.env.t(StringKey::FerrisBarLabel))
+                                        .child(
+                                            look.kbd("⌘J")
+                                                .border_color(rgb(p.ferris_line))
+                                                .text_color(rgb(p.ferris)),
+                                        ),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .debug_selector(|| "ferris-bar-note".into())
+                                    .id("ferris-bar-note")
+                                    .max_h(px(162.))
+                                    .overflow_y_scroll()
+                                    .fs_base()
+                                    .line_height(gpui::relative(1.45))
+                                    .text_color(rgb(p.text))
+                                    .child(
+                                        TextField::bound(
+                                            &self.focus,
+                                            &note,
+                                            p,
+                                            cx,
+                                            |bar, text, cx| {
+                                                bar.set_note(text, cx);
+                                            },
+                                        )
+                                        .placeholder(self.env.t(if narrow {
+                                            StringKey::FerrisBarPlaceholderNarrow
+                                        } else {
+                                            StringKey::FerrisBarPlaceholder
+                                        }))
+                                        .placeholder_color(p.ferris)
+                                        .max_chars(4000)
+                                        .multiline(),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
                             .debug_selector(|| "ferris-bar-speak".into())
                             .id("ferris-bar-speak")
+                            .flex_none()
+                            .size(px(32.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(look.control())
                             .cursor_pointer()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .text_color(rgb(if listening { p.danger } else { p.text2 }))
                             .hover(|el| el.bg(rgb(p.hover)))
+                            .tooltip(crate::chrome::sidebar::tooltip_for(
+                                self.env
+                                    .t(if listening {
+                                        StringKey::ComposerStopRecording
+                                    } else {
+                                        StringKey::FerrisBarSpeak
+                                    })
+                                    .to_owned(),
+                                Some("⌘D"),
+                                self.env.language,
+                            ))
                             .on_click(cx.listener(|_, _: &gpui::ClickEvent, _, cx| {
                                 cx.emit(FerrisBarEvent::DictateRequested);
                             }))
-                            .child("🎤"),
+                            .child(crate::icons::icon_with_stroke(
+                                crate::icons::IconKind::Mic,
+                                16.,
+                                1.9,
+                                rgb(if listening { p.danger } else { p.ferris }),
+                            )),
                     )
                     .child(
                         div()
                             .debug_selector(|| "ferris-bar-ask".into())
                             .id("ferris-bar-ask")
-                            .cursor_pointer()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .text_color(rgb(if can_ask { p.on_ferris } else { p.text3 }))
-                            .bg(rgb(if can_ask { p.ferris } else { p.hover }))
-                            .hover(|el| el.bg(rgb(if can_ask { p.ferris_line } else { p.hover })))
+                            .flex_none()
+                            .size(px(32.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(look.control())
+                            .bg(rgb(p.ferris))
+                            .when(!can_ask, |el| el.opacity(0.45))
+                            .when(can_ask, |el| el.cursor_pointer())
+                            .tooltip(crate::chrome::sidebar::tooltip_for(
+                                self.env.t(ask_label).to_owned(),
+                                can_ask.then_some("↵"),
+                                self.env.language,
+                            ))
                             .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
                                 this.ask(cx);
                             }))
-                            .child("➤"),
+                            .child(crate::icons::icon_with_stroke(
+                                crate::icons::IconKind::Arrow,
+                                16.,
+                                2.2,
+                                rgb(p.on_ferris),
+                            )),
                     ),
             )
             .child(self.dictation.clone())
+            .when_some(self.status(), |el, (label, note)| {
+                el.child(
+                    parts::notice_row(self.env, false)
+                        .debug_selector(|| "ferris-bar-status".into())
+                        .mt(px(6.))
+                        .border_1()
+                        .rounded(look.control())
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.text))
+                                .child(label),
+                        )
+                        .children(note),
+                )
+            })
+            .when(self.failed, |el| {
+                el.child(
+                    parts::notice_row(self.env, true)
+                        .debug_selector(|| "ferris-bar-error".into())
+                        .mt(px(6.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(self.env.t(StringKey::ComposerGenerationError)),
+                        )
+                        .child(parts::notice_action(
+                            self.env,
+                            "ferris-bar-retry",
+                            self.env.t(StringKey::ComposerRetry),
+                            cx.listener_action(|bar: &mut Self, cx| bar.try_again(cx)),
+                        ))
+                        .child(parts::notice_action(
+                            self.env,
+                            "ferris-bar-dismiss",
+                            self.env.t(StringKey::ComposerDismiss),
+                            cx.listener_action(|bar: &mut Self, cx| bar.dismiss_error(cx)),
+                        )),
+                )
+            })
             .when(written && !busy, |el| {
                 el.child(
                     div()
                         .debug_selector(|| "ferris-bar-result".into())
                         .flex()
+                        .flex_wrap()
                         .items_center()
-                        .gap_2()
-                        .text_sm()
-                        .text_color(rgb(p.text2))
-                        .child(div().text_color(rgb(p.success)).child("✓"))
-                        .child(wrote_label.to_owned())
+                        .gap_x(px(12.))
+                        .gap_y(px(4.))
+                        .px(px(12.))
+                        .py(px(6.))
+                        .border_1()
+                        .border_t_0()
+                        .border_color(rgb(p.ferris_line))
+                        .rounded_bl(look.control())
+                        .rounded_br(look.control())
+                        .fs_sm()
+                        .child(crate::icons::icon_with_stroke(
+                            crate::icons::IconKind::Check,
+                            14.,
+                            2.4,
+                            rgb(p.success),
+                        ))
                         .child(
                             div()
-                                .debug_selector(|| "ferris-bar-undo".into())
-                                .id("ferris-bar-undo")
-                                .cursor_pointer()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .text_color(rgb(p.accent))
-                                .hover(|el| el.bg(rgb(p.accent_subtle)))
-                                .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                                    this.undo(cx);
-                                }))
-                                .child(self.env.t(StringKey::FerrisUndo)),
+                                .flex_1()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(wrote_label),
                         )
-                        .child(
-                            div()
-                                .debug_selector(|| "ferris-bar-try-again".into())
-                                .id("ferris-bar-try-again")
-                                .cursor_pointer()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .text_color(rgb(p.accent))
-                                .hover(|el| el.bg(rgb(p.accent_subtle)))
-                                .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                                    this.try_again(cx);
-                                }))
-                                .child(self.env.t(StringKey::FerrisTryAgain)),
-                        ),
+                        .child(parts::notice_action(
+                            self.env,
+                            "ferris-bar-undo",
+                            self.env.t(StringKey::FerrisUndo),
+                            cx.listener_action(|bar: &mut Self, cx| bar.undo(cx)),
+                        ))
+                        .child(parts::notice_action(
+                            self.env,
+                            "ferris-bar-try-again",
+                            self.env.t(StringKey::FerrisTryAgain),
+                            cx.listener_action(|bar: &mut Self, cx| bar.try_again(cx)),
+                        )),
                 )
             })
     }
@@ -548,7 +789,8 @@ mod tests {
             let env = ComposerEnv::new(theme, Mode::Light, Language::En);
             let (view, cx) = cx.add_window_view(|_, cx| {
                 let store = cx.new(|_| FerrisNoteStore::new());
-                FerrisBar::new(env, store, NEW_NOTE_SLOT, FerrisVariant::New, cx)
+                let editor = cx.new(|cx| RichEditorView::new(env, cx));
+                FerrisBar::new(env, store, NEW_NOTE_SLOT, FerrisVariant::New, editor, cx)
             });
             let events = Rc::new(RefCell::new(Vec::new()));
             let captured = events.clone();
@@ -566,125 +808,125 @@ mod tests {
             assert!(events.borrow().is_empty());
 
             view.update(cx, |bar, cx| {
+                bar.set_document(RichDocument::from_plain_text("mein Text"), cx);
                 bar.set_note("Schreib eine kurze Antwort", cx);
-                bar.set_has_text(true, cx);
+                bar.ask(cx);
             });
             cx.run_until_parked();
-            view.update(cx, |bar, cx| bar.ask(cx));
-            cx.run_until_parked();
-            {
-                let captured = events.borrow();
-                assert_eq!(
-                    captured.as_slice(),
-                    [FerrisBarEvent::Ask {
-                        slot: NEW_NOTE_SLOT.to_owned(),
-                        note: "Schreib eine kurze Antwort".to_owned()
-                    }]
-                );
-            }
-            // After asking, the note counts as used.
-            view.read_with(cx, |bar, cx| {
-                assert!(!bar.is_note_unused(cx));
-            });
+            assert_eq!(
+                events.borrow().as_slice(),
+                [FerrisBarEvent::Ask {
+                    note: "Schreib eine kurze Antwort".to_owned(),
+                    draft: "mein Text".to_owned(),
+                }]
+            );
 
-            // Ferris wrote: Undo and Try again appear and emit.
+            // Ferris writes: the note counts as used and nobody can ask twice.
             view.update(cx, |bar, cx| {
-                bar.set_written(true, cx);
-                bar.set_note("Neue Anweisung", cx);
+                bar.begin(cx);
+                assert!(!bar.is_note_unused(cx));
+                assert!(!bar.can_ask(cx));
+                bar.show_thinking(cx);
+                bar.show_text("Hallo", cx);
+                bar.show_thinking(cx);
+                assert_eq!(bar.activity, Activity::Writing);
             });
             cx.run_until_parked();
-            assert!(cx.debug_bounds("ferris-bar-result").is_some());
+            assert!(cx.debug_bounds("ferris-bar-status").is_some());
+            assert!(cx.debug_bounds("ferris-bar-result").is_none());
+
+            view.update(cx, |bar, cx| {
+                bar.show_text("Hallo Jan", cx);
+                bar.finish(true, cx);
+                bar.set_note("Neue Anweisung", cx);
+                // The changed note is unused again (warn before send).
+                assert!(bar.is_note_unused(cx));
+                assert_eq!(mail(bar, cx), "Hallo Jan");
+            });
+            cx.run_until_parked();
             assert!(cx.debug_bounds("ferris-bar-undo").is_some());
             assert!(cx.debug_bounds("ferris-bar-try-again").is_some());
-            // The changed note is unused again (warn before send).
-            view.read_with(cx, |bar, cx| {
-                assert!(bar.is_note_unused(cx));
-            });
-            view.update(cx, |bar, cx| {
-                bar.undo(cx);
-                bar.try_again(cx);
-                bar.to_mail(cx);
-            });
+
+            // Another try starts from the text of the user.
+            view.update(cx, |bar, cx| bar.try_again(cx));
             cx.run_until_parked();
-            {
-                let captured = events.borrow();
-                assert_eq!(captured.len(), 4);
-                assert_eq!(
-                    captured[1],
-                    FerrisBarEvent::Undo {
-                        slot: NEW_NOTE_SLOT.to_owned()
-                    }
-                );
-                assert_eq!(
-                    captured[2],
-                    FerrisBarEvent::TryAgain {
-                        slot: NEW_NOTE_SLOT.to_owned()
-                    }
-                );
-                assert_eq!(captured[3], FerrisBarEvent::ToMail);
-            }
+            assert_eq!(
+                events.borrow().last(),
+                Some(&FerrisBarEvent::Ask {
+                    note: "Neue Anweisung".to_owned(),
+                    draft: "mein Text".to_owned(),
+                })
+            );
+            view.update(cx, |bar, cx| {
+                bar.begin(cx);
+                bar.show_text("Anders", cx);
+                bar.finish(true, cx);
+                bar.undo(cx);
+                assert_eq!(mail(bar, cx), "mein Text");
+                assert!(!bar.is_written());
+            });
         }
     }
 
-    fn char_event(c: &str) -> gpui::KeyDownEvent {
-        gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke {
-                modifiers: gpui::Modifiers::default(),
-                key: c.to_owned(),
-                key_char: Some(c.to_owned()),
-            },
-            is_held: false,
-        }
-    }
-
-    fn key_event(key: &str) -> gpui::KeyDownEvent {
-        gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke {
-                modifiers: gpui::Modifiers::default(),
-                key: key.to_owned(),
-                key_char: None,
-            },
-            is_held: false,
-        }
+    fn mail(bar: &FerrisBar, cx: &App) -> String {
+        bar.editor.read(cx).document().to_plain_text().to_owned()
     }
 
     #[gpui::test]
-    fn ferris_bar_note_is_editable_by_keyboard(cx: &mut TestAppContext) {
+    fn errors_and_stopping_bring_the_text_back(cx: &mut TestAppContext) {
+        let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::De);
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let editor = cx.new(|cx| RichEditorView::new(env, cx));
+            let store = FerrisNoteStore::shared(cx);
+            FerrisBar::new(env, store, NEW_NOTE_SLOT, FerrisVariant::New, editor, cx)
+        });
+        view.update(cx, |bar, cx| {
+            bar.set_document(RichDocument::from_plain_text("mein Text"), cx);
+            bar.begin(cx);
+            bar.show_text("Hal", cx);
+            bar.finish(false, cx);
+            assert_eq!(mail(bar, cx), "mein Text");
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ferris-bar-error").is_some());
+
+        view.update(cx, |bar, cx| {
+            bar.begin(cx);
+            bar.show_text("Hal", cx);
+            bar.stop(cx);
+            assert_eq!(mail(bar, cx), "mein Text");
+            // Text that is still on its way does not come back.
+            bar.show_text("Hallo", cx);
+            assert_eq!(mail(bar, cx), "mein Text");
+            assert!(!bar.failed);
+        });
+    }
+
+    #[gpui::test]
+    fn the_note_is_typed_and_enter_asks(cx: &mut TestAppContext) {
         let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
         let (view, cx) = cx.add_window_view(|_, cx| {
             let store = cx.new(|_| FerrisNoteStore::new());
-            FerrisBar::new(env, store, NEW_NOTE_SLOT, FerrisVariant::New, cx)
+            let editor = cx.new(|cx| RichEditorView::new(env, cx));
+            FerrisBar::new(env, store, NEW_NOTE_SLOT, FerrisVariant::New, editor, cx)
         });
-        cx.run_until_parked();
-
-        // Typing appends to the note.
-        view.update(cx, |bar, cx| {
-            assert!(bar.handle_note_key(&char_event("h"), cx));
-            assert!(bar.handle_note_key(&char_event("i"), cx));
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let notes = asked.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event, _| {
+                if let FerrisBarEvent::Ask { note, .. } = event {
+                    notes.borrow_mut().push(note.clone());
+                }
+            })
         });
-        view.read_with(cx, |bar, cx| assert_eq!(bar.note(cx), "hi"));
-
-        // Backspace removes the last character.
-        view.update(cx, |bar, cx| {
-            assert!(bar.handle_note_key(&key_event("backspace"), cx));
-        });
-        view.read_with(cx, |bar, cx| assert_eq!(bar.note(cx), "h"));
-
-        // Shift+Enter inserts a newline; plain Enter is left to the binding.
-        let mut shift_enter = key_event("enter");
-        shift_enter.keystroke.modifiers.shift = true;
-        view.update(cx, |bar, cx| {
-            assert!(bar.handle_note_key(&shift_enter, cx));
-            assert!(!bar.handle_note_key(&key_event("enter"), cx));
-        });
-        view.read_with(cx, |bar, cx| assert_eq!(bar.note(cx), "h\n"));
-
-        // A bare ⌘ chord (⌘J) is not consumed by the note editor.
-        let mut cmd_j = char_event("j");
-        cmd_j.keystroke.modifiers.platform = true;
-        view.update(cx, |bar, cx| {
-            assert!(!bar.handle_note_key(&cmd_j, cx));
-        });
-        view.read_with(cx, |bar, cx| assert_eq!(bar.note(cx), "h\n"));
+        let focus = view.read_with(cx, |bar, _| bar.focus.clone());
+        cx.update(|window, _| window.focus(&focus));
+        cx.simulate_input("hio");
+        cx.simulate_keystrokes("backspace shift-enter");
+        view.read_with(cx, |bar, cx| assert_eq!(bar.note(cx), "hi\n"));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("cmd-enter");
+        view.read_with(cx, |bar, cx| assert_eq!(bar.note(cx), "hi\n"));
+        assert_eq!(asked.borrow().len(), 2);
     }
 }

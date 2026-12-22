@@ -330,7 +330,13 @@ fn boot_foundation(
     lock.add_guard(Arc::new(EventBusLockGuard {
         events: Arc::clone(&events),
     }));
-    Ok(Arc::new(LiveAppServices::new(db, events, vault, lock)?))
+    Ok(Arc::new(LiveAppServices::new(
+        db,
+        events,
+        vault,
+        lock,
+        dirs.root(),
+    )?))
 }
 
 impl AppRuntime {
@@ -368,6 +374,14 @@ impl AppRuntime {
         // P1-6: share the Tokio runtime with the services so Ferris chat
         // can spawn reqwest streams onto it (GPUI's executor has no reactor).
         services.set_tokio(tokio.handle().clone());
+        let events = Arc::clone(services.events());
+        services
+            .notification_sink()
+            .on_click(Box::new(move |id, button| {
+                if let Some(event) = background::notify::clicked(id, button) {
+                    events.publish(event);
+                }
+            }));
         let stages = background::live_stages(Arc::clone(&services), Arc::clone(&tokio));
         let scheduler = StartupBackgroundScheduler::new(stages, STARTUP_FALLBACK);
         Ok(Self {

@@ -23,57 +23,17 @@
 
 pub mod calendar;
 pub mod contacts;
+pub mod contacts_sync;
 pub mod dav;
 pub mod itip;
 pub mod vtodo;
 
 pub use ferripost_core::CalendarService;
-use ferripost_core::{
-    AccountId, AppError, CalendarId, EmailAddress, EventId, ServiceFuture, TaskId,
-};
+use ferripost_core::{AppError, CalendarId, EventId, ServiceFuture};
 
 use std::sync::Arc;
 
 use ferripost_db::DbHandle;
-use rusqlite::OptionalExtension;
-
-pub struct DavObject {
-    pub href: String,
-    pub etag: String,
-    pub payload: Vec<u8>,
-}
-
-pub trait DavClient: Send + Sync {
-    fn fetch(&self, calendar: CalendarId, href: String) -> ServiceFuture<'_, DavObject>;
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Attendance {
-    Accepted,
-    Tentative,
-    Declined,
-}
-
-pub trait InvitationService: Send + Sync {
-    fn reply(&self, event: EventId, attendance: Attendance) -> ServiceFuture<'_, ()>;
-}
-
-pub trait ContactsService: Send + Sync {
-    fn suggest(&self, account: AccountId, prefix: String) -> ServiceFuture<'_, Vec<EmailAddress>>;
-}
-
-pub trait TaskCalDavSync: Send + Sync {
-    fn sync(&self, calendar: CalendarId, task: TaskId) -> ServiceFuture<'_, ()>;
-}
-
-// ---------------------------------------------------------------------------
-// Concrete DbHandle-backed service implementations (P1 #12, P2 #6).
-//
-// All concrete DAV services share the canonical `Arc<ferripost_db::DbHandle>`
-// async-to-sync bridge (`read_with` / `write_with`) rather than wrapping a
-// separate connection mutex. Every public trait surface below is exercised
-// against the real 56-migration schema in `tests/services.rs`.
-// ---------------------------------------------------------------------------
 
 struct ServiceErr(AppError);
 
@@ -123,154 +83,6 @@ impl CalendarService for DbCalendarService {
             })
             .await
             .map_err(|e| e.0)
-        })
-    }
-}
-
-/// Concrete [`ContactsService`] backed by the real CardDAV schema. Suggestions
-/// come only from enabled address books of enabled accounts.
-pub struct DbContactsService {
-    db: Arc<DbHandle>,
-}
-
-impl DbContactsService {
-    pub fn new(db: Arc<DbHandle>) -> Self {
-        Self { db }
-    }
-}
-
-impl ContactsService for DbContactsService {
-    fn suggest(&self, account: AccountId, prefix: String) -> ServiceFuture<'_, Vec<EmailAddress>> {
-        let db = Arc::clone(&self.db);
-        Box::pin(async move {
-            db.read_with::<_, ServiceErr, _>(move |conn| {
-                let emails = contacts::suggest_contacts(conn, account.0.get(), &prefix, 20)
-                    .map_err(|_| ServiceErr(AppError::Unavailable))?;
-                Ok(emails
-                    .iter()
-                    .filter_map(|e| EmailAddress::parse(e).ok())
-                    .collect::<Vec<_>>())
-            })
-            .await
-            .map_err(|e| e.0)
-        })
-    }
-}
-
-/// Concrete [`InvitationService`] backed by the real schema. Records the
-/// user's attendance as a pending answer on the matching invitation row.
-pub struct DbInvitationService {
-    db: Arc<DbHandle>,
-}
-
-impl DbInvitationService {
-    pub fn new(db: Arc<DbHandle>) -> Self {
-        Self { db }
-    }
-}
-
-impl InvitationService for DbInvitationService {
-    fn reply(&self, event: EventId, attendance: Attendance) -> ServiceFuture<'_, ()> {
-        let db = Arc::clone(&self.db);
-        Box::pin(async move {
-            db.write_with::<_, ServiceErr, _>(move |tx| {
-                let partstat = match attendance {
-                    Attendance::Accepted => itip::Partstat::Accepted,
-                    Attendance::Tentative => itip::Partstat::Tentative,
-                    Attendance::Declined => itip::Partstat::Declined,
-                };
-                // Find the invitation linked to this calendar object.
-                let invitation_id: Option<i64> = tx
-                    .query_row(
-                        "SELECT id FROM invitations WHERE cal_object_id = ?1 ORDER BY id DESC LIMIT 1",
-                        [event.0.get()],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                let Some(invitation_id) = invitation_id else {
-                    return Err(ServiceErr(AppError::InvalidInput));
-                };
-                let now = calendar::repo::now_ms();
-                itip::answers::record_pending_answer(tx, invitation_id, partstat, None, now)
-                    .map_err(|_| ServiceErr(AppError::Unavailable))?;
-                Ok(())
-            })
-            .await
-            .map_err(|e| e.0)
-        })
-    }
-}
-
-/// Concrete [`TaskCalDavSync`] backed by the real schema. Runs the VTODO
-/// reconciler for the calendar.
-pub struct DbTaskCalDavSync {
-    db: Arc<DbHandle>,
-}
-
-impl DbTaskCalDavSync {
-    pub fn new(db: Arc<DbHandle>) -> Self {
-        Self { db }
-    }
-}
-
-impl TaskCalDavSync for DbTaskCalDavSync {
-    fn sync(&self, calendar: CalendarId, _task: TaskId) -> ServiceFuture<'_, ()> {
-        let db = Arc::clone(&self.db);
-        Box::pin(async move {
-            db.write_with::<_, ServiceErr, _>(move |tx| {
-                let cal = calendar::repo::get_calendar(tx, calendar.0.get())
-                    .map_err(|_| ServiceErr(AppError::Unavailable))?
-                    .ok_or(ServiceErr(AppError::InvalidInput))?;
-                let now = calendar::repo::now_ms();
-                vtodo::reconcile_tasks(tx, &cal, now)
-                    .map_err(|_| ServiceErr(AppError::Unavailable))?;
-                Ok(())
-            })
-            .await
-            .map_err(|e| e.0)
-        })
-    }
-}
-
-/// Concrete [`DavClient`] backed by the real schema plus a hardened HTTP
-/// transport. Fetches a single DAV object by href from its calendar.
-pub struct DbDavClient {
-    db: Arc<DbHandle>,
-    http: Arc<dav::DavHttpClient>,
-}
-
-impl DbDavClient {
-    pub fn new(db: Arc<DbHandle>, http: Arc<dav::DavHttpClient>) -> Self {
-        Self { db, http }
-    }
-}
-
-impl DavClient for DbDavClient {
-    fn fetch(&self, calendar: CalendarId, href: String) -> ServiceFuture<'_, DavObject> {
-        let db = Arc::clone(&self.db);
-        let http = Arc::clone(&self.http);
-        Box::pin(async move {
-            let cal_url = db
-                .read_with::<_, ServiceErr, _>(move |conn| {
-                    Ok(conn.query_row(
-                        "SELECT url FROM calendars WHERE id = ?1",
-                        [calendar.0.get()],
-                        |r| r.get::<_, String>(0),
-                    )?)
-                })
-                .await
-                .map_err(|e| e.0)?;
-            let base = url::Url::parse(&cal_url).map_err(|_| AppError::InvalidInput)?;
-            let obj_url = dav::url::href_to_url(&href, &base).ok_or(AppError::InvalidInput)?;
-            let (text, etag, _status) = http
-                .get(&obj_url)
-                .await
-                .map_err(|_| AppError::Unavailable)?;
-            Ok(DavObject {
-                href,
-                etag: etag.unwrap_or_default(),
-                payload: text.into_bytes(),
-            })
         })
     }
 }

@@ -41,7 +41,7 @@ fn command_bar_actions_dispatch_to_flag_archive_and_reply(cx: &mut TestAppContex
     bar.update(cx, |_, cx| cx.emit(CmdAction::Reply));
     cx.run_until_parked();
     shell.read_with(cx, |s, cx| {
-        assert_eq!(s.view(cx), ShellView::Compose);
+        assert!(s.email_sheet.read(cx).reply_card().is_some());
     });
 }
 
@@ -71,6 +71,20 @@ fn sidebar_folder_select_filters_inbox_and_clear_resets(cx: &mut TestAppContext)
     cx.run_until_parked();
 
     let sidebar = shell.read_with(cx, |s, _| s.sidebar.clone());
+    sidebar.read_with(cx, |sidebar, _| {
+        let names: Vec<_> = sidebar
+            .folder_tree
+            .folders
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(names, ["Archive", "INBOX"]);
+        let inbox = sidebar
+            .items
+            .iter()
+            .find(|item| item.id == crate::chrome::NavId::Inbox);
+        assert_eq!(inbox.and_then(|item| item.count), Some(1));
+    });
     sidebar.update(cx, |_, cx| {
         cx.emit(SidebarEvent::SelectFolder {
             account_id: Some(account.unsigned_abs()),
@@ -324,7 +338,8 @@ fn compose_draft_persists_full_recipients_subject_and_account_in_settings(cx: &m
     cx.run_until_parked();
 
     // Persisted JSON in settings["compose.draft"] has all fields.
-    let loaded = crate::app::compose_assist::load_new_compose_draft_json(&db)
+    let loaded = db
+        .read_err(crate::app::compose_assist::PersistedComposeDraft::load)
         .expect("load compose draft")
         .expect("persisted compose draft");
     assert_eq!(loaded.account_id, Some(acc_id));
@@ -364,7 +379,7 @@ fn forward_attaches_visible_attachments_and_resolves_local_path_to_outbox(cx: &m
     let (shell, cx) = test_shell(cx, services);
     cx.run_until_parked();
 
-    shell.update(cx, |s, cx| s.compose_from_thread(None, cx));
+    shell.update(cx, |s, cx| s.forward_thread(cx));
     cx.run_until_parked();
 
     let compose = shell.read_with(cx, |s, _| s.compose_sheet.clone());

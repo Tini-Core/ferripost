@@ -1,13 +1,16 @@
 //! AI ProvidersCard + ProfileEditor CRUD for Settings › Ferris (expert mode)
 
+use crate::corners::Corners as _;
+use crate::type_scale::TypeScale as _;
 use ferripost_ai::providers::ApiStyle;
 use ferripost_core::i18n::{StringKey, t};
-use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, div, prelude::*, rgb};
 use zeroize::Zeroizing;
 
 use super::SettingsView;
 use super::events::SettingsAction;
-use super::rows::{MIN_FONT, link_text};
+use super::rows::link_text;
+use crate::text_edit::TextField;
 use crate::theme::Palette;
 
 #[derive(Clone)]
@@ -37,7 +40,7 @@ impl Default for ProfileDraft {
 
 pub fn render_providers_card(
     view: &SettingsView,
-    p: &Palette,
+    p: &'static Palette,
     cx: &mut Context<SettingsView>,
 ) -> Div {
     let lang = view.state.language;
@@ -63,7 +66,7 @@ pub fn render_providers_card(
             .debug_selector(move || format!("provider-row-{i}"))
             .w_full()
             .p_2()
-            .rounded_md()
+            .corner(6.)
             .border_1()
             .border_color(rgb(p.border))
             .bg(rgb(p.raised))
@@ -84,7 +87,7 @@ pub fn render_providers_card(
                             .gap_2()
                             .child(
                                 div()
-                                    .text_size(px(MIN_FONT))
+                                    .fs_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.text))
                                     .child(prof.name.clone()),
@@ -93,10 +96,10 @@ pub fn render_providers_card(
                                 div()
                                     .px_1p5()
                                     .py_0p5()
-                                    .rounded_sm()
+                                    .corner(4.)
                                     .border_1()
                                     .border_color(rgb(p.border))
-                                    .text_size(px(MIN_FONT))
+                                    .fs_sm()
                                     .text_color(rgb(p.text3))
                                     .child(if prof.is_local {
                                         t(lang, StringKey::ProfileLocal)
@@ -105,12 +108,7 @@ pub fn render_providers_card(
                                     }),
                             )
                             .when(prof.has_key, |el| {
-                                el.child(
-                                    div()
-                                        .text_size(px(MIN_FONT))
-                                        .text_color(rgb(p.success))
-                                        .child("✓ Key"),
-                                )
+                                el.child(div().fs_sm().text_color(rgb(p.success)).child("✓ Key"))
                             }),
                     )
                     .child(
@@ -185,18 +183,13 @@ pub fn render_providers_card(
             )
             .child(
                 div()
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .text_color(rgb(p.text3))
                     .child(prof.base_url.clone()),
             );
 
         if let Some(status) = &prof.test_status {
-            row = row.child(
-                div()
-                    .text_size(px(MIN_FONT))
-                    .text_color(rgb(p.text2))
-                    .child(status.clone()),
-            );
+            row = row.child(div().fs_sm().text_color(rgb(p.text2)).child(status.clone()));
         }
         card = card.child(row);
     }
@@ -216,7 +209,7 @@ pub fn render_providers_card(
         let mut editor = div()
             .debug_selector(|| "profile-editor".into())
             .p_3()
-            .rounded_md()
+            .corner(6.)
             .border_1()
             .border_color(rgb(p.accent))
             .bg(rgb(p.content))
@@ -230,32 +223,45 @@ pub fn render_providers_card(
                 div()
                     .id(("prof-draft-f", fi))
                     .w_full()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(rgb(if active { p.accent } else { p.border }))
-                    .bg(rgb(p.raised))
-                    .text_size(px(MIN_FONT))
-                    .text_color(rgb(if val.is_empty() { p.text3 } else { p.text }))
-                    .cursor_text()
-                    .when(active, |el| {
-                        el.track_focus(&view.profile_editor_focus)
-                            .on_key_down(cx.listener(|v, ev: &gpui::KeyDownEvent, _, cx| {
-                                v.handle_profile_draft_key(ev, cx);
-                            }))
-                    })
-                    .on_click(cx.listener(move |v, _, window, cx| {
-                        if let Some(d) = &mut v.profile_draft {
-                            d.active_field = fi;
-                        }
-                        window.focus(&v.profile_editor_focus);
-                        cx.notify();
+                    .on_key_down(cx.listener(|v, ev: &gpui::KeyDownEvent, _, cx| {
+                        v.handle_profile_draft_key(ev, cx);
                     }))
-                    .child(if val.is_empty() {
-                        label.to_owned()
-                    } else {
-                        val.to_owned()
+                    .map(|el| {
+                        if active && fi < 2 {
+                            return el.child(
+                                TextField::bound(
+                                    &view.profile_editor_focus,
+                                    val,
+                                    p,
+                                    cx,
+                                    move |v, text, _| v.set_profile_field(fi, text),
+                                )
+                                .placeholder(label)
+                                .boxed(),
+                            );
+                        }
+                        el.px_2p5()
+                            .py_1p5()
+                            .corner(6.)
+                            .border_1()
+                            .border_color(rgb(if active { p.accent } else { p.border }))
+                            .bg(rgb(p.raised))
+                            .fs_md()
+                            .text_color(rgb(if val.is_empty() { p.text3 } else { p.text }))
+                            .cursor_text()
+                            .when(active, |el| el.track_focus(&view.profile_editor_focus))
+                            .on_click(cx.listener(move |v, _, window, cx| {
+                                if let Some(d) = &mut v.profile_draft {
+                                    d.active_field = fi;
+                                }
+                                window.focus(&v.profile_editor_focus);
+                                cx.notify();
+                            }))
+                            .child(if val.is_empty() {
+                                label.to_owned()
+                            } else {
+                                val.to_owned()
+                            })
                     }),
             );
         }
@@ -276,10 +282,10 @@ pub fn render_providers_card(
                             .cursor_pointer()
                             .px_2()
                             .py_0p5()
-                            .rounded_sm()
+                            .corner(4.)
                             .border_1()
                             .border_color(rgb(p.border))
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .text_color(rgb(p.text2))
                             .on_click(cx.listener(|v, _, _, cx| {
                                 if let Some(d) = &mut v.profile_draft {
@@ -302,10 +308,10 @@ pub fn render_providers_card(
                             .cursor_pointer()
                             .px_2()
                             .py_0p5()
-                            .rounded_sm()
+                            .corner(4.)
                             .border_1()
                             .border_color(rgb(if is_local { p.accent } else { p.border }))
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .text_color(rgb(if is_local { p.accent } else { p.text2 }))
                             .on_click(cx.listener(|v, _, _, cx| {
                                 if let Some(d) = &mut v.profile_draft {
@@ -327,9 +333,9 @@ pub fn render_providers_card(
                             .debug_selector(|| "prof-save".into())
                             .px_3()
                             .py_1()
-                            .rounded_md()
+                            .corner(6.)
                             .bg(rgb(if can_save { p.accent } else { p.border }))
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .text_color(rgb(if can_save { p.on_accent } else { p.text3 }))
                             .when(can_save, |el| {
                                 el.cursor_pointer().on_click(cx.listener(|v, _, _, cx| {
@@ -342,7 +348,7 @@ pub fn render_providers_card(
                         div()
                             .id("prof-cancel")
                             .cursor_pointer()
-                            .text_size(px(MIN_FONT))
+                            .fs_sm()
                             .text_color(rgb(p.text3))
                             .on_click(cx.listener(|v, _, _, cx| {
                                 v.profile_draft = None;
@@ -362,12 +368,7 @@ pub fn render_providers_card(
                 .on_click(cx.listener(|v, _, window, cx| {
                     v.open_profile_editor(None, window, cx);
                 }))
-                .child(link_text(
-                    p,
-                    &format!("+ {}", t(lang, StringKey::ProfileAdd)),
-                    false,
-                    false,
-                )),
+                .child(link_text(p, t(lang, StringKey::ProfileAdd), false, false)),
         );
     }
 

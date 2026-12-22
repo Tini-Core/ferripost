@@ -15,6 +15,7 @@ use crate::dav::sync_collection::{
     CollectOptions, SyncError, collect_collection_changes, is_collection_unchanged,
 };
 use crate::dav::xml::{escape_xml, ns};
+use crate::itip::record_schedule_status;
 
 use super::push;
 use super::repo::{self, CalAccountRow, CalendarRow, RepoError};
@@ -440,7 +441,11 @@ async fn fetch_calendar_sync(
     })
 }
 
-fn apply_calendar_sync(db: &Connection, sync: FetchedCalendarSync) -> Result<bool, SyncFailure> {
+fn apply_calendar_sync(
+    db: &Connection,
+    sync: FetchedCalendarSync,
+    now_ms: i64,
+) -> Result<bool, SyncFailure> {
     let FetchedCalendarSync {
         plan,
         sync_collection_unsupported,
@@ -475,6 +480,7 @@ fn apply_calendar_sync(db: &Connection, sync: FetchedCalendarSync) -> Result<boo
                 pending_op: None,
             },
         )?;
+        record_schedule_status(&tx, &obj.ics, now_ms)?;
         changed = true;
     }
 
@@ -538,12 +544,13 @@ pub async fn sync_calendar(
     cal: &CalendarRow,
     info: &DavCalendarInfo,
     force: bool,
+    now_ms: i64,
 ) -> Result<bool, SyncFailure> {
     let Some(plan) = prepare_calendar_sync(db, cal, info, force)? else {
         return Ok(false);
     };
     let fetched = fetch_calendar_sync(client, plan).await?;
-    apply_calendar_sync(db, fetched)
+    apply_calendar_sync(db, fetched, now_ms)
 }
 
 /// Reconcile the server's calendar list into the DB.
@@ -643,13 +650,7 @@ pub fn apply_calendar_list(
     Ok(list_changed)
 }
 
-/// Complete sync run for an account: push ops, refresh list, sync calendars.
-///
-/// Per-calendar failures are preserved explicitly (P2 #5): each calendar's
-/// error is collected and reported, never silently discarded, and a failure
-/// never advances that calendar's success marker. Auth/transport errors
-/// abort the run; other per-calendar errors are recorded and the remaining
-/// calendars still sync.
+/// Syncs an account and records in it how that went.
 pub async fn sync_account(
     db: &Connection,
     client: &DavHttpClient,
@@ -657,6 +658,32 @@ pub async fn sync_account(
     force: bool,
     now_ms: i64,
 ) -> Result<Vec<i64>, SyncFailure> {
+    let result = run_sync(db, client, account, force, now_ms).await;
+    let (state, detail) = match &result {
+        Ok((_, None)) => ("idle", None),
+        Ok((_, Some(failures))) => ("error", Some(failures.clone())),
+        Err(e @ SyncFailure::Dav(DavError::Auth)) => ("needs-reauth", Some(e.to_string())),
+        Err(e) => ("error", Some(e.to_string())),
+    };
+    repo::set_account_state(db, account.id, state, detail.as_deref())?;
+    result.map(|(changed, _)| changed)
+}
+
+/// Complete sync run for an account: push ops, refresh list, sync calendars.
+/// Returns the changed calendars and what failed.
+///
+/// Per-calendar failures are preserved explicitly (P2 #5): each calendar's
+/// error is collected and reported, never silently discarded, and a failure
+/// never advances that calendar's success marker. Auth/transport errors
+/// abort the run; other per-calendar errors are recorded and the remaining
+/// calendars still sync.
+async fn run_sync(
+    db: &Connection,
+    client: &DavHttpClient,
+    account: &CalAccountRow,
+    force: bool,
+    now_ms: i64,
+) -> Result<(Vec<i64>, Option<String>), SyncFailure> {
     push::push_pending_ops(db, client, account, now_ms).await?;
     let list_outcome = list_calendars(client, &account.home_url).await?;
     let list_changed = refresh_calendar_list(db, account, &list_outcome)?;
@@ -688,7 +715,7 @@ pub async fn sync_account(
     let mut failures: Vec<(i64, String)> = Vec::new();
     while let Some((cal_id, fetched)) = fetch_stream.next().await {
         match fetched {
-            Ok(sync_data) => match apply_calendar_sync(db, sync_data) {
+            Ok(sync_data) => match apply_calendar_sync(db, sync_data, now_ms) {
                 Ok(true) => changed_ids.push(cal_id),
                 Ok(false) => {}
                 Err(e) if is_auth_error(&e) => return Err(e),
@@ -702,19 +729,16 @@ pub async fn sync_account(
             }
         }
     }
-    if !failures.is_empty() {
-        let detail = failures
-            .iter()
-            .map(|(id, msg)| format!("calendar {id}: {msg}"))
-            .collect::<Vec<_>>()
-            .join("; ");
-        let _ = repo::set_account_state(db, account.id, "error", Some(&detail));
-    }
     if list_changed {
         changed_ids.clear();
     }
     repo::set_account_last_sync(db, account.id, now_ms)?;
-    Ok(changed_ids)
+    let failures = failures
+        .iter()
+        .map(|(id, msg)| format!("calendar {id}: {msg}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    Ok((changed_ids, (!failures.is_empty()).then_some(failures)))
 }
 
 fn is_auth_error(e: &SyncFailure) -> bool {

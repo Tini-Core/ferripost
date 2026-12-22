@@ -7,6 +7,8 @@
 //! The banner emits events; the host opens the release URL or installs the
 //! update.
 
+use crate::corners::Corners as _;
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::{self, StringKey};
 use ferripost_core::{OrgConfig, Updates};
 use gpui::{ClickEvent, Context, ElementId, FocusHandle, Window, div, prelude::*, px, rgb};
@@ -199,7 +201,7 @@ impl gpui::Render for UpdateNoticeBanner {
                         .border_b_1()
                         .border_color(rgb(p.border))
                         .bg(rgb(p.accent_subtle))
-                        .text_sm()
+                        .fs_md()
                         .child(div().flex_1().child(text))
                         .child(
                             div()
@@ -208,9 +210,9 @@ impl gpui::Render for UpdateNoticeBanner {
                                 .cursor_pointer()
                                 .px_3()
                                 .py_1()
-                                .rounded_md()
+                                .corner(6.)
                                 .bg(rgb(p.accent))
-                                .text_xs()
+                                .fs_xs()
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(rgb(p.on_accent))
                                 .hover(|el| el.bg(rgb(p.accent_hover)))

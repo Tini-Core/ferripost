@@ -9,6 +9,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use ferripost_macos::file_picker::read_bounded_attachments;
+
 /// Most files one outgoing mail may carry.
 pub const MAX_OUTGOING_ATTACHMENTS: usize = 20;
 /// Total size cap for one outgoing mail (raw bytes, before any encoding).
@@ -108,6 +110,67 @@ pub struct FitResult {
     pub rejected: Option<AddRejection>,
 }
 
+/// Files that were dropped on a mail or pasted into it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OfferedFiles {
+    Paths(Vec<PathBuf>),
+    /// A copied picture, such as a screenshot.
+    Picture {
+        mime_type: String,
+        bytes: Vec<u8>,
+    },
+}
+
+/// Why a file was not attached.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AttachProblem {
+    Limit(AddRejection),
+    Unreadable,
+}
+
+/// Reads offered files until one doesn't fit or can't be read.
+pub fn read_offered(
+    existing: &[OutgoingAttachment],
+    files: OfferedFiles,
+    key: &str,
+) -> (Vec<OutgoingAttachment>, Option<AttachProblem>) {
+    let paths = match files {
+        OfferedFiles::Paths(paths) => paths,
+        OfferedFiles::Picture { mime_type, bytes } => {
+            let ending = mime_type.split(['/', '+']).nth(1).unwrap_or("png");
+            let name = format!("image.{ending}");
+            let picture = OutgoingAttachment::in_memory(key.to_owned(), name, mime_type, bytes);
+            let fit = fit_attachments(existing, vec![picture]);
+            return (fit.accepted, fit.rejected.map(AttachProblem::Limit));
+        }
+    };
+    let mut accepted: Vec<OutgoingAttachment> = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        let count = existing.len() + accepted.len();
+        let bytes = total_bytes(existing) + total_bytes(&accepted);
+        if count >= MAX_OUTGOING_ATTACHMENTS {
+            return (accepted, Some(AttachProblem::Limit(AddRejection::TooMany)));
+        }
+        let size = std::fs::metadata(path).ok().filter(|file| file.is_file());
+        if size.is_some_and(|file| bytes + file.len() > MAX_OUTGOING_ATTACHMENT_BYTES) {
+            return (accepted, Some(AttachProblem::Limit(AddRejection::TooLarge)));
+        }
+        let read = usize::try_from(bytes).ok().and_then(|bytes| {
+            read_bounded_attachments(std::slice::from_ref(path), count, bytes).ok()
+        });
+        let Some(file) = read.and_then(|mut files| files.pop()) else {
+            return (accepted, Some(AttachProblem::Unreadable));
+        };
+        accepted.push(OutgoingAttachment::in_memory(
+            format!("{key}-{index}"),
+            file.filename,
+            file.mime_type,
+            file.bytes,
+        ));
+    }
+    (accepted, None)
+}
+
 /// Total raw bytes of a list.
 pub fn total_bytes(list: &[OutgoingAttachment]) -> u64 {
     list.iter().map(|a| a.size_bytes).sum()
@@ -189,6 +252,38 @@ impl AttachmentSlots {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropped_files_are_read_until_one_does_not_fit() {
+        let dir = tempfile::tempdir().expect("folder");
+        let small = dir.path().join("plan.pdf");
+        let large = dir.path().join("film.mov");
+        std::fs::write(&small, b"plan").expect("small file");
+        std::fs::File::create(&large)
+            .and_then(|file| file.set_len(MAX_OUTGOING_ATTACHMENT_BYTES))
+            .expect("large file");
+        let offer = |existing: &[OutgoingAttachment], paths: &[&PathBuf]| {
+            let paths = paths.iter().map(|path| (*path).clone()).collect();
+            read_offered(existing, OfferedFiles::Paths(paths), "drop")
+        };
+        let (files, problem) = offer(&[], &[&small, &large, &small]);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].filename, "plan.pdf");
+        assert_eq!(problem, Some(AttachProblem::Limit(AddRejection::TooLarge)));
+        let full = vec![files[0].clone(); MAX_OUTGOING_ATTACHMENTS];
+        assert_eq!(
+            offer(&full, &[&small]).1,
+            Some(AttachProblem::Limit(AddRejection::TooMany))
+        );
+        let folder = dir.path().to_path_buf();
+        assert_eq!(offer(&[], &[&folder]).1, Some(AttachProblem::Unreadable));
+        let picture = OfferedFiles::Picture {
+            mime_type: "image/png".into(),
+            bytes: vec![1, 2],
+        };
+        let (files, problem) = read_offered(&[], picture, "paste");
+        assert_eq!((files[0].filename.as_str(), problem), ("image.png", None));
+    }
 
     fn file(key: &str, size: u64) -> OutgoingAttachment {
         OutgoingAttachment::file(

@@ -15,14 +15,14 @@ use std::process::ExitCode;
 use ferripost_core::AppError;
 #[cfg(target_os = "macos")]
 use ferripost_macos::webview::{
-    NativeWkWebViewBridge, WkWebViewConfig, compile_wk_content_rule_list,
+    NativeWkWebViewBridge, Placement, ViewRect, WkWebViewConfig, compile_wk_content_rule_list,
 };
 
 fn main() -> ExitCode {
     #[cfg(not(target_os = "macos"))]
     {
         println!("webview_main_thread: skipped (not macOS)");
-        return ExitCode::SUCCESS;
+        ExitCode::SUCCESS
     }
 
     #[cfg(target_os = "macos")]
@@ -125,11 +125,11 @@ fn run_macos_checks() -> ExitCode {
         |result| matches!(result, Err(AppError::Unavailable)),
     );
 
-    // set_frame fails closed when nothing is mounted.
+    // Placing fails closed when nothing is mounted.
     check_unit(
         &mut failures,
-        "set_frame fails closed when not mounted",
-        bridge.set_frame(0.0, 0.0, 800.0, 600.0),
+        "placing fails closed when not mounted",
+        bridge.place(&Placement::default()),
         |result| matches!(result, Err(AppError::Unavailable)),
     );
 
@@ -153,6 +153,8 @@ fn run_macos_checks() -> ExitCode {
         reentrant_callback_no_panic(),
     );
 
+    mail_in_a_window(&mut failures);
+
     if failures == 0 {
         println!("webview_main_thread: all checks passed");
         ExitCode::SUCCESS
@@ -160,6 +162,132 @@ fn run_macos_checks() -> ExitCode {
         eprintln!("webview_main_thread: {failures} check(s) failed");
         ExitCode::FAILURE
     }
+}
+
+/// A real web view in a real window: it tells the height of the mail, takes a
+/// picture of it, and leaves clicks on covered places to the interface.
+#[cfg(target_os = "macos")]
+fn mail_in_a_window(failures: &mut u32) {
+    use objc2::MainThreadOnly as _;
+    use objc2_app_kit::{NSApplication, NSBackingStoreType, NSView, NSWindow, NSWindowStyleMask};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+    let _app = NSApplication::sharedApplication(mtm);
+    let size = NSRect::new(NSPoint::new(0., 0.), NSSize::new(500., 400.));
+    // SAFETY: main thread; a plain window that this function keeps alive.
+    let window = unsafe {
+        NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            size,
+            NSWindowStyleMask::Borderless,
+            NSBackingStoreType::Buffered,
+            false,
+        )
+    };
+    // SAFETY: the window is released by its owner here, not by closing it.
+    unsafe { window.setReleasedWhenClosed(false) };
+    let parent = NSView::initWithFrame(NSView::alloc(mtm), size);
+    window.setContentView(Some(&parent));
+    window.orderFrontRegardless();
+
+    let mut bridge = NativeWkWebViewBridge::new(WkWebViewConfig {
+        remote_allowed: false,
+        strip_tracking: true,
+    });
+    let rules = r#"[{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}}]"#;
+    let shown = bridge
+        .compile_and_activate_rules("ferripost-test-window", rules)
+        .and_then(|()| bridge.mount(&parent, mtm))
+        .and_then(|()| {
+            bridge.place(&Placement {
+                content: rect(20., -100., 400., 900.),
+                visible: rect(20., 50., 400., 300.),
+                covers: vec![rect(100., 100., 80., 40.)],
+                clicks_blocked: false,
+            })
+        })
+        .and_then(|()| {
+            bridge.load_html(
+                "<!doctype html><body style='margin:0'><div style='height:1234px'>Mail</div>\
+                 <script>document.body.innerHTML = ''</script></body>",
+            )
+        });
+    check_unit(failures, "a mail shows in a window", shown, Result::is_ok);
+
+    let mut height = None;
+    for _ in 0..100 {
+        let loading = bridge.is_loading();
+        height = wait(bridge.content_height());
+        if !loading && height.is_some_and(|height| height > 0.) {
+            break;
+        }
+    }
+    println!("height of the mail: {height:?}");
+    check_bool(
+        failures,
+        "the mail tells its height and never runs its scripts",
+        height == Some(1234.),
+    );
+    let picture = wait(bridge.snapshot(rect(0., 0., 200., 100.)));
+    check_bool(
+        failures,
+        "a picture of the mail can stand in for it",
+        picture.is_some_and(|bytes| bytes.len() > 200 * 100),
+    );
+
+    // AppKit counts from the bottom: 400 is the height of the window.
+    let hits_mail = |x: f64, from_top: f64| {
+        parent
+            .hitTest(NSPoint::new(x, 400. - from_top))
+            .is_some_and(|view| !std::ptr::eq(&*view, &*parent))
+    };
+    check_bool(failures, "a click reaches the mail", hits_mail(60., 200.));
+    check_bool(
+        failures,
+        "a click on a cover reaches the interface",
+        !hits_mail(140., 120.),
+    );
+    check_bool(
+        failures,
+        "the mail ends where its part of the window ends",
+        !hits_mail(60., 20.) && !hits_mail(60., 380.) && !hits_mail(450., 200.),
+    );
+    bridge.unmount();
+    window.close();
+}
+
+#[cfg(target_os = "macos")]
+fn rect(x: f64, y: f64, width: f64, height: f64) -> ViewRect {
+    ViewRect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+/// Waits for WebKit's answer while its run loop turns.
+#[cfg(target_os = "macos")]
+fn wait<T>(answer: impl Future<Output = Option<T>>) -> Option<T> {
+    use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSRunLoop};
+    use std::task::{Context, Poll, Waker};
+
+    let mut answer = std::pin::pin!(answer);
+    let mut context = Context::from_waker(Waker::noop());
+    for _ in 0..500 {
+        if let Poll::Ready(value) = answer.as_mut().poll(&mut context) {
+            return value;
+        }
+        let soon = NSDate::dateWithTimeIntervalSinceNow(0.01);
+        // SAFETY: read-only constant of Foundation.
+        let mode = unsafe { NSDefaultRunLoopMode };
+        NSRunLoop::mainRunLoop().runMode_beforeDate(mode, &soon);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    None
 }
 
 #[cfg(target_os = "macos")]

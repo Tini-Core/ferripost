@@ -1,7 +1,8 @@
 //! Live Tokio background stages (Wave 5D, Review 4 fixes): the real engines
 //! behind the four canonical [`BackgroundStageId`]s — `Network` (IMAP sync +
 //! folder discovery + op-queue drain + body backfill + event-driven outbox
-//! over the Wave 5A wire clients), `Ai` (bounded local housekeeping),
+//! over the Wave 5A wire clients), `Ai` (the sorting queue, the search for mail
+//! without an answer and the index for the search by meaning),
 //! `Calendar` (reminder ticks + CalDAV sync through the lock-gated
 //! notification sink) and `Updates` (bounded, policy-gated release check
 //! surfacing `AppEvent::UpdateAvailable`).
@@ -11,7 +12,7 @@
 //!
 //! Threading model: stages whose futures hold `&rusqlite::Connection` across
 //! network awaits (the IMAP loop via ferripost-mail's `sync_folder_list` /
-//! `process_op_queue` / `backfill_body`, and the CalDAV sync via
+//! `process_op_queue`, and the CalDAV sync via
 //! `ferripost_dav::calendar::sync::sync_account`) run on **dedicated OS threads
 //! with current-thread Tokio runtimes** — `rusqlite::Connection` is `Send`
 //! but not `Sync`, so `&Connection` futures cannot spawn on the shared
@@ -31,7 +32,9 @@
 mod ai;
 mod calendar;
 pub(crate) mod network;
-mod outbox;
+pub(crate) mod notify;
+pub(crate) mod outbox;
+pub(crate) mod search_index;
 pub(crate) mod updates;
 
 pub use network::{build_smtp_config, resolve_imap_config};
@@ -46,12 +49,16 @@ use ferripost_db::repos;
 use super::services::LiveAppServices;
 use super::startup::{BackgroundStage, BackgroundStageId};
 
-/// How often the IMAP loop re-syncs every account without an event wake.
-pub(crate) const IMAP_SYNC_INTERVAL: Duration = Duration::from_secs(120);
-/// How often the reminder scheduler ticks over due alarms.
-pub(crate) const REMINDER_TICK_INTERVAL: Duration = Duration::from_secs(60);
-/// How often the AI housekeeping looks for unsummarized messages.
-pub(crate) const AI_HOUSEKEEPING_INTERVAL: Duration = Duration::from_secs(300);
+/// How often every folder is read. New mail in the inbox does not wait for it.
+pub(crate) const IMAP_SYNC_INTERVAL: Duration = Duration::from_secs(600);
+/// How often calendars are read when nothing asks for it.
+pub(crate) const CALENDAR_SYNC_INTERVAL: Duration = Duration::from_secs(300);
+/// How often due reminders are looked up.
+pub(crate) const REMINDER_TICK_INTERVAL: Duration = Duration::from_secs(30);
+/// How often the AI queue looks for new mail without being woken.
+pub(crate) const AI_POLL_INTERVAL: Duration = Duration::from_secs(20);
+/// How often sent mail is checked for missing answers.
+pub(crate) const FOLLOWUP_SCAN_INTERVAL: Duration = Duration::from_secs(1_800);
 /// How often the update check runs (6 h).
 pub(crate) const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(21_600);
 /// The bounded update-check HTTP timeout.
@@ -59,8 +66,6 @@ pub(crate) const UPDATE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The release feed (GitHub `releases/latest` JSON).
 pub(crate) const UPDATE_CHECK_URL: &str =
     "https://api.github.com/repos/Tini-Core/ferripost/releases/latest";
-/// The most messages one AI housekeeping cycle summarizes.
-pub(crate) const AI_BATCH_LIMIT: i64 = 5;
 /// Supervised-loop backoff bounds (P1-14): start at 5 s, cap at 60 s.
 pub(crate) const SUPERVISE_MIN_BACKOFF: Duration = Duration::from_secs(5);
 pub(crate) const SUPERVISE_MAX_BACKOFF: Duration = Duration::from_secs(60);
@@ -126,20 +131,14 @@ pub(crate) fn is_oauth(account: &repos::AccountRecord) -> bool {
     )
 }
 
-/// Reads one boolean-ish setting raw from the database (reads are not
-/// allowlist-gated; only renderer writes are).
+/// Whether a setting is stored as on. A missing setting counts as off.
 pub(crate) fn setting_flag(services: &LiveAppServices, key: &str) -> bool {
     services
         .db()
-        .read(|conn| repos::get_setting(conn, key).map_err(ferripost_db::DbError::into_rusqlite))
+        .read_err(|conn| repos::get_setting(conn, key))
         .ok()
         .flatten()
         .is_some_and(|raw| raw == "1" || raw.eq_ignore_ascii_case("true"))
-}
-
-/// The `notifications.hideContent` setting gating notification content.
-pub(crate) fn hide_content_setting(services: &LiveAppServices) -> bool {
-    setting_flag(services, "notifications.hideContent")
 }
 
 /// Runs one supervised loop iteration with capped exponential backoff
@@ -235,6 +234,17 @@ pub fn live_stages(
                         });
                     }
                     BackgroundStageId::Ai => {
+                        let index_services = Arc::clone(&services);
+                        let index_cancel = cancel.clone();
+                        handle.spawn(async move {
+                            supervise_stage(
+                                "search index",
+                                index_services,
+                                index_cancel,
+                                search_index::run_search_index_loop,
+                            )
+                            .await;
+                        });
                         handle.spawn(async move {
                             supervise_stage("ai", services, cancel, ai::run_ai_loop).await;
                         });
@@ -243,6 +253,16 @@ pub fn live_stages(
                         // CalDAV sync holds &Connection across awaits and uses
                         // non-Send internal futures → dedicated thread.
                         let cal_services = Arc::clone(&services);
+                        let reminder_cancel = cancel.clone();
+                        handle.spawn(async move {
+                            supervise_stage(
+                                "reminders",
+                                services,
+                                reminder_cancel,
+                                calendar::run_reminder_loop,
+                            )
+                            .await;
+                        });
                         spawn_dedicated("ferripost-calendar", move || async move {
                             supervise_stage(
                                 "calendar",

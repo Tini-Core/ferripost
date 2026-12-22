@@ -7,12 +7,14 @@ pub mod mime;
 pub mod pgp;
 pub mod security_types;
 pub mod smime;
+mod threat_report;
 mod threat_signals;
 pub mod vault;
 
 pub use app_lock::*;
 pub use html_sanitize::*;
 pub use pgp::ai_policy::{AiTargetLocality, ProtectedMailClass, is_ai_dispatch_allowed};
+pub use threat_report::{load_threat_input, threat_assessment};
 pub use threat_signals::*;
 
 #[cfg(test)]

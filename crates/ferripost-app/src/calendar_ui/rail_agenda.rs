@@ -2,6 +2,8 @@
 //! the next events of today (and tomorrow) with time, color bar and join-link
 //! button. Click jumps to the event in the calendar view.
 
+use crate::corners::Corners as _;
+use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
 use ferripost_core::i18n::StringKey;
@@ -13,6 +15,7 @@ use crate::calendar_ui::palette::calendar_color;
 use crate::calendar_ui::state::agenda_items;
 use crate::calendar_ui::types::{CalendarInstance, CalendarSummary};
 use crate::reader::ReaderEnv;
+use crate::reader::ferris_rail::{rail_card, rail_head, rail_text};
 
 /// How many agenda rows the rail shows before "+ n more".
 pub const MAX_ITEMS: usize = 5;
@@ -172,8 +175,8 @@ impl RailAgenda {
         div()
             .flex()
             .items_center()
-            .gap_2()
-            .mt_1p5()
+            .gap(px(8.))
+            .mt(px(7.))
             .child(
                 div()
                     .id(crate::calendar_ui::blocks::named_id(
@@ -187,39 +190,29 @@ impl RailAgenda {
                     .items_center()
                     .gap_2()
                     .cursor_pointer()
+                    .child(div().flex_none().w(px(3.)).h(px(16.)).bg(rgb(row.color)))
                     .child(
                         div()
                             .flex_none()
-                            .w(px(3.))
-                            .h(px(14.))
-                            .rounded_full()
-                            .bg(rgb(row.color)),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_xs()
+                            .w(px(56.))
+                            .fs_xs()
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(p.text3))
+                            .text_color(rgb(p.text2))
                             .child(time),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_sm()
-                            .text_color(rgb(p.text))
-                            .child(title.clone()),
-                    )
+                    .child(rail_text(title, p))
                     .when(event.recurring || event.pending, |el| {
-                        el.child(div().flex_none().text_xs().text_color(rgb(p.text3)).child(
-                            format!(
-                                "{}{}",
-                                if event.recurring { "↻" } else { "" },
-                                if event.pending { "●" } else { "" }
-                            ),
-                        ))
+                        el.child(
+                            div()
+                                .flex_none()
+                                .fs_xs()
+                                .text_color(rgb(p.text3))
+                                .child(format!(
+                                    "{}{}",
+                                    if event.recurring { "↻" } else { "" },
+                                    if event.pending { "●" } else { "" }
+                                )),
+                        )
                     })
                     .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
                         if let Some(cb) = &on_open {
@@ -238,7 +231,13 @@ impl RailAgenda {
                         .debug_selector(|| format!("rail-agenda-join-{index}"))
                         .flex_none()
                         .cursor_pointer()
-                        .text_xs()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .corner(4.)
+                        .fs_xs()
+                        .line_tight()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(p.accent))
                         .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
@@ -271,11 +270,11 @@ impl gpui::Render for RailAgenda {
                 children.push(
                     div()
                         .debug_selector(|| "rail-agenda-tomorrow".into())
-                        .mt_2()
-                        .pt_2()
+                        .mt(px(9.))
+                        .pt(px(7.))
                         .border_t_1()
                         .border_color(rgb(p.border))
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .child(env.t(StringKey::CvTomorrow)),
                 );
@@ -286,58 +285,26 @@ impl gpui::Render for RailAgenda {
             children.push(
                 div()
                     .debug_selector(|| "rail-agenda-more".into())
-                    .mt_2()
-                    .text_xs()
+                    .mt(px(9.))
+                    .fs_xs()
+                    .line_tight()
                     .text_color(rgb(p.text3))
                     .child(env.fmt(StringKey::CvMore, &[("n", &hidden.to_string())])),
             );
         }
 
-        div()
-            .id("rail-agenda")
-            .debug_selector(|| "rail-agenda".into())
-            .flex_none()
-            .flex()
-            .flex_col()
-            .border_t_1()
-            .border_color(rgb(p.border))
-            .pt_3()
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.accent))
-                            .child(env.t(StringKey::RailAgendaHead)),
-                    )
-                    .child(
-                        div().flex_1().flex().justify_end().child(
-                            div()
-                                .id("rail-agenda-open")
-                                .debug_selector(|| "rail-agenda-open".into())
-                                .cursor_pointer()
-                                .text_xs()
-                                .text_color(rgb(p.text3))
-                                .on_click(cx.listener(
-                                    move |_, _: &gpui::ClickEvent, window, cx| {
-                                        if let Some(cb) = &on_open_calendar {
-                                            cb(window, cx);
-                                        }
-                                    },
-                                ))
-                                .child(env.t(StringKey::RailAgendaArrow)),
-                        ),
-                    ),
-            )
+        let link = on_open_calendar.map(|open| {
+            let label = env.t(StringKey::RailAgendaArrow).to_owned();
+            ("rail-agenda-open", label, open)
+        });
+        rail_card("rail-agenda", false, p)
+            .child(rail_head(env.t(StringKey::RailAgendaHead), link, p))
             .when(rows.is_empty(), |el| {
                 el.child(
                     div()
                         .debug_selector(|| "rail-agenda-none".into())
                         .mt_2()
-                        .text_xs()
+                        .fs_xs()
                         .italic()
                         .text_color(rgb(p.text3))
                         .child(env.t(StringKey::RailAgendaNone)),

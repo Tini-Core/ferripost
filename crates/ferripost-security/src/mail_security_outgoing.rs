@@ -143,7 +143,7 @@ fn routing_headers(inner: &[u8]) -> Vec<u8> {
     out
 }
 
-fn push_header(out: &mut Vec<u8>, name: &str, value: &str) {
+pub(crate) fn push_header(out: &mut Vec<u8>, name: &str, value: &str) {
     out.extend_from_slice(name.as_bytes());
     out.extend_from_slice(b": ");
     out.extend_from_slice(value.as_bytes());

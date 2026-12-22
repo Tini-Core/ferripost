@@ -432,7 +432,7 @@ fn sqlite_pgp_key_store_persists_across_reopen_and_preserves_user_version() {
         let version: i64 = db
             .read(|c| c.pragma_query_value(None, "user_version", |r| r.get(0)))
             .expect("user_version");
-        assert_eq!(version, 57, "user_version stays at latest migration 57");
+        assert_eq!(version, 58, "user_version stays at latest migration 58");
         info.fingerprint
     };
 
@@ -448,4 +448,63 @@ fn sqlite_pgp_key_store_persists_across_reopen_and_preserves_user_version() {
     assert!(store2.own_entry(&fpr).expect("store read").is_some());
     let (secret, passphrase) = unlock_own_key(&store2, &vault, &fpr).expect("unlock after reopen");
     assert!(verify_passphrase(&secret, &passphrase));
+}
+
+/// A key as other programs make it, without a post-quantum part.
+fn imported_classic_key(store: &MemoryPgpKeyStore, vault: &MemorySecretVault) -> OwnKeyInfo {
+    let made = MemoryPgpKeyStore::new();
+    let info =
+        generate_own_key(&made, vault, None, None, "tim@me.example", now()).expect("generate");
+    let (mut key, passphrase) = unlock_own_key(&made, vault, &info.fingerprint).expect("unlock");
+    key.secret_subkeys.truncate(1);
+    let armored = armor_secret_key(&key).expect("armor");
+    import_own_key(store, vault, None, &armored, Some(&passphrase), now()).expect("import")
+}
+
+#[test]
+fn a_post_quantum_part_can_be_added_later() {
+    let store = MemoryPgpKeyStore::new();
+    let vault = MemorySecretVault::new();
+    let before = imported_classic_key(&store, &vault);
+    assert!(!has_post_quantum_subkey(&before.armored_public));
+
+    let after =
+        add_post_quantum_subkey(&store, &vault, &before.fingerprint, now()).expect("upgrade");
+    assert_eq!(after.fingerprint, before.fingerprint);
+    assert!(has_post_quantum_subkey(&after.armored_public));
+    let (key, passphrase) = unlock_own_key(&store, &vault, &after.fingerprint).expect("unlock");
+    assert!(verify_passphrase(&key, &passphrase), "all parts are locked");
+    assert!(is_locked(&key));
+    key.verify_bindings().expect("valid bindings");
+    assert_eq!(key.secret_subkeys.len(), 2);
+
+    // A second call changes nothing.
+    let again = add_post_quantum_subkey(&store, &vault, &before.fingerprint, now()).expect("again");
+    assert_eq!(again.armored_public, after.armored_public);
+
+    // Files for other programs leave the new part out.
+    let shared = classic_public_key(&after.armored_public).expect("export");
+    assert!(!has_post_quantum_subkey(&shared));
+    let shared = parse_public_key(shared.as_bytes()).expect("parse");
+    shared.verify_bindings().expect("valid bindings");
+    assert_eq!(fingerprint_hex(&shared), after.fingerprint);
+    assert_eq!(shared.public_subkeys.len(), 1);
+}
+
+#[test]
+fn a_saved_backup_can_be_imported_like_a_key() {
+    let store = MemoryPgpKeyStore::new();
+    let vault = MemorySecretVault::new();
+    let info =
+        generate_own_key(&store, &vault, None, None, "tim@me.example", now()).expect("generate");
+    let (backup, code) =
+        export_own_key_backup(&store, &vault, &info.fingerprint, now()).expect("backup");
+
+    let store = MemoryPgpKeyStore::new();
+    let vault = MemorySecretVault::new();
+    assert!(import_own_key(&store, &vault, None, &backup, None, now()).is_err());
+    let typed = format!(" {} ", code.as_str());
+    let restored =
+        import_own_key(&store, &vault, None, &backup, Some(&typed), now()).expect("restore");
+    assert_eq!(restored.fingerprint, info.fingerprint);
 }

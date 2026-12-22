@@ -2,6 +2,7 @@
 
 pub mod client;
 pub mod discovery;
+mod service;
 pub mod sync_collection;
 pub mod url;
 pub mod xml;
@@ -10,12 +11,12 @@ pub use client::{
     DavClientOptions, DavCredentials, DavError, DavHttpClient, DavRequestInit, DavResponseRaw,
 };
 pub use discovery::{
-    DnsResolver, EtagEntry, NoDns, PROPFIND_ETAG, SrvRecord, XML_HEAD, build_discovery_candidates,
-    candidate_urls_for_domain, clean_etag, collection_url, extract_etag_entries,
-    known_caldav_providers, known_carddav_providers, last_url_segment, looks_like_bare_domain,
-    looks_like_email, multiget_resources, normalize_calendar_color, parse_privileges, prop_etag,
-    same_collection, supports_sync_collection_report,
+    EtagEntry, PROPFIND_ETAG, XML_HEAD, clean_etag, collection_url, extract_etag_entries,
+    last_url_segment, looks_like_bare_domain, looks_like_email, multiget_resources,
+    normalize_calendar_color, parse_privileges, prop_etag, same_collection,
+    supports_sync_collection_report,
 };
+pub use service::{DavLocation, DavService, SignIn, find_service};
 pub use sync_collection::{
     CollectOptions, DEFAULT_MAX_SYNC_PAGES, EtagFallbackFuture, SyncBatch, SyncCollectionResult,
     SyncError, SyncMode, collect_collection_changes, is_collection_unchanged, sync_collection,

@@ -1,477 +1,330 @@
-//! Steps 1 and 2 of the onboarding wizard (welcome + connect account), split
-//! from `onboarding_wizard.rs` to keep every file well under the 800-line
-//! limit. A child module: it sees the wizard's private fields.
-//!
-//! : the welcome card with Ferris and the connect
-//! step with the Gmail / Microsoft / IMAP provider rows, the inline forms and
-//! the live sync counts.
+//! Steps 1 and 2 of the onboarding wizard: the welcome with Ferris and the
+//! mail accounts with their inline forms and live sync counts.
 
-use std::cell::Cell;
+use std::time::Duration;
 
 use ferripost_core::i18n::{self, StringKey};
 use ferripost_core::{EmailAddress, is_loopback_host};
-use gpui::{Context, ElementId, div, prelude::*, px, rgb};
+use gpui::{
+    Animation, AnimationExt as _, Context, Div, FontWeight, div, ease_in_out, prelude::*, px,
+    relative, rgb,
+};
 use zeroize::Zeroizing;
 
-use super::super::input_box;
 use super::super::onboarding::ObStep;
 use super::{
-    AccountProvider, FormKind, OAuthProvider, OnboardingAccount, OnboardingEvent, OnboardingWizard,
-    SyncProgress,
+    AccountProvider, Field, FormKind, OAuthProvider, OnboardingAccount, OnboardingEvent,
+    OnboardingWizard, SyncProgress,
 };
+use crate::icons::{FerrisPose, ferris_animated};
+use crate::one_line::one_line;
+use crate::type_scale::TypeScale as _;
 
-/// Step 1: the welcome card.
-pub(super) fn render_welcome(
-    wiz: &OnboardingWizard,
-    cx: &Context<OnboardingWizard>,
-    ids: &Cell<u64>,
-) -> gpui::Div {
-    let p = wiz.env.palette();
-    let connect_id = ids.get();
-    ids.set(connect_id + 1);
-    let skip_id = ids.get();
-    ids.set(skip_id + 1);
-    div()
-        .debug_selector(|| "ob-welcome".into())
-        .flex()
-        .flex_col()
-        .items_center()
-        .child(
-            div()
-                .mt_4()
-                .text_2xl()
-                .italic()
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .child("Ferripost"),
-        )
-        .child(
-            div()
-                .mt_2()
-                .text_xs()
-                .text_color(rgb(p.text3))
-                .child(wiz.env.t(StringKey::ObTagline)),
-        )
-        .child(
-            div()
-                .mt_4()
-                .text_sm()
-                .text_color(rgb(p.text2))
-                .child(wiz.env.t(StringKey::ObIntro)),
-        )
-        .child(
-            div()
-                .debug_selector(|| "ob-actions".into())
-                .mt_4()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .debug_selector(|| "ob-connect-cta".into())
-                        .id(ElementId::Integer(connect_id))
-                        .cursor_pointer()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .bg(rgb(p.accent))
-                        .text_xs()
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(rgb(p.on_accent))
-                        .hover(|el| el.bg(rgb(p.accent_hover)))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.go_step(ObStep::Connect, cx);
-                        }))
-                        .child(wiz.env.t(StringKey::ObConnectCta)),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "ob-skip".into())
-                        .id(ElementId::Integer(skip_id))
-                        .cursor_pointer()
-                        .text_xs()
-                        .text_color(rgb(p.text3))
-                        .hover(|el| el.underline())
-                        .on_click(cx.listener(|this, _, _, cx| this.finish(cx)))
-                        .child(wiz.env.t(StringKey::ObSkip)),
-                ),
-        )
-}
-
-/// Step 2: the connect step with the provider rows.
-pub(super) fn render_connect(
-    wiz: &OnboardingWizard,
-    cx: &Context<OnboardingWizard>,
-    ids: &Cell<u64>,
-) -> gpui::Div {
-    let p = wiz.env.palette();
-    let providers = [
-        (FormKind::Gmail, "G", "Google Mail"),
-        (FormKind::Microsoft, "O", "Outlook / Hotmail"),
-        (FormKind::Imap, "I", "IMAP"),
-    ];
-    let continue_id = ids.get();
-    ids.set(continue_id + 1);
-    let connected = !wiz.accounts.is_empty();
-    div()
-        .debug_selector(|| "ob-connect".into())
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .text_xs()
-                .text_color(rgb(p.accent))
-                .child(wiz.env.t(StringKey::ObStep2)),
-        )
-        .child(
-            div()
-                .mt_2()
-                .text_2xl()
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .child(wiz.env.t(StringKey::ObConnectHead)),
-        )
-        .child(
-            div()
-                .mt_1()
-                .text_sm()
-                .italic()
-                .text_color(rgb(p.text2))
-                .child(wiz.env.t(StringKey::ObConnectSub)),
-        )
-        .child(
-            div().mt_4().flex().flex_col().gap_2().children(
-                providers.iter().map(|(kind, glyph, name)| {
-                    render_provider_row(wiz, *kind, glyph, name, cx, ids)
-                }),
-            ),
-        )
-        .when_some(wiz.notice.clone(), |el, notice| {
-            el.child(
-                div()
-                    .debug_selector(|| "ob-notice".into())
-                    .mt_2()
-                    .text_xs()
-                    .text_color(rgb(p.warning))
-                    .child(notice),
-            )
-        })
-        .child(
-            div()
-                .debug_selector(|| "ob-actions".into())
-                .mt_4()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .debug_selector(|| "ob-continue".into())
-                        .id(ElementId::Integer(continue_id))
-                        .cursor_pointer()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .text_xs()
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .when(connected, |el| {
-                            el.bg(rgb(p.accent)).text_color(rgb(p.on_accent))
-                        })
-                        .when(!connected, |el| {
-                            el.border_1()
-                                .border_color(rgb(p.border))
-                                .text_color(rgb(p.text3))
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.continue_from_connect(cx);
-                        }))
-                        .child(wiz.env.t(StringKey::ObContinue)),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(p.text3))
-                        .child(if connected {
-                            if wiz.any_syncing() {
-                                wiz.env.t(StringKey::ObSyncNote).to_owned()
-                            } else {
-                                i18n::fmt(
-                                    wiz.env.language,
-                                    StringKey::ObNConnected,
-                                    &[("n", &wiz.accounts.len().to_string())],
-                                )
-                            }
-                        } else {
-                            wiz.env.t(StringKey::ObNothingLeaves).to_owned()
-                        }),
-                ),
-        )
-}
-
-/// One provider row: glyph, name, account info, sync status, connect button,
-/// and the expanded form when the row is open.
-fn render_provider_row(
-    wiz: &OnboardingWizard,
-    kind: FormKind,
-    glyph: &str,
-    name: &str,
-    cx: &Context<OnboardingWizard>,
-    ids: &Cell<u64>,
-) -> gpui::Div {
-    let p = wiz.env.palette();
-    let done = wiz.provider_connected(kind);
-    let account = wiz.accounts.iter().find(|a| match kind {
-        FormKind::Gmail => a.provider == AccountProvider::Gmail,
-        FormKind::Microsoft => a.provider == AccountProvider::Microsoft,
-        FormKind::Imap => matches!(a.provider, AccountProvider::Imap | AccountProvider::Proton),
-    });
-    let button_id = ids.get();
-    ids.set(button_id + 1);
-    let busy = wiz.busy == Some(kind);
-    let status = match account {
-        Some(a) if matches!(a.sync, SyncProgress::Connecting | SyncProgress::Syncing) => {
-            format!(
-                "● {}",
-                i18n::fmt(
-                    wiz.env.language,
-                    StringKey::ObSyncingMails,
-                    &[("n", &a.message_count.to_string())],
-                )
-            )
+impl FormKind {
+    fn matches(self, provider: AccountProvider) -> bool {
+        match self {
+            Self::Gmail => provider == AccountProvider::Gmail,
+            Self::Microsoft => provider == AccountProvider::Microsoft,
+            Self::Imap => matches!(provider, AccountProvider::Imap | AccountProvider::Proton),
         }
-        Some(a) => format!(
-            "✓ {}",
-            i18n::fmt(
-                wiz.env.language,
-                StringKey::MailCount,
-                &[("n", &a.message_count.to_string())],
-            )
-        ),
-        None if busy => "···".to_owned(),
-        None => String::new(),
-    };
-    let mut row = div()
-        .debug_selector(move || format!("ob-provider-{glyph}"))
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .px_3()
-                .py_2()
-                .rounded_md()
-                .border_1()
-                .border_color(rgb(p.border))
-                .bg(rgb(p.pane))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(26.))
-                        .h(px(26.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .text_xs()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(glyph.to_owned()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(name.to_owned()),
-                        )
-                        .when_some(
-                            account.map(|a| format!("{} · {}", a.name, a.email)),
-                            |el, info| {
-                                el.child(div().text_xs().text_color(rgb(p.text3)).child(info))
-                            },
-                        ),
-                )
-                .child(div().text_xs().text_color(rgb(p.accent)).child(status))
-                .child(
-                    div()
-                        .id(ElementId::Integer(button_id))
-                        .cursor_pointer()
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
-                        .text_xs()
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .when(done, |el| {
-                            el.border_1()
-                                .border_color(rgb(p.border))
-                                .text_color(rgb(p.text3))
-                        })
-                        .when(!done, |el| {
-                            el.bg(rgb(p.accent)).text_color(rgb(p.on_accent))
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_form(kind, cx);
-                        }))
-                        .child(if done {
-                            wiz.env.t(StringKey::ObConnected).to_owned()
-                        } else if busy {
-                            "···".to_owned()
-                        } else {
-                            wiz.env.t(StringKey::ObConnect).to_owned()
-                        }),
-                ),
-        );
-    if wiz.form == Some(kind) {
-        row = row.child(render_connect_form(wiz, kind, cx, ids));
     }
-    row
 }
 
-/// The expanded provider form (account name, IMAP host/port/password).
-fn render_connect_form(
-    wiz: &OnboardingWizard,
-    kind: FormKind,
-    cx: &Context<OnboardingWizard>,
-    ids: &Cell<u64>,
-) -> gpui::Div {
-    let p = wiz.env.palette();
-    let submit_id = ids.get();
-    ids.set(submit_id + 1);
-    let note = match kind {
-        FormKind::Microsoft => wiz.env.t(StringKey::MicrosoftBrowserNote),
-        FormKind::Gmail => wiz.env.t(StringKey::AddGoogleNote),
-        FormKind::Imap => wiz.env.t(StringKey::ImapNote),
-    };
-    let mut form = div()
-        .debug_selector(|| "ob-form".into())
-        .flex()
-        .flex_col()
-        .gap_2()
-        .px_3()
-        .py_2()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(p.border))
-        .child(super::super::editable(
-            input_box(
-                &wiz.env,
-                wiz.env.t(StringKey::AccountNamePh),
-                &wiz.account_name,
-                false,
-                ids,
-            ),
-            &wiz.inputs[0],
-            cx,
-            |v| &mut v.account_name,
-        ));
-    if kind == FormKind::Imap {
-        form = form
-            .child(super::super::editable(
-                input_box(
-                    &wiz.env,
-                    wiz.env.t(StringKey::ImapAddrPh),
-                    &wiz.addr,
-                    false,
-                    ids,
-                ),
-                &wiz.inputs[1],
-                cx,
-                |v| &mut v.addr,
+/// How the steps look.
+impl OnboardingWizard {
+    pub(super) fn render_welcome(&self, cx: &Context<Self>) -> (Div, Div) {
+        let p = self.env.palette();
+        let body = div()
+            .debug_selector(|| "ob-welcome".into())
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(div().flex().justify_center().child(ferris_animated(
+                "ob-ferris",
+                FerrisPose::Awake,
+                84.,
+                rgb(p.ferris),
+            )))
+            .child(
+                div()
+                    .mt(px(36.))
+                    .text_size(gpui::rems(34. / 16.))
+                    .line_tight()
+                    .italic()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Ferripost"),
+            )
+            .child(
+                div()
+                    .mt(px(6.))
+                    .fs_sm()
+                    .line_tight()
+                    .text_color(rgb(p.text2))
+                    .child(self.env.t(StringKey::ObTagline)),
+            )
+            .child(
+                div()
+                    .mt(px(22.))
+                    .max_w(px(460.))
+                    .fs_lg()
+                    .line_height(relative(1.7))
+                    .text_color(rgb(p.text2))
+                    .child(self.env.t(StringKey::ObIntro)),
+            );
+        let connect = self
+            .next_button("ob-connect-cta", self.env.t(StringKey::ObConnectCta), true)
+            .on_click(cx.listener(|this, _, _, cx| this.go_step(ObStep::Connect, cx)));
+        let skip = self
+            .link("ob-skip", self.env.t(StringKey::ObSkip), p.text3)
+            .on_click(cx.listener(|this, _, _, cx| this.finish(cx)));
+        (body, div().pt(px(30.)).child(connect).child(skip))
+    }
+
+    pub(super) fn render_connect(&self, cx: &Context<Self>) -> (Div, Div) {
+        let providers = [
+            (FormKind::Gmail, "G", "Google Mail"),
+            (FormKind::Microsoft, "O", "Outlook / Hotmail"),
+            (FormKind::Imap, "I", "IMAP"),
+        ];
+        let mut list = div()
+            .mt(px(22.))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .gap(px(10.));
+        for (kind, glyph, name) in providers {
+            list = list.child(self.render_provider(kind, glyph, name, cx));
+            if self.form == Some(kind) {
+                list = list.child(self.render_form(kind, cx));
+            }
+        }
+        let body = div()
+            .debug_selector(|| "ob-connect".into())
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(self.heading(
+                StringKey::ObStep2,
+                StringKey::ObConnectHead,
+                StringKey::ObConnectSub,
             ))
+            .child(list);
+        let count = self.accounts.len();
+        let note = if count == 0 {
+            self.env.t(StringKey::ObNothingLeaves).to_owned()
+        } else if self.any_syncing() {
+            self.env.t(StringKey::ObSyncNote).to_owned()
+        } else {
+            let n = count.to_string();
+            i18n::fmt(self.env.language, StringKey::ObNConnected, &[("n", &n)])
+        };
+        let next = self
+            .next_button("ob-continue", self.env.t(StringKey::ObContinue), count > 0)
+            .on_click(cx.listener(|this, _, _, cx| this.continue_from_connect(cx)));
+        (
+            body,
+            div().pt(px(24.)).child(next).child(self.footnote(note)),
+        )
+    }
+
+    /// The first sync of an account, or its mails.
+    fn render_progress(&self, account: &OnboardingAccount) -> Div {
+        let p = self.env.palette();
+        let count = crate::settings_ui::grouped(self.env.language, account.message_count);
+        let line = div().flex().items_center().gap(px(6.));
+        let syncing = matches!(
+            account.sync,
+            SyncProgress::Connecting | SyncProgress::Syncing
+        );
+        if !syncing {
+            let text = i18n::fmt(self.env.language, StringKey::MailCount, &[("n", &count)]);
+            return line.child(format!("✓ {text}"));
+        }
+        let dot = div().flex_none().size(px(7.)).bg(rgb(p.accent));
+        let pulse = Animation::new(Duration::from_millis(1150))
+            .repeat()
+            .with_easing(ease_in_out);
+        line.child(dot.with_animation("ob-sync-dot", pulse, |el, at| {
+            el.opacity(1. - 0.65 * (1. - (2. * at - 1.).abs()))
+        }))
+        .child(i18n::fmt(
+            self.env.language,
+            StringKey::ObSyncingMails,
+            &[("n", &count)],
+        ))
+    }
+
+    fn render_provider(
+        &self,
+        kind: FormKind,
+        glyph: &'static str,
+        name: &'static str,
+        cx: &Context<Self>,
+    ) -> Div {
+        let p = self.env.palette();
+        let account = self.accounts.iter().find(|a| kind.matches(a.provider));
+        let busy = self.busy == Some(kind);
+        let id = match kind {
+            FormKind::Gmail => "ob-open-gmail",
+            FormKind::Microsoft => "ob-open-microsoft",
+            FormKind::Imap => "ob-open-imap",
+        };
+        let button = match account {
+            Some(_) => self
+                .button(id, self.env.t(StringKey::ObConnected), false)
+                .cursor_default()
+                .text_color(rgb(p.text2)),
+            None => self
+                .button(
+                    id,
+                    if busy {
+                        "···"
+                    } else {
+                        self.env.t(StringKey::ObConnect)
+                    },
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.open_form(kind, cx))),
+        };
+        self.frame(false)
+            .debug_selector(move || format!("ob-provider-{glyph}"))
+            .flex_row()
+            .items_center()
+            .gap(px(12.))
+            .px(px(14.))
+            .py(px(12.))
             .child(
                 div()
                     .flex()
-                    .gap_2()
-                    .child(div().flex_1().child(super::super::editable(
-                        input_box(
-                            &wiz.env,
-                            wiz.env.t(StringKey::ImapHostPh),
-                            &wiz.host,
-                            false,
-                            ids,
-                        ),
-                        &wiz.inputs[2],
-                        cx,
-                        |v| &mut v.host,
-                    )))
-                    .child(div().w(px(70.)).child(super::super::editable(
-                        input_box(&wiz.env, "993", &wiz.port, false, ids),
-                        &wiz.inputs[3],
-                        cx,
-                        |v| &mut v.port,
-                    ))),
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(26.))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .fs_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(glyph),
             )
-            .child(super::super::editable(
-                input_box(
-                    &wiz.env,
-                    wiz.env.t(StringKey::ImapPassPh),
-                    &wiz.pass,
-                    true,
-                    ids,
-                ),
-                &wiz.inputs[4],
-                cx,
-                |v| &mut v.pass,
-            ));
-    }
-    form = form
-        .when_some(wiz.form_error.clone(), |el, error| {
-            el.child(
+            .child(
                 div()
-                    .debug_selector(|| "ob-form-error".into())
-                    .text_xs()
-                    .text_color(rgb(p.danger))
-                    .child(error),
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .fs_base()
+                            .line_tight()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(name),
+                    )
+                    .children(account.map(|a| {
+                        div()
+                            .mt(px(1.))
+                            .w_full()
+                            .fs_sm()
+                            .line_height(relative(1.45))
+                            .text_color(rgb(p.text2))
+                            .child(one_line(format!("{} · {}", a.name, a.email)))
+                    })),
             )
-        })
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .debug_selector(|| "ob-connect-submit".into())
-                        .id(ElementId::Integer(submit_id))
-                        .cursor_pointer()
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
-                        .bg(rgb(p.accent))
-                        .text_xs()
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(rgb(p.on_accent))
-                        .on_click(cx.listener(|this, _, _, cx| this.submit_form(cx)))
-                        .child(if wiz.busy.is_some() {
-                            "···".to_owned()
-                        } else {
-                            wiz.env.t(StringKey::Connect).to_owned()
-                        }),
-                )
-                .child(
-                    div()
-                        .id("ob-connect-close")
-                        .debug_selector(|| "ob-connect-close".into())
-                        .cursor_pointer()
-                        .px_2()
-                        .py_1()
-                        .text_xs()
-                        .text_color(rgb(p.text2))
-                        .on_click(cx.listener(|this, _, _, cx| this.close_form(cx)))
-                        .child(wiz.env.t(StringKey::Cancel)),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(p.text3))
-                        .child(note.to_owned()),
-                ),
+            .child(
+                div()
+                    .flex_none()
+                    .fs_xs()
+                    .text_color(rgb(p.accent))
+                    .children(account.map(|account| self.render_progress(account)))
+                    .when(busy, |el| el.child("···")),
+            )
+            .child(button.px(px(12.)).py(px(5.)))
+    }
+
+    /// The form below a provider: a name for the account, for IMAP also the
+    /// server and the password.
+    fn render_form(&self, kind: FormKind, cx: &Context<Self>) -> Div {
+        let note = self.env.t(match kind {
+            FormKind::Microsoft => StringKey::MicrosoftBrowserNote,
+            FormKind::Gmail => StringKey::AddGoogleNote,
+            FormKind::Imap => StringKey::ImapNote,
+        });
+        let placeholder = |key| self.env.t(key);
+        let name = self.text_box(
+            Field::AccountName,
+            &self.account_name,
+            placeholder(StringKey::AccountNamePh),
+            cx,
+            |this, text| this.account_name = text.chars().take(40).collect(),
         );
-    form
+        let imap = (kind == FormKind::Imap).then(|| {
+            let address = self.text_box(
+                Field::Address,
+                &self.addr,
+                placeholder(StringKey::ImapAddrPh),
+                cx,
+                |this, text| this.addr = text.to_owned(),
+            );
+            let host = self.text_box(
+                Field::Host,
+                &self.host,
+                placeholder(StringKey::ImapHostPh),
+                cx,
+                |this, text| this.host = text.to_owned(),
+            );
+            let port = self.text_box(Field::Port, &self.port, "993", cx, |this, text| {
+                this.port = text.to_owned();
+            });
+            let password = self.secret_box(
+                Field::Password,
+                &self.pass,
+                placeholder(StringKey::ImapPassPh),
+                cx,
+                |this| &mut this.pass,
+            );
+            [
+                address.into_any_element(),
+                div()
+                    .flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w_0().child(host))
+                    .child(div().flex_none().w(px(70.)).child(port))
+                    .into_any_element(),
+                password.into_any_element(),
+            ]
+        });
+        let submit = if self.busy.is_some() {
+            "···"
+        } else {
+            self.env.t(StringKey::Connect)
+        };
+        self.frame(true)
+            .debug_selector(|| "ob-form".into())
+            .gap(px(8.))
+            .p(px(14.))
+            .child(name)
+            .children(imap.into_iter().flatten())
+            .child(
+                div()
+                    .flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        self.button("ob-connect-submit", submit, true)
+                            .px(px(12.))
+                            .py(px(5.))
+                            .on_click(cx.listener(|this, _, _, cx| this.submit_form(cx))),
+                    )
+                    .child(
+                        self.look()
+                            .text_button("ob-connect-close", self.env.t(StringKey::Cancel))
+                            .on_click(cx.listener(|this, _, _, cx| this.close_form(cx))),
+                    )
+                    .child(self.footnote(note).flex_1().line_height(relative(1.4))),
+            )
+    }
 }
 
 /// The validated IMAP form emitted to the host. The password travels as
@@ -485,6 +338,8 @@ pub struct ImapConnectForm {
     pub imap_port: u16,
     pub smtp_host: String,
     pub smtp_port: u16,
+    /// `None` for the usual range, 0 for everything.
+    pub sync_days: Option<u32>,
 }
 
 impl std::fmt::Debug for ImapConnectForm {
@@ -497,6 +352,7 @@ impl std::fmt::Debug for ImapConnectForm {
             .field("imap_port", &self.imap_port)
             .field("smtp_host", &self.smtp_host)
             .field("smtp_port", &self.smtp_port)
+            .field("sync_days", &self.sync_days)
             .finish()
     }
 }
@@ -504,11 +360,10 @@ impl std::fmt::Debug for ImapConnectForm {
 /// Step 2 logic: the connect forms (owned here with their rendering).
 impl OnboardingWizard {
     pub fn open_form(&mut self, kind: FormKind, cx: &mut Context<Self>) {
-        if self.provider_connected(kind) {
+        if self.accounts.iter().any(|a| kind.matches(a.provider)) {
             return;
         }
         self.form = Some(kind);
-        self.form_error = None;
         cx.notify();
     }
 
@@ -524,7 +379,6 @@ impl OnboardingWizard {
             cx.emit(OnboardingEvent::CancelOAuth);
         }
         self.form = None;
-        self.form_error = None;
         cx.notify();
     }
 
@@ -558,8 +412,7 @@ impl OnboardingWizard {
         }
         let account_name = self.account_name.trim().to_owned();
         if account_name.is_empty() {
-            self.notice = Some(self.env.t(StringKey::ToastAccountNameRequired).to_owned());
-            cx.notify();
+            self.notify_user(StringKey::ToastAccountNameRequired, cx);
             return;
         }
         match kind {
@@ -581,10 +434,7 @@ impl OnboardingWizard {
                     cx.emit(OnboardingEvent::ConnectImap(form));
                     cx.notify();
                 }
-                Err(key) => {
-                    self.notice = Some(self.env.t(key).to_owned());
-                    cx.notify();
-                }
+                Err(key) => self.notify_user(key, cx),
             },
         }
     }
@@ -627,14 +477,14 @@ impl OnboardingWizard {
             imap_port,
             smtp_host,
             smtp_port,
+            sync_days: None,
         })
     }
 
-    /// The host connected an account: close the form and show the toast line.
-    pub fn mark_connected(&mut self, account: OnboardingAccount, cx: &mut Context<Self>) {
-        let email = account.email.clone();
-        self.accounts.retain(|a| a.id != account.id);
-        self.accounts.push(account);
+    /// The host connected an account and listed it: close the form.
+    pub fn mark_connected(&mut self, id: i64, cx: &mut Context<Self>) {
+        let account = self.accounts.iter().find(|a| a.id == id);
+        let email = account.map(|a| a.email.clone()).unwrap_or_default();
         self.busy = None;
         self.form = None;
         self.account_name.clear();
@@ -642,25 +492,24 @@ impl OnboardingWizard {
         self.host.clear();
         self.port.clear();
         self.pass = Zeroizing::new(String::new());
-        self.notice = Some(i18n::fmt(
+        cx.emit(OnboardingEvent::Notice(i18n::fmt(
             self.env.language,
             StringKey::ToastConnected,
             &[("addr", &email)],
-        ));
+        )));
         cx.notify();
     }
 
     pub fn mark_connect_failed(&mut self, message: &str, cx: &mut Context<Self>) {
         self.busy = None;
-        self.form_error = Some(message.to_owned());
+        cx.emit(OnboardingEvent::Notice(message.to_owned()));
         cx.notify();
     }
 
     /// Step 2 continue: to the AI step when at least one account is connected.
     pub fn continue_from_connect(&mut self, cx: &mut Context<Self>) {
         if self.accounts.is_empty() {
-            self.notice = Some(self.env.t(StringKey::ToastConnectOne).to_owned());
-            cx.notify();
+            self.notify_user(StringKey::ToastConnectOne, cx);
             return;
         }
         self.go_step(ObStep::Ai, cx);

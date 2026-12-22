@@ -12,10 +12,6 @@
 //!   a QRESYNC server means "nothing vanished" (zero envelope window fetches).
 //! - Expunge reconciliation for non-QRESYNC servers covers the FULL stored UID
 //!   set in chunks, without double-fetching windows.
-//! - `backfill_body` detects protected MIME types (`multipart/signed`,
-//!   `multipart/encrypted`, `application/pkcs7-mime`, …) and routes them
-//!   through full raw-message parsing rather than the `text/plain` shortcut.
-//! - `decode_mime_section` rejects CR/LF/NUL in server-supplied `Content-Type`.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -27,8 +23,7 @@ use ferripost_db::repos::messages as msg_repo;
 use rusqlite::{Connection, Transaction};
 use tokio_util::sync::CancellationToken;
 
-use super::{BodyStructurePart, ImapEnvelope, ImapSession, ImapSyncBatch, MailboxStatus};
-use crate::mime::RichMimeParser;
+use super::{ImapEnvelope, ImapSession, ImapSyncBatch, MailboxStatus};
 use crate::threading::{
     ThreadKeyInput, compute_thread_key, index_message_references, merge_late_parent,
 };
@@ -65,6 +60,7 @@ pub async fn sync_folder(
     db: &Arc<DbHandle>,
     account: AccountId,
     folder: FolderId,
+    since_ms: Option<i64>,
     cancel: &CancellationToken,
     preempted: &CancellationToken,
 ) -> Result<(), AppError> {
@@ -144,22 +140,42 @@ pub async fn sync_folder(
         .await?;
     }
 
-    let stored_uidnext: u32 = if uidvalidity_changed {
-        1
-    } else {
-        folder_record.uidnext.unwrap_or(1).max(1) as u32
+    let server_uidnext = status.uidnext as u32;
+    // The first sync starts at the chosen period, not at the oldest message.
+    let first_sync = uidvalidity_changed || folder_record.uidnext.is_none();
+    let stored_uidnext: u32 = match since_ms.filter(|_| first_sync) {
+        Some(since) => match session.first_uid_since(&path, since, cancel).await {
+            Ok(first) => first.unwrap_or(server_uidnext).clamp(1, server_uidnext),
+            Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+            // Without a usable search everything is read.
+            Err(_) => 1,
+        },
+        None if uidvalidity_changed => 1,
+        None => folder_record.uidnext.unwrap_or(1).max(1) as u32,
     };
     let stored_modseq: Option<u64> = if uidvalidity_changed {
         None
     } else {
         folder_record.highest_modseq.map(|m| m as u64)
     };
-    let server_uidnext = status.uidnext as u32;
 
     // New messages: fetch outside any DB transaction, commit each chunk +
     // UIDNEXT advance atomically in one short write transaction.
     if server_uidnext > stored_uidnext {
         let end = server_uidnext.saturating_sub(1);
+        // A long first sync shows the newest mail right away. The cursor
+        // stays behind, so an interrupted sync still reads the rest.
+        if first_sync && end - stored_uidnext >= ENVELOPE_CHUNK {
+            let start = end - (ENVELOPE_CHUNK - 1);
+            let batch = session.fetch_envelopes(&path, start, end, cancel).await?;
+            check_stop(cancel, preempted)?;
+            db.write_with(move |tx| -> Result<(), AppError> {
+                let newest = batch.complete_range(start, end)?;
+                ingest_envelopes_in_tx(tx, account_id, folder_id, newest)?;
+                Ok(())
+            })
+            .await?;
+        }
         let mut uid = stored_uidnext;
         while uid <= end {
             check_stop(cancel, preempted)?;
@@ -621,149 +637,6 @@ pub async fn sync_folder_list(
 
     tx.commit().map_err(|_| AppError::Unavailable)?;
     folder_repo::list_folders(db, account_id).map_err(|_| AppError::Unavailable)
-}
-
-/// True when a BODYSTRUCTURE part indicates PGP or S/MIME protected content
-/// that MUST go through full raw-message parsing rather than the `text/plain`
-/// fast path (Review 3 P1-5).
-pub fn is_protected_mime_type(mime_type: &str) -> bool {
-    let base = mime_type
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    matches!(
-        base.as_str(),
-        "multipart/signed"
-            | "multipart/encrypted"
-            | "application/pkcs7-mime"
-            | "application/x-pkcs7-mime"
-            | "application/pkcs7-signature"
-            | "application/x-pkcs7-signature"
-            | "application/pgp-encrypted"
-            | "application/pgp-signature"
-    )
-}
-
-fn has_protected_parts(parts: &[BodyStructurePart]) -> bool {
-    parts.iter().any(|p| is_protected_mime_type(&p.mime_type))
-}
-
-/// Decode a fetched MIME section through `mail-parser`. Rejects server-supplied
-/// `Content-Type` values containing CR, LF, or NUL to prevent header injection.
-pub fn decode_mime_section(raw: &[u8], content_type: &str) -> Option<String> {
-    if content_type.is_empty() || content_type.contains(['\r', '\n', '\0']) {
-        return None;
-    }
-    let mut wrapped = Vec::with_capacity(raw.len() + content_type.len() + 64);
-    wrapped.extend_from_slice(b"MIME-Version: 1.0\r\n");
-    wrapped.extend_from_slice(b"Content-Type: ");
-    wrapped.extend_from_slice(content_type.as_bytes());
-    wrapped.extend_from_slice(b"\r\n\r\n");
-    wrapped.extend_from_slice(raw);
-
-    let message = mail_parser::MessageParser::default().parse(&wrapped)?;
-    if content_type.to_ascii_lowercase().starts_with("text/html") {
-        message.body_html(0).map(|h| h.to_string())
-    } else {
-        message.body_text(0).map(|t| t.to_string())
-    }
-}
-
-/// Fetch and store a message body (body backfill).
-///
-/// Protected messages (`multipart/signed`, `multipart/encrypted`,
-/// `application/pkcs7-mime`, …) always bypass the `text/plain` shortcut and
-/// fetch the full raw message for protected-entity processing.
-pub async fn backfill_body(
-    session: &dyn ImapSession,
-    db: &Connection,
-    folder_path: &str,
-    message_id: i64,
-    uid: u32,
-    cancel: &CancellationToken,
-) -> Result<(), AppError> {
-    let parts = session
-        .fetch_bodystructure(folder_path, uid, cancel)
-        .await
-        .ok();
-
-    let mut text_plain: Option<String> = None;
-    let mut html_raw: Option<String> = None;
-    let mut attachments = Vec::new();
-    let protected = parts.as_deref().is_some_and(has_protected_parts);
-
-    if !protected && let Some(parts) = parts {
-        for part in &parts {
-            if cancel.is_cancelled() {
-                return Err(AppError::Cancelled);
-            }
-            let lower = part.mime_type.to_ascii_lowercase();
-            let is_attachment = part.filename.is_some();
-            if lower == "text/plain" && text_plain.is_none() && !is_attachment {
-                if let Ok(bytes) = session
-                    .fetch_part(folder_path, uid, &part.part_id, cancel)
-                    .await
-                {
-                    text_plain = decode_mime_section(&bytes, &part.mime_type)
-                        .or_else(|| String::from_utf8(bytes).ok());
-                }
-            } else if lower == "text/html" && html_raw.is_none() && !is_attachment {
-                if let Ok(bytes) = session
-                    .fetch_part(folder_path, uid, &part.part_id, cancel)
-                    .await
-                {
-                    html_raw = decode_mime_section(&bytes, &part.mime_type)
-                        .or_else(|| String::from_utf8(bytes).ok());
-                }
-            } else if is_attachment {
-                attachments.push(msg_repo::AttachmentMeta {
-                    part_id: part.part_id.clone(),
-                    filename: part.filename.clone(),
-                    mime_type: Some(part.mime_type.clone()),
-                    size: Some(part.size as i64),
-                    content_id: part.content_id.clone(),
-                });
-            }
-        }
-    }
-
-    // Protected messages OR missing text/html parts always fetch full raw wire
-    // bytes through the canonical MIME parser.
-    if protected || (text_plain.is_none() && html_raw.is_none()) {
-        let raw = session.fetch_raw(folder_path, uid, cancel).await?;
-        let parser = RichMimeParser::new();
-        let rich = parser.parse_rich(&raw);
-        text_plain = rich.plain_text;
-        html_raw = rich.untrusted_html;
-        attachments.clear();
-        for att in &rich.attachments {
-            attachments.push(msg_repo::AttachmentMeta {
-                part_id: att.part_id.clone(),
-                filename: att.filename.clone(),
-                mime_type: att.mime_type.clone(),
-                size: Some(att.size as i64),
-                content_id: att.content_id.clone(),
-            });
-        }
-    }
-
-    let snippet = crate::mime::make_snippet(text_plain.as_deref(), html_raw.as_deref());
-    let body = msg_repo::BodyInput {
-        text_plain,
-        html_raw,
-        snippet,
-        has_visible_attachments: !attachments.is_empty(),
-        attachments,
-    };
-    msg_repo::store_body(db, message_id, &body).map_err(|_| AppError::Unavailable)?;
-    Ok(())
-}
-
-/// Record a body-backfill retry against the DB message ID (not the IMAP UID).
-pub fn record_body_retry(db: &Connection, message_id: i64) -> Result<(), AppError> {
-    msg_repo::record_body_attempt(db, message_id).map_err(|_| AppError::Unavailable)
 }
 
 /// Reference to a shared DB handle for production use.

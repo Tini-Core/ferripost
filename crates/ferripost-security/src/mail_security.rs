@@ -35,14 +35,14 @@ mod plan;
 pub use plan::{
     OutgoingRecipients, OutgoingSecurityPlan, OutgoingSecuritySummary, PlanInput,
     RecipientKeyState, RecipientSecurity, SecurityMethod, plan_outgoing_security,
-    plan_outgoing_security_with_policy,
+    plan_outgoing_security_with_policy, preview_outgoing_security,
 };
 
 #[path = "mail_security_envelope.rs"]
 mod envelope;
 pub(crate) use envelope::build_protected_wire;
 pub use envelope::{EnvelopeOptions, ProtectedWireMessage, protect_envelope_with_policy};
-pub(crate) use plan::resolve_outgoing_plan;
+pub(crate) use plan::{PlanPurpose, resolve_outgoing_plan};
 
 /// Maximum nested S/MIME encryption layers opened by [`parse_secure_mail`].
 pub const MAX_RECURSION_DEPTH: usize = 2;
@@ -392,7 +392,15 @@ pub fn protect_with_policy(
     now: SystemTime,
     mime_bytes: &[u8],
 ) -> Result<Vec<u8>, AppError> {
-    let resolved = resolve_outgoing_plan(pgp_store, vault, cert_store, input, policy, now)?;
+    let resolved = resolve_outgoing_plan(
+        pgp_store,
+        vault,
+        cert_store,
+        input,
+        policy,
+        now,
+        PlanPurpose::Send,
+    )?;
     build_protected_wire(resolved, mime_bytes, now)
 }
 

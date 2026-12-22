@@ -6,6 +6,8 @@
 //! Each entry shows the account's color swatch and its `1..9` hotkey;
 //! ArrowUp/ArrowDown move the active entry, Enter selects, Escape closes.
 
+use crate::one_line::one_line;
+use crate::type_scale::TypeScale as _;
 use gpui::{Context, FocusHandle, Window, actions, div, hsla, prelude::*, px, rgb};
 
 use super::ComposerEnv;
@@ -268,6 +270,12 @@ impl FromAccountPicker {
         plan.show_note
     }
 
+    /// Lets the history choose again, for the next mail.
+    pub fn forget_manual_choice(&mut self) {
+        self.manually_selected = false;
+        self.autopilot_note = false;
+    }
+
     /// Hides the autopilot note (after ~4 s in the live app).
     pub fn clear_autopilot_note(&mut self, cx: &mut Context<Self>) {
         self.autopilot_note = false;
@@ -277,27 +285,24 @@ impl FromAccountPicker {
 
 impl gpui::Render for FromAccountPicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.env.palette();
-        let accounts = self.accounts.clone();
-        let selected_id = self.selected_id();
-        let open = self.open;
-        let active_index = self.active_index;
-        let selected_account = self.selected_account().cloned();
-        let trigger_swatch = selected_account
+        let look = self.env.look();
+        let p = look.palette;
+        let selected = self.selected_account().cloned();
+        let selectable = self.accounts.len() > 1;
+        let open = self.open && selectable;
+        let swatch = selected
             .as_ref()
             .map(|a| account_swatch_color(a.id, p))
             .unwrap_or_else(|| rgb(p.border).into());
-        let active_label = selected_account
+        let label = selected
             .as_ref()
             .map(|a| format!("{} · {}", a.name, a.email))
             .unwrap_or_else(|| self.env.label("Kein Konto", "No account").to_owned());
         div()
             .debug_selector(|| "from-picker".into())
             .track_focus(&self.focus)
+            .relative()
             .flex_none()
-            .flex()
-            .flex_col()
-            .gap_1()
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if this.handle_key(event, cx) {
                     cx.stop_propagation();
@@ -313,126 +318,138 @@ impl gpui::Render for FromAccountPicker {
                 div()
                     .debug_selector(|| "from-picker-trigger".into())
                     .id("from-picker-trigger")
-                    .cursor_pointer()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
+                    .gap(px(10.))
+                    .min_h(px(28.))
+                    .max_w(px(320.))
+                    .px(px(8.))
+                    .rounded(look.control())
                     .border_1()
                     .border_color(rgb(p.border))
-                    .bg(rgb(p.raised))
-                    .hover(|el| el.bg(rgb(p.hover)))
-                    .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                        this.toggle_open(cx);
-                    }))
+                    .bg(rgb(if open { p.selected } else { p.content }))
+                    .when(!selectable, |el| el.opacity(0.72))
+                    .when(selectable, |el| {
+                        el.cursor_pointer()
+                            .hover(|el| el.bg(rgb(p.selected)))
+                            .on_click(cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
+                                window.focus(&this.focus);
+                                this.toggle_open(cx);
+                            }))
+                    })
                     .child(
                         div()
                             .debug_selector(|| "from-picker-swatch".into())
-                            .size(px(8.))
-                            .rounded_full()
-                            .bg(trigger_swatch),
+                            .flex_none()
+                            .size(px(12.))
+                            .rounded(look.small())
+                            .bg(swatch),
                     )
-                    .child(div().text_sm().text_color(rgb(p.text)).child(active_label))
-                    .child(div().text_sm().text_color(rgb(p.text3)).child(if open {
-                        "▴"
-                    } else {
-                        "▾"
-                    })),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .fs_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(one_line(label)),
+                    )
+                    .child(crate::icons::icon(
+                        crate::icons::IconKind::Down,
+                        12.,
+                        rgb(p.text2),
+                    )),
             )
-            .when(open && accounts.len() > 1, |el| {
-                el.child(
+            .when(open, |el| {
+                el.child(gpui::deferred(self.render_menu(cx)).with_priority(1))
+            })
+    }
+}
+
+impl FromAccountPicker {
+    fn render_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = self.env.look();
+        let p = look.palette;
+        let selected = self.selected_id();
+        let last = self.accounts.len().saturating_sub(1);
+        let entries = self.accounts.iter().enumerate().map(|(index, account)| {
+            let id = account.id;
+            let checked = Some(id) == selected;
+            let hotkey = account_hotkey_for_index(index);
+            div()
+                .debug_selector(|| "from-picker-entry".into())
+                .id(("from-picker-entry", index))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .min_h(px(44.))
+                .px(px(9.))
+                .py(px(7.))
+                .when(index != last, |el| {
+                    el.border_b_1().border_color(rgb(p.border))
+                })
+                .bg(rgb(if index == self.active_index {
+                    p.selected
+                } else if checked {
+                    p.pane
+                } else {
+                    p.content
+                }))
+                .hover(|el| el.bg(rgb(p.selected)))
+                .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                    this.select(id, cx);
+                }))
+                .child(
                     div()
-                        .debug_selector(|| "from-picker-menu".into())
-                        .flex()
-                        .flex_col()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .bg(rgb(p.raised))
-                        .overflow_hidden()
-                        .children(accounts.iter().enumerate().map(|(index, account)| {
-                            let account = account.clone();
-                            let id = account.id;
-                            let checked = Some(id) == selected_id;
-                            let keyboard_active = index == active_index;
-                            let hotkey = account_hotkey_for_index(index);
-                            let swatch = account_swatch_color(account.id, p);
+                        .debug_selector(|| "from-picker-entry-swatch".into())
+                        .flex_none()
+                        .size(px(12.))
+                        .rounded(look.small())
+                        .bg(account_swatch_color(id, p)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .fs_xs()
+                        .child(
                             div()
-                                .debug_selector(|| "from-picker-entry".into())
-                                .id(("from-picker-entry", index))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .px_3()
-                                .py_1()
-                                .text_sm()
-                                .bg(rgb(if keyboard_active || checked {
-                                    p.selected
-                                } else {
-                                    p.raised
-                                }))
-                                .hover(|el| el.bg(rgb(p.hover)))
-                                .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                                    this.select(id, cx);
-                                }))
-                                .child(
-                                    div()
-                                        .debug_selector(|| "from-picker-entry-swatch".into())
-                                        .size(px(8.))
-                                        .rounded_full()
-                                        .bg(swatch),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .text_color(rgb(p.text))
-                                        .child(format!("{} · {}", account.name, account.email)),
-                                )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .when(checked, |el| {
-                                            el.child(div().text_color(rgb(p.accent)).child("✓"))
-                                        })
-                                        .when(!checked && hotkey.is_some(), |el| {
-                                            el.child(
-                                                div()
-                                                    .debug_selector(|| "from-picker-hotkey".into())
-                                                    .px_1()
-                                                    .border_1()
-                                                    .border_color(rgb(p.border))
-                                                    .rounded_md()
-                                                    .text_xs()
-                                                    .text_color(rgb(p.text3))
-                                                    .child(
-                                                        hotkey
-                                                            .map(|c| c.to_string())
-                                                            .unwrap_or_default(),
-                                                    ),
-                                            )
-                                        }),
-                                )
-                        })),
+                                .min_w_0()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(one_line(account.name.clone())),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_color(rgb(p.text2))
+                                .child(one_line(account.email.clone())),
+                        ),
                 )
-            })
-            .when(self.autopilot_note, |el| {
-                el.child(
-                    div()
-                        .debug_selector(|| "from-autopilot-note".into())
-                        .text_sm()
-                        .text_color(rgb(p.accent))
-                        .child(self.env.label(
-                            "Automatisch nach Verlauf gewählt – du kannst das Konto ändern",
-                            "Picked automatically from history — you can change the account",
-                        )),
-                )
-            })
+                .when(checked, |el| {
+                    el.child(crate::icons::icon(
+                        crate::icons::IconKind::Check,
+                        14.,
+                        rgb(p.accent),
+                    ))
+                })
+                .when_some(hotkey.filter(|_| !checked), |el, hotkey| {
+                    el.child(
+                        look.kbd(hotkey.to_string())
+                            .debug_selector(|| "from-picker-hotkey".into()),
+                    )
+                })
+        });
+        div()
+            .absolute()
+            .top_full()
+            .right_0()
+            .mt(px(4.))
+            .w(px(292.))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
+            .child(
+                look.popup()
+                    .debug_selector(|| "from-picker-menu".into())
+                    .children(entries),
+            )
     }
 }
 
@@ -507,7 +524,6 @@ mod tests {
                 assert!(picker.autopilot_note_visible());
                 assert!(!picker.manually_selected);
             });
-            assert!(cx.debug_bounds("from-autopilot-note").is_some());
 
             // A manual choice wins and suppresses the note.
             view.update(cx, |picker, cx| {

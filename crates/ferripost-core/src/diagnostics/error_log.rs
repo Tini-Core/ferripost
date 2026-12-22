@@ -2,11 +2,15 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
 
 use super::scrub::{clip, scrub_message, scrub_name, scrub_stack};
 
 /// Where an error was noticed.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub enum ErrorSource {
     Renderer,
     Main,
@@ -28,7 +32,7 @@ impl ErrorSource {
 /// One scrubbed error record. Never retains addresses, tokens, passwords,
 /// raw paths with usernames or mail content — every field passes through the
 /// scrubber before it is stored.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ErrorEntry {
     /// Same error (source, where, name, message, first frame) = same fingerprint.
     pub fingerprint: String,
@@ -63,6 +67,8 @@ pub const MAX_ERROR_ENTRIES: usize = 200;
 /// record a person has when the window goes blank; never sent anywhere.
 /// Recording must never panic — the error log must not become the next crash.
 pub struct ErrorLog {
+    /// `None` keeps the entries in memory only.
+    file: Option<PathBuf>,
     entries: Vec<ErrorEntry>,
     app_version: String,
     capacity: usize,
@@ -71,9 +77,32 @@ pub struct ErrorLog {
 impl ErrorLog {
     pub fn new(app_version: &str, capacity: usize) -> Self {
         Self {
+            file: None,
             entries: Vec::new(),
             app_version: app_version.to_owned(),
             capacity,
+        }
+    }
+
+    /// The log in `file`, with what earlier runs left there.
+    pub fn open(file: PathBuf, app_version: &str) -> Self {
+        let mut log = Self::new(app_version, MAX_ERROR_ENTRIES);
+        log.entries = std::fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        log.file = Some(file);
+        log
+    }
+
+    /// Writes at once: after a crash there is no later.
+    fn save(&self) {
+        let Some(file) = &self.file else {
+            return;
+        };
+        // Without a file the entries still stay until the app ends.
+        if let Ok(bytes) = serde_json::to_vec(&self.entries) {
+            let _ = std::fs::write(file, bytes);
         }
     }
 
@@ -121,6 +150,7 @@ impl ErrorLog {
         };
         self.merge(entry);
         self.trim();
+        self.save();
     }
 
     fn merge(&mut self, entry: ErrorEntry) {
@@ -162,8 +192,12 @@ impl ErrorLog {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.save();
     }
 }
+
+/// One log for the window, the background work and the panic hook.
+pub type SharedErrorLog = Arc<Mutex<ErrorLog>>;
 
 /// Environment block of a report.
 #[derive(Clone, Debug)]
@@ -338,6 +372,28 @@ pub fn report_open_url(target: &ReportTarget, title: &str, body: &str) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_survive_a_restart_until_they_are_deleted() {
+        let dir = tempfile::tempdir().expect("folder");
+        let file = dir.path().join("errors.json");
+        let input = ErrorRecordInput {
+            source: ErrorSource::Process,
+            r#where: "panic",
+            name: "Panic",
+            message: "index out of bounds for mia@example.org",
+            stack: None,
+            component_stack: None,
+        };
+        ErrorLog::open(file.clone(), "1.0.0").record(input, 1);
+        let mut log = ErrorLog::open(file.clone(), "1.0.0");
+        log.record(input, 2);
+        assert_eq!((log.len(), log.list()[0].count), (1, 2));
+        let stored = std::fs::read_to_string(&file).expect("file");
+        assert!(!stored.contains("mia@example.org"));
+        log.clear();
+        assert!(ErrorLog::open(file, "1.0.0").is_empty());
+    }
 
     #[test]
     fn error_log_scrubs_merges_and_evicts() {

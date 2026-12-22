@@ -5,23 +5,32 @@ pub mod app;
 pub mod calendar_ui;
 pub mod chrome;
 pub mod composer;
+mod corners;
 pub mod ferris_sprite;
 pub mod icons;
 pub mod keyboard;
 pub mod lists;
+mod native_cover;
+mod one_line;
 pub mod overlays;
 pub mod reader;
+pub mod select;
 pub mod settings_ui;
 mod shell;
-pub mod theme;
+pub mod text_edit;
+mod theme;
+mod type_scale;
+mod ui_kit;
 pub mod views;
 
 use app::runtime::{AppDataDirs, AppRuntime};
 use chrono::Local;
 use ferripost_db::vault::MemoryVault;
 use gpui::{
-    AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
+    AppContext, Application, Bounds, Pixels, Size, TitlebarOptions, WindowBounds, WindowOptions,
+    point, px, size,
 };
+use std::path::Path;
 use std::sync::Arc;
 
 gpui::actions!(ferripost, [Quit]);
@@ -44,6 +53,8 @@ fn seed_review_data(db: &ferripost_db::DbHandle) {
             INSERT INTO folders(id,account_id,path,special_use) VALUES(2,1,'Sent','\Sent');
             INSERT INTO settings(key,value) VALUES('sig.1','{"blocks":["name","title","studio","rule","website"],"values":{"name":"Clara Weber","title":"Editorial Lead","studio":"Linden Studio","website":"https://linden.example"},"img":false}');
             INSERT INTO settings(key,value) VALUES('meetings.jitsiServer','https://meet.example.invalid');
+            INSERT INTO settings(key,value) VALUES('pgp.keyLookup','off')
+              ON CONFLICT(key) DO UPDATE SET value='off';
             "#,
         )?;
 
@@ -99,7 +110,18 @@ fn seed_review_data(db: &ferripost_db::DbHandle) {
                 ],
             )?;
             let html = (i == 0).then_some(
-                "<h2>Winter issue</h2><p>The new cover and opening spread are ready to review.</p><p>Could you check the captions by <strong>Thursday</strong>?</p><p>Thanks,<br>Linden Studio</p>",
+                concat!(
+                    "<h2>Winter issue</h2><p>The new cover and opening spread are ready to review.</p>",
+                    "<p>Could you check the captions by <strong>Thursday</strong>?</p>",
+                    "<table width=\"600\" cellpadding=\"12\" style=\"background:#f4ece0\">",
+                    "<tr><td>Cover</td><td>Final</td></tr><tr><td>Opening spread</td><td>Captions open</td></tr>",
+                    "<tr><td>Interview</td><td>With the author</td></tr></table>",
+                    "<p>The proofs are at <a href=\"https://files.example/winter\">https://linden.example/proofs</a>, ",
+                    "and the plan is on <a href=\"https://linden.example/plan\">our page</a>.</p>",
+                    "<h3>What is left</h3><ul><li>Captions for the opening spread</li><li>Credits</li>",
+                    "<li>The index</li></ul><p>We print on Tuesday, so everything has to be in by Monday noon.</p>",
+                    "<p>Thanks,<br>Linden Studio</p>",
+                ),
             );
             tx.execute(
                 "INSERT INTO message_bodies(message_id,text_plain,html_raw) VALUES(?1,?2,?3)",
@@ -227,6 +249,38 @@ fn seed_review_data(db: &ferripost_db::DbHandle) {
     .expect("synthetic review data");
 }
 
+/// Fills the empty review database from an SQL file, so the same mailbox can be
+/// drawn here and in another program.
+fn seed_from_file(db: &ferripost_db::DbHandle, file: &Path) {
+    let sql = std::fs::read_to_string(file).expect("review data file");
+    db.write(|tx| tx.execute_batch(&sql)).expect("review data");
+}
+
+/// `FERRIPOST_REVIEW_SIZE=1440x900` draws the window in that size.
+fn window_size() -> Size<Pixels> {
+    std::env::var("FERRIPOST_REVIEW_SIZE")
+        .ok()
+        .and_then(|text| {
+            let (width, height) = text.split_once('x')?;
+            Some(size(px(width.parse().ok()?), px(height.parse().ok()?)))
+        })
+        .unwrap_or(size(px(1350.), px(820.)))
+}
+
+fn window_options(cx: &gpui::App) -> WindowOptions {
+    let bounds = Bounds::centered(None, window_size(), cx);
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(shell::MIN_WIDTH), px(480.))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Ferripost · Visual Review".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(16.), px(19.))),
+        }),
+        ..Default::default()
+    }
+}
+
 fn main() {
     ferripost_mail::loopback_tls::install_hybrid_tls_provider();
     let dir = tempfile::tempdir().expect("temporary profile");
@@ -237,28 +291,38 @@ fn main() {
         true,
     )
     .expect("isolated services");
+    // The scenes can ask an AI server on this machine, nothing else runs.
+    let tokio = app::background::build_tokio_runtime().expect("runtime");
+    runtime.services.set_tokio(tokio.handle().clone());
     let arg = std::env::args().nth(1);
     if arg.as_deref() != Some("onboarding") {
-        seed_review_data(runtime.services.db());
+        match std::env::var_os("FERRIPOST_REVIEW_DATA") {
+            Some(file) => seed_from_file(runtime.services.db(), Path::new(&file)),
+            None => seed_review_data(runtime.services.db()),
+        }
     }
-    Application::new().run(move |cx| {
-        cx.set_menus(app::menus::app_menus());
-        cx.bind_keys(app::menus::key_bindings(true));
-        cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.on_window_closed(|cx| cx.quit()).detach();
-        let bounds = Bounds::centered(None, size(px(1350.), px(820.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(shell::MIN_WIDTH), px(480.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Ferripost · Visual Review".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(16.), px(19.))),
-                }),
-                ..Default::default()
-            },
-            move |window, cx| {
+    Application::new()
+        .with_assets(chrome::turned_text::TurnedText)
+        .run(move |cx| {
+            type_scale::load_fonts(cx);
+            cx.set_menus(app::menus::app_menus());
+            cx.bind_keys(app::menus::key_bindings());
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.on_window_closed(|cx| cx.quit()).detach();
+            if arg.as_deref() == Some("locked") {
+                cx.open_window(window_options(cx), |_, cx| {
+                    let env = views::ComposerEnv::new(
+                        theme::Theme::Ferripost,
+                        theme::Mode::Light,
+                        ferripost_core::Language::En,
+                    );
+                    let nothing = |cx: &mut gpui::App| cx.new(|_| gpui::EmptyView);
+                    cx.new(|cx| views::AppLockGate::new(env, true, nothing, cx))
+                })
+                .expect("review window");
+                return cx.activate(true);
+            }
+            cx.open_window(window_options(cx), move |window, cx| {
                 let view = cx
                     .new(|cx| shell::Shell::with_services(cx, runtime.services, runtime.scheduler));
                 match arg.as_deref() {
@@ -319,19 +383,23 @@ fn main() {
                         view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
                     }
                     Some("settings") => {
-                        view.read(cx).settings.clone().update(cx, |v, cx| {
-                            v.state.expert = true;
-                            cx.notify();
-                        });
                         view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
                     }
                     _ => {}
                 }
                 window.focus(&view.read(cx).focus_handle());
+                match arg.as_deref() {
+                    Some("add-account") => {
+                        window.dispatch_action(Box::new(app::menus::OpenAddAccount), cx);
+                    }
+                    Some("report-problem") => {
+                        window.dispatch_action(Box::new(app::menus::OpenReportProblem), cx);
+                    }
+                    _ => {}
+                }
                 view
-            },
-        )
-        .expect("review window");
-        cx.activate(true);
-    });
+            })
+            .expect("review window");
+            cx.activate(true);
+        });
 }

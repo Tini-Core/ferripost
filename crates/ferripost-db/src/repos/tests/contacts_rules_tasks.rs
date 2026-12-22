@@ -8,6 +8,46 @@ use crate::open_in_memory;
 // ---------------------------------------------------------------------------
 
 #[test]
+fn address_books_add_people_and_names() {
+    let db = open_in_memory().expect("open db");
+    let acc = make_account(&db, "alice@example.com", "Personal");
+    record_contact_interaction(&db, acc, "bob@example.com", true, now()).expect("record");
+    db.execute_batch(
+        "INSERT INTO cal_accounts(id,name,server_url,home_url,username,created_at)
+           VALUES(1,'A','https://dav.example.com','https://dav.example.com/','a',0);
+         INSERT INTO addressbooks(id,account_id,url,display_name,enabled)
+           VALUES(1,1,'https://dav.example.com/on/','On',1),
+                 (2,1,'https://dav.example.com/off/','Off',0);
+         INSERT INTO dav_contacts(id,addressbook_id,href,uid,full_name,search_text,updated_at)
+           VALUES(1,1,'/1','1','Bob Öztürk','bob öztürk',0),
+                 (2,1,'/2','2','Jacob Bobbin','jacob bobbin',0),
+                 (3,1,'/3','3','Alice','alice bob',0),
+                 (4,2,'/4','4','Bobby Off','bobby off',0);
+         INSERT INTO dav_contact_emails(contact_id,email,pref)
+           VALUES(1,'bob@example.com',0),(1,'bob@home.example.com',1),
+                 (2,'jacob@example.com',0),(3,'alice@example.com',0),(4,'off@example.com',0);",
+    )
+    .expect("address books");
+    let suggest = |query| {
+        let found = suggest_contacts(&db, query, 10).expect("suggest");
+        found
+            .into_iter()
+            .map(|contact| (contact.addr, contact.name.unwrap_or_default()))
+            .collect::<Vec<_>>()
+    };
+    let person = |addr: &str, name: &str| (addr.to_owned(), name.to_owned());
+    assert_eq!(
+        suggest("bob"),
+        [
+            person("bob@example.com", "Bob Öztürk"),
+            person("bob@home.example.com", "Bob Öztürk"),
+            person("jacob@example.com", "Jacob Bobbin"),
+        ]
+    );
+    assert_eq!(suggest("Özt").len(), 2);
+}
+
+#[test]
 fn contact_stats_record_and_suggest() {
     let db = open_in_memory().expect("open db");
     let acc = make_account(&db, "alice@example.com", "Personal");

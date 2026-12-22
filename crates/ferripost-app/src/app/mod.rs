@@ -12,33 +12,57 @@ mod accounts;
 mod ai_health;
 mod ai_setup;
 pub mod background;
+mod busy_times;
 mod caldav;
 mod calendar;
+mod calendar_instances;
 mod calendar_organizer;
 mod compose_assist;
 mod compose_wire;
 mod diagnostics;
 mod dictation;
+pub(crate) mod dropped_changes;
+mod encryption;
 mod ferris_wire;
+pub(crate) mod ferris_writes;
+pub(crate) mod intake;
+pub(crate) mod invitations_wire;
+pub(crate) mod keys_wire;
+pub(crate) mod mail_actions;
+mod mail_links;
+mod mail_sync_state;
 pub(crate) mod mailbox;
 pub mod menus;
 mod oauth;
+pub(crate) mod open_thread;
+mod palette_wire;
 mod preferences;
 pub(crate) mod rail_wire;
+pub(crate) mod recipients;
 pub mod runtime;
 mod search_wire;
+pub(crate) mod sending;
 pub mod services;
 mod settings_hydrate;
 mod settings_wire;
 pub(crate) mod shell_panes;
 pub(crate) mod shell_wiring;
+mod single_keys;
 pub mod startup;
 pub(crate) mod work_wire;
 
 #[cfg(test)]
 mod background_tests;
 #[cfg(test)]
+mod ferris_writes_tests;
+#[cfg(test)]
 mod integration_tests;
+#[cfg(test)]
+mod invitations_tests;
+#[cfg(test)]
+mod recipients_tests;
+#[cfg(test)]
+mod search_index_tests;
 #[cfg(test)]
 mod wiring_tests;
 #[cfg(test)]

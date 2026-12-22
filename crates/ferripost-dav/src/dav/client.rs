@@ -63,8 +63,11 @@ pub enum DavError {
     CrossOriginRefused(String),
     #[error("refused a redirect from https to http")]
     DowngradeRefused,
-    #[error("refused to replay a private request body to a foreign origin")]
-    BodyReplayRefused,
+    /// A private request body is never sent on to another origin.
+    #[error("the server redirects to {0} — enter this address explicitly")]
+    MovedElsewhere(Url),
+    #[error("no such service found on this server")]
+    NoService,
     #[error("invalid XML: {0}")]
     InvalidXml(String),
     #[error("unexpected status {0} (207 expected)")]
@@ -325,7 +328,7 @@ impl DavHttpClient {
                 if cross_origin {
                     // A private body is never replayed to a foreign origin.
                     if method_has_body && init.body.is_some() {
-                        return Err(DavError::BodyReplayRefused);
+                        return Err(DavError::MovedElsewhere(next));
                     }
                     if !self.opts.follow_cross_origin {
                         let host = next.host_str().unwrap_or("?").to_owned();

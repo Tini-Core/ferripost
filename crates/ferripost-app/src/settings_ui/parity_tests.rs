@@ -17,6 +17,7 @@ use super::search::SETTINGS_INDEX;
 use super::{AccountEntry, ConfigureLock, SettingsView, SyncState};
 use crate::composer::ComposerEnv;
 use crate::theme::{Mode, Theme};
+use crate::views::EndpointKind;
 use crate::views::onboarding::{AiChoice, ObStep};
 use crate::views::onboarding_wizard::{
     AccountProvider, DetectedServerOption, DictationChoice, FormKind, OnboardingAccount,
@@ -24,7 +25,7 @@ use crate::views::onboarding_wizard::{
 };
 
 #[gpui::test]
-fn search_jump_scrolls_to_lower_row_offset(cx: &mut TestAppContext) {
+fn a_search_result_brings_its_row_into_view(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         let mut v = SettingsView::new(cx);
         v.state.expert = true;
@@ -33,28 +34,28 @@ fn search_jump_scrolls_to_lower_row_offset(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(px(1200.), px(640.)));
     cx.run_until_parked();
 
-    let expert_entry = SETTINGS_INDEX
-        .iter()
-        .find(|e| e.id == "expert")
-        .expect("expert entry in SETTINGS_INDEX");
-    view.update(cx, |v, cx| {
-        v.open_entry(expert_entry, cx);
-    });
-    cx.run_until_parked();
-
-    let (page, focused, offset_y) = view.read_with(cx, |v, _| {
-        (
-            v.page,
-            v.state.focused_setting.clone(),
-            f32::from(v.scroll.offset().y),
-        )
-    });
-    assert_eq!(page, SettingsPageId::General);
-    assert_eq!(focused, "expert");
-    assert!(
-        offset_y < 0.0,
-        "jumping to a lower row should scroll the viewport, got offset_y={offset_y}"
-    );
+    // One row near the end of each long page.
+    for id in ["expert", "searchModel"] {
+        let entry = SETTINGS_INDEX
+            .iter()
+            .find(|entry| entry.id == id)
+            .expect("known setting");
+        view.update(cx, |v, cx| v.open_entry(entry, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.page, entry.page);
+            assert_eq!(v.state.focused_setting, id);
+        });
+        let row = match id {
+            "expert" => "setting-expert",
+            _ => "setting-searchModel",
+        };
+        let row = cx.debug_bounds(row).expect("the row is painted");
+        assert!(
+            row.top() >= px(0.) && row.bottom() <= px(640.),
+            "{id} is outside of the window: {row:?}"
+        );
+    }
 }
 
 #[gpui::test]
@@ -137,6 +138,7 @@ fn accounts_page_renders_signature_editor_and_style_controls(cx: &mut TestAppCon
             email: "studio@example.com".into(),
             color: 0xf5c6aa,
             sync_state: SyncState::Synced,
+            error: None,
             message_count: 142,
             signature: "Jane Doe".into(),
             sync_days: Some(90),
@@ -222,10 +224,10 @@ fn onboarding_local_detection_api_style_dictation_and_close_form(cx: &mut TestAp
     });
     cx.run_until_parked();
 
-    assert!(cx.debug_bounds("ob-ai-detect-local").is_some());
-    assert!(cx.debug_bounds("ob-ai-decision-hint").is_some());
+    assert!(cx.debug_bounds("ob-local-server-0").is_some());
+    assert!(cx.debug_bounds("ob-ai-decision").is_some());
     assert_eq!(
-        wizard.read_with(cx, |w, _| w.local_decision_model().to_owned()),
+        wizard.read_with(cx, |w, _| w.endpoint(EndpointKind::Local).decision.clone()),
         "qwen2.5:3b"
     );
 
@@ -244,7 +246,7 @@ fn onboarding_local_detection_api_style_dictation_and_close_form(cx: &mut TestAp
     });
     cx.run_until_parked();
     assert_eq!(
-        wizard.read_with(cx, |w, _| w.custom_api_style()),
+        wizard.read_with(cx, |w, _| w.endpoint(EndpointKind::Custom).style),
         ApiStyle::Chat
     );
 }

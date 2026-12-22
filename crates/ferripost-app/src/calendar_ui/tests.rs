@@ -9,6 +9,16 @@ use crate::calendar_ui::*;
 use crate::reader::ReaderEnv;
 use crate::theme::{Mode, Theme};
 
+fn grid_data(days: Vec<NaiveDate>, events: Vec<CalendarInstance>) -> GridData {
+    GridData {
+        days,
+        events,
+        colors: color_map_of(&sample_calendars()),
+        selected_key: None,
+        can_create: true,
+    }
+}
+
 fn env(theme: Theme, mode: Mode) -> ReaderEnv {
     ReaderEnv::new(theme, mode, Language::En)
 }
@@ -69,7 +79,6 @@ fn sample_state() -> CalendarState {
 
 fn sample_form() -> EventForm {
     EventForm {
-        guests: String::new(),
         summary: "Team sync".to_owned(),
         location: "Room 4".to_owned(),
         description: "Weekly sync".to_owned(),
@@ -85,42 +94,6 @@ fn sample_form() -> EventForm {
         rec_custom: None,
         alarm: AlarmChoice::Minutes(15),
         transparency: Transparency::Opaque,
-    }
-}
-
-fn sample_invitation() -> InvitationView {
-    InvitationView {
-        id: 1,
-        message_id: 100,
-        method: InvitationMethod::Request,
-        uid: "uid-1".to_owned(),
-        sequence: 0,
-        summary: Some("Project kickoff".to_owned()),
-        location: Some("Headquarters".to_owned()),
-        description: Some("Let's plan the project.".to_owned()),
-        organizer_email: Some("jonas@example.com".to_owned()),
-        organizer_name: Some("Jonas Weber".to_owned()),
-        start_utc: Some(ms(2026, 7, 20, 14, 0)),
-        end_utc: Some(ms(2026, 7, 20, 15, 30)),
-        all_day: false,
-        time_zone_known: true,
-        attendee_count: 3,
-        attendees: vec![
-            CalendarAttendee {
-                email: "jonas@example.com".to_owned(),
-                name: Some("Jonas Weber".to_owned()),
-                partstat: "ACCEPTED".to_owned(),
-                ..Default::default()
-            },
-            CalendarAttendee {
-                email: "anna@example.com".to_owned(),
-                name: Some("Anna".to_owned()),
-                partstat: "NEEDS-ACTION".to_owned(),
-                ..Default::default()
-            },
-        ],
-        can_propose: true,
-        ..Default::default()
     }
 }
 
@@ -218,11 +191,9 @@ fn calendar_sheet_editor_docking_threshold(cx: &mut TestAppContext) {
     // Wide viewport → docked.
     cx.simulate_resize(size(px(1200.), px(800.)));
     cx.run_until_parked();
-    view.update(cx, |v, cx| v.set_viewport_width(1200., cx));
-    cx.run_until_parked();
     view.read_with(cx, |v, _| assert!(v.editor_docked()));
     // Narrow viewport → overlay.
-    view.update(cx, |v, cx| v.set_viewport_width(800., cx));
+    cx.simulate_resize(size(px(800.), px(800.)));
     cx.run_until_parked();
     view.read_with(cx, |v, _| assert!(!v.editor_docked()));
 }
@@ -417,8 +388,8 @@ fn calendar_sheet_docked_editor_keeps_grid_visible(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     // Open the editor for a new event and dock it (wide viewport).
+    cx.simulate_resize(size(px(1200.), px(800.)));
     view.update(cx, |v, cx| {
-        v.set_viewport_width(1200., cx);
         v.edit(sample_form(), None, false, cx);
     });
     cx.run_until_parked();
@@ -432,7 +403,7 @@ fn calendar_sheet_docked_editor_keeps_grid_visible(cx: &mut TestAppContext) {
         "grid stays visible beside the docked editor"
     );
     // Narrow viewport → overlay layout.
-    view.update(cx, |v, cx| v.set_viewport_width(700., cx));
+    cx.simulate_resize(size(px(700.), px(800.)));
     cx.run_until_parked();
     assert!(
         cx.debug_bounds("cal-body-overlay").is_some(),
@@ -463,6 +434,7 @@ fn rail_agenda_renders_today_and_tomorrow(cx: &mut TestAppContext) {
                     .unwrap_or_else(chrono::Local::now);
                 let _ = now;
                 RailAgenda::new(env, &sample_calendars(), &events, &join_links, cx)
+                    .on_open_calendar(|_, _| {})
             });
             cx.run_until_parked();
             assert!(
@@ -502,17 +474,8 @@ fn time_grid_renders_day_and_week(cx: &mut TestAppContext) {
                 sample_event("a", ms(2026, 7, 15, 9, 0), ms(2026, 7, 15, 10, 0)),
                 sample_event("b", ms(2026, 7, 15, 9, 30), ms(2026, 7, 15, 11, 0)),
             ];
-            let colors = color_map_of(&sample_calendars());
-            let (_view, cx) = cx.add_window_view(|_, cx| {
-                TimeGrid::new(
-                    env(theme, mode),
-                    days.clone(),
-                    events.clone(),
-                    colors.clone(),
-                    None,
-                    true,
-                    cx,
-                )
+            let (_view, cx) = cx.add_window_view(|_, _| {
+                TimeGrid::new(env(theme, mode), grid_data(days.clone(), events.clone()))
             });
             cx.run_until_parked();
             assert!(
@@ -534,23 +497,16 @@ fn month_grid_renders_weeks_and_chips(cx: &mut TestAppContext) {
     for theme in [Theme::Ferripost, Theme::Paper] {
         for mode in [Mode::Light, Mode::Dark] {
             let anchor = d(2026, 7, 15);
-            let weeks = month_grid(anchor);
             let events = vec![sample_event(
                 "a",
                 ms(2026, 7, 15, 9, 0),
                 ms(2026, 7, 15, 10, 0),
             )];
-            let colors = color_map_of(&sample_calendars());
-            let (_view, cx) = cx.add_window_view(|_, cx| {
+            let (_view, cx) = cx.add_window_view(|_, _| {
                 MonthGrid::new(
                     env(theme, mode),
-                    weeks.clone(),
+                    grid_data(month_grid(anchor).concat(), events.clone()),
                     anchor,
-                    events.clone(),
-                    colors.clone(),
-                    None,
-                    true,
-                    cx,
                 )
             });
             cx.run_until_parked();
@@ -567,10 +523,10 @@ fn month_grid_renders_weeks_and_chips(cx: &mut TestAppContext) {
 // ── EventEditor ──────────────────────────────────────────────────────────────
 
 #[gpui::test]
-fn event_editor_docked_vs_overlay(cx: &mut TestAppContext) {
+fn event_editor_renders(cx: &mut TestAppContext) {
     for theme in [Theme::Ferripost, Theme::Paper] {
         for mode in [Mode::Light, Mode::Dark] {
-            let (view, cx) = cx.add_window_view(|_, cx| {
+            let (_view, cx) = cx.add_window_view(|_, cx| {
                 EventEditor::new(
                     env(theme, mode),
                     sample_form(),
@@ -587,7 +543,6 @@ fn event_editor_docked_vs_overlay(cx: &mut TestAppContext) {
                     true,
                     cx,
                 )
-                .on_save(|_, _, _| {})
             });
             cx.run_until_parked();
             assert!(
@@ -599,20 +554,6 @@ fn event_editor_docked_vs_overlay(cx: &mut TestAppContext) {
             assert!(cx.debug_bounds("recurrence-freq").is_some());
             assert!(cx.debug_bounds("editor-save").is_some());
             assert!(cx.debug_bounds("editor-close").is_some());
-
-            // Docked at >= 900px.
-            view.update(cx, |v, cx| v.set_viewport_width(1000., cx));
-            cx.run_until_parked();
-            view.read_with(cx, |v, _| assert!(v.is_docked()));
-            assert_eq!(
-                cx.debug_bounds("event-editor").expect("editor").size.width,
-                gpui::px(360.)
-            );
-
-            // Overlay at < 900px.
-            view.update(cx, |v, cx| v.set_viewport_width(800., cx));
-            cx.run_until_parked();
-            view.read_with(cx, |v, _| assert!(!v.is_docked()));
         }
     }
 }
@@ -633,16 +574,16 @@ fn event_editor_scope_choice_and_delete_dialog(cx: &mut TestAppContext) {
         )
     });
     cx.run_until_parked();
-    view.update(cx, |v, cx| v.set_scope_open(true, cx));
+    view.update_in(cx, |v, window, cx| v.request_delete(window, cx));
     cx.run_until_parked();
     assert!(cx.debug_bounds("scope-choice").is_some());
     assert!(cx.debug_bounds("scope-btn-0").is_some());
     assert!(cx.debug_bounds("scope-btn-1").is_some());
     assert!(cx.debug_bounds("scope-btn-2").is_some());
 
-    view.update(cx, |v, cx| {
-        v.set_scope_open(false, cx);
-        v.set_delete_open(true, cx);
+    view.update_in(cx, |v, window, cx| {
+        v.close_prompt(cx);
+        v.delete_with_scope(None, window, cx);
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("delete-dialog").is_some());
@@ -655,7 +596,13 @@ fn quick_create_renders(cx: &mut TestAppContext) {
     for theme in [Theme::Ferripost, Theme::Paper] {
         for mode in [Mode::Light, Mode::Dark] {
             let (_view, cx) = cx.add_window_view(|_, cx| {
-                QuickCreate::new(env(theme, mode), sample_form(), sample_calendars(), cx)
+                QuickCreate::new(
+                    env(theme, mode),
+                    sample_form(),
+                    sample_calendars(),
+                    gpui::Bounds::default(),
+                    cx,
+                )
             });
             cx.run_until_parked();
             assert!(
@@ -665,218 +612,6 @@ fn quick_create_renders(cx: &mut TestAppContext) {
             assert!(cx.debug_bounds("quick-save").is_some());
             assert!(cx.debug_bounds("quick-more").is_some());
             assert!(cx.debug_bounds("quick-cancel").is_some());
-        }
-    }
-}
-
-// ── InvitationCard ───────────────────────────────────────────────────────────
-
-#[gpui::test]
-fn invitation_card_renders_request(cx: &mut TestAppContext) {
-    for theme in [Theme::Ferripost, Theme::Paper] {
-        for mode in [Mode::Light, Mode::Dark] {
-            let (_view, cx) = cx.add_window_view(|_, cx| {
-                InvitationCard::new(env(theme, mode), sample_invitation(), cx)
-            });
-            cx.run_until_parked();
-            assert!(
-                cx.debug_bounds("invitation-card").is_some(),
-                "invitation card renders for {theme:?} {mode:?}"
-            );
-            assert!(cx.debug_bounds("inv-top").is_some());
-            assert!(cx.debug_bounds("inv-title").is_some());
-            assert!(cx.debug_bounds("inv-kind").is_some());
-            assert!(cx.debug_bounds("inv-rows").is_some());
-            assert!(cx.debug_bounds("inv-acts").is_some());
-            assert!(cx.debug_bounds("inv-accept").is_some());
-            assert!(cx.debug_bounds("inv-maybe").is_some());
-            assert!(cx.debug_bounds("inv-decline").is_some());
-        }
-    }
-}
-
-#[gpui::test]
-fn invitation_card_pending_undo_state(cx: &mut TestAppContext) {
-    let mut inv = sample_invitation();
-    inv.pending = Some(InvitationPending {
-        partstat: RsvpPartstat::Accepted,
-        sends_at: ms(2026, 7, 15, 12, 0) + 10_000,
-        occurrence: None,
-    });
-    let (_view, cx) = cx.add_window_view(|_, cx| {
-        let mut env = env(Theme::Ferripost, Mode::Light);
-        env.now = chrono::DateTime::from_timestamp_millis(ms(2026, 7, 15, 12, 0))
-            .map(|dt| dt.with_timezone(&chrono::Local))
-            .unwrap_or_else(chrono::Local::now);
-        InvitationCard::new(env, inv, cx)
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("invitation-card").is_some());
-    assert!(cx.debug_bounds("inv-pending").is_some());
-    assert!(cx.debug_bounds("inv-undo").is_some());
-    assert!(cx.debug_bounds("inv-send-now").is_some());
-    // The answer bar is hidden while an answer is pending.
-    assert!(cx.debug_bounds("inv-acts").is_none());
-}
-
-#[gpui::test]
-fn invitation_card_kind_classification() {
-    let env = env(Theme::Ferripost, Mode::Light);
-    let mut inv = sample_invitation();
-    assert_eq!(card_kind(&inv), CardKind::Invitation);
-
-    inv.method = InvitationMethod::Cancel;
-    assert_eq!(card_kind(&inv), CardKind::Canceled);
-
-    inv.method = InvitationMethod::Reply;
-    assert_eq!(card_kind(&inv), CardKind::Reply);
-
-    inv.method = InvitationMethod::Counter;
-    assert_eq!(card_kind(&inv), CardKind::Proposal);
-
-    inv.method = InvitationMethod::Request;
-    inv.outdated = true;
-    assert_eq!(card_kind(&inv), CardKind::Outdated);
-
-    inv.outdated = false;
-    inv.changes = vec![InvitationChangeField::Time];
-    assert_eq!(card_kind(&inv), CardKind::Update);
-
-    inv.changes = vec![];
-    inv.rrule = Some("FREQ=WEEKLY".to_owned());
-    assert_eq!(card_kind(&inv), CardKind::Series);
-
-    inv.rrule = None;
-    inv.state = InvitationState::Responded;
-    inv.responded_partstat = Some("ACCEPTED".to_owned());
-    assert_eq!(card_kind(&inv), CardKind::Accepted);
-    assert_eq!(given_answer(&inv), Some(RsvpPartstat::Accepted));
-
-    let _ = env;
-}
-
-#[gpui::test]
-fn invitation_card_header_line_and_organizer() {
-    let env = env(Theme::Ferripost, Mode::Light);
-    let inv = sample_invitation();
-    assert_eq!(organizer_name(&env, &inv), "Jonas Weber");
-    let line = header_line(&env, &inv);
-    assert!(
-        line.contains("Jonas Weber"),
-        "header mentions organizer: {line}"
-    );
-
-    // No organizer name → falls back to email.
-    let mut inv2 = sample_invitation();
-    inv2.organizer_name = None;
-    assert_eq!(organizer_name(&env, &inv2), "jonas@example.com");
-
-    // No organizer at all → "The organizer".
-    let mut inv3 = sample_invitation();
-    inv3.organizer_name = None;
-    inv3.organizer_email = None;
-    assert!(!organizer_name(&env, &inv3).is_empty());
-}
-
-#[gpui::test]
-fn seconds_left_counts_down() {
-    let now = ms(2026, 7, 15, 12, 0);
-    assert_eq!(seconds_left(None, now), 0);
-    assert_eq!(seconds_left(Some(now + 10_000), now), 10);
-    assert_eq!(seconds_left(Some(now + 5_500), now), 6);
-    assert_eq!(seconds_left(Some(now - 1_000), now), 0);
-}
-
-// ── ProposalCard ─────────────────────────────────────────────────────────────
-
-#[gpui::test]
-fn proposal_card_renders_open_counter(cx: &mut TestAppContext) {
-    for theme in [Theme::Ferripost, Theme::Paper] {
-        for mode in [Mode::Light, Mode::Dark] {
-            let mut inv = sample_invitation();
-            inv.method = InvitationMethod::Counter;
-            inv.counter = Some(CounterProposal {
-                status: CounterStatus::Open,
-                proposer_email: "anna@example.com".to_owned(),
-                proposer_name: Some("Anna".to_owned()),
-                comment: Some("Can we move it?".to_owned()),
-                current: Some((ms(2026, 7, 20, 14, 0), ms(2026, 7, 20, 15, 30))),
-                guest_count: 3,
-                decided_at: None,
-            });
-            let (_view, cx) =
-                cx.add_window_view(|_, cx| ProposalCard::new(env(theme, mode), inv.clone(), cx));
-            cx.run_until_parked();
-            assert!(
-                cx.debug_bounds("proposal-card").is_some(),
-                "proposal card renders for {theme:?} {mode:?}"
-            );
-            assert!(cx.debug_bounds("proposal-accept").is_some());
-            assert!(cx.debug_bounds("proposal-keep").is_some());
-        }
-    }
-}
-
-// ── KeptCard ─────────────────────────────────────────────────────────────────
-
-#[gpui::test]
-fn kept_card_renders(cx: &mut TestAppContext) {
-    for theme in [Theme::Ferripost, Theme::Paper] {
-        for mode in [Mode::Light, Mode::Dark] {
-            let mut inv = sample_invitation();
-            inv.method = InvitationMethod::DeclineCounter;
-            inv.kept = Some(KeptInvitation {
-                trusted: true,
-                comment: Some("This time works best.".to_owned()),
-                invitation_id: Some(42),
-                my_partstat: Some("TENTATIVE".to_owned()),
-            });
-            let (_view, cx) =
-                cx.add_window_view(|_, cx| KeptCard::new(env(theme, mode), inv.clone(), cx));
-            cx.run_until_parked();
-            assert!(
-                cx.debug_bounds("kept-card").is_some(),
-                "kept card renders for {theme:?} {mode:?}"
-            );
-            assert!(cx.debug_bounds("kept-accept").is_some());
-            assert!(cx.debug_bounds("kept-maybe").is_some());
-            assert!(cx.debug_bounds("kept-decline").is_some());
-        }
-    }
-}
-
-// ── EventSuggestionCard ──────────────────────────────────────────────────────
-
-#[gpui::test]
-fn event_suggestion_card_renders(cx: &mut TestAppContext) {
-    for theme in [Theme::Ferripost, Theme::Paper] {
-        for mode in [Mode::Light, Mode::Dark] {
-            let suggestion = EventSuggestionView {
-                id: 1,
-                message_id: 100,
-                title: "Dentist appointment".to_owned(),
-                all_day: false,
-                start_local: "2026-07-20T14:00:00".to_owned(),
-                end_local: "2026-07-20T15:00:00".to_owned(),
-                tzid: None,
-                location: Some("Dr. Smith".to_owned()),
-                link: None,
-                kind: SuggestionKind::Proposed,
-                confidence: 0.9,
-                state: SuggestionState::New,
-                object_id: None,
-                calendar_id: Some(1),
-            };
-            let (_view, cx) = cx.add_window_view(|_, cx| {
-                EventSuggestionCard::new(env(theme, mode), suggestion.clone(), cx)
-            });
-            cx.run_until_parked();
-            assert!(
-                cx.debug_bounds("event-suggestion-card").is_some(),
-                "suggestion card renders for {theme:?} {mode:?}"
-            );
-            assert!(cx.debug_bounds("suggestion-accept").is_some());
-            assert!(cx.debug_bounds("suggestion-dismiss").is_some());
         }
     }
 }
@@ -902,7 +637,6 @@ fn time_grid_snap_minutes_and_drag_slot() {
         current: 540,
     };
     assert_eq!(click.slot(), (540, 600));
-    assert_eq!(click.ghost(), (540, 60));
 
     // A downward drag spans anchor..=current plus one snap step.
     let down = Drag {
@@ -930,51 +664,44 @@ fn time_grid_snap_minutes_and_drag_slot() {
 }
 
 #[gpui::test]
-fn time_grid_drag_state_machine_and_ghost(cx: &mut TestAppContext) {
-    let days = vec![d(2026, 7, 15)];
-    let colors = color_map_of(&sample_calendars());
-    let (view, cx) = cx.add_window_view(|_, cx| {
+fn dragging_over_the_time_grid_marks_a_slot(cx: &mut TestAppContext) {
+    let days = vec![d(2026, 7, 15), d(2026, 7, 16)];
+    let (grid, cx) = cx.add_window_view(|_, _| {
         TimeGrid::new(
             env(Theme::Ferripost, Mode::Light),
-            days.clone(),
-            Vec::new(),
-            colors.clone(),
-            None,
-            true,
-            cx,
+            grid_data(days, Vec::new()),
         )
     });
-    cx.run_until_parked();
-    // No drag initially → no ghost.
-    assert!(cx.debug_bounds("cal-ghost-0").is_none());
-    view.update(cx, |v, cx| {
-        v.set_grid_origin(0., cx);
-        v.begin_drag(0, 9. * HOUR_H, cx); // 09:00
+    let slots = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let created = slots.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&grid, move |_, event, _| {
+            if let GridEvent::Create(slot) = event {
+                created
+                    .borrow_mut()
+                    .push((slot.day, slot.start_min, slot.end_min));
+            }
+        })
+        .detach();
     });
     cx.run_until_parked();
-    view.read_with(cx, |v, _| {
-        let drag = v.drag().expect("drag active");
-        assert_eq!(drag.col, 0);
-        assert_eq!(drag.anchor, 540);
-    });
-    assert!(cx.debug_bounds("cal-ghost-0").is_some(), "ghost renders");
-    // Move within the column updates the current minute.
-    view.update(cx, |v, cx| v.move_drag(0, 10. * HOUR_H, cx));
-    cx.run_until_parked();
-    view.read_with(cx, |v, _| {
-        assert_eq!(v.drag().map(|d| d.current), Some(600))
-    });
-    // Moving in a DIFFERENT column is ignored.
-    view.update(cx, |v, cx| v.move_drag(1, 12. * HOUR_H, cx));
-    cx.run_until_parked();
-    view.read_with(cx, |v, _| {
-        assert_eq!(v.drag().map(|d| d.current), Some(600))
-    });
-    // Ending returns the slot and clears the drag.
-    let slot = view.update(cx, |v, cx| v.end_drag(cx));
-    cx.run_until_parked();
-    assert_eq!(slot, Some((0, 540, 615)));
-    view.read_with(cx, |v, _| assert!(v.drag().is_none(), "drag cleared"));
+    assert!(cx.debug_bounds("cal-ghost-1").is_none());
+
+    // The first hours are scrolled away, so the place is taken from the column.
+    let column = cx.debug_bounds("cal-col-1").expect("second day");
+    let at = |hour: f32| gpui::point(column.center().x, column.top() + px(hour * HOUR_H + 1.));
+    let none = gpui::Modifiers::default();
+    cx.simulate_mouse_down(at(10.), gpui::MouseButton::Left, none);
+    cx.simulate_mouse_move(at(11.), gpui::MouseButton::Left, none);
+    assert!(
+        cx.debug_bounds("cal-ghost-1").is_some(),
+        "marked while dragging"
+    );
+    cx.simulate_mouse_up(at(11.), gpui::MouseButton::Left, none);
+    cx.simulate_click(at(13.), none);
+    let day = d(2026, 7, 16);
+    assert_eq!(*slots.borrow(), [(day, 600, 675), (day, 780, 840)]);
+    grid.read_with(cx, |grid, _| assert!(grid.drag().is_none()));
 }
 
 // ── EventEditor tzid + attendees ────────────────────────────────────────────
@@ -995,18 +722,19 @@ fn event_editor_tzid_row_toggles(cx: &mut TestAppContext) {
         )
     });
     cx.run_until_parked();
-    // Timed event → the zone row renders, starting Floating (None).
-    assert!(cx.debug_bounds("editor-tz").is_some(), "tz row renders");
+    // An event without a zone differs from the system, so the row shows.
     view.read_with(cx, |v, _| assert_eq!(v.form().tzid, None));
-    // Click toggles Floating → system zone.
-    let tz = cx.debug_bounds("editor-tz").expect("tz row clickable");
-    cx.simulate_click(tz.center(), gpui::Modifiers::default());
-    cx.run_until_parked();
-    view.read_with(cx, |v, _| assert!(v.form().tzid.is_some(), "zone set"));
-    // Click again → back to Floating.
-    let tz = cx.debug_bounds("editor-tz").expect("tz row clickable");
-    cx.simulate_click(tz.center(), gpui::Modifiers::default());
-    cx.run_until_parked();
+    let click = |cx: &mut gpui::VisualTestContext, id: &'static str| {
+        let at = cx.debug_bounds(id).expect("drawn").center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+    click(cx, "event-zone");
+    click(cx, "event-zone-1");
+    let zone = view.read_with(cx, |v, _| v.form().tzid.clone());
+    assert!(zone.is_some(), "a zone is chosen");
+    click(cx, "event-zone");
+    click(cx, "event-zone-0");
     view.read_with(cx, |v, _| {
         assert_eq!(v.form().tzid, None, "back to floating")
     });
@@ -1105,164 +833,21 @@ fn event_editor_add_and_remove_attendee(cx: &mut TestAppContext) {
     );
     view.read_with(cx, |v, _| assert_eq!(v.attendees().len(), 0));
     // Add a valid attendee (lowercased, NEEDS-ACTION, RSVP).
-    let added = view.update(cx, |v, _| v.add_attendee_local("New@Example.com"));
-    assert!(added);
+    view.update(cx, |v, _| v.add_guest("new@example.com", None));
     view.read_with(cx, |v, _| {
         assert_eq!(v.attendees().len(), 1);
         assert_eq!(v.attendees()[0].email, "new@example.com");
         assert_eq!(v.attendees()[0].partstat, "NEEDS-ACTION");
         assert!(v.attendees()[0].rsvp);
     });
-    // Invalid and duplicate addresses are rejected.
-    view.update(cx, |v, _| {
-        assert!(!v.add_attendee_local("not-an-email"), "invalid rejected");
-        assert!(
-            !v.add_attendee_local("NEW@example.com"),
-            "duplicate rejected"
-        );
+    view.read_with(cx, |v, _| {
+        assert!(v.is_taken(AddressTarget::Guests, "new@example.com"));
+        assert!(!v.is_taken(AddressTarget::Guests, "other@example.com"));
     });
     view.read_with(cx, |v, _| assert_eq!(v.attendees().len(), 1));
     // Remove works locally.
-    view.update(cx, |v, _| v.remove_attendee_local("new@example.com"));
+    view.update(cx, |v, cx| v.remove_guest("new@example.com", cx));
     view.read_with(cx, |v, _| assert_eq!(v.attendees().len(), 0));
-}
-
-// ── InvitationCard More menu + ProposeForm ──────────────────────────────────
-
-#[gpui::test]
-fn invitation_card_more_menu_and_propose_form(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|_, cx| {
-        InvitationCard::new(env(Theme::Ferripost, Mode::Light), sample_invitation(), cx)
-    });
-    cx.run_until_parked();
-    // The More button renders; the menu and propose form start closed.
-    assert!(cx.debug_bounds("inv-more").is_some());
-    view.read_with(cx, |v, _| {
-        assert!(!v.more_open());
-        assert!(!v.proposing());
-    });
-    // Open the More menu.
-    let more = cx.debug_bounds("inv-more").expect("more button");
-    cx.simulate_click(more.center(), gpui::Modifiers::default());
-    cx.run_until_parked();
-    view.read_with(cx, |v, _| assert!(v.more_open(), "menu opens"));
-    assert!(cx.debug_bounds("inv-more-menu").is_some());
-    assert!(cx.debug_bounds("inv-more-propose").is_some());
-    // Choose "Propose a new time" → the propose form opens, the menu closes.
-    let propose = cx.debug_bounds("inv-more-propose").expect("propose item");
-    cx.simulate_click(propose.center(), gpui::Modifiers::default());
-    cx.run_until_parked();
-    view.read_with(cx, |v, _| {
-        assert!(v.proposing(), "propose form opens");
-        assert!(!v.more_open(), "menu closes");
-    });
-    assert!(cx.debug_bounds("propose-form").is_some());
-    assert!(cx.debug_bounds("propose-send").is_some());
-    assert!(cx.debug_bounds("propose-cancel").is_some());
-    // Cancel returns to the answer row.
-    let cancel = cx.debug_bounds("propose-cancel").expect("cancel");
-    cx.simulate_click(cancel.center(), gpui::Modifiers::default());
-    cx.run_until_parked();
-    view.read_with(cx, |v, _| assert!(!v.proposing(), "propose form closes"));
-}
-
-// ── ProposalCard keeping form ───────────────────────────────────────────────
-
-#[gpui::test]
-fn proposal_card_keeping_form(cx: &mut TestAppContext) {
-    let mut inv = sample_invitation();
-    inv.method = InvitationMethod::Counter;
-    inv.counter = Some(CounterProposal {
-        status: CounterStatus::Open,
-        proposer_email: "anna@example.com".to_owned(),
-        proposer_name: Some("Anna".to_owned()),
-        comment: None,
-        current: Some((ms(2026, 7, 20, 14, 0), ms(2026, 7, 20, 15, 30))),
-        guest_count: 3,
-        decided_at: None,
-    });
-    let (view, cx) =
-        cx.add_window_view(|_, cx| ProposalCard::new(env(Theme::Ferripost, Mode::Light), inv, cx));
-    cx.run_until_parked();
-    // The keep button opens the keeping message form.
-    assert!(cx.debug_bounds("proposal-keep").is_some());
-    view.read_with(cx, |v, _| assert!(!v.keeping()));
-    let keep = cx.debug_bounds("proposal-keep").expect("keep button");
-    cx.simulate_click(keep.center(), gpui::Modifiers::default());
-    cx.run_until_parked();
-    view.read_with(cx, |v, _| assert!(v.keeping(), "keeping form opens"));
-    assert!(cx.debug_bounds("proposal-keeping").is_some());
-    assert!(cx.debug_bounds("proposal-keep-message").is_some());
-    assert!(cx.debug_bounds("proposal-keep-tell").is_some());
-    assert!(cx.debug_bounds("proposal-keep-back").is_some());
-    // Back closes the form without deciding.
-    let back = cx.debug_bounds("proposal-keep-back").expect("back");
-    cx.simulate_click(back.center(), gpui::Modifiers::default());
-    cx.run_until_parked();
-    view.read_with(cx, |v, _| assert!(!v.keeping(), "keeping form closes"));
-}
-
-// ── EventSuggestionCard kind badge, edit, disabled add ──────────────────────
-
-#[gpui::test]
-fn event_suggestion_card_kind_edit_and_disabled_add(cx: &mut TestAppContext) {
-    let base = EventSuggestionView {
-        id: 1,
-        message_id: 100,
-        title: "Dentist".to_owned(),
-        all_day: false,
-        start_local: "2026-07-20T14:00:00".to_owned(),
-        end_local: "2026-07-20T15:00:00".to_owned(),
-        tzid: None,
-        location: Some("Dr. Smith".to_owned()),
-        link: Some("https://example.com/link".to_owned()),
-        kind: SuggestionKind::Confirmed,
-        confidence: 0.9,
-        state: SuggestionState::New,
-        object_id: None,
-        calendar_id: Some(1),
-    };
-    // Writable calendar → Add enabled, kind badge + edit + where row render.
-    let (_view, cx) = cx.add_window_view(|_, cx| {
-        EventSuggestionCard::new(env(Theme::Ferripost, Mode::Light), base.clone(), cx)
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("suggestion-kind").is_some(), "kind badge");
-    assert!(cx.debug_bounds("suggestion-edit").is_some(), "edit button");
-    assert!(cx.debug_bounds("suggestion-where").is_some(), "where row");
-    assert!(cx.debug_bounds("suggestion-no-calendar").is_none());
-}
-
-#[gpui::test]
-fn event_suggestion_card_disables_add_without_calendar(cx: &mut TestAppContext) {
-    let suggestion = EventSuggestionView {
-        id: 2,
-        message_id: 100,
-        title: "Dentist".to_owned(),
-        all_day: false,
-        start_local: "2026-07-20T14:00:00".to_owned(),
-        end_local: "2026-07-20T15:00:00".to_owned(),
-        tzid: None,
-        location: None,
-        link: None,
-        kind: SuggestionKind::Proposed,
-        confidence: 0.9,
-        state: SuggestionState::New,
-        object_id: None,
-        calendar_id: None, // no writable calendar
-    };
-    let (_view, cx) = cx.add_window_view(|_, cx| {
-        EventSuggestionCard::new(env(Theme::Ferripost, Mode::Light), suggestion, cx)
-    });
-    cx.run_until_parked();
-    assert!(
-        cx.debug_bounds("suggestion-no-calendar").is_some(),
-        "no-calendar note shows"
-    );
-    assert!(
-        cx.debug_bounds("suggestion-accept").is_some(),
-        "add still renders"
-    );
 }
 
 // ── CalendarSheet quick-create popover ──────────────────────────────────────
@@ -1298,9 +883,9 @@ fn calendar_sheet_quick_create_popover(cx: &mut TestAppContext) {
         "More… opens the editor"
     );
     assert!(cx.debug_bounds("quick-cancel").is_some());
-    assert!(cx.debug_bounds("quick-allday").is_some(), "all-day toggle");
+    assert!(cx.debug_bounds("event-all-day").is_some(), "all-day toggle");
     assert!(
-        cx.debug_bounds("quick-calendar").is_some(),
+        cx.debug_bounds("event-calendar").is_some(),
         "calendar selector"
     );
 }

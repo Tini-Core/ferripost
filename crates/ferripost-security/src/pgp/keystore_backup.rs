@@ -7,18 +7,18 @@ use std::{
 
 use ferripost_core::{AccountId, AppError};
 use pgp::{
-    composed::{Message, MessageBuilder, SignedSecretKey},
+    composed::{KeyType, Message, MessageBuilder, SignedSecretKey, SignedSecretSubKey},
     crypto::sym::SymmetricKeyAlgorithm,
-    packet::{Subpacket, SubpacketData},
+    packet::{self, KeyFlags, PubKeyInner, Subpacket, SubpacketData},
     ser::Serialize,
-    types::{ExpirationDuration, KeyDetails, Password, StringToKey, Tag},
+    types::{ExpirationDuration, KeyDetails, Password, StringToKey, Tag, Timestamp},
 };
 use zeroize::Zeroizing;
 
 use super::{
     KeyOrigin, OwnKeyInfo, PgpKeyStore, armor_public_key, armor_secret_key, commit_sealed_own_key,
-    invalid_key_error, is_locked, key_expiry, parse_secret_key, random_passphrase, relock_key,
-    store_own_key, unlock_own_key, verify_passphrase,
+    has_post_quantum_subkey, invalid_key_error, is_locked, key_expiry, parse_secret_key,
+    random_passphrase, relock_key, store_own_key, unlock_own_key, verify_passphrase,
 };
 use crate::vault::SecretVault;
 
@@ -197,6 +197,71 @@ pub fn extend_own_key_with_duration(
     };
     // The passphrase is unchanged; it is carried forward under the new
     // generation's immutable label by the commit protocol.
+    commit_sealed_own_key(
+        store,
+        vault,
+        fingerprint,
+        armored.as_bytes(),
+        Some(&passphrase),
+        info,
+    )
+}
+
+/// Adds a post-quantum encryption subkey (ML-KEM-768 with X25519). The key
+/// keeps its fingerprint and its other subkeys, for senders without RFC 9980.
+/// An older backup lacks the new part, so the key counts as not backed up.
+pub fn add_post_quantum_subkey(
+    store: &dyn PgpKeyStore,
+    vault: &dyn SecretVault,
+    fingerprint: &str,
+    now: SystemTime,
+) -> Result<OwnKeyInfo, AppError> {
+    let previous = store
+        .own_entry(fingerprint)?
+        .ok_or(AppError::InvalidInput)?;
+    if has_post_quantum_subkey(&previous.info.armored_public) {
+        return Ok(previous.info);
+    }
+    let (mut key, passphrase) =
+        unlock_own_key(store, vault, fingerprint).ok_or(AppError::InvalidInput)?;
+    let failed = |_: pgp::errors::Error| AppError::Unavailable;
+    let mut rng = rand08::thread_rng();
+    let password = Password::from(passphrase.as_str());
+    let algorithm = KeyType::MlKem768X25519;
+    let (public, secret) = algorithm.generate(&mut rng).map_err(failed)?;
+    let created = Timestamp::try_from(now).map_err(|_| AppError::InvalidInput)?;
+    let inner = PubKeyInner::new(
+        key.primary_key.version(),
+        algorithm.to_alg(),
+        created,
+        None,
+        public,
+    )
+    .map_err(failed)?;
+    let public = packet::PublicSubkey::from_inner(inner).map_err(failed)?;
+    let mut subkey = packet::SecretSubkey::new(public, secret).map_err(failed)?;
+    let mut flags = KeyFlags::default();
+    flags.set_encrypt_comms(true);
+    flags.set_encrypt_storage(true);
+    let binding = subkey
+        .sign(
+            &mut rng,
+            &key.primary_key,
+            key.primary_key.public_key(),
+            &password,
+            flags,
+            None,
+        )
+        .map_err(failed)?;
+    subkey.set_password(&mut rng, &password).map_err(failed)?;
+    key.secret_subkeys
+        .push(SignedSecretSubKey::new(subkey, vec![binding]));
+    let armored = Zeroizing::new(armor_secret_key(&key)?);
+    let info = OwnKeyInfo {
+        armored_public: armor_public_key(&key.to_public_key())?,
+        backed_up_at: None,
+        ..previous.info
+    };
     commit_sealed_own_key(
         store,
         vault,

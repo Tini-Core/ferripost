@@ -3,7 +3,7 @@
 use crate::{
     shell::Shell,
     views::{
-        EndpointKind, OnboardingWizard,
+        AiChoice, CloudKind, EndpointKind, OnboardingWizard,
         onboarding_wizard::{DetectedServerOption, DictationChoice},
     },
 };
@@ -191,136 +191,145 @@ fn task_assignment_writes(
     Ok(TaskWrites::Set(writes))
 }
 
-/// Commits the step-3 AI choice: the endpoint profile (local/custom), the
-/// `ai:tasks:set` assignments for every choice (OpenRouter, Apple, Local,
-/// Custom; Skip writes none) and `privacy.localOnly` — all settings writes
-/// in one transaction so a failure cannot leave a half-assigned setup.
+/// Stores the choice of step 3: the profile of a new server and the tasks
+/// that use it. The tasks change together, and a failure leaves no profile
+/// behind.
 pub(super) fn commit_ai(
     wizard: &OnboardingWizard,
     registry: Option<&ProfileRegistry>,
     db: &DbHandle,
-    stored: &str,
 ) -> Result<(), AppError> {
-    use crate::views::{AiChoice, CloudKind};
-    // The shell owns writes to `privacy.localOnly`. Validate the value here.
-    if !matches!(stored, "0" | "1") {
-        return Err(AppError::InvalidInput);
-    }
     let registry = registry.ok_or(AppError::Unavailable)?;
-    let choice = wizard.ai_choice();
-    let state = wizard.ai_state().clone();
-    // The endpoint profile first (its own registry write); a later failure
-    // removes it again — no orphaned profile without its assignment.
-    let needs_endpoint = match choice {
-        AiChoice::Local => true,
-        AiChoice::Cloud => state.cloud_kind == CloudKind::Custom,
-        _ => false,
-    };
-    let created = if needs_endpoint {
-        save_endpoint(wizard, Some(registry))?
-    } else {
-        None
-    };
-    // Collect every assignment write up front: validation failures abort
-    // before anything is written.
-    let mut writes: Vec<(String, String)> = Vec::new();
-    let mut deletes: Vec<String> = Vec::new();
-    let mut collect = |task: &str, profile_id: &str, model: &str| -> Result<(), AppError> {
-        match task_assignment_writes(registry, task, profile_id, model)? {
-            TaskWrites::Set(mut set) => writes.append(&mut set),
-            TaskWrites::Delete(mut keys) => deletes.append(&mut keys),
-        }
-        Ok(())
-    };
-    match choice {
-        AiChoice::Skip => {}
-        AiChoice::Apple => collect("triage", "apple", "")?,
-        AiChoice::Local => {
-            let id = created.clone().ok_or(AppError::InvalidInput)?;
-            collect("triage", &id, &state.local_triage_model)?;
-            collect("draft", &id, &state.local_draft_model)?;
-            let decision = wizard.local_decision_model().trim();
-            if !decision.is_empty() {
-                collect("decision", &id, decision)?;
+    let mut created = Vec::new();
+    let result = choice_writes(wizard, registry, &mut created).and_then(|writes| {
+        db.write(|tx| {
+            for (key, value) in &writes {
+                repos::set_setting(tx, key, value).map_err(ferripost_db::DbError::into_rusqlite)?;
             }
-            match wizard.dictation_choice() {
-                DictationChoice::Apple => collect("stt", "apple", "")?,
-                DictationChoice::Whisper => {
-                    let (w_url, w_model) = wizard.whisper_endpoint();
-                    if valid_endpoint(w_url, is_loopback_url(w_url))
-                        && let Ok(w_prof) = registry.create_profile(&ProfileInput {
-                            name: "Whisper".into(),
-                            base_url: w_url.into(),
-                            api_style: ApiStyle::Chat,
-                            is_local: is_loopback_url(w_url),
-                        })
-                    {
-                        let _ = collect("stt", &w_prof.id, w_model);
-                    }
-                }
-                DictationChoice::None => {}
-            }
-        }
-        AiChoice::Cloud => match state.cloud_kind {
-            CloudKind::OpenRouter => {
-                collect("triage", "openrouter", "")?;
-                collect("draft", "openrouter", "")?;
-            }
-            CloudKind::Custom => {
-                let id = created.clone().ok_or(AppError::InvalidInput)?;
-                collect("triage", &id, &state.custom_triage_model)?;
-                collect("draft", &id, &state.custom_draft_model)?;
-            }
-        },
-    }
-    writes.push(("privacy.localOnly".to_owned(), stored.to_owned()));
-    let result = db.write(|tx| {
-        for key in &deletes {
-            tx.execute("DELETE FROM settings WHERE key = ?1", [key])?;
-        }
-        for (key, value) in &writes {
-            repos::set_setting(tx, key, value).map_err(ferripost_db::DbError::into_rusqlite)?;
-        }
-        Ok(())
+            Ok(())
+        })
+        .map_err(|_| AppError::Unavailable)
     });
-    if result.is_err()
-        && let Some(id) = created
-    {
-        let _ = registry.delete_profile(&id);
+    if result.is_err() {
+        for id in created {
+            let _ = registry.delete_profile(&id);
+        }
     }
-    result.map_err(|_| AppError::Unavailable)
+    result
 }
 
-fn save_endpoint(
+/// The settings that the choice changes. The ids of new profiles go to
+/// `created`.
+fn choice_writes(
     wizard: &OnboardingWizard,
-    registry: Option<&ProfileRegistry>,
-) -> Result<Option<String>, AppError> {
-    let Some((base, key, model)) = wizard.selected_endpoint() else {
-        return Ok(None);
+    registry: &ProfileRegistry,
+    created: &mut Vec<String>,
+) -> Result<Vec<(String, String)>, AppError> {
+    let mut writes = Vec::new();
+    let mut assign = |task: &str, profile: &str, model: &str| {
+        if let TaskWrites::Set(pairs) = task_assignment_writes(registry, task, profile, model)? {
+            writes.extend(pairs);
+        }
+        Ok::<_, AppError>(())
     };
-    let registry = registry.ok_or(AppError::Unavailable)?;
-    let local = is_loopback_url(base);
-    if !valid_endpoint(base, local) || (!local && (wizard.local_only() || key.trim().is_empty())) {
-        return Err(AppError::InvalidInput);
+    let choice = wizard.ai_choice();
+    match choice {
+        AiChoice::Skip => {}
+        AiChoice::Apple => assign("triage", "apple", "")?,
+        AiChoice::Cloud if wizard.ai_state().cloud_kind == CloudKind::OpenRouter => {
+            assign("triage", "openrouter", "")?;
+            assign("draft", "openrouter", "")?;
+        }
+        AiChoice::Local | AiChoice::Cloud => {
+            let endpoint = wizard.selected_endpoint().ok_or(AppError::InvalidInput)?;
+            let name = match (&endpoint.label, choice) {
+                (Some(label), _) => label,
+                (None, AiChoice::Local) => "Local server",
+                (None, _) => "Cloud endpoint",
+            };
+            let server = Server {
+                name,
+                url: &endpoint.url,
+                key: &endpoint.key,
+                style: endpoint.style,
+            };
+            let id = server.profile(registry, created)?;
+            assign("triage", &id, &endpoint.triage)?;
+            assign("draft", &id, &endpoint.draft)?;
+            if !endpoint.decision.is_empty() {
+                assign("decision", &id, &endpoint.decision)?;
+            }
+        }
     }
-    let api_style = if local {
-        ApiStyle::Chat
-    } else {
-        wizard.custom_api_style()
-    };
-    let profile = registry.create_profile(&ProfileInput {
-        name: model.into(),
-        base_url: base.into(),
-        api_style,
-        is_local: local,
-    })?;
-    if !key.trim().is_empty()
-        && let Err(error) = registry.set_profile_key(&profile.id, key.trim())
-    {
-        registry.delete_profile(&profile.id)?;
-        return Err(error);
+    if choice == AiChoice::Local {
+        let (url, key, model) = wizard.whisper_endpoint();
+        match wizard.dictation_choice() {
+            DictationChoice::Apple => assign("stt", "apple", "")?,
+            DictationChoice::Whisper if !url.trim().is_empty() => {
+                let server = Server {
+                    name: "Whisper",
+                    url,
+                    key,
+                    style: ApiStyle::Chat,
+                };
+                let id = server.profile(registry, created)?;
+                let model = match model.trim() {
+                    "" => "whisper-1",
+                    model => model,
+                };
+                assign("stt", &id, model)?;
+            }
+            DictationChoice::Whisper | DictationChoice::None => {}
+        }
     }
-    Ok(Some(profile.id))
+    Ok(writes)
+}
+
+/// A server that the user entered.
+struct Server<'a> {
+    name: &'a str,
+    url: &'a str,
+    key: &'a str,
+    style: ApiStyle,
+}
+
+impl Server<'_> {
+    /// The profile of the server. One with the same address is used again, so
+    /// that a second run of the onboarding does not fill the list.
+    fn profile(
+        &self,
+        registry: &ProfileRegistry,
+        created: &mut Vec<String>,
+    ) -> Result<String, AppError> {
+        let url = self.url.trim();
+        let key = self.key.trim();
+        let is_local = is_loopback_url(url);
+        if !valid_endpoint(url, is_local) {
+            return Err(AppError::InvalidInput);
+        }
+        let same = |profile: &AiProfile| {
+            profile.base_url.trim_end_matches('/') == url.trim_end_matches('/')
+                && profile.api_style == self.style
+                && !profile.managed
+        };
+        let id = match registry.list_profiles()?.into_iter().find(same) {
+            Some(profile) => profile.id,
+            None => {
+                let profile = registry.create_profile(&ProfileInput {
+                    name: self.name.to_owned(),
+                    base_url: url.to_owned(),
+                    api_style: self.style,
+                    is_local,
+                })?;
+                created.push(profile.id.clone());
+                profile.id
+            }
+        };
+        if !key.is_empty() {
+            registry.set_profile_key(&id, key)?;
+        }
+        Ok(id)
+    }
 }
 
 impl Shell {
@@ -364,13 +373,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let wizard = self.onboarding.clone();
-        let revision = wizard.read(cx).endpoint_revision;
+        let revision = wizard.read(cx).endpoint_revision(kind);
         let local = kind == EndpointKind::Local;
-        let api_style = if local {
-            ApiStyle::Chat
-        } else {
-            wizard.read(cx).custom_api_style()
-        };
+        let api_style = wizard.read(cx).endpoint(kind).style;
         let allowed = local || !wizard.read(cx).local_only();
         let work = self
             .services
@@ -388,21 +393,17 @@ impl Shell {
                 None => None,
             };
             let _ = wizard.update(cx, |w, cx| {
-                if revision != w.endpoint_revision {
+                if revision != w.endpoint_revision(kind) {
                     return;
                 }
                 if let Some(found) = result {
-                    if local {
-                        w.set_local_models(found.models, found.decision_models, cx);
-                    } else {
-                        w.set_custom_models(found.models, cx);
-                    }
+                    w.set_models(kind, found.models, found.decision_models, cx);
                 } else {
                     let error = w.env().label(
                         "Keine passenden Modelle gefunden. URL, Schlüssel und Datenschutz prüfen.",
                         "No suitable models found. Check the URL, key and privacy settings.",
                     );
-                    w.set_endpoint_error(error, cx);
+                    w.set_endpoint_error(kind, error, cx);
                 }
             });
         })
@@ -413,120 +414,36 @@ impl Shell {
         let db = self.services.db().clone();
         let wizard = self.onboarding.clone();
         wizard.update(cx, |w, cx| w.set_train_progress(id, 10, cx));
-        let work = cx
-            .background_executor()
-            .spawn(async move { train(&db, id) });
+        let work = cx.background_executor().spawn(async move {
+            train_account_style(&db, id)?;
+            let profile = db
+                .read(|conn| Ok(ferripost_ai::drafts::stored_profile(conn, id)))
+                .ok()??;
+            Some(super::settings_hydrate::style_traits(profile).join(" · "))
+        });
+        // The bar moves while Ferris reads, like in a download.
+        let bar = wizard.downgrade();
+        let progress = cx.spawn(async move |_, cx| {
+            for pct in (14..=92).step_by(4) {
+                let pause = std::time::Duration::from_millis(90);
+                cx.background_executor().timer(pause).await;
+                let _ = bar.update(cx, |w, cx| w.set_train_progress(id, pct, cx));
+            }
+        });
         cx.spawn(async move |_, cx| {
-            let count = work.await;
-            let _ = wizard.update(cx, |w, cx| {
-                if let Some(n) = count {
-                    let label = w.env().label(
-                        "gesendete Nachrichten lokal analysiert",
-                        "sent messages analyzed locally",
-                    );
-                    w.mark_train_done(id, &format!("{n} {label}"), cx);
-                } else {
-                    w.mark_train_failed(id, cx)
-                }
+            let traits = work.await;
+            drop(progress);
+            let _ = wizard.update(cx, |w, cx| match traits {
+                Some(traits) => w.mark_train_done(id, &traits, cx),
+                None => w.mark_train_failed(id, cx),
             });
         })
         .detach();
     }
 }
 
-fn features(samples: &[String]) -> serde_json::Value {
-    let words = samples
-        .iter()
-        .map(|s| s.split_whitespace().count())
-        .sum::<usize>()
-        / samples.len();
-    let common = |options: &[&'static str]| {
-        options
-            .iter()
-            .copied()
-            .filter(|phrase| {
-                samples
-                    .iter()
-                    .filter(|sample| {
-                        sample.lines().any(|line| {
-                            line.trim()
-                                .strip_prefix(phrase)
-                                .is_some_and(|s| s.is_empty() || s.starts_with([' ', ',', '!']))
-                        })
-                    })
-                    .count()
-                    * 3
-                    >= samples.len()
-            })
-            .take(6)
-            .collect::<Vec<_>>()
-    };
-    let greetings = common(&[
-        "Hallo",
-        "Hi",
-        "Hello",
-        "Dear",
-        "Guten Tag",
-        "Sehr geehrte",
-        "Hey",
-    ]);
-    let closings = common(&[
-        "Viele Grüße",
-        "Beste Grüße",
-        "Mit freundlichen Grüßen",
-        "Best regards",
-        "Thanks",
-        "Best",
-        "Cheers",
-    ]);
-    let formality = ferripost_ai::drafts::detect_formality(samples).as_str();
-    let mut languages = Vec::new();
-    if formality != "unknown" || greetings.contains(&"Hallo") {
-        languages.push("de");
-    }
-    if greetings.contains(&"Hello")
-        || greetings.contains(&"Dear")
-        || closings.contains(&"Best regards")
-    {
-        languages.push("en");
-    }
-    serde_json::json!({"languages":languages,"formality":formality,"greetings":greetings,"closings":closings,"style_notes":[format!("Average reply length: {words} words.")]})
-}
-
 pub(super) fn train_account_style(db: &DbHandle, id: i64) -> Option<usize> {
-    train(db, id)
-}
-
-fn train(db: &DbHandle, id: i64) -> Option<usize> {
-    let samples=db.read(|conn|{
-        let mut stmt=conn.prepare("SELECT substr(b.text_plain,1,4000) FROM messages m
-          JOIN folders f ON m.folder_id=f.id JOIN message_bodies b ON m.id=b.message_id
-          JOIN accounts a ON m.account_id=a.id WHERE a.id=?1 AND a.ai_enabled=1 AND f.special_use='\\Sent'
-          AND length(b.text_plain)>40 AND NOT EXISTS(SELECT 1 FROM message_security s WHERE s.message_id=m.id AND s.encrypted=1)
-          ORDER BY m.date DESC LIMIT 50")?;
-        stmt.query_map([id],|row|row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()
-    }).ok()?.into_iter().map(|body|crate::reader::split_text_quote(&body).0).filter(|s|s.split_whitespace().count()>=5).collect::<Vec<_>>();
-    if samples.is_empty() {
-        return None;
-    }
-    let count = samples.len();
-    let profile = features(&samples).to_string();
-    let meta =
-        serde_json::json!({"replies":count,"updatedAt":chrono::Local::now().timestamp_millis()})
-            .to_string();
-    db.write(|tx| {
-        if !tx.query_row("SELECT ai_enabled FROM accounts WHERE id=?1", [id], |r| {
-            r.get::<_, bool>(0)
-        })? {
-            return Err(rusqlite::Error::InvalidQuery);
-        }
-        repos::set_setting(tx, &format!("ai.styleProfile.{id}"), &profile)
-            .map_err(ferripost_db::DbError::into_rusqlite)?;
-        repos::set_setting(tx, &format!("ai.styleMeta.{id}"), &meta)
-            .map_err(ferripost_db::DbError::into_rusqlite)
-    })
-    .ok()?;
-    Some(count)
+    ferripost_ai::drafts::learn_profile(db, id).ok().flatten()
 }
 
 #[cfg(test)]
@@ -538,14 +455,6 @@ mod tests {
         assert!(!valid_endpoint("https://example.test", true));
         assert!(!valid_endpoint("https://example.test/?q=1", false));
         assert!(!valid_endpoint("http://example.test", false));
-    }
-    #[test]
-    fn features_keep_only_aggregate_data() {
-        let profile =
-            features(&["Hallo Example,\nwie geht es dir heute?\nViele Grüße\nExample".into()]);
-        assert_eq!(profile["formality"], "du");
-        assert_eq!(profile["greetings"][0], "Hallo");
-        assert!(!profile.to_string().contains("Example"));
     }
 }
 
@@ -596,9 +505,7 @@ mod commit_tests {
             w.set_ai_choice(AiChoice::Cloud, cx);
             w.set_cloud_kind(CloudKind::OpenRouter, cx);
         });
-        let ok = wizard.read_with(cx, |w, _| {
-            commit_ai(w, Some(&h.registry), &h.db, "0").is_ok()
-        });
+        let ok = wizard.read_with(cx, |w, _| commit_ai(w, Some(&h.registry), &h.db).is_ok());
         assert!(ok, "openrouter commit must succeed");
         assert_eq!(
             setting(&h.db, "ai.triageProfile").as_deref(),
@@ -614,7 +521,6 @@ mod commit_tests {
             setting(&h.db, "ai.triageProvider").as_deref(),
             Some("openrouter")
         );
-        assert_eq!(setting(&h.db, "privacy.localOnly").as_deref(), Some("0"));
     }
 
     #[gpui::test]
@@ -633,7 +539,7 @@ mod commit_tests {
         });
         wizard.update(cx, |w, cx| w.set_ai_choice(AiChoice::Apple, cx));
         assert!(wizard.read_with(cx, |w, _| {
-            commit_ai(w, Some(&h.registry), &h.db, "1").is_ok()
+            commit_ai(w, Some(&h.registry), &h.db).is_ok()
         }));
         assert_eq!(
             setting(&h.db, "ai.triageProvider").as_deref(),
@@ -641,7 +547,6 @@ mod commit_tests {
         );
         assert_eq!(setting(&h.db, "ai.triageProfile"), before_triage);
         assert_eq!(setting(&h.db, "ai.draftProfile"), before_draft);
-        assert_eq!(setting(&h.db, "privacy.localOnly").as_deref(), Some("1"));
     }
 
     #[gpui::test]
@@ -661,7 +566,7 @@ mod commit_tests {
         });
         wizard.update(cx, |w, cx| w.set_ai_choice(AiChoice::Skip, cx));
         assert!(wizard.read_with(cx, |w, _| {
-            commit_ai(w, Some(&h.registry), &h.db, "0").is_ok()
+            commit_ai(w, Some(&h.registry), &h.db).is_ok()
         }));
         let after: Vec<Option<String>> =
             ["ai.triageProfile", "ai.draftProfile", "ai.triageProvider"]
@@ -669,7 +574,6 @@ mod commit_tests {
                 .map(|key| setting(&h.db, key))
                 .collect();
         assert_eq!(after, before, "Skip must not touch any task assignment");
-        assert_eq!(setting(&h.db, "privacy.localOnly").as_deref(), Some("0"));
     }
 
     #[gpui::test]
@@ -684,11 +588,11 @@ mod commit_tests {
         });
         wizard.update(cx, |w, cx| {
             w.set_ai_choice(AiChoice::Local, cx);
-            w.set_local_url("http://127.0.0.1:11434/v1", cx);
-            w.set_local_profile("qwen3", "qwen3", cx);
+            w.type_url(EndpointKind::Local, "http://127.0.0.1:12345/v1");
+            w.set_models(EndpointKind::Local, vec!["qwen3".into()], Vec::new(), cx);
         });
         assert!(wizard.read_with(cx, |w, _| {
-            commit_ai(w, Some(&h.registry), &h.db, "1").is_ok()
+            commit_ai(w, Some(&h.registry), &h.db).is_ok()
         }));
         let profile_id = setting(&h.db, "ai.triageProfile").expect("triage profile");
         assert_ne!(profile_id, "openrouter");
@@ -705,7 +609,13 @@ mod commit_tests {
             .expect("profile read")
             .expect("profile exists");
         assert!(profile.is_local);
-        assert_eq!(profile.base_url, "http://127.0.0.1:11434/v1");
+        assert_eq!(profile.base_url, "http://127.0.0.1:12345/v1");
+        // A second run uses the same profile.
+        let before = h.registry.list_profiles().expect("profiles").len();
+        assert!(wizard.read_with(cx, |w, _| {
+            commit_ai(w, Some(&h.registry), &h.db).is_ok()
+        }));
+        assert_eq!(h.registry.list_profiles().expect("profiles").len(), before);
     }
 
     #[gpui::test]
@@ -721,12 +631,12 @@ mod commit_tests {
         wizard.update(cx, |w, cx| {
             w.set_ai_choice(AiChoice::Cloud, cx);
             w.set_cloud_kind(CloudKind::Custom, cx);
-            w.set_custom_url("https://api.example.com/v1", cx);
-            w.set_custom_key("sk-example-key-12345", cx);
-            w.set_custom_profile("triage-model", "draft-model", cx);
+            w.type_url(EndpointKind::Custom, "https://api.example.com/v1");
+            w.set_models(EndpointKind::Custom, Vec::new(), Vec::new(), cx);
+            w.type_models(EndpointKind::Custom, "triage-model", "draft-model");
         });
         assert!(wizard.read_with(cx, |w, _| {
-            commit_ai(w, Some(&h.registry), &h.db, "0").is_ok()
+            commit_ai(w, Some(&h.registry), &h.db).is_ok()
         }));
         let profile_id = setting(&h.db, "ai.triageProfile").expect("triage profile");
         assert_eq!(
@@ -797,7 +707,7 @@ mod integration {
             )
         })
         .expect("seed body");
-        assert_eq!(train(&db, id), None);
+        assert_eq!(train_account_style(&db, id), None);
         db.write(|tx| {
             tx.execute(
                 "UPDATE folders SET special_use='\\Sent' WHERE id=?1",
@@ -805,10 +715,10 @@ mod integration {
             )
         })
         .expect("mark as sent");
-        assert_eq!(train(&db, id), Some(1));
+        assert_eq!(train_account_style(&db, id), Some(1));
         db.write(|tx| tx.execute("UPDATE accounts SET ai_enabled=0 WHERE id=?1", [id]))
             .expect("disable AI");
-        assert_eq!(train(&db, id), None);
+        assert_eq!(train_account_style(&db, id), None);
     }
 
     #[tokio::test]

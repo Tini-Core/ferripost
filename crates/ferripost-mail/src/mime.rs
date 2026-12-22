@@ -233,6 +233,50 @@ pub fn sanitize_filename(name: Option<&str>, fallback: &str) -> String {
     }
 }
 
+/// Whether a part is a file the sender attached. Images shown inside the mail
+/// and technical parts such as signatures are not. A Content-ID alone does not
+/// decide it: some real attachments have one as well.
+pub fn is_visible_attachment(
+    mime_type: Option<&str>,
+    filename: Option<&str>,
+    content_id: Option<&str>,
+    html: Option<&str>,
+) -> bool {
+    let mime_type = mime_type.unwrap_or("").trim().to_ascii_lowercase();
+    if matches!(
+        mime_type.as_str(),
+        "text/x-amp-html"
+            | "application/pgp-signature"
+            | "application/pkcs7-signature"
+            | "application/x-pkcs7-signature"
+    ) {
+        return false;
+    }
+    if mime_type == "text/calendar" && filename.is_none_or(|name| name.trim().is_empty()) {
+        return false;
+    }
+    let content_id = content_id
+        .unwrap_or("")
+        .trim_matches(|c: char| c == '<' || c == '>' || c.is_whitespace())
+        .to_ascii_lowercase();
+    match html {
+        Some(html) if mime_type.starts_with("image/") && !content_id.is_empty() => !html
+            .to_ascii_lowercase()
+            .contains(&format!("cid:{content_id}")),
+        _ => true,
+    }
+}
+
+/// The header block of a raw message.
+pub fn raw_header_block(source: &[u8]) -> &[u8] {
+    let end = source
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .or_else(|| source.windows(2).position(|window| window == b"\n\n"))
+        .unwrap_or(source.len());
+    &source[..end]
+}
+
 /// Extract `<...>` message IDs from a raw header value.
 fn extract_message_ids(raw: &str) -> Vec<String> {
     let mut ids = Vec::new();
@@ -577,7 +621,14 @@ impl RichMimeParser {
             let is_calendar = mime_type
                 .as_deref()
                 .is_some_and(|mt| is_calendar_part(mt, filename.as_deref()));
-            if !is_body_part && !is_multipart_container && !is_nested_message && !is_calendar {
+            // A named .ics file stays a file; a nameless calendar part is only
+            // the invitation in another form.
+            let is_unnamed_calendar = is_calendar && filename.is_none();
+            if !is_body_part
+                && !is_multipart_container
+                && !is_nested_message
+                && !is_unnamed_calendar
+            {
                 let size = match &part.body {
                     PartType::Text(t) => t.len(),
                     PartType::Html(h) => h.len(),

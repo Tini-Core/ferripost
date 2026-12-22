@@ -254,6 +254,7 @@ mod macos {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    #[cfg(target_os = "macos")]
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;

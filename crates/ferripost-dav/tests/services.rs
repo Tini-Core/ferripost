@@ -14,17 +14,13 @@
 use std::sync::Arc;
 
 use ferripost_core::CalendarService;
+use ferripost_dav::DbCalendarService;
 use ferripost_dav::calendar::repo;
 use ferripost_dav::contacts::{ParsedVCard, VCardValue};
 use ferripost_dav::itip::Partstat;
-use ferripost_dav::itip::answers;
-use ferripost_dav::{
-    Attendance, ContactsService, DbCalendarService, DbContactsService, DbInvitationService,
-    InvitationService,
-};
 use ferripost_db::DbHandle;
 use ferripost_test_harness::TestDb;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 
 // ---------------------------------------------------------------------------
 // Seed helpers (synthetic data only)
@@ -55,23 +51,6 @@ fn seed_calendar(db: &TestDb, account_id: i64, url: &str, name: &str) -> i64 {
             |r| r.get(0),
         )
         .expect("seed calendar")
-}
-
-fn seed_message_for_invitation(db: &mut TestDb, account_name: &str) -> ferripost_core::MessageId {
-    let account = db.seed_account(account_name).expect("account");
-    let folder = db.seed_folder(account, "INBOX").expect("folder");
-    db.seed_message(folder, 1, "Invitation").expect("message")
-}
-
-fn seed_invitation(db: &TestDb, message_id: i64, uid: &str) -> i64 {
-    db.conn
-        .query_row(
-            "INSERT INTO invitations (message_id, part_index, uid, method, ics, created_at)
-             VALUES (?1, 0, ?2, 'REQUEST', 'BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n', 0) RETURNING id",
-            params![message_id, uid],
-            |r| r.get(0),
-        )
-        .expect("seed invitation")
 }
 
 const SAMPLE_ICS_V1: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:evt-1@example.invalid\r\nDTSTART:20270601T100000Z\r\nDTEND:20270601T110000Z\r\nSUMMARY:Version One\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
@@ -413,155 +392,6 @@ fn p0_08_vtodo_mirrored_task_with_newer_local_edit_survives_remote_delete() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// P1 #22: RSVP persistence against the real migration 050/055 schema
-// ---------------------------------------------------------------------------
-
-#[test]
-fn p1_22_rsvp_record_replace_undo_against_real_schema() {
-    let mut db = TestDb::open_in_memory().expect("db");
-    let msg_id = seed_message_for_invitation(&mut db, "mail");
-    let inv_id = seed_invitation(&db, msg_id.0.get(), "evt-1@example.invalid");
-
-    // Record a pending answer — must succeed against the REAL schema
-    // (invitation_id, pending_partstat, pending_until, pending_opts).
-    answers::record_pending_answer(&db.conn, inv_id, Partstat::Accepted, None, 1000)
-        .expect("record pending answer (real schema)");
-
-    let (partstat, until): (Option<String>, Option<i64>) = db
-        .conn
-        .query_row(
-            "SELECT pending_partstat, pending_until FROM cal_invite_state WHERE invitation_id = ?1",
-            [inv_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .expect("read back");
-    assert_eq!(partstat.as_deref(), Some("ACCEPTED"));
-    assert_eq!(until, Some(1000 + answers::UNDO_WINDOW_MS));
-
-    // Replace with a different answer.
-    answers::record_pending_answer(
-        &db.conn,
-        inv_id,
-        Partstat::Declined,
-        Some("{\"comment\":\"no\"}"),
-        2000,
-    )
-    .expect("replace");
-    let partstat2: Option<String> = db
-        .conn
-        .query_row(
-            "SELECT pending_partstat FROM cal_invite_state WHERE invitation_id = ?1",
-            [inv_id],
-            |r| r.get(0),
-        )
-        .expect("read back");
-    assert_eq!(partstat2.as_deref(), Some("DECLINED"));
-
-    // Undo within the window: clears pending fields, preserves the row.
-    let undone = answers::undo_pending_answer(&db.conn, inv_id, 2500).expect("undo");
-    assert_eq!(undone.pending_partstat.as_deref(), Some("DECLINED"));
-    let (partstat3, until3): (Option<String>, Option<i64>) = db
-        .conn
-        .query_row(
-            "SELECT pending_partstat, pending_until FROM cal_invite_state WHERE invitation_id = ?1",
-            [inv_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .expect("read back");
-    assert!(partstat3.is_none(), "undo clears pending_partstat");
-    assert!(until3.is_none(), "undo clears pending_until");
-    // The row itself is preserved (non-pending state survives).
-    let row_exists: i64 = db
-        .conn
-        .query_row(
-            "SELECT COUNT(*) FROM cal_invite_state WHERE invitation_id = ?1",
-            [inv_id],
-            |r| r.get(0),
-        )
-        .expect("count");
-    assert_eq!(row_exists, 1, "undo preserves the cal_invite_state row");
-}
-
-#[test]
-fn p1_22_rsvp_undo_after_expiry_rejected() {
-    let mut db = TestDb::open_in_memory().expect("db");
-    let msg_id = seed_message_for_invitation(&mut db, "mail");
-    let inv_id = seed_invitation(&db, msg_id.0.get(), "evt-1@example.invalid");
-
-    answers::record_pending_answer(&db.conn, inv_id, Partstat::Accepted, None, 1000)
-        .expect("record");
-    // Undo AFTER the window expired.
-    let result = answers::undo_pending_answer(&db.conn, inv_id, 1000 + answers::UNDO_WINDOW_MS + 1);
-    assert!(matches!(result, Err(answers::AnswerError::Expired)));
-}
-
-#[test]
-fn p1_22_rsvp_expiry_transfers_to_durable_ledger_in_one_transaction() {
-    let mut db = TestDb::open_in_memory().expect("db");
-    let msg_id = seed_message_for_invitation(&mut db, "mail");
-    let inv_id = seed_invitation(&db, msg_id.0.get(), "evt-1@example.invalid");
-
-    answers::record_pending_answer(&db.conn, inv_id, Partstat::Accepted, None, 1000)
-        .expect("record");
-
-    // Resume after expiry: transfers to cal_occurrence_reply + clears pending.
-    let expired = answers::resume_expired_answers(&db.conn, 1000 + answers::UNDO_WINDOW_MS + 1)
-        .expect("resume expired");
-    assert_eq!(expired.len(), 1);
-    assert_eq!(expired[0].uid, "evt-1@example.invalid");
-    assert_eq!(expired[0].partstat, "ACCEPTED");
-
-    // Durable ledger row exists.
-    let ledger: Option<String> = db
-        .conn
-        .query_row(
-            "SELECT partstat FROM cal_occurrence_reply WHERE uid = ?1",
-            ["evt-1@example.invalid"],
-            |r| r.get(0),
-        )
-        .optional()
-        .expect("ledger query");
-    assert_eq!(
-        ledger.as_deref(),
-        Some("ACCEPTED"),
-        "durable ledger must hold the answer"
-    );
-
-    // Pending fields cleared.
-    let pending: Option<String> = db
-        .conn
-        .query_row(
-            "SELECT pending_partstat FROM cal_invite_state WHERE invitation_id = ?1",
-            [inv_id],
-            |r| r.get(0),
-        )
-        .expect("read back");
-    assert!(pending.is_none(), "pending fields cleared after transfer");
-}
-
-#[test]
-fn p1_22_rsvp_failed_delivery_records_error() {
-    let mut db = TestDb::open_in_memory().expect("db");
-    let msg_id = seed_message_for_invitation(&mut db, "mail");
-    let inv_id = seed_invitation(&db, msg_id.0.get(), "evt-1@example.invalid");
-
-    answers::record_pending_answer(&db.conn, inv_id, Partstat::Accepted, None, 1000)
-        .expect("record");
-    answers::record_answer_error(&db.conn, inv_id, "SMTP 550 mailbox unavailable")
-        .expect("record error");
-
-    let error: Option<String> = db
-        .conn
-        .query_row(
-            "SELECT error FROM cal_invite_state WHERE invitation_id = ?1",
-            [inv_id],
-            |r| r.get(0),
-        )
-        .expect("read back");
-    assert_eq!(error.as_deref(), Some("SMTP 550 mailbox unavailable"));
-}
-
 #[test]
 fn p1_22_sender_verification_gate_at_mutation_boundary() {
     use std::collections::HashSet;
@@ -717,59 +547,6 @@ fn p1_25_contact_upsert_is_atomic_with_email_index() {
     );
 }
 
-#[test]
-fn p1_25_disabled_addressbook_excluded_from_suggest() {
-    let db = TestDb::open_in_memory().expect("db");
-    let account_id = seed_cal_account(&db, "cal");
-    db.conn
-        .execute(
-            "INSERT INTO contacts_accounts (account_id, enabled) VALUES (?1, 1)",
-            [account_id],
-        )
-        .expect("contacts account");
-
-    let enabled_book =
-        seed_addressbook(&db, account_id, "https://cal.example.invalid/ab-on/", true);
-    let disabled_book = seed_addressbook(
-        &db,
-        account_id,
-        "https://cal.example.invalid/ab-off/",
-        false,
-    );
-
-    ferripost_dav::contacts::upsert_contact(
-        &db.conn,
-        enabled_book,
-        "/ab-on/alice.vcf",
-        None,
-        &sample_card("Alice", "alice@example.invalid"),
-        None,
-        1000,
-    )
-    .expect("upsert enabled");
-    ferripost_dav::contacts::upsert_contact(
-        &db.conn,
-        disabled_book,
-        "/ab-off/secret.vcf",
-        None,
-        &sample_card("Secret", "secret@example.invalid"),
-        None,
-        1000,
-    )
-    .expect("upsert disabled");
-
-    let suggestions =
-        ferripost_dav::contacts::suggest_contacts(&db.conn, account_id, "", 20).expect("suggest");
-    assert!(
-        suggestions.contains(&"alice@example.invalid".to_owned()),
-        "enabled book contributes suggestions"
-    );
-    assert!(
-        !suggestions.contains(&"secret@example.invalid".to_owned()),
-        "disabled address book must NOT contribute suggestions (P1 #25)"
-    );
-}
-
 // ---------------------------------------------------------------------------
 // P1 #12: concrete service structs through the public trait surfaces
 // ---------------------------------------------------------------------------
@@ -801,89 +578,4 @@ async fn p1_12_calendar_service_events_through_public_trait() {
         !events.is_empty(),
         "CalendarService.events returns event ids"
     );
-}
-
-#[tokio::test]
-async fn p1_12_contacts_service_suggest_through_public_trait() {
-    let db = TestDb::open_in_memory().expect("db");
-    let account_id = seed_cal_account(&db, "cal");
-    db.conn
-        .execute(
-            "INSERT INTO contacts_accounts (account_id, enabled) VALUES (?1, 1)",
-            [account_id],
-        )
-        .expect("contacts account");
-    let book_id = seed_addressbook(&db, account_id, "https://cal.example.invalid/ab/", true);
-    ferripost_dav::contacts::upsert_contact(
-        &db.conn,
-        book_id,
-        "/ab/bob.vcf",
-        None,
-        &sample_card("Bob", "bob@example.invalid"),
-        None,
-        1000,
-    )
-    .expect("upsert");
-
-    let handle = Arc::new(DbHandle::from_connection(db.conn));
-    let service = DbContactsService::new(Arc::clone(&handle));
-    let account = ferripost_core::AccountId::try_from(account_id).expect("account id");
-    let suggestions = service
-        .suggest(account, "bob".to_owned())
-        .await
-        .expect("suggest via trait");
-    assert!(
-        suggestions
-            .iter()
-            .any(|e| e.as_str() == "bob@example.invalid"),
-        "ContactsService.suggest returns the contact email"
-    );
-}
-
-#[tokio::test]
-async fn p1_12_invitation_service_reply_through_public_trait() {
-    let mut db = TestDb::open_in_memory().expect("db");
-    let account_id = seed_cal_account(&db, "cal");
-    let cal_id = seed_calendar(
-        &db,
-        account_id,
-        "https://cal.example.invalid/home/work/",
-        "Work",
-    );
-    let cal = repo::get_calendar(&db.conn, cal_id)
-        .expect("get cal")
-        .expect("cal exists");
-    let object_id =
-        repo::enqueue_create(&db.conn, &cal, "evt-1@example.invalid", SAMPLE_ICS_V1, 1000)
-            .expect("enqueue create");
-
-    let msg_id = seed_message_for_invitation(&mut db, "mail");
-    let inv_id = seed_invitation(&db, msg_id.0.get(), "evt-1@example.invalid");
-    // Link the invitation to the calendar object.
-    db.conn
-        .execute(
-            "UPDATE invitations SET cal_object_id = ?1 WHERE id = ?2",
-            params![object_id, inv_id],
-        )
-        .expect("link invitation");
-
-    let handle = Arc::new(DbHandle::from_connection(db.conn));
-    let service = DbInvitationService::new(Arc::clone(&handle));
-    let event_id = ferripost_core::EventId::try_from(object_id).expect("event id");
-    service
-        .reply(event_id, Attendance::Accepted)
-        .await
-        .expect("reply via trait");
-
-    // The pending answer was recorded on the real schema.
-    let partstat: Option<String> = handle
-        .read(|conn| {
-            conn.query_row(
-                "SELECT pending_partstat FROM cal_invite_state WHERE invitation_id = ?1",
-                [inv_id],
-                |r| r.get(0),
-            )
-        })
-        .expect("read back");
-    assert_eq!(partstat.as_deref(), Some("ACCEPTED"));
 }

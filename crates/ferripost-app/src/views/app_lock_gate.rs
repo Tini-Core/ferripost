@@ -11,19 +11,17 @@
 //! attempts, `lockout_remaining_ms`, biometrics availability) and pushes the
 //! results back through [`AppLockGate::unlock_result`].
 
-use std::cell::Cell;
+use crate::type_scale::TypeScale as _;
 
 use ferripost_core::AppError;
 use ferripost_core::i18n::{self, StringKey};
 use gpui::{
-    App, ClickEvent, Context, ElementId, Entity, FocusHandle, Window, actions, div, prelude::*, px,
-    rgb,
+    App, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, Stateful, Window, actions, div,
+    prelude::*, px, relative, rgb,
 };
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::composer::ComposerEnv;
-
-use super::input_box;
 
 actions!(ferripost, [AppLockSubmit, AppLockTouchId]);
 
@@ -439,23 +437,51 @@ impl<V: gpui::Render> AppLockGate<V> {
         cx.notify();
     }
 
-    fn render_lock_screen(
-        &self,
-        cx: &Context<Self>,
-        ids: &Cell<u64>,
-        password_focused: bool,
-    ) -> gpui::Div {
+    fn render_lock_screen(&self, cx: &Context<Self>, password_focused: bool) -> Div {
         let p = self.env.palette();
-        let control_r = crate::chrome::control_radius(self.env.theme);
-        let card_r = crate::chrome::card_radius(self.env.theme);
         let touch_id = self.lock.touch_id_available;
         let busy = self.lock.busy;
-        let password_empty = self.lock.password_is_empty();
-        let locked_out = self.lock.retry_after_secs > 0;
-        let touch_id_id = ids.get();
-        ids.set(touch_id_id + 1);
-        let submit_id = ids.get();
-        ids.set(submit_id + 1);
+        let ready = !busy && !self.lock.password_is_empty() && self.lock.retry_after_secs == 0;
+        let (title, note) = if touch_id {
+            (StringKey::AppLockOrPassword, StringKey::AppLockScreenNote)
+        } else {
+            (
+                StringKey::AppLockPassword,
+                StringKey::AppLockScreenNotePassword,
+            )
+        };
+        let password = div()
+            .id("app-lock-password")
+            .debug_selector(|| "app-lock-password".into())
+            .track_focus(&self.password_focus)
+            .key_context("AppLock")
+            .flex_1()
+            .min_w_0()
+            .px(px(10.))
+            .py(px(8.))
+            .border_1()
+            .border_color(rgb(if password_focused {
+                p.accent
+            } else {
+                p.border_strong
+            }))
+            .bg(rgb(p.app))
+            .fs_sm()
+            .line_tight()
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                window.focus(&this.password_focus);
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                this.handle_password_key(event, cx);
+            }))
+            // An empty line keeps its height.
+            .child(match self.lock.password.chars().count() {
+                0 => " ".to_owned(),
+                n => "•".repeat(n),
+            });
         div()
             .debug_selector(|| "app-lock".into())
             .size_full()
@@ -468,122 +494,109 @@ impl<V: gpui::Render> AppLockGate<V> {
                     .w(px(380.))
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .rounded(px(card_r))
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(36.))
+                    .py(px(32.))
                     .border_1()
                     .border_color(rgb(p.border))
                     .bg(rgb(p.content))
-                    .p_5()
+                    .text_center()
                     .child(
                         div()
                             .debug_selector(|| "app-lock-title".into())
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .fs_xl()
+                            .line_tight()
+                            .font_weight(FontWeight::MEDIUM)
                             .child(self.env.t(StringKey::AppLockTitle)),
                     )
-                    .child(div().text_sm().text_color(rgb(p.text2)).child(self.env.t(
-                        if touch_id {
-                            StringKey::AppLockScreenNote
-                        } else {
-                            StringKey::AppLockScreenNotePassword
-                        },
-                    )))
+                    .child(
+                        div()
+                            .w_full()
+                            .fs_xs()
+                            .line_height(relative(1.5))
+                            .text_color(rgb(p.text2))
+                            .child(self.env.t(note)),
+                    )
                     .when(touch_id, |el| {
                         el.child(
-                            div()
-                                .debug_selector(|| "app-lock-touchid".into())
-                                .id(ElementId::Integer(touch_id_id))
-                                .cursor_pointer()
-                                .px_3()
-                                .py_2()
-                                .rounded(px(control_r))
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .when(busy, |el| {
-                                    el.border_1()
-                                        .border_color(rgb(p.border))
-                                        .text_color(rgb(p.text3))
-                                })
-                                .when(!busy, |el| {
-                                    el.bg(rgb(p.accent)).text_color(rgb(p.on_accent))
-                                })
+                            self.lock_button("app-lock-touchid", StringKey::AppLockUnlock, true)
+                                .mt(px(6.))
+                                .when(busy, |el| el.opacity(0.6))
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.request_touch_id(cx);
-                                }))
-                                .child(self.env.t(StringKey::AppLockUnlock)),
+                                })),
                         )
-                    })
-                    .child(div().text_xs().text_color(rgb(p.text3)).child(self.env.t(
-                        if touch_id {
-                            StringKey::AppLockOrPassword
-                        } else {
-                            StringKey::AppLockPassword
-                        },
-                    )))
-                    .child({
-                        let pw_id = ids.get();
-                        ids.set(pw_id + 1);
-                        div()
-                            .id(ElementId::Integer(pw_id))
-                            .debug_selector(|| "app-lock-password".into())
-                            .track_focus(&self.password_focus)
-                            .key_context("AppLock")
-                            .rounded(px(control_r))
-                            .border_1()
-                            .border_color(rgb(if password_focused {
-                                p.accent
-                            } else {
-                                p.border_strong
-                            }))
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                window.focus(&this.password_focus);
-                                cx.notify();
-                            }))
-                            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                                this.handle_password_key(event, cx);
-                            }))
-                            .child(input_box(&self.env, "", &self.lock.password, true, ids))
                     })
                     .child(
                         div()
-                            .debug_selector(|| "app-lock-submit".into())
-                            .id(ElementId::Integer(submit_id))
-                            .cursor_pointer()
-                            .px_3()
-                            .py_2()
-                            .rounded(px(control_r))
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .when(busy || password_empty || locked_out, |el| {
-                                el.border_1()
-                                    .border_color(rgb(p.border))
-                                    .text_color(rgb(p.text3))
-                            })
-                            .when(!busy && !password_empty && !locked_out, |el| {
-                                el.bg(rgb(p.accent)).text_color(rgb(p.on_accent))
-                            })
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.submit_password(cx);
-                            }))
-                            .child(self.env.t(StringKey::AppLockOpen)),
+                            .w_full()
+                            .mt(px(8.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .fs_xs()
+                                    .line_tight()
+                                    .text_left()
+                                    .text_color(rgb(p.text2))
+                                    .child(self.env.t(title)),
+                            )
+                            .child(
+                                div().flex().gap(px(6.)).child(password).child(
+                                    self.lock_button(
+                                        "app-lock-submit",
+                                        StringKey::AppLockOpen,
+                                        !touch_id,
+                                    )
+                                    .when(!ready, |el| el.opacity(0.6))
+                                    .on_click(cx.listener(
+                                        |this, _: &ClickEvent, _, cx| {
+                                            this.submit_password(cx);
+                                        },
+                                    )),
+                                ),
+                            ),
                     )
                     .when_some(self.lock.error, |el, error| {
                         el.child(
                             div()
                                 .debug_selector(|| "app-lock-error".into())
-                                .text_sm()
-                                .text_color(rgb(p.danger))
+                                .w_full()
+                                .fs_xs()
+                                .line_height(relative(1.5))
+                                .text_color(rgb(p.accent))
                                 .child(error.label(&self.env, self.lock.retry_after_secs)),
                         )
                     }),
             )
+    }
+
+    fn lock_button(&self, id: &'static str, label: StringKey, filled: bool) -> Stateful<Div> {
+        let p = self.env.palette();
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .flex_none()
+            .px(px(16.))
+            .py(px(9.))
+            .border_1()
+            .border_color(rgb(p.border))
+            .when(filled, |el| {
+                el.bg(rgb(p.accent)).text_color(rgb(p.on_accent))
+            })
+            .fs_xs()
+            .line_tight()
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .child(self.env.t(label))
     }
 }
 
 impl<V: gpui::Render> gpui::Render for AppLockGate<V> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.env.palette();
-        let ids = Cell::new(0u64);
         let locked = self.locked;
         if locked && !self.password_focus.is_focused(window) {
             window.focus(&self.password_focus);
@@ -595,11 +608,12 @@ impl<V: gpui::Render> gpui::Render for AppLockGate<V> {
             .flex()
             .flex_col()
             .bg(rgb(p.app))
+            .font_family(crate::type_scale::UI_FONT)
             .text_color(rgb(p.text))
             .on_action(cx.listener(|this, _: &AppLockSubmit, _, cx| this.submit_password(cx)))
             .on_action(cx.listener(|this, _: &AppLockTouchId, _, cx| this.request_touch_id(cx)))
             .when(locked, |el| {
-                el.child(self.render_lock_screen(cx, &ids, self.password_focus.is_focused(window)))
+                el.child(self.render_lock_screen(cx, self.password_focus.is_focused(window)))
             })
             .when(!locked, |el| {
                 el.capture_key_down(cx.listener(|gate, _, _, cx| gate.record_activity(cx)))

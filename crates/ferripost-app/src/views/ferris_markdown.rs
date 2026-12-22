@@ -10,7 +10,10 @@
 use std::cell::Cell;
 use std::sync::LazyLock;
 
-use gpui::{ClickEvent, Context, ElementId, Window, div, prelude::*, rgb};
+use gpui::{
+    Context, Div, FontStyle, FontWeight, HighlightStyle, InteractiveText, StyledText, div,
+    prelude::*, px, rgb,
+};
 use regex::Regex;
 
 use crate::composer::ComposerEnv;
@@ -49,16 +52,6 @@ static HEADING_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^#{1,4}\s+(.*)$").expect("valid heading regex"));
 static BOLD_LINE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\*\*[^*]+\*\*:?$").expect("valid bold-line regex"));
-
-/// The element type every rendered piece shares so `.children()` iterators
-/// stay uniform; each piece gets a unique integer id from the render pass.
-type Rendered = gpui::Stateful<gpui::Div>;
-
-fn fresh(ids: &Cell<u64>) -> Rendered {
-    let id = ids.get();
-    ids.set(id + 1);
-    div().id(ElementId::Integer(id))
-}
 
 /// Parses the digits of a `[n]` citation (1–3 ASCII digits, always valid).
 fn citation_number(digits: &str) -> u32 {
@@ -196,51 +189,72 @@ pub fn cited_source_indices(text: &str) -> Vec<u32> {
     seen
 }
 
-fn render_inlines<V: 'static>(
+/// Draws a line as one text, so that it wraps like a sentence.
+fn render_line<V: 'static>(
     env: &ComposerEnv,
     inlines: &[FerrisInline],
     cx: &Context<V>,
     on_citation: &(impl Fn(&mut V, u32, &mut Context<V>) + Clone + 'static),
-    ids: &Cell<u64>,
-) -> Vec<Rendered> {
+    ids: &Cell<usize>,
+) -> InteractiveText {
     let p = env.palette();
-    inlines
-        .iter()
-        .map(|inline| match inline {
-            FerrisInline::Text(text) => fresh(ids).text_color(rgb(p.text)).child(text.clone()),
-            FerrisInline::Bold(text) => fresh(ids)
-                .font_weight(gpui::FontWeight::BOLD)
-                .text_color(rgb(p.text))
-                .child(text.clone()),
-            FerrisInline::Italic(text) => fresh(ids)
-                .italic()
-                .text_color(rgb(p.text2))
-                .child(text.clone()),
-            FerrisInline::Code(text) => fresh(ids)
-                .p_1()
-                .rounded_md()
-                .bg(rgb(p.accent_subtle))
-                .font_family("Menlo")
-                .text_color(rgb(p.text))
-                .child(text.clone()),
-            FerrisInline::Source(n) => {
-                let index = *n;
-                let handler = on_citation.clone();
-                fresh(ids)
-                    .debug_selector(move || format!("ferris-cite-{index}"))
-                    .cursor_pointer()
-                    .text_color(rgb(p.accent))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .hover(|el| el.text_color(rgb(p.accent_hover)))
-                    .on_click(cx.listener(
-                        move |view: &mut V, _: &ClickEvent, _: &mut Window, cx: &mut Context<V>| {
-                            handler(view, index, cx);
-                        },
-                    ))
-                    .child(format!("[{index}]"))
+    let mut text = String::new();
+    let mut marks = Vec::new();
+    let mut citations = Vec::new();
+    for inline in inlines {
+        let start = text.len();
+        let style = match inline {
+            FerrisInline::Text(part) => {
+                text.push_str(part);
+                continue;
             }
-        })
-        .collect()
+            FerrisInline::Bold(part) => {
+                text.push_str(part);
+                HighlightStyle {
+                    font_weight: Some(FontWeight::BOLD),
+                    ..Default::default()
+                }
+            }
+            FerrisInline::Italic(part) => {
+                text.push_str(part);
+                HighlightStyle {
+                    font_style: Some(FontStyle::Italic),
+                    ..Default::default()
+                }
+            }
+            FerrisInline::Code(part) => {
+                text.push_str(part);
+                HighlightStyle {
+                    background_color: Some(rgb(p.selected).into()),
+                    ..Default::default()
+                }
+            }
+            FerrisInline::Source(n) => {
+                text.push_str(&format!("[{n}]"));
+                citations.push((start..text.len(), *n));
+                HighlightStyle {
+                    color: Some(rgb(p.accent).into()),
+                    font_weight: Some(FontWeight::MEDIUM),
+                    ..Default::default()
+                }
+            }
+        };
+        marks.push((start..text.len(), style));
+    }
+    let id = ids.get();
+    ids.set(id + 1);
+    let (ranges, sources): (Vec<_>, Vec<_>) = citations.into_iter().unzip();
+    let handler = on_citation.clone();
+    let open = cx.listener(move |view: &mut V, n: &u32, _, cx| handler(view, *n, cx));
+    InteractiveText::new(
+        ("ferris-line", id),
+        StyledText::new(text).with_highlights(marks),
+    )
+    .on_click(ranges, move |i, window, cx| {
+        if let Some(n) = sources.get(i) {
+            open(n, window, cx);
+        }
+    })
 }
 
 fn render_block<V: 'static>(
@@ -248,64 +262,35 @@ fn render_block<V: 'static>(
     block: &FerrisBlock,
     cx: &Context<V>,
     on_citation: &(impl Fn(&mut V, u32, &mut Context<V>) + Clone + 'static),
-    ids: &Cell<u64>,
-) -> Rendered {
-    let p = env.palette();
+    ids: &Cell<usize>,
+) -> Div {
+    let line = |inlines: &Vec<FerrisInline>| {
+        div()
+            .w_full()
+            .child(render_line(env, inlines, cx, on_citation, ids))
+    };
+    let block_div = || div().flex().flex_col().w_full();
     match block {
-        FerrisBlock::Heading(inlines) => fresh(ids)
-            .flex()
-            .flex_wrap()
-            .items_baseline()
-            .gap_1()
-            .mt_4()
-            .text_lg()
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(rgb(p.text))
-            .children(render_inlines(env, inlines, cx, on_citation, ids)),
-        FerrisBlock::Paragraph(lines) => {
-            fresh(ids)
-                .flex()
-                .flex_col()
-                .gap_1()
-                .children(lines.iter().map(|line| {
-                    fresh(ids)
-                        .flex()
-                        .flex_wrap()
-                        .items_baseline()
-                        .gap_1()
-                        .children(render_inlines(env, line, cx, on_citation, ids))
-                }))
-        }
+        FerrisBlock::Heading(inlines) => line(inlines)
+            .mt(px(14.))
+            .mb(px(6.))
+            .font_weight(FontWeight::SEMIBOLD),
+        FerrisBlock::Paragraph(lines) => block_div().mb(px(10.)).children(lines.iter().map(line)),
         FerrisBlock::List { ordered, items } => {
-            let ordered = *ordered;
-            fresh(ids)
-                .flex()
-                .flex_col()
-                .gap_1()
+            block_div()
+                .mb(px(10.))
+                .gap(px(2.))
                 .children(items.iter().enumerate().map(|(i, item)| {
-                    let marker = if ordered {
+                    let marker = if *ordered {
                         format!("{}.", i + 1)
                     } else {
                         "•".to_owned()
                     };
-                    fresh(ids)
+                    div()
                         .flex()
-                        .items_baseline()
-                        .gap_2()
-                        .child(
-                            fresh(ids)
-                                .flex_none()
-                                .text_color(rgb(p.text3))
-                                .child(marker),
-                        )
-                        .child(
-                            fresh(ids)
-                                .flex()
-                                .flex_wrap()
-                                .items_baseline()
-                                .gap_1()
-                                .children(render_inlines(env, item, cx, on_citation, ids)),
-                        )
+                        .w_full()
+                        .child(div().flex_none().w(px(22.)).pl(px(6.)).child(marker))
+                        .child(line(item).flex_1().min_w_0())
                 }))
         }
     }
@@ -321,15 +306,14 @@ pub fn render_markdown<V: 'static>(
     text: &str,
     cx: &Context<V>,
     on_citation: impl Fn(&mut V, u32, &mut Context<V>) + Clone + 'static,
-) -> gpui::Div {
+) -> Div {
     let blocks = parse_ferris_markdown(text);
-    // High id base: view-level counters start at 0, markdown subtrees never collide.
-    let ids = Cell::new(1u64 << 32);
+    let ids = Cell::new(0);
     div()
         .debug_selector(|| "ferris-markdown".into())
         .flex()
         .flex_col()
-        .gap_2()
+        .w_full()
         .children(
             blocks
                 .iter()
@@ -458,7 +442,7 @@ mod tests {
     }
 
     impl gpui::Render for Harness {
-        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
             let text = self.text.clone();
             render_markdown(
                 &self.env,
@@ -484,20 +468,16 @@ mod tests {
             cx.run_until_parked();
             assert!(cx.debug_bounds("ferris-markdown").is_some());
 
-            // Click each citation chip: the handler receives the cited index.
-            for n in [1u32, 2u32] {
-                let selector: &'static str = Box::leak(format!("ferris-cite-{n}").into_boxed_str());
-                let bounds = cx.debug_bounds(selector).expect("citation chip");
-                let center = point(
-                    bounds.origin.x + bounds.size.width / 2.0,
-                    bounds.origin.y + bounds.size.height / 2.0,
-                );
-                cx.simulate_click(center, Modifiers::default());
-                cx.run_until_parked();
-                view.read_with(cx, |harness, _| {
-                    assert_eq!(harness.citations.last(), Some(&n));
-                });
+            // The numbers in the text are links, the words around them are not.
+            let line = cx.debug_bounds("ferris-markdown").expect("answer");
+            for x in 0..40 {
+                let at = point(line.left() + px(x as f32 * 6.), line.top() + px(10.));
+                cx.simulate_click(at, Modifiers::default());
             }
+            view.update(cx, |harness, _| {
+                assert!(harness.citations.len() < 12);
+                harness.citations.dedup();
+            });
             view.read_with(cx, |harness, _| {
                 assert_eq!(harness.citations, vec![1, 2]);
             });

@@ -7,25 +7,61 @@
 //! `authserv-id`). Unverified replies are flagged for user confirmation
 //! instead of silently flipping PARTSTAT.
 
+pub mod answer_as;
 pub mod answers;
 pub mod declined;
 pub mod delivery;
+pub mod event_suggestions;
+pub mod events;
 pub mod freebusy;
+pub mod guest_mail;
+pub mod identity;
+pub mod intake;
+pub mod invitation_types;
+pub mod invitation_view;
 pub mod invitations;
+pub mod invite_mail;
+pub mod invite_mail_model;
+pub mod mailer;
+pub mod meeting;
+pub mod occurrence;
 pub mod organizer;
 pub mod organizer_tools;
+pub mod proposal_actions;
+pub mod proposals;
+pub mod respond;
+pub mod scheduling;
+pub mod stored_copy;
+pub mod updates;
 
 pub use answers::*;
 pub use declined::*;
 pub use delivery::*;
+pub use event_suggestions::*;
+pub use events::*;
 pub use freebusy::*;
+pub use guest_mail::*;
+pub use identity::*;
+pub use intake::*;
+pub use invitation_types::*;
+pub use invitation_view::*;
 pub use invitations::*;
+pub use invite_mail::*;
+pub use invite_mail_model::*;
+pub use mailer::*;
+pub use meeting::*;
+pub use occurrence::*;
 pub use organizer::*;
 pub use organizer_tools::*;
+pub use proposal_actions::*;
+pub use proposals::*;
+pub use respond::*;
+pub use scheduling::*;
+pub use stored_copy::*;
 
 use crate::calendar::ics::{
     Component, Property, mailto_address, parse_calendar, read_attendees, read_time,
-    recurrence_id_of, serialize_calendar, split_components,
+    recurrence_id_of, split_components,
 };
 use crate::calendar::tz::format_utc_ics;
 
@@ -69,6 +105,13 @@ impl MutationProof {
     }
 }
 
+/// The user clicked: what follows is their own decision.
+pub(super) fn user_confirmed() -> MutationProof {
+    MutationProof {
+        auth: MutationAuth::UserConfirmed,
+    }
+}
+
 /// Public mutation boundary: every automatic application of an incoming iTIP
 /// message (organizer REQUEST update, attendee REPLY partstat flip) must pass
 /// this gate to obtain a [`MutationProof`] BEFORE calling
@@ -92,8 +135,21 @@ pub fn authorize_mutation(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The gate for messages that change an event without a click: the mail comes
+/// from the address the change belongs to, and the receiving server
+/// authenticated that domain.
+pub fn authorize_sender(
+    sender: &str,
+    expected: &str,
+    sender_domain_verified: bool,
+) -> Result<MutationProof, MutationAuth> {
+    let is_expected = sender.eq_ignore_ascii_case(expected);
+    authorize_mutation(sender_domain_verified && is_expected, false)
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ItipMethod {
+    #[default]
     Request,
     Cancel,
     Reply,
@@ -189,6 +245,18 @@ fn str_capped(comp: &Component, name: &str, max: usize) -> Option<String> {
     }
 }
 
+/// Like [`str_capped`] for TEXT properties: the text as the user reads it.
+fn text_capped(comp: &Component, name: &str, max: usize) -> Option<String> {
+    let text = comp.prop_text(name)?.replace('\0', "");
+    let text: String = text.trim().chars().take(max).collect();
+    (!text.is_empty()).then_some(text)
+}
+
+/// The occurrence an exception stands for; `None` for the series itself.
+fn component_recurrence_id(comp: &Component) -> Option<String> {
+    read_time(comp.prop("RECURRENCE-ID"), None).map(|time| recurrence_id_of(&time))
+}
+
 /// Pick the component matching a recurrence-id, else the master.
 pub fn pick_component<'a>(
     root: &'a Component,
@@ -241,10 +309,7 @@ pub fn parse_itip(text: &str, method_hint: Option<&str>) -> Option<ItipMessage> 
         .prop("DTSTAMP")
         .and_then(|p| read_time(Some(p), None))
         .map(|t| t.utc_ms);
-    let rid = comp
-        .prop("RECURRENCE-ID")
-        .and_then(|p| read_time(Some(p), None))
-        .map(|t| recurrence_id_of(&t));
+    let rid = component_recurrence_id(comp);
     let attendees = read_attendees(comp);
     let attendees = if attendees.len() > MAX_ATTENDEES {
         attendees[..MAX_ATTENDEES].to_vec()
@@ -257,9 +322,9 @@ pub fn parse_itip(text: &str, method_hint: Option<&str>) -> Option<ItipMessage> 
         sequence,
         dtstamp,
         organizer,
-        summary: str_capped(comp, "SUMMARY", MAX_SUMMARY),
-        location: str_capped(comp, "LOCATION", MAX_LOCATION),
-        description: str_capped(comp, "DESCRIPTION", MAX_DESCRIPTION),
+        summary: text_capped(comp, "SUMMARY", MAX_SUMMARY),
+        location: text_capped(comp, "LOCATION", MAX_LOCATION),
+        description: text_capped(comp, "DESCRIPTION", MAX_DESCRIPTION),
         start_utc: times.as_ref().map(|t| t.start.utc_ms),
         end_utc: times.as_ref().map(|t| t.end_utc),
         all_day: times.as_ref().is_some_and(|t| t.start.all_day),
@@ -328,164 +393,6 @@ pub fn portable_time_prop(name: &str, src: Option<&Property>) -> Option<Property
         prop.value = format_utc_ics(info.utc_ms);
     }
     Some(prop)
-}
-
-/// Convert a received invitation ICS into a storable calendar resource:
-/// METHOD, VALARM and ATTACH are dropped (untrusted), only VEVENT/VTIMEZONE
-/// remain.
-pub struct StoredCopyOptions {
-    pub my_addresses: std::collections::HashSet<String>,
-    pub partstat: Option<Partstat>,
-    pub schedule_agent_client: bool,
-}
-
-pub fn build_stored_copy(
-    source_ics: &str,
-    opts: &StoredCopyOptions,
-    _proof: &MutationProof,
-) -> Result<String, String> {
-    let mut root = parse_calendar(source_ics).map_err(|e| e.to_string())?;
-    root.remove_props("METHOD");
-    root.children
-        .retain(|c| c.name == "VEVENT" || c.name == "VTIMEZONE");
-    if root.children_named("VEVENT").next().is_none() {
-        return Err("no VEVENT".to_owned());
-    }
-    for ev in root.children_named_mut("VEVENT") {
-        ev.remove_children("VALARM");
-        ev.remove_props("ATTACH");
-        if opts.schedule_agent_client
-            && let Some(org) = ev.prop_mut("ORGANIZER")
-        {
-            org.set_param("SCHEDULE-AGENT", "CLIENT");
-        }
-        if let Some(ps) = opts.partstat {
-            for prop in ev.props_named_mut("ATTENDEE") {
-                let Some(email) = mailto_address(&prop.value) else {
-                    continue;
-                };
-                if !opts.my_addresses.contains(&email) {
-                    continue;
-                }
-                prop.set_param("PARTSTAT", ps.as_str());
-                if ps != Partstat::NeedsAction {
-                    prop.remove_param("RSVP");
-                }
-                prop.remove_param("SCHEDULE-STATUS");
-            }
-        }
-    }
-    if root.prop_value("PRODID").is_none() {
-        root.set_prop("PRODID", crate::calendar::ics::PRODID);
-    }
-    Ok(serialize_calendar(&root))
-}
-
-/// Set the PARTSTAT of matching ATTENDEE entries in an existing resource.
-pub struct PartstatResult {
-    pub ics: String,
-    pub matched: bool,
-    pub changed: bool,
-}
-
-pub fn set_attendee_partstat(
-    ics: &str,
-    addresses: &std::collections::HashSet<String>,
-    partstat: &str,
-    recurrence_id: Option<&str>,
-    _proof: &MutationProof,
-) -> PartstatResult {
-    let Ok(mut root) = parse_calendar(ics) else {
-        return PartstatResult {
-            ics: ics.to_owned(),
-            matched: false,
-            changed: false,
-        };
-    };
-    let has = |c: &Component| -> bool {
-        c.props_named("ATTENDEE")
-            .any(|p| mailto_address(&p.value).is_some_and(|e| addresses.contains(&e)))
-    };
-    let apply = |c: &mut Component| -> bool {
-        let mut changed = false;
-        for prop in c.props_named_mut("ATTENDEE") {
-            let Some(email) = mailto_address(&prop.value) else {
-                continue;
-            };
-            if !addresses.contains(&email) {
-                continue;
-            }
-            let cur = prop.param("PARTSTAT").unwrap_or("").to_ascii_uppercase();
-            if cur != partstat {
-                changed = true;
-            }
-            prop.set_param("PARTSTAT", partstat);
-            prop.remove_param("RSVP");
-        }
-        changed
-    };
-
-    if recurrence_id.is_none() {
-        let mut any_matched = false;
-        let mut any_changed = false;
-        for ev in root.children_named_mut("VEVENT") {
-            if has(ev) {
-                any_matched = true;
-                if apply(ev) {
-                    any_changed = true;
-                }
-            }
-        }
-        if !any_matched {
-            return PartstatResult {
-                ics: ics.to_owned(),
-                matched: false,
-                changed: false,
-            };
-        }
-        return PartstatResult {
-            ics: if any_changed {
-                serialize_calendar(&root)
-            } else {
-                ics.to_owned()
-            },
-            matched: true,
-            changed: any_changed,
-        };
-    }
-
-    let rid = recurrence_id.expect("checked above");
-    // Find the override for this occurrence
-    let override_idx = root.children.iter().position(|c| {
-        c.name == "VEVENT"
-            && c.has_prop("RECURRENCE-ID")
-            && read_time(c.prop("RECURRENCE-ID"), None)
-                .is_some_and(|info| recurrence_id_of(&info) == rid)
-    });
-    if let Some(idx) = override_idx {
-        if !has(&root.children[idx]) {
-            return PartstatResult {
-                ics: ics.to_owned(),
-                matched: false,
-                changed: false,
-            };
-        }
-        let changed = apply(&mut root.children[idx]);
-        return PartstatResult {
-            ics: if changed {
-                serialize_calendar(&root)
-            } else {
-                ics.to_owned()
-            },
-            matched: true,
-            changed,
-        };
-    }
-    PartstatResult {
-        ics: ics.to_owned(),
-        matched: false,
-        changed: false,
-    }
 }
 
 /// The user's PARTSTAT in a stored event.

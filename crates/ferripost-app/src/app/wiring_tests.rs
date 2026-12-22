@@ -13,15 +13,17 @@ use ferripost_core::{AppError, EventBus};
 use ferripost_db::DbHandle;
 use ferripost_db::vault::{MemoryVault, SecretVault};
 use ferripost_security::AppLockManager;
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext, VisualTestContext};
 use rusqlite::params;
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
+use crate::app::accounts::AddedFrom;
+use crate::app::mail_actions::REMOVAL_UNDO;
 use crate::app::runtime::{AppDataDirs, DB_KEY_LABEL, app_lock_manager};
 use crate::app::services::{LiveAppServices, load_or_create_db_key};
 use crate::app::startup::StartupBackgroundScheduler;
-use crate::calendar_ui::EventForm;
+use crate::calendar_ui::{DeleteEventRequest, EventForm, SaveEventRequest};
 use crate::composer::{RecipientField, SendBlocker};
 use crate::shell::{Shell, ShellView};
 
@@ -32,6 +34,12 @@ use crate::shell::{Shell, ShellView};
 fn event_bus() -> Arc<EventBus> {
     Arc::new(EventBus::new(NonZeroUsize::new(64).expect("nonzero")))
 }
+
+const DELETE: DeleteEventRequest = DeleteEventRequest {
+    scope: None,
+    notify_attendees: Some(false),
+    message: None,
+};
 
 type TestServices = (Arc<LiveAppServices>, Arc<AppLockManager>, Arc<DbHandle>);
 
@@ -51,6 +59,7 @@ pub(super) fn test_services(dir: &TempDir) -> Result<TestServices, AppError> {
         event_bus(),
         vault,
         lock.clone(),
+        dirs.root(),
     )?);
     Ok((services, lock, db))
 }
@@ -91,7 +100,7 @@ pub(super) fn seed_mail(db: &DbHandle) -> Result<(i64, i64, i64), AppError> {
 }
 
 /// Seeds a calendar account + calendar for the calendar CRUD tests.
-fn seed_calendar(db: &DbHandle) -> Result<i64, AppError> {
+pub(super) fn seed_calendar(db: &DbHandle) -> Result<i64, AppError> {
     db.write(|tx| {
         tx.execute(
             "INSERT INTO cal_accounts(id,name,server_url,home_url,username,created_at)
@@ -123,6 +132,28 @@ pub(super) fn test_shell<'a>(
 // 1. Onboarding IMAP submit persists account + vault password; disconnect removes both
 // ---------------------------------------------------------------------------
 
+/// What the shell does after the mail server accepted the password.
+fn accept_login(
+    shell: &Entity<Shell>,
+    name: &str,
+    user: &str,
+    from: AddedFrom,
+    cx: &mut VisualTestContext,
+) {
+    let form = crate::views::ImapConnectForm {
+        account_name: name.to_owned(),
+        email: format!("{user}@example.invalid"),
+        password: zeroize::Zeroizing::new("secret-password".to_owned()),
+        imap_host: "imap.example.invalid".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.example.invalid".to_owned(),
+        smtp_port: 587,
+        sync_days: None,
+    };
+    shell.update(cx, |shell, cx| shell.save_imap_account(&form, from, cx));
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 fn onboarding_imap_submit_persists_account_and_vault_password(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -147,6 +178,10 @@ fn onboarding_imap_submit_persists_account_and_vault_password(cx: &mut TestAppCo
         wizard.submit_form(cx);
     });
     cx.run_until_parked();
+    // Without an answer from the server there is no account.
+    assert!(services.account_records().expect("accounts").is_empty());
+    assert_eq!(onboarding.read_with(cx, |wizard, _| wizard.busy()), None);
+    accept_login(&shell, "Arbeit", "user", AddedFrom::Onboarding, cx);
 
     // The account row exists.
     let accounts = services.account_records().expect("accounts");
@@ -204,6 +239,10 @@ fn add_account_dialog_submit_imap_creates_account(cx: &mut TestAppContext) {
         dialog.submit(cx);
     });
     cx.run_until_parked();
+    dialog.read_with(cx, |dialog, _| {
+        assert!(dialog.is_open() && dialog.error().is_some(), "no server");
+    });
+    accept_login(&shell, "Zweit", "zweit", AddedFrom::Dialog, cx);
 
     let accounts = services.account_records().expect("accounts");
     assert_eq!(accounts.len(), 2, "second account created");
@@ -299,14 +338,6 @@ fn compose_send_wakes_shared_outbox_after_commit_and_undo_cancels(cx: &mut TestA
     assert_eq!(payload.to, vec!["recipient@example.invalid".to_owned()]);
     assert_eq!(payload.subject, "Hallo Welt");
 
-    // The sheet started the undo countdown; tick the toast clock so ToastHost
-    // surfaces the bottom-center countdown bar and click its Undo button.
-    compose.read_with(cx, |sheet, _| {
-        assert!(sheet.send_queue().pending().is_some(), "undo window active");
-    });
-    shell.update(cx, |s, cx| s.tick_toasts(cx));
-    cx.run_until_parked();
-
     let button = cx.debug_bounds("toast-primary").expect("visible undo");
     cx.simulate_click(button.center(), gpui::Modifiers::default());
     cx.run_until_parked();
@@ -321,12 +352,17 @@ fn compose_send_wakes_shared_outbox_after_commit_and_undo_cancels(cx: &mut TestA
         })
         .expect("state");
     assert_eq!(state, "canceled", "outbox row canceled by undo");
+    compose.read_with(cx, |sheet, cx| {
+        let back = sheet.snapshot(cx);
+        assert_eq!(back.to, ["recipient@example.invalid"]);
+        assert_eq!(back.subject, "Hallo Welt");
+    });
 }
 
 #[gpui::test]
 fn reply_menu_saves_real_body_and_queues_parent_headers(cx: &mut TestAppContext) {
     use crate::composer::RichDocument;
-    use crate::keyboard::{GoInbox, ReplyMail};
+    use crate::keyboard::{GoInbox, GoWaiting, ReplyMail};
     let dir = tempfile::tempdir().expect("dir");
     let (services, _, db) = test_services(&dir).expect("services");
     seed_mail(&db).expect("seed");
@@ -335,25 +371,25 @@ fn reply_menu_saves_real_body_and_queues_parent_headers(cx: &mut TestAppContext)
     cx.run_until_parked();
     cx.dispatch_action(ReplyMail);
     cx.run_until_parked();
-    let compose = shell.read_with(cx, |s, cx| {
-        assert_eq!(s.view(cx), ShellView::Compose);
-        s.compose_sheet.clone()
+    let card = shell.read_with(cx, |s, cx| {
+        s.email_sheet.read(cx).reply_card().expect("inline reply")
     });
-    compose.update(cx, |sheet, cx| {
-        sheet.editor().update(cx, |editor, cx| {
+    card.update(cx, |card, cx| {
+        card.editor().update(cx, |editor, cx| {
             editor.set_document(RichDocument::from_plain_text("A synthetic reply"), cx);
         });
     });
-    cx.dispatch_action(GoInbox);
+    cx.dispatch_action(GoWaiting);
     cx.run_until_parked();
     let saved = db
         .read_err(|c| ferripost_db::repos::get_draft(c, "thread-1"))
         .expect("read")
         .expect("draft");
     assert_eq!(saved.text, "A synthetic reply");
+    cx.dispatch_action(GoInbox);
     cx.dispatch_action(ReplyMail);
     cx.run_until_parked();
-    compose.update(cx, |sheet, cx| sheet.send(cx));
+    card.update(cx, |card, cx| card.send(cx));
     cx.run_until_parked();
     let json: String = db
         .read(|c| c.query_row("SELECT payload_json FROM outbox", [], |row| row.get(0)))
@@ -560,91 +596,146 @@ fn toggle_flagged_updates_messages_and_enqueues_op(cx: &mut TestAppContext) {
     );
 }
 
+/// Adds a folder with a special use to the seeded account.
+fn add_folder(db: &DbHandle, account_id: i64, path: &str, special_use: &str) {
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO folders(account_id,path,special_use) VALUES(?1,?2,?3)",
+            params![account_id, path, special_use],
+        )
+    })
+    .expect("folder");
+}
+
+/// `(messages of thread-1, queued operations)`.
+fn thread_and_ops(db: &DbHandle) -> (i64, i64) {
+    db.read(|conn| {
+        conn.query_row(
+            "SELECT (SELECT count(*) FROM messages WHERE thread_key = 'thread-1'),
+                    (SELECT count(*) FROM op_queue)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    })
+    .expect("counts")
+}
+
 #[gpui::test]
-fn archive_thread_preserves_source_uids_and_enqueues_move_op(cx: &mut TestAppContext) {
+fn archive_hides_the_thread_and_takes_effect_after_the_undo_time(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().expect("temp dir");
     let (services, _lock, db) = test_services(&dir).expect("services");
     let (account_id, _folder, _msg) = seed_mail(services.db()).expect("seed");
-    // Add an Archive folder so the local move has a target.
-    db.write(|tx| {
-        tx.execute(
-            "INSERT INTO folders(account_id,path,special_use) VALUES(?1,'Archive','\\Archive')",
-            [account_id],
-        )?;
-        Ok(())
-    })
-    .expect("archive folder");
+    add_folder(&db, account_id, "Archive", "\\Archive");
     let (shell, cx) = test_shell(cx, services.clone());
     cx.run_until_parked();
 
     shell.update(cx, |shell, cx| shell.archive_thread("thread-1", cx));
     cx.run_until_parked();
+    // Gone from the list, but nothing is final yet.
+    assert!(shell.read_with(cx, |shell, cx| shell.inbox_list.read(cx).rows.is_empty()));
+    assert_eq!(thread_and_ops(&db), (2, 0));
 
-    let op_count: i64 = db
+    // Undo brings the thread back and selects it.
+    shell.update(cx, |shell, cx| shell.undo_last(cx));
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, cx| {
+        let list = shell.inbox_list.read(cx);
+        assert_eq!(list.rows.len(), 1);
+        assert_eq!(list.selected_key.as_deref(), Some("thread-1"));
+    });
+    cx.executor().advance_clock(REMOVAL_UNDO * 2);
+    cx.run_until_parked();
+    assert_eq!(thread_and_ops(&db).0, 2);
+
+    shell.update(cx, |shell, cx| shell.archive_thread("thread-1", cx));
+    cx.executor().advance_clock(REMOVAL_UNDO);
+    cx.run_until_parked();
+    assert_eq!(thread_and_ops(&db).0, 0);
+    let payload: String = db
         .read(|conn| {
             conn.query_row(
-                "SELECT count(*) FROM op_queue WHERE kind = 'move'",
+                "SELECT payload_json FROM op_queue WHERE kind = 'move'",
                 [],
                 |row| row.get(0),
             )
         })
-        .expect("op count");
-    assert_eq!(op_count, 1, "move op enqueued");
-    let remaining: i64 = db
-        .read(|conn| {
-            conn.query_row(
-                "SELECT count(*) FROM messages WHERE folder_id=?1 AND thread_key='thread-1'",
-                [_folder],
-                |row| row.get(0),
-            )
-        })
-        .expect("source");
-    assert_eq!(remaining, 2);
-
-    let payload: String = db
-        .read(|conn| {
-            conn.query_row("SELECT payload_json FROM op_queue LIMIT 1", [], |row| {
-                row.get(0)
-            })
-        })
-        .expect("payload");
-    assert!(
-        payload.contains("\\Archive"),
-        "move targets \\Archive: {payload}"
-    );
+        .expect("move op");
+    assert!(payload.contains("\\Archive"), "{payload}");
 }
 
 #[gpui::test]
-fn delete_thread_enqueues_move_to_trash(cx: &mut TestAppContext) {
+fn a_second_delete_makes_the_first_one_final(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().expect("temp dir");
     let (services, _lock, db) = test_services(&dir).expect("services");
-    let (account_id, _folder, _msg) = seed_mail(services.db()).expect("seed");
-    // Add a Trash folder so the local move has a target.
+    let (account_id, folder, _msg) = seed_mail(services.db()).expect("seed");
+    add_folder(&db, account_id, "Trash", "\\Trash");
     db.write(|tx| {
         tx.execute(
-            "INSERT INTO folders(account_id,path,special_use) VALUES(?1,'Trash','\\Trash')",
-            [account_id],
-        )?;
-        Ok(())
+            "INSERT INTO messages(account_id,folder_id,uid,thread_key,subject,from_addr,date)
+             VALUES(?1,?2,3,'thread-2','Second','b@example.invalid',500)",
+            params![account_id, folder],
+        )
     })
-    .expect("trash folder");
+    .expect("second thread");
     let (shell, cx) = test_shell(cx, services.clone());
     cx.run_until_parked();
 
     shell.update(cx, |shell, cx| shell.delete_thread("thread-1", cx));
     cx.run_until_parked();
-
+    // The row below takes the selection.
+    shell.read_with(cx, |shell, cx| {
+        let selected = shell.inbox_list.read(cx).selected_key.clone();
+        assert_eq!(selected.as_deref(), Some("thread-2"));
+    });
+    shell.update(cx, |shell, cx| shell.delete_thread("thread-2", cx));
+    cx.run_until_parked();
+    assert_eq!(thread_and_ops(&db).0, 0, "the first delete is final");
     let payload: String = db
         .read(|conn| {
-            conn.query_row("SELECT payload_json FROM op_queue LIMIT 1", [], |row| {
+            conn.query_row(
+                "SELECT payload_json FROM op_queue WHERE kind = 'move'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .expect("one move");
+    assert!(payload.contains("\\Trash"), "{payload}");
+    shell.update(cx, |shell, cx| shell.undo_last(cx));
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, cx| {
+        assert_eq!(shell.inbox_list.read(cx).rows.len(), 1);
+    });
+}
+
+#[gpui::test]
+fn a_chosen_thread_is_read_but_the_first_one_stays_unread(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (services, _lock, db) = test_services(&dir).expect("services");
+    seed_mail(services.db()).expect("seed");
+    let unread = || -> i64 {
+        db.read(|conn| {
+            conn.query_row("SELECT count(*) FROM messages WHERE seen = 0", [], |row| {
                 row.get(0)
             })
         })
-        .expect("payload");
-    assert!(
-        payload.contains("\\Trash"),
-        "move targets \\Trash: {payload}"
-    );
+        .expect("unread")
+    };
+    let (shell, cx) = test_shell(cx, services.clone());
+    cx.run_until_parked();
+    assert_eq!(unread(), 2, "the app shows the newest thread by itself");
+
+    let list = shell.read_with(cx, |shell, _| shell.inbox_list.clone());
+    list.update(cx, |list, cx| list.select("thread-1".to_owned(), cx));
+    cx.run_until_parked();
+    assert_eq!(unread(), 0);
+
+    // Marked as unread, the open thread stays that way until it is chosen again.
+    shell.update(cx, |shell, cx| shell.toggle_read("thread-1", cx));
+    cx.run_until_parked();
+    assert_eq!(unread(), 2);
+    shell.update(cx, |shell, cx| shell.load_mailbox(cx));
+    cx.run_until_parked();
+    assert_eq!(unread(), 2);
 }
 
 #[gpui::test]
@@ -666,6 +757,38 @@ fn load_more_threads_expands_page_window(cx: &mut TestAppContext) {
     shell.read_with(cx, |shell, _| {
         assert_eq!(shell.mailbox_limit, 1500, "page window expanded again");
     });
+}
+
+#[gpui::test]
+fn files_and_pictures_are_attached_to_a_new_mail(cx: &mut TestAppContext) {
+    use crate::composer::{ComposeSheetEvent, OfferedFiles};
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (services, _lock, _db) = test_services(&dir).expect("services");
+    seed_mail(services.db()).expect("seed");
+    let (shell, cx) = test_shell(cx, services);
+    cx.run_until_parked();
+    shell.update(cx, |shell, cx| shell.new_compose(cx));
+    cx.run_until_parked();
+    let sheet = shell.read_with(cx, |shell, _| shell.compose_sheet.clone());
+
+    let plan = dir.path().join("plan.pdf");
+    std::fs::write(&plan, b"plan").expect("file");
+    let missing = dir.path().join("missing.pdf");
+    sheet.update(cx, |_, cx| {
+        let files = OfferedFiles::Paths(vec![plan, missing]);
+        cx.emit(ComposeSheetEvent::AttachFiles(files));
+    });
+    cx.run_until_parked();
+    let picture = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1, 2, 3]);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&picture));
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+
+    let names = sheet.read_with(cx, |sheet, _| {
+        let names = sheet.attachments().iter();
+        names.map(|file| file.filename.clone()).collect::<Vec<_>>()
+    });
+    assert_eq!(names, ["plan.pdf", "image.png"]);
 }
 
 // ---------------------------------------------------------------------------
@@ -733,10 +856,9 @@ fn run_search_empty_query_clears_hits(cx: &mut TestAppContext) {
 // 6. Calendar event CRUD: save creates cal_objects + cal_instances, delete removes
 // ---------------------------------------------------------------------------
 
-fn sample_event(calendar_id: i64) -> EventForm {
+pub(super) fn sample_event(calendar_id: i64) -> EventForm {
     let today = chrono::Local::now().date_naive();
     EventForm {
-        guests: String::new(),
         summary: "Dentist".to_owned(),
         location: "Berlin".to_owned(),
         description: "Consultation".into(),
@@ -767,7 +889,9 @@ fn editing_and_deleting_one_occurrence_preserves_siblings(cx: &mut TestAppContex
     let mut form = sample_event(calendar_id);
     let today = form.start_date;
     form.rec_custom = Some("FREQ=DAILY;COUNT=3".into());
-    shell.update(cx, |shell, cx| shell.save_calendar_event(&form, None, cx));
+    shell.update(cx, |shell, cx| {
+        shell.save_calendar_event_request(&SaveEventRequest::new(form.clone()), None, cx)
+    });
     cx.run_until_parked();
 
     let (id,rid):(i64,String)=db.read(|conn|conn.query_row("SELECT object_id,recurrence_id FROM cal_instances ORDER BY start_utc LIMIT 1 OFFSET 1",[],|row|Ok((row.get(0)?,row.get(1)?)))).expect("second occurrence");
@@ -785,16 +909,64 @@ fn editing_and_deleting_one_occurrence_preserves_siblings(cx: &mut TestAppContex
     form.rec_custom = None;
     shell.update(cx, |shell, cx| {
         shell.calendar_state.open_existing(id, Some(rid.clone()));
-        shell.save_calendar_event(&form, Some(id), cx);
+        shell.save_calendar_event_request(&SaveEventRequest::new(form.clone()), Some(id), cx);
     });
     cx.run_until_parked();
     assert_eq!(titles(), ["Dentist", "Changed", "Dentist"]);
     shell.update(cx, |shell, cx| {
         shell.calendar_state.open_existing(id, Some(rid));
-        shell.delete_calendar_event(id, cx);
+        shell.delete_calendar_event_request(id, DELETE, cx);
     });
     cx.run_until_parked();
     assert_eq!(titles(), ["Dentist", "Dentist"]);
+}
+
+#[gpui::test]
+fn moving_a_whole_series_from_a_later_occurrence_keeps_its_first_day(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (services, _lock, db) = test_services(&dir).expect("services");
+    seed_mail(services.db()).expect("seed");
+    let calendar_id = seed_calendar(services.db()).expect("calendar");
+    let (shell, cx) = test_shell(cx, services.clone());
+    cx.run_until_parked();
+
+    let mut form = sample_event(calendar_id);
+    form.rec_custom = Some("FREQ=DAILY;COUNT=3".into());
+    shell.update(cx, |shell, cx| {
+        shell.save_calendar_event_request(&SaveEventRequest::new(form.clone()), None, cx);
+    });
+    cx.run_until_parked();
+    let starts = || {
+        db.read(|conn| {
+            let sql = "SELECT object_id, recurrence_id, start_utc FROM cal_instances \
+                       ORDER BY start_utc";
+            let mut stmt = conn.prepare(sql)?;
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<(i64, String, i64)>>>()
+        })
+        .expect("instances")
+    };
+    let before = starts();
+    let (id, rid, _) = before[1].clone();
+
+    // The second day opens and moves by a quarter of an hour, for all events.
+    let day = form.start_date.succ_opt().expect("next day");
+    let later = |time: &str| format!("{}:15", &time[..2]);
+    (form.start_date, form.end_date) = (day, day);
+    form.start_time = later(&form.start_time);
+    form.end_time = later(&form.end_time);
+    let request = SaveEventRequest {
+        scope: Some(crate::calendar_ui::CalendarEditScope::All),
+        ..SaveEventRequest::new(form)
+    };
+    shell.update(cx, |shell, cx| {
+        shell.calendar_state.open_existing(id, Some(rid));
+        shell.save_calendar_event_request(&request, Some(id), cx);
+    });
+    cx.run_until_parked();
+    let moved: Vec<i64> = starts().iter().map(|row| row.2).collect();
+    let expected: Vec<i64> = before.iter().map(|row| row.2 + 15 * 60_000).collect();
+    assert_eq!(moved, expected);
 }
 
 #[gpui::test]
@@ -807,7 +979,9 @@ fn calendar_event_save_creates_object_and_instances(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     let form = sample_event(calendar_id);
-    shell.update(cx, |shell, cx| shell.save_calendar_event(&form, None, cx));
+    shell.update(cx, |shell, cx| {
+        shell.save_calendar_event_request(&SaveEventRequest::new(form.clone()), None, cx)
+    });
     cx.run_until_parked();
 
     // cal_objects row exists.
@@ -821,8 +995,11 @@ fn calendar_event_save_creates_object_and_instances(cx: &mut TestAppContext) {
         .expect("ics");
     let parsed = ferripost_dav::calendar::parse_calendar(&ics).expect("calendar");
     let event = parsed.children_named("VEVENT").next().expect("event");
-    assert_eq!(event.prop_value("LOCATION"), Some("Berlin"));
-    assert_eq!(event.prop_value("DESCRIPTION"), Some("Consultation"));
+    // Programs that do not know CONFERENCE find the address in place and notes.
+    let call = "https://meet.example.invalid/room";
+    assert_eq!(event.prop_text("LOCATION"), Some(format!("Berlin, {call}")));
+    let notes = event.prop_text("DESCRIPTION").expect("notes");
+    assert!(notes.starts_with("Consultation") && notes.contains(call));
     assert_eq!(
         event.prop_value("CONFERENCE"),
         Some("https://meet.example.invalid/room")
@@ -832,12 +1009,8 @@ fn calendar_event_save_creates_object_and_instances(cx: &mut TestAppContext) {
         ferripost_dav::calendar::read_alarms(event)[0].offset_seconds,
         -900
     );
-    assert!(
-        ferripost_dav::calendar::read_time(event.prop("DTSTART"), None)
-            .expect("start")
-            .tzid
-            .is_some()
-    );
+    let start = ferripost_dav::calendar::read_time(event.prop("DTSTART"), None).expect("start");
+    assert_eq!(start.tzid, form.tzid);
     // cal_instances row exists (materialized).
     let instance_count: i64 = db
         .read(|conn| conn.query_row("SELECT count(*) FROM cal_instances", [], |row| row.get(0)))
@@ -860,7 +1033,9 @@ fn calendar_event_save_creates_object_and_instances(cx: &mut TestAppContext) {
     let object_id: i64 = db
         .read(|conn| conn.query_row("SELECT id FROM cal_objects LIMIT 1", [], |row| row.get(0)))
         .expect("object id");
-    shell.update(cx, |shell, cx| shell.delete_calendar_event(object_id, cx));
+    shell.update(cx, |shell, cx| {
+        shell.delete_calendar_event_request(object_id, DELETE, cx)
+    });
     cx.run_until_parked();
 
     let object_count: i64 = db
@@ -1045,4 +1220,37 @@ fn ferris_cancel_ask_drops_task(cx: &mut TestAppContext) {
     shell.read_with(cx, |shell, _| {
         assert!(shell.ferris_task.is_none(), "ferris_task dropped");
     });
+}
+
+/// Every sync reloads the open thread. A reply that is being written must
+/// survive that, whether or not the thread itself changed.
+#[gpui::test]
+fn a_background_refresh_keeps_the_open_reply(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (services, _lock, db) = test_services(&dir).expect("services");
+    seed_mail(&db).expect("seed");
+    let (shell, cx) = test_shell(cx, services);
+    cx.run_until_parked();
+    shell.update(cx, |shell, cx| {
+        shell.open_inline_reply_for_thread("thread-1", crate::composer::ReplyMode::Reply, cx);
+    });
+    let (sheet, card) = shell.read_with(cx, |shell, cx| {
+        let sheet = shell.email_sheet.clone();
+        let card = sheet.read(cx).reply_card().expect("open reply");
+        (sheet, card)
+    });
+    let refresh = |cx: &mut gpui::VisualTestContext| {
+        shell.update(cx, |shell, cx| shell.load_mailbox(cx));
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, cx| {
+            let reply = shell.email_sheet.read(cx).reply_card();
+            assert_eq!(reply, Some(card.clone()));
+            assert_eq!(shell.inline_reply_thread.as_deref(), Some("thread-1"));
+            shell.email_sheet.clone()
+        })
+    };
+    assert_eq!(refresh(cx), sheet, "nothing changed, nothing is rebuilt");
+    db.write(|tx| tx.execute("UPDATE messages SET subject = 'New subject'", []))
+        .expect("change");
+    assert_ne!(refresh(cx), sheet);
 }

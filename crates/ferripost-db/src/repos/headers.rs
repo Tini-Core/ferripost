@@ -2,6 +2,8 @@
 //!
 //! Header storage, sender domain verification and remote-image policy.
 
+use std::collections::{HashMap, HashSet};
+
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Result;
@@ -127,9 +129,9 @@ fn collapse_ws(value: &str) -> String {
 
 /// A parsed header field (name + unfolded value).
 #[derive(Debug, Clone)]
-struct HeaderField {
-    name: String,
-    value: String,
+pub(super) struct HeaderField {
+    pub(super) name: String,
+    pub(super) value: String,
 }
 
 /// Parse a raw header block into fields.
@@ -140,7 +142,7 @@ struct HeaderField {
 /// their field with a single space across the FULL header block, before any
 /// field (e.g. the topmost `Authentication-Results`) is selected. Parsing
 /// stops at the first empty line (end of headers).
-fn parse_header_fields(raw: &str) -> Vec<HeaderField> {
+pub(super) fn parse_header_fields(raw: &str) -> Vec<HeaderField> {
     let cleaned = safe_header_text(raw);
     let normalized = cleaned.replace("\r\n", "\n").replace('\r', "\n");
     let mut fields: Vec<HeaderField> = Vec::new();
@@ -176,7 +178,7 @@ fn parse_header_fields(raw: &str) -> Vec<HeaderField> {
 
 /// Extract the domain part from an address value (strips `<>`, takes the
 /// part after the last `@`).
-fn domain_from_address(value: &str) -> Option<String> {
+pub(super) fn domain_from_address(value: &str) -> Option<String> {
     let cleaned = value.replace(['<', '>'], "");
     let cleaned = cleaned.trim();
     let at = cleaned.rfind('@')?;
@@ -219,7 +221,7 @@ fn aligned_domain(domain: Option<&str>, from_domain: &str) -> bool {
 
 /// One lexed token of an Authentication-Results value.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum AuthToken {
+pub(super) enum AuthToken {
     /// Bare word outside comments and quotes (may contain `key=value`).
     Word(String),
     /// Content of a quoted string (a potential property value).
@@ -236,7 +238,7 @@ enum AuthToken {
 /// `safe_header_text` substitutes for BiDi/control characters) taints the
 /// value and the caller fails closed. Non-ASCII chars also act as word
 /// separators so they can never glue themselves onto a property key.
-fn tokenize_auth_results(value: &str) -> (Vec<AuthToken>, bool) {
+pub(super) fn tokenize_auth_results(value: &str) -> (Vec<AuthToken>, bool) {
     let mut tokens: Vec<AuthToken> = Vec::new();
     let mut word = String::new();
     let mut quoted = String::new();
@@ -314,7 +316,7 @@ fn tokenize_auth_results(value: &str) -> (Vec<AuthToken>, bool) {
 
 /// One parsed `method=result` clause with its properties.
 #[derive(Debug)]
-struct AuthClause {
+pub(super) struct AuthClause {
     /// Lowercase method name, e.g. `dmarc`, `dkim`, `spf`.
     method: String,
     /// Lowercase result, e.g. `pass`, `fail`.
@@ -324,7 +326,7 @@ struct AuthClause {
 }
 
 impl AuthClause {
-    fn prop(&self, key: &str) -> Option<&str> {
+    pub(super) fn prop(&self, key: &str) -> Option<&str> {
         self.props
             .iter()
             .find(|(k, _)| k == key)
@@ -386,7 +388,7 @@ fn parse_auth_clause(tokens: &[&AuthToken]) -> Option<AuthClause> {
 
 /// Split lexed tokens into the `authserv-id` (first token before the first
 /// `;`) and the result clauses.
-fn parse_auth_results(tokens: &[AuthToken]) -> (Option<String>, Vec<AuthClause>) {
+pub(super) fn parse_auth_results(tokens: &[AuthToken]) -> (Option<String>, Vec<AuthClause>) {
     // The authserv-id is the first token; a leading `;` (or empty value)
     // means there is none.
     let authserv_id = match tokens.first() {
@@ -412,6 +414,109 @@ fn parse_auth_results(tokens: &[AuthToken]) -> (Option<String>, Vec<AuthClause>)
         clauses.push(clause);
     }
     (authserv_id, clauses)
+}
+
+/// Results the receiving server recorded, as written in the headers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReceivedChecks {
+    /// Lowercase result words such as `pass` or `softfail`.
+    pub spf: Option<String>,
+    pub dkim: Option<String>,
+    pub dmarc: Option<String>,
+    /// `X-Spam-Flag` or `X-Spam-Status` says yes.
+    pub spam_flag: bool,
+}
+
+/// Reads SPF, DKIM and DMARC from the topmost `Authentication-Results` header
+/// and the spam filter's verdict. These are hints for warnings; decisions that
+/// need a verified sender use [`is_sender_domain_verified`].
+pub fn received_checks(raw_headers: &str) -> ReceivedChecks {
+    let fields = parse_header_fields(raw_headers);
+    let mut checks = ReceivedChecks {
+        spam_flag: fields.iter().any(|field| {
+            let name = field.name.to_ascii_lowercase();
+            let value = field.value.to_ascii_lowercase();
+            matches!(name.as_str(), "x-spam-flag" | "x-spam-status")
+                && value
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .next()
+                    .is_some_and(|word| word == "yes")
+        }),
+        ..ReceivedChecks::default()
+    };
+    let Some(results) = fields
+        .iter()
+        .find(|field| field.name.eq_ignore_ascii_case("authentication-results"))
+    else {
+        return checks;
+    };
+    let (tokens, _) = tokenize_auth_results(&results.value);
+    let (_, clauses) = parse_auth_results(&tokens);
+    for clause in clauses {
+        let slot = match clause.method.as_str() {
+            "spf" => &mut checks.spf,
+            "dkim" => &mut checks.dkim,
+            "dmarc" => &mut checks.dmarc,
+            _ => continue,
+        };
+        // Several DKIM signatures: one that passes is enough.
+        if slot.is_none() || clause.result == "pass" {
+            *slot = Some(clause.result);
+        }
+    }
+    checks
+}
+
+/// How many recent messages [`own_authserv_ids`] looks at.
+const AUTHSERV_SAMPLE: i64 = 50;
+/// How many sender domains must share an id before it counts.
+const AUTHSERV_MIN_DOMAINS: usize = 3;
+
+/// The names under which the account's own mail server signs its
+/// `Authentication-Results`.
+///
+/// A provider stamps every message it delivers, so its id tops the headers of
+/// most mail from unrelated senders. A forged header only ever tops the mail
+/// of its own sender. Without enough mail to tell, the list is empty and no
+/// sender counts as verified.
+pub fn own_authserv_ids(db: &Connection, account_id: i64) -> Result<Vec<String>> {
+    let mut stmt = db.prepare_cached(
+        "SELECT m.from_addr, h.raw_headers
+         FROM messages m
+         JOIN folders f ON f.id = m.folder_id
+         JOIN message_header_details h ON h.message_id = m.id
+         WHERE m.account_id = ?1 AND m.from_addr IS NOT NULL
+           AND coalesce(f.special_use, '') NOT IN ('\\Sent', '\\Drafts', '\\Junk', '\\Trash')
+         ORDER BY m.id DESC LIMIT ?2",
+    )?;
+    let mut seen = 0usize;
+    let mut found: HashMap<String, (usize, HashSet<String>)> = HashMap::new();
+    let mut rows = stmt.query(params![account_id, AUTHSERV_SAMPLE])?;
+    while let Some(row) = rows.next()? {
+        seen += 1;
+        let Some(domain) = domain_from_address(&row.get::<_, String>(0)?) else {
+            continue;
+        };
+        let fields = parse_header_fields(&row.get::<_, String>(1)?);
+        let id = fields
+            .iter()
+            .find(|field| field.name.eq_ignore_ascii_case("authentication-results"))
+            .and_then(|field| parse_auth_results(&tokenize_auth_results(&field.value).0).0);
+        // Without an id the first token is already a result ("spf=pass").
+        if let Some(id) = id.filter(|id| !id.contains('=')) {
+            let entry = found.entry(id.to_lowercase()).or_default();
+            entry.0 += 1;
+            entry.1.insert(domain);
+        }
+    }
+    // Large providers spread one mailbox over several hosts.
+    Ok(found
+        .into_iter()
+        .filter(|(_, (count, domains))| {
+            domains.len() >= AUTHSERV_MIN_DOMAINS && count.saturating_mul(5) >= seen
+        })
+        .map(|(id, _)| id)
+        .collect())
 }
 
 /// Was the From domain of this message authenticated by the receiving

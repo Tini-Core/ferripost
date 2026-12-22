@@ -10,6 +10,7 @@ pub mod encryption_toggle;
 pub mod ferris_bar;
 pub mod from_picker;
 pub mod outgoing;
+pub mod parts;
 pub mod recipient_input;
 pub mod reply_card;
 pub mod reply_logic;
@@ -24,8 +25,9 @@ pub mod spell;
 mod compose_sheet_tests;
 
 pub use attachments::{
-    AddRejection, AttachmentSlots, AttachmentSource, FitResult, MAX_OUTGOING_ATTACHMENT_BYTES,
-    MAX_OUTGOING_ATTACHMENTS, NEW_MESSAGE_SLOT, OutgoingAttachment,
+    AddRejection, AttachProblem, AttachmentSlots, AttachmentSource, FitResult,
+    MAX_OUTGOING_ATTACHMENT_BYTES, MAX_OUTGOING_ATTACHMENTS, NEW_MESSAGE_SLOT, OfferedFiles,
+    OutgoingAttachment, read_offered,
 };
 pub use compose_sheet::{ComposeSheet, ComposeSheetEvent, RecipientField};
 pub use dictation_strip::{
@@ -58,11 +60,7 @@ pub use reply_logic::{
 pub use rich_document::{FontSizeStep, Format, RichDocument, TextRun};
 pub use rich_editor::RichEditorView;
 pub use rich_html::{escape_html, safe_href};
-pub use send_state::{
-    CancelResult, ComposerPhase, EchoState, ErrorRecovery, PendingSend, RestoredDraft,
-    SendQueueState, SentEcho, SentListItem, StagedArchive, UNDO_SEND_DEFAULT_SECS,
-    UNDO_SEND_MAX_SECS, echo_confirmed_by, mentions_attachment, undo_send_window,
-};
+pub use send_state::{ComposerPhase, RestoredDraft, mentions_attachment};
 pub use signature_view::{
     SignatureBlock, SignatureConfig, SignatureContent, SignatureImage, SignatureImagePos,
     SignatureImageShape, append_signature_text, render_signature_text,
@@ -94,6 +92,11 @@ impl ComposerEnv {
 
     pub fn palette(&self) -> &'static Palette {
         self.theme.palette(self.mode)
+    }
+
+    /// Colors and shapes for the shared controls.
+    pub fn look(&self) -> crate::ui_kit::Look {
+        crate::ui_kit::Look::new(self.theme, self.palette())
     }
 
     /// Bilingual UI copy from the shared `ferripost_core::i18n` table.

@@ -3,9 +3,8 @@ use ferripost_dav::calendar::{
     create_event_ics, parse_calendar, read_attendees, repo, update_ics,
 };
 use ferripost_dav::itip::{
-    DeliveryChannel, DeliveryState, RemoveCancelledOutcome, build_publish_ics_with_comment,
-    list_delivery, load_scheduling_info, record_mail_outcome, record_queued_mail,
-    record_schedule_status, remove_cancelled_event,
+    DeliveryChannel, DeliveryState, build_publish_ics, list_delivery, load_scheduling_info,
+    record_mail_outcome, record_queued_mail, record_schedule_status, remove_cancelled_event,
 };
 use ferripost_test_harness::TestDb;
 use rusqlite::params;
@@ -131,8 +130,7 @@ fn delivery_tracking_and_publish_comment_roundtrip() {
         "uid-del-1",
         &["Alice@Example.Invalid".into()],
         "REQUEST",
-        Some(42),
-        false,
+        42,
         1000,
     )
     .expect("queue");
@@ -157,15 +155,13 @@ fn delivery_tracking_and_publish_comment_roundtrip() {
     assert_eq!(rows[0].code.as_deref(), Some("250"));
 
     let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:uid-del-1\r\nDTSTART:20261220T100000Z\r\nDTEND:20261220T110000Z\r\nATTENDEE;SCHEDULE-STATUS=\"2.0;Success\":mailto:bob@example.invalid\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-    let updated = record_schedule_status(&db.conn, "uid-del-1", ics, 3000).expect("sched");
-    assert_eq!(updated, 1);
+    record_schedule_status(&db.conn, ics, 3000).expect("sched");
     let rows = list_delivery(&db.conn, "uid-del-1").expect("list");
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[1].channel, DeliveryChannel::Server);
     assert_eq!(rows[1].state, DeliveryState::Delivered);
 
-    let published =
-        build_publish_ics_with_comment(ics, 4000, Some("FYI for the team")).expect("pub");
+    let published = build_publish_ics(ics, 4000, Some("FYI for the team")).expect("pub");
     assert!(published.contains("METHOD:PUBLISH"));
     assert!(published.contains("COMMENT:FYI for the team"));
     assert!(!published.contains("ATTENDEE"));
@@ -192,14 +188,9 @@ fn scheduling_info_and_safe_cancel_removal() {
     )
     .expect("upsert");
 
-    let info = load_scheduling_info(
-        &db.conn,
-        cal.id,
-        Some(obj_id),
-        &["me@example.invalid".into()],
-    )
-    .expect("info")
-    .expect("some");
+    let info = load_scheduling_info(&db.conn, cal.id, Some(obj_id))
+        .expect("info")
+        .expect("some");
     assert_eq!(info.account_id, acc_id);
     assert!(!info.organizer_is_me);
     assert!(info.server_sends);
@@ -215,10 +206,7 @@ fn scheduling_info_and_safe_cancel_removal() {
             |r| r.get(0),
         )
         .expect("bad cancel");
-    assert_eq!(
-        remove_cancelled_event(&db.conn, bad_inv, 2000).expect("remove"),
-        RemoveCancelledOutcome::OrganizerMismatch
-    );
+    assert!(remove_cancelled_event(&db.conn, bad_inv, 2000).is_err());
 
     // Matching organizer succeeds and marks CANCEL invitation removed.
     let good_inv: i64 = db
@@ -231,10 +219,7 @@ fn scheduling_info_and_safe_cancel_removal() {
             |r| r.get(0),
         )
         .expect("good cancel");
-    assert_eq!(
-        remove_cancelled_event(&db.conn, good_inv, 2000).expect("remove"),
-        RemoveCancelledOutcome::Removed
-    );
+    remove_cancelled_event(&db.conn, good_inv, 2000).expect("remove");
     let state: String = db
         .conn
         .query_row(

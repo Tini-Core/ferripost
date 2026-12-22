@@ -12,10 +12,10 @@ use std::time::SystemTime;
 use ferripost_core::{AccountId, AppError, OrgPolicy};
 
 use super::plan::{
-    OutgoingRecipients, OutgoingSecuritySummary, PlanInput, ResolvedOutgoingPlan, SecurityMethod,
-    resolve_outgoing_plan,
+    OutgoingRecipients, OutgoingSecuritySummary, PlanInput, PlanPurpose, ResolvedOutgoingPlan,
+    SecurityMethod, resolve_outgoing_plan,
 };
-use super::{build_smime_encrypted_mail, build_smime_signed_mail};
+use super::{build_smime_encrypted_mail, build_smime_signed_mail, outgoing::push_header};
 use crate::mime;
 use crate::pgp::{self, keystore::PgpKeyStore};
 use crate::smime::{certstore::CertStore, encrypt_decrypt::OutgoingCipher, sign};
@@ -101,7 +101,15 @@ pub fn protect_envelope_with_policy(
         bcc_present: recipients.bcc_present(),
         smime_cipher: options.smime_cipher,
     };
-    let resolved = resolve_outgoing_plan(pgp_store, vault, cert_store, &input, policy, now)?;
+    let resolved = resolve_outgoing_plan(
+        pgp_store,
+        vault,
+        cert_store,
+        &input,
+        policy,
+        now,
+        PlanPurpose::Send,
+    )?;
     let plan_summary = resolved.summary.clone();
     let raw_bytes = build_protected_wire(resolved, &stripped, now)?;
     if !mime::has_strict_crlf(&raw_bytes) {
@@ -166,5 +174,10 @@ pub(crate) fn build_protected_wire(
         let signer = sign::signer_from_parts(cert, chain, private)?;
         return build_smime_signed_mail(mime_bytes, &signer, now, plan.autocrypt.as_deref());
     }
-    Ok(mime::to_crlf(mime_bytes))
+    let mut out = Vec::with_capacity(mime_bytes.len());
+    if let Some(autocrypt) = plan.autocrypt.as_deref() {
+        push_header(&mut out, "Autocrypt", autocrypt);
+    }
+    out.extend_from_slice(&mime::to_crlf(mime_bytes));
+    Ok(out)
 }

@@ -1,134 +1,120 @@
-//! CardDAV AddressBooksPanel rendered inside each CalDAV account card
+//! The address books of a calendar account.
 
+use crate::calendar_ui::hhmm;
 use ferripost_core::i18n::{self, StringKey, t};
-use gpui::{Context, Div, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
 
 use super::SettingsView;
 use super::events::{CalAccountCardView, SettingsAction};
-use super::rows::{MIN_FONT, switch_track};
+use super::rows::{small_switch, stack};
 use crate::theme::Palette;
 
 pub fn render_address_books_panel(
     view: &SettingsView,
     account: &CalAccountCardView,
-    p: &Palette,
+    p: &'static Palette,
     cx: &mut Context<SettingsView>,
 ) -> Div {
     let lang = view.state.language;
-    let acc_id = account.id;
-    let enabled = account.carddav_enabled;
-
-    let mut panel = div()
-        .debug_selector(move || format!("address-books-{acc_id}"))
-        .mt_2()
-        .pt_2()
-        .border_t_1()
-        .border_color(rgb(p.border))
-        .flex()
-        .flex_col()
-        .gap_1p5()
-        .child(
+    let id = account.id;
+    let on = account.carddav_enabled;
+    let row = |name: &str, note: Option<(String, u32)>| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_color(rgb(p.text))
+            .child(name.to_owned())
+            .children(note.map(|(text, color)| {
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(color))
+                    .child(text)
+            }))
+    };
+    let synced = account.carddav_last_sync.filter(|_| on).map(|at| {
+        let text = i18n::fmt(lang, StringKey::CardSynced, &[("time", &hhmm(at))]);
+        (text, p.text2)
+    });
+    let books: Vec<Div> = account
+        .address_books
+        .iter()
+        .filter(|_| on)
+        .map(|book| {
+            let (bid, enabled) = (book.id, book.enabled);
+            let count = enabled.then(|| {
+                let n = book.contact_count.to_string();
+                (i18n::fmt(lang, StringKey::CardCount, &[("n", &n)]), p.text3)
+            });
             div()
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap_2()
+                .gap(px(8.))
+                .py(px(2.))
                 .child(
-                    div()
-                        .text_size(px(MIN_FONT))
-                        .text_color(rgb(p.text2))
-                        .child(t(lang, StringKey::CardSync)),
-                )
-                .child(
-                    switch_track(p, view.state.theme, enabled, false)
-                        .id(("carddav-sync", acc_id as u64))
+                    small_switch(p, enabled)
+                        .id(("carddav-book", bid as u64))
+                        .debug_selector(move || format!("carddav-book-{bid}"))
                         .cursor_pointer()
-                        .debug_selector(move || format!("carddav-sync-{acc_id}"))
                         .on_click(cx.listener(move |v, _, _, cx| {
-                            if let Some(a) = v.cal_account_cards.iter_mut().find(|a| a.id == acc_id)
-                            {
-                                a.carddav_enabled = !enabled;
+                            for account in &mut v.cal_account_cards {
+                                for book in &mut account.address_books {
+                                    if book.id == bid {
+                                        book.enabled = !enabled;
+                                    }
+                                }
                             }
-                            cx.emit(SettingsAction::SetCardDavSync {
-                                account_id: acc_id,
+                            cx.emit(SettingsAction::SetAddressBookEnabled {
+                                addressbook_id: bid,
                                 enabled: !enabled,
                             });
                             cx.notify();
                         })),
-                ),
-        );
+                )
+                .child(row(&book.display_name, count))
+        })
+        .collect();
 
-    if let Some(err) = &account.carddav_error {
-        panel = panel.child(
+    stack()
+        .debug_selector(move || format!("address-books-{id}"))
+        .mt(px(8.))
+        .child(
             div()
-                .text_size(px(MIN_FONT))
-                .text_color(rgb(p.danger))
-                .child(err.clone()),
-        );
-    }
-
-    if enabled {
-        for book in &account.address_books {
-            let bid = book.id;
-            let b_en = book.enabled;
-            let count_txt = i18n::fmt(
-                lang,
-                StringKey::CardCount,
-                &[("n", &book.contact_count.to_string())],
-            );
-            panel = panel.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .pl_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(px(MIN_FONT))
-                                    .text_color(rgb(p.text))
-                                    .child(book.display_name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(MIN_FONT))
-                                    .text_color(rgb(p.text3))
-                                    .child(count_txt),
-                            ),
-                    )
-                    .child(
-                        switch_track(p, view.state.theme, b_en, false)
-                            .id(("carddav-book", bid as u64))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                for a in &mut v.cal_account_cards {
-                                    if let Some(b) =
-                                        a.address_books.iter_mut().find(|b| b.id == bid)
-                                    {
-                                        b.enabled = !b_en;
-                                    }
-                                }
-                                cx.emit(SettingsAction::SetAddressBookEnabled {
-                                    addressbook_id: bid,
-                                    enabled: !b_en,
-                                });
-                                cx.notify();
-                            })),
-                    ),
-            );
-        }
-        panel = panel.child(
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    small_switch(p, on)
+                        .id(("carddav-sync", id as u64))
+                        .debug_selector(move || format!("carddav-sync-{id}"))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            if let Some(account) =
+                                v.cal_account_cards.iter_mut().find(|a| a.id == id)
+                            {
+                                account.carddav_enabled = !on;
+                            }
+                            cx.emit(SettingsAction::SetCardDavSync {
+                                account_id: id,
+                                enabled: !on,
+                            });
+                            cx.notify();
+                        })),
+                )
+                .child(row(t(lang, StringKey::CardSync), synced)),
+        )
+        .child(stack().pl(px(4.)).children(books))
+        .children(
+            account
+                .carddav_error
+                .clone()
+                .filter(|_| on)
+                .map(|error| div().italic().text_color(rgb(p.danger)).child(error)),
+        )
+        .child(
             div()
-                .text_size(px(MIN_FONT))
+                .mt(px(2.))
                 .text_color(rgb(p.text3))
                 .child(t(lang, StringKey::CardNote)),
-        );
-    }
-
-    panel
+        )
 }

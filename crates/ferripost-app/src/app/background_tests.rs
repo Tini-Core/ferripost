@@ -64,6 +64,7 @@ fn test_services_with_platform(
         event_bus(),
         vault,
         lock.clone(),
+        dirs.root(),
         sink,
         picker,
     )?);
@@ -180,6 +181,17 @@ fn boot_live_runs_all_four_stages_in_order_and_disposes_cleanly() -> Result<(), 
     Ok(())
 }
 
+fn note(id: &str, title: &str, body: &str) -> ferripost_macos::notifications::NativeNotification {
+    ferripost_macos::notifications::NativeNotification {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        body: body.to_owned(),
+        subtitle: Some("Secret second line".to_owned()),
+        sound: false,
+        button: None,
+    }
+}
+
 // 2. Gated delivery: masked while locked, revealed when unlocked
 
 #[test]
@@ -189,26 +201,19 @@ fn deliver_notification_and_calendar_reminder_mask_when_locked_and_reveal_when_u
     let sink = Arc::new(RecordingNotificationSink::new());
     let (services, lock, _db) =
         test_services_with_platform(&dir, sink.clone(), Arc::new(StubFilePicker::default()))?;
-    let notice = ferripost_dav::calendar::ReminderNotice {
-        object_id: 7,
-        recurrence_id: None,
-        title: "Dentist".to_owned(),
-        body: "Tomorrow 10:00".to_owned(),
-        start_utc: 0,
-        all_day: false,
-        join_url: None,
-    };
 
     // Unlocked: real content reaches the sink for BOTH kinds.
     let mail = services.deliver_notification(
-        "m1",
         NotificationKind::Mail,
         false,
-        "Project X",
-        "Anna: hi",
+        note("m1", "Project X", "Anna: hi"),
     )?;
     assert!(!mail.masked);
-    let calendar = services.deliver_calendar_reminder("c1", false, &notice)?;
+    let calendar = services.deliver_notification(
+        NotificationKind::Calendar,
+        false,
+        note("c1", "Dentist", "Tomorrow 10:00"),
+    )?;
     assert!(!calendar.masked);
     let delivered = sink.delivered();
     assert_eq!(delivered.len(), 2);
@@ -220,30 +225,36 @@ fn deliver_notification_and_calendar_reminder_mask_when_locked_and_reveal_when_u
     enable_lock(&lock)?;
     assert!(lock.is_locked());
     services.deliver_notification(
-        "m2",
         NotificationKind::Mail,
         false,
-        "Secret subject",
-        "Secret sender",
+        note("m2", "Secret subject", "Secret sender"),
     )?;
-    services.deliver_calendar_reminder("c2", false, &notice)?;
+    services.deliver_notification(
+        NotificationKind::Calendar,
+        false,
+        note("c2", "Dentist", "Tomorrow 10:00"),
+    )?;
     let delivered = sink.delivered();
     assert_eq!(delivered.len(), 4);
     assert_eq!(delivered[2].title, "Ferripost");
-    assert_eq!(delivered[2].body, "New mail");
+    assert_eq!(delivered[2].body, "Neue E-Mail");
     assert_eq!(delivered[3].title, "Ferripost");
-    assert_eq!(delivered[3].body, "Upcoming reminder");
+    assert_eq!(delivered[3].body, "Anstehende Erinnerung");
     assert!(
         !delivered[2..].iter().any(|n| n.title.contains("Secret")
             || n.body.contains("Secret")
-            || n.title == "Dentist"),
+            || n.title == "Dentist"
+            || n.subtitle.is_some()),
         "no unmasked content while locked: {delivered:?}"
     );
 
     // Unlocked again: content flows once more.
     lock.unlock_with_password(Zeroizing::new("synthetic-password".to_owned()))?;
-    let mail =
-        services.deliver_notification("m3", NotificationKind::Mail, false, "Project X", "hi")?;
+    let mail = services.deliver_notification(
+        NotificationKind::Mail,
+        false,
+        note("m3", "Project X", "hi"),
+    )?;
     assert!(!mail.masked);
     Ok(())
 }
@@ -262,7 +273,7 @@ fn notification_authorization_cannot_bypass_an_intervening_lock() -> Result<(), 
         }
         fn deliver(&self, item: &NativeNotification) -> Result<(), AppError> {
             assert_eq!(item.title, "Ferripost");
-            assert_eq!(item.body, "New mail");
+            assert_eq!(item.body, "Neue E-Mail");
             Ok(())
         }
     }
@@ -275,7 +286,7 @@ fn notification_authorization_cannot_bypass_an_intervening_lock() -> Result<(), 
     assert!(sink.0.set(lock).is_ok());
     assert!(
         services
-            .deliver_notification("id", NotificationKind::Mail, false, "Subject", "Body")?
+            .deliver_notification(NotificationKind::Mail, false, note("id", "Subject", "Body"))?
             .masked
     );
     Ok(())
@@ -383,6 +394,8 @@ fn update_check_blocks_when_local_only_or_disabled_and_detects_newer_release()
             while !stop.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // On macOS an accepted socket stays non-blocking.
+                        stream.set_nonblocking(false).expect("blocking");
                         hits.fetch_add(1, Ordering::SeqCst);
                         let mut buf = [0_u8; 2048];
                         let _ = stream.read(&mut buf);
@@ -564,7 +577,8 @@ fn discovered_calendar_accepts_editor_clicks_after_theme_change(cx: &mut TestApp
     cx.simulate_keystrokes("m e e t");
     cx.dispatch_action(crate::shell::ToggleMode);
     cx.run_until_parked();
-    click(cx, "transparency-row");
+    click(cx, "event-show-as");
+    click(cx, "event-show-as-1");
     click(cx, "editor-save");
     let ics: String = db
         .read(|conn| conn.query_row("SELECT ics FROM cal_objects", [], |r| r.get(0)))
@@ -683,7 +697,7 @@ fn system_lock_hooks_unmount_live_shell_even_when_lock_event_lags(cx: &mut TestA
         assert_eq!(observer.try_recv(), Ok(AppEvent::LockChanged(true)));
         if lag {
             for _ in 0..100 {
-                services.events().publish(AppEvent::OutboxChanged);
+                services.events().publish(AppEvent::AnnotationsChanged);
             }
         }
         cx.run_until_parked();
@@ -716,7 +730,7 @@ fn lagged_shell_reloads_mailbox_without_another_mail_event(cx: &mut TestAppConte
         MessageId::try_from(id).expect("id"),
     ));
     for _ in 0..100 {
-        services.events().publish(AppEvent::OutboxChanged);
+        services.events().publish(AppEvent::AnnotationsChanged);
     }
     cx.run_until_parked();
     assert!(shell.read_with(cx, |s, cx| {
@@ -810,6 +824,7 @@ fn ferris_tokio_stream_preserves_history_and_local_protected_context(cx: &mut Te
             .expect("profile");
         db.write(|tx| {
             ferripost_db::repos::set_setting(tx, "ai.draftProfile", &profile.id)
+                .and_then(|()| ferripost_db::repos::set_setting(tx, "ai.draftModel", "test-model"))
                 .map_err(ferripost_db::DbError::into_rusqlite)
         })
         .expect("assign draft profile");

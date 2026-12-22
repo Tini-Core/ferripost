@@ -4,11 +4,13 @@
 //! - Repeat-password validation (`>= 6` chars, mismatch inline error)
 //! - `appLockAfter` segmented/selector UX (`0, 1, 5, 15, 60` min) + Change password
 
+use crate::corners::Corners as _;
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::{self, StringKey, t};
-use gpui::{Context, Div, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, Window, div, prelude::*, rgb};
 use zeroize::Zeroizing;
 
-use super::rows::{MIN_FONT, link_text, segment, segmented_track, setting_row, switch_track};
+use super::rows::{link_text, segment, segmented_track, setting_row, switch_track};
 use super::text_field::Edit;
 use super::{ConfigureLock, SettingsView};
 use crate::theme::Palette;
@@ -18,7 +20,7 @@ const MIN_LOCK_PASSWORD_LEN: usize = 6;
 
 pub fn render_app_lock_rows(
     view: &SettingsView,
-    p: &Palette,
+    p: &'static Palette,
     window: &Window,
     cx: &mut Context<SettingsView>,
 ) -> Vec<Div> {
@@ -52,11 +54,11 @@ pub fn render_app_lock_rows(
                 .w_full()
                 .px_2p5()
                 .py_1p5()
-                .rounded_md()
+                .corner(6.)
                 .border_1()
                 .border_color(rgb(if focused { p.accent } else { p.border }))
                 .bg(rgb(p.raised))
-                .text_size(px(MIN_FONT))
+                .fs_sm()
                 .text_color(rgb(if display.is_empty() { p.text3 } else { p.text }))
                 .cursor_text()
                 .on_click(move |_, window, _| window.focus(&focus))
@@ -92,7 +94,7 @@ pub fn render_app_lock_rows(
             .w_full()
             .mt_2()
             .p_2p5()
-            .rounded_md()
+            .corner(6.)
             .border_1()
             .border_color(rgb(p.border))
             .bg(rgb(p.content))
@@ -111,7 +113,7 @@ pub fn render_app_lock_rows(
             form = form.child(
                 div()
                     .debug_selector(|| "app-lock-error".into())
-                    .text_size(px(MIN_FONT))
+                    .fs_sm()
                     .text_color(rgb(p.danger))
                     .child(err.clone()),
             );
@@ -129,9 +131,9 @@ pub fn render_app_lock_rows(
                         .cursor_pointer()
                         .px_3()
                         .py_1()
-                        .rounded_md()
+                        .corner(6.)
                         .bg(rgb(p.accent))
-                        .text_size(px(MIN_FONT))
+                        .fs_sm()
                         .text_color(rgb(p.on_accent))
                         .on_click(cx.listener(|v, _, _, cx| {
                             submit_lock_password_form(v, cx);
@@ -172,7 +174,7 @@ pub fn render_app_lock_rows(
         false,
         s.focused_setting == "appLock",
         Some(
-            switch_track(p, s.theme, enabled, false)
+            switch_track(p, enabled, false)
                 .id("app-lock-switch")
                 .cursor_pointer()
                 .debug_selector(|| "app-lock-switch".into())

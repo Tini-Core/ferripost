@@ -60,6 +60,7 @@ if [ "$BUILT_HELPER" = true ]; then
   cp native/fm-helper/bin/ferripost-fm "$APP/Contents/Resources/ferripost-fm"
 fi
 cp build/icon.icns "$APP/Contents/Resources/icon.icns"
+cp -R resources/dictionaries "$APP/Contents/Resources/dictionaries"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

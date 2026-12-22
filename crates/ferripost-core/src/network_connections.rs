@@ -33,11 +33,21 @@ pub enum ConnectionStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkConnection {
     pub kind: ConnectionKind,
+    /// The name of the account or profile, empty for services of the app.
     pub label: String,
     pub host: String,
     pub scope: ConnectionScope,
     pub status: ConnectionStatus,
-    pub detail: String,
+    /// What an AI profile is used for.
+    pub tasks: Vec<NetworkTask>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetworkTask {
+    Sort,
+    Write,
+    Dictate,
+    Decide,
 }
 
 #[derive(Debug, Clone)]
@@ -59,7 +69,7 @@ pub struct AiConnectionInput {
     pub label: String,
     pub base_url: String,
     pub is_local: bool,
-    pub tasks: Vec<String>,
+    pub tasks: Vec<NetworkTask>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -91,7 +101,7 @@ pub fn build_network_connections(input: &NetworkConnectionsInput) -> Vec<Network
             },
             scope,
             status: ConnectionStatus::Active,
-            detail: "IMAP / SMTP".into(),
+            tasks: Vec::new(),
         });
         let oauth_host = match mail.provider.as_str() {
             "gmail" => Some("oauth2.googleapis.com"),
@@ -101,11 +111,11 @@ pub fn build_network_connections(input: &NetworkConnectionsInput) -> Vec<Network
         if let Some(host) = oauth_host {
             rows.push(NetworkConnection {
                 kind: ConnectionKind::OAuth,
-                label: format!("{} (OAuth)", mail.label),
+                label: mail.label.clone(),
                 host: host.into(),
                 scope: ConnectionScope::External,
                 status: ConnectionStatus::Active,
-                detail: "OAuth 2.0".into(),
+                tasks: Vec::new(),
             });
         }
     }
@@ -119,7 +129,7 @@ pub fn build_network_connections(input: &NetworkConnectionsInput) -> Vec<Network
             host,
             scope,
             status: ConnectionStatus::Active,
-            detail: "CalDAV / CardDAV".into(),
+            tasks: Vec::new(),
         });
     }
 
@@ -146,7 +156,7 @@ pub fn build_network_connections(input: &NetworkConnectionsInput) -> Vec<Network
             host,
             scope,
             status,
-            detail: ai.tasks.join(", "),
+            tasks: ai.tasks.clone(),
         });
     }
 
@@ -165,11 +175,11 @@ pub fn build_network_connections(input: &NetworkConnectionsInput) -> Vec<Network
     };
     rows.push(NetworkConnection {
         kind: ConnectionKind::Updates,
-        label: "Updates".into(),
+        label: String::new(),
         host: update_host,
         scope: ConnectionScope::External,
         status: update_status,
-        detail: "Release check".into(),
+        tasks: Vec::new(),
     });
 
     // Local embeddings model download
@@ -182,11 +192,11 @@ pub fn build_network_connections(input: &NetworkConnectionsInput) -> Vec<Network
     };
     rows.push(NetworkConnection {
         kind: ConnectionKind::Embeddings,
-        label: "Semantic search model".into(),
+        label: String::new(),
         host: "huggingface.co".into(),
         scope: ConnectionScope::External,
         status: emb_status,
-        detail: "ONNX".into(),
+        tasks: Vec::new(),
     });
 
     // PGP key lookup
@@ -197,17 +207,17 @@ pub fn build_network_connections(input: &NetworkConnectionsInput) -> Vec<Network
         _ => ConnectionStatus::OnDemand,
     };
     let pgp_host = if input.pgp_key_lookup == "wkd" {
-        "WKD (recipient domains)".into()
+        "WKD".into()
     } else {
         url_host(&input.pgp_keyserver).unwrap_or_else(|| "keys.openpgp.org".into())
     };
     rows.push(NetworkConnection {
         kind: ConnectionKind::PgpLookup,
-        label: "OpenPGP key lookup".into(),
+        label: String::new(),
         host: pgp_host,
         scope: ConnectionScope::External,
         status: pgp_status,
-        detail: input.pgp_key_lookup.clone(),
+        tasks: Vec::new(),
     });
 
     rows
@@ -245,13 +255,13 @@ mod tests {
                     label: "Ollama".into(),
                     base_url: "http://127.0.0.1:11434/v1".into(),
                     is_local: true,
-                    tasks: vec!["triage".into()],
+                    tasks: vec![NetworkTask::Sort],
                 },
                 AiConnectionInput {
                     label: "OpenRouter".into(),
                     base_url: "https://openrouter.ai/api/v1".into(),
                     is_local: false,
-                    tasks: vec!["draft".into()],
+                    tasks: vec![NetworkTask::Write],
                 },
             ],
             ..Default::default()

@@ -72,6 +72,14 @@ fn weekday_short(lang: Language, weekday: Weekday) -> &'static str {
     }
 }
 
+/// A weekday that stands alone: "Mon" / "Mo". German puts the dot only where
+/// a date follows.
+fn weekday_alone(lang: Language, weekday: Weekday) -> String {
+    weekday_short(lang, weekday)
+        .trim_end_matches('.')
+        .to_owned()
+}
+
 fn weekday_long(lang: Language, weekday: Weekday) -> &'static str {
     let i = weekday.num_days_from_monday() as usize;
     match lang {
@@ -94,6 +102,43 @@ fn month_long(lang: Language, month: u32) -> &'static str {
         Language::De => DE_MONTH_LONG[i],
         Language::En => EN_MONTH_LONG[i],
     }
+}
+
+/// "Monday 5 January 2026" / "Montag, 5. Januar 2026".
+pub fn format_full_date(lang: Language, day: NaiveDate) -> String {
+    let weekday = weekday_long(lang, day.weekday());
+    let date = format_long_date(lang, day);
+    match lang {
+        Language::En => format!("{weekday} {date}"),
+        Language::De => format!("{weekday}, {date}"),
+    }
+}
+
+/// "5 January 2026" / "5. Januar 2026".
+pub fn format_long_date(lang: Language, day: NaiveDate) -> String {
+    let month = month_long(lang, day.month());
+    match lang {
+        Language::En => format!("{} {month} {}", day.day(), day.year()),
+        Language::De => format!("{}. {month} {}", day.day(), day.year()),
+    }
+}
+
+/// "Mon, 5 Jan" / "Mo., 5. Jan."
+pub fn format_short_day(lang: Language, day: NaiveDate) -> String {
+    let weekday = weekday_short(lang, day.weekday());
+    let month = month_short(lang, day.month());
+    match lang {
+        Language::En => format!("{weekday}, {} {month}", day.day()),
+        Language::De => format!("{weekday}, {}. {month}", day.day()),
+    }
+}
+
+/// Name of a weekday, counted from Monday = 0.
+pub fn weekday_name(lang: Language, from_monday: u8) -> &'static str {
+    weekday_long(
+        lang,
+        Weekday::try_from(from_monday % 7).unwrap_or(Weekday::Mon),
+    )
 }
 
 /// `HH:MM` on the 24-hour clock, zero-padded — what both locales produce for
@@ -129,7 +174,7 @@ pub fn format_row_time(lang: Language, ts_ms: Option<i64>, now: DateTime<Local>)
         return hhmm(&d);
     }
     if now.timestamp_millis() - ts < 6 * 86_400_000 {
-        return weekday_short(lang, d.weekday()).to_owned();
+        return weekday_alone(lang, d.weekday());
     }
     match lang {
         Language::En => format!("{} {}", d.day(), month_short(lang, d.month())),
@@ -235,7 +280,7 @@ pub fn due_label(lang: Language, due: &str, now: DateTime<Local>) -> DueLabel {
             };
             if (2..7).contains(&days) {
                 return DueLabel {
-                    text: weekday_short(lang, date.weekday()).to_owned(),
+                    text: weekday_alone(lang, date.weekday()),
                     when,
                 };
             }
@@ -299,7 +344,7 @@ mod tests {
         );
         assert_eq!(
             format_row_time(Language::De, Some(three_days_ago.timestamp_millis()), now),
-            "Sa."
+            "Sa"
         );
         let last_month = at(2026, 6, 7, 9, 41);
         assert_eq!(
@@ -381,6 +426,6 @@ mod tests {
         assert_eq!(label("2026-13-40").text, "2026-13-40");
         let de = due_label(Language::De, "2026-07-08", now);
         assert_eq!(de.text, "Morgen");
-        assert_eq!(due_label(Language::De, "2026-07-09", now).text, "Do.");
+        assert_eq!(due_label(Language::De, "2026-07-09", now).text, "Do");
     }
 }

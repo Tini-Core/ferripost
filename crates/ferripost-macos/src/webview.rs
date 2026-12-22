@@ -30,6 +30,12 @@ use std::sync::Arc;
 use ferripost_core::AppError;
 
 #[cfg(target_os = "macos")]
+use placement::uncovered;
+pub use placement::{Placement, ViewRect};
+
+mod placement;
+
+#[cfg(target_os = "macos")]
 use objc2::rc::Retained;
 #[cfg(target_os = "macos")]
 use objc2_web_kit::WKContentRuleList;
@@ -263,26 +269,53 @@ impl NativeWkWebViewBridge {
         }
     }
 
-    /// Sizes and positions the mounted native web view.
+    /// Puts the mounted web view where the interface wants it. Costs nothing
+    /// when the placement did not change.
     ///
     /// Fails closed with `Err(AppError::Unavailable)` when no web view is
     /// mounted (or on non-macOS platforms).
-    pub fn set_frame(&mut self, x: f64, y: f64, width: f64, height: f64) -> Result<(), AppError> {
+    pub fn place(&self, placement: &Placement) -> Result<(), AppError> {
         #[cfg(target_os = "macos")]
         {
-            match &self.native {
-                Some(mounted) => {
-                    mounted.set_frame(x, y, width, height);
-                    Ok(())
-                }
-                None => Err(AppError::Unavailable),
-            }
+            let mounted = self.native.as_ref().ok_or(AppError::Unavailable)?;
+            mounted.place(placement);
+            Ok(())
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (x, y, width, height);
+            let _ = placement;
             Err(AppError::Unavailable)
         }
+    }
+
+    /// Whether the web view is still loading the document or its images.
+    #[cfg(target_os = "macos")]
+    pub fn is_loading(&self) -> bool {
+        self.native
+            .as_ref()
+            .is_some_and(macos::MountedWebView::is_loading)
+    }
+
+    /// The height of the mail at the current width. `None` when no web view
+    /// is mounted or it can't tell.
+    #[cfg(target_os = "macos")]
+    pub fn content_height(&self) -> impl Future<Output = Option<f64>> + use<> {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        if let Some(mounted) = &self.native {
+            mounted.measure(send);
+        }
+        async move { receive.await.ok().flatten() }
+    }
+
+    /// A picture (TIFF) of a part of the mail, for the time in which the web
+    /// view itself has to make room. `area` is relative to the mail.
+    #[cfg(target_os = "macos")]
+    pub fn snapshot(&self, area: ViewRect) -> impl Future<Output = Option<Vec<u8>>> + use<> {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        if let Some(mounted) = &self.native {
+            mounted.snapshot(area, send);
+        }
+        async move { receive.await.ok().flatten() }
     }
 
     /// Compile without pumping a nested AppKit run loop inside GPUI paint.
@@ -441,10 +474,10 @@ mod tests {
     }
 
     #[test]
-    fn set_frame_fails_closed_when_not_mounted() {
-        let mut bridge = NativeWkWebViewBridge::new(config());
+    fn placing_fails_closed_when_not_mounted() {
+        let bridge = NativeWkWebViewBridge::new(config());
         assert!(matches!(
-            bridge.set_frame(0.0, 0.0, 100.0, 100.0),
+            bridge.place(&Placement::default()),
             Err(AppError::Unavailable)
         ));
     }

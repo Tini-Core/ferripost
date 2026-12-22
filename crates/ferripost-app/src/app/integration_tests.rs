@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ferripost_core::{
-    AccountId, AppError, AppServices, EventBus, FolderId, MessageId, SecurityService, SettingsKey,
-    SettingsValue,
+    AccountId, AppError, AppServices, EventBus, FolderId, Language, MessageId, SecurityService,
+    SettingsKey, SettingsValue,
 };
 use ferripost_db::DbHandle;
 use ferripost_db::repos;
@@ -30,8 +30,7 @@ use zeroize::Zeroizing;
 use crate::app::menus::key_bindings;
 use crate::app::runtime::{AppDataDirs, DB_KEY_LABEL, app_lock_manager};
 use crate::app::services::{
-    LiveAppServices, NotificationKind, gate_calendar_reminder, gate_notification,
-    load_or_create_db_key,
+    LiveAppServices, NotificationKind, gate_notification, load_or_create_db_key,
 };
 use crate::app::startup::{
     BackgroundStage, BackgroundStageId, SchedulerSnapshot, StartupBackgroundScheduler,
@@ -39,8 +38,7 @@ use crate::app::startup::{
 };
 use crate::composer::ComposerEnv;
 use crate::keyboard::{
-    EscapeCascade, GoCalendar, GoFerris, GoInbox, GoTasks, GoWaiting, NewCompose, OpenPalette,
-    OpenSettings,
+    EscapeCascade, GoCalendar, GoFerris, GoInbox, GoTasks, GoWaiting, NewCompose, OpenSettings,
 };
 use crate::settings_ui::rows::SettingsPageId;
 use crate::shell::{Shell, ShellView};
@@ -97,6 +95,7 @@ fn test_services(dir: &TempDir) -> Result<TestServices, AppError> {
         event_bus(),
         vault,
         lock.clone(),
+        dirs.root(),
     )?);
     Ok((services, lock, db))
 }
@@ -209,13 +208,13 @@ fn hybrid_tls_provider_installs_idempotently_with_pq_group_first() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn harness_db_applies_all_57_migrations_and_seeds() -> Result<(), AppError> {
+fn harness_db_applies_all_migrations_and_seeds() -> Result<(), AppError> {
     let mut db = TestDb::open_in_memory().map_err(|_| AppError::Unavailable)?;
     let version: u32 = db
         .conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|_| AppError::Unavailable)?;
-    assert_eq!(version, 57, "all 57 migrations applied");
+    assert_eq!(version, 58, "all migrations applied");
     let account = db
         .seed_account("synthetic")
         .map_err(|_| AppError::Unavailable)?;
@@ -338,36 +337,62 @@ fn notification_gate_masks_mail_and_calendar_while_locked() -> Result<(), AppErr
     let (_services, lock, _db) = test_services(&dir)?;
 
     // Unlocked: content passes through for both kinds.
-    let mail = gate_notification(&lock, false, NotificationKind::Mail, "Subject", "Body");
+    let mail = gate_notification(
+        &lock,
+        Language::En,
+        false,
+        NotificationKind::Mail,
+        "Subject",
+        "Body",
+    );
     assert!(!mail.masked);
     assert_eq!(mail.title, "Subject");
-    let notice = ferripost_dav::calendar::ReminderNotice {
-        object_id: 1,
-        recurrence_id: None,
-        title: "Dentist".to_owned(),
-        body: "Tomorrow 10:00".to_owned(),
-        start_utc: 0,
-        all_day: false,
-        join_url: None,
-    };
-    let calendar = gate_calendar_reminder(&lock, false, &notice);
+    let calendar = gate_notification(
+        &lock,
+        Language::En,
+        false,
+        NotificationKind::Calendar,
+        "Dentist",
+        "Tomorrow 10:00",
+    );
     assert!(!calendar.masked);
     assert_eq!(calendar.title, "Dentist");
 
     // Locked mail and calendar reminders both use the placeholder.
     enable_lock(&lock)?;
     assert!(lock.is_locked());
-    let mail = gate_notification(&lock, false, NotificationKind::Mail, "Subject", "Body");
+    let mail = gate_notification(
+        &lock,
+        Language::En,
+        false,
+        NotificationKind::Mail,
+        "Subject",
+        "Body",
+    );
     assert!(mail.masked);
     assert_eq!(mail.title, "Ferripost");
-    let calendar = gate_calendar_reminder(&lock, false, &notice);
+    let calendar = gate_notification(
+        &lock,
+        Language::En,
+        false,
+        NotificationKind::Calendar,
+        "Dentist",
+        "Tomorrow 10:00",
+    );
     assert!(calendar.masked, "calendar reminders are masked too");
     assert_eq!(calendar.title, "Ferripost");
 
     // The hide-content setting masks even while unlocked.
     lock.unlock_with_password(Zeroizing::new("synthetic-password".to_owned()))?;
     assert!(!lock.is_locked());
-    let hidden = gate_notification(&lock, true, NotificationKind::Mail, "Subject", "Body");
+    let hidden = gate_notification(
+        &lock,
+        Language::En,
+        true,
+        NotificationKind::Mail,
+        "Subject",
+        "Body",
+    );
     assert!(hidden.masked);
     Ok(())
 }
@@ -564,10 +589,12 @@ fn shell_navigates_all_views_overlays_and_themes(cx: &mut TestAppContext) {
     }
     assert_eq!(SettingsPageId::ALL.len(), 7, "all seven settings pages");
 
-    // Back to the inbox, then the palette overlay drives overlay_active.
+    // Back to the inbox. A click on the search field opens the palette, which
+    // drives overlay_active.
     cx.dispatch_action(GoInbox);
     cx.run_until_parked();
-    cx.dispatch_action(OpenPalette);
+    let search = cx.debug_bounds("topbar-search").expect("search field");
+    cx.simulate_click(search.center(), gpui::Modifiers::default());
     cx.run_until_parked();
     shell.read_with(cx, |shell, cx| {
         assert!(shell.overlay_active(cx), "palette open => overlay_active");
@@ -635,8 +662,6 @@ fn shell_shows_onboarding_without_accounts(cx: &mut TestAppContext) {
 
 #[test]
 fn single_keys_suppresses_character_chords_only() {
-    // The binding table drops exactly the three character chords.
-    assert_eq!(key_bindings(true).len(), key_bindings(false).len() + 3);
     // The same predicate the help overlay uses (WCAG 2.1.4).
     assert!(crate::keyboard::key_allowed("/", true));
     assert!(!crate::keyboard::key_allowed("/", false));
@@ -830,7 +855,7 @@ fn app_runtime_persists_tofu_pins_pgp_and_smime_stores_across_restart() -> Resul
         .db()
         .read(|conn| conn.pragma_query_value(None, "user_version", |r| r.get(0)))
         .map_err(|_| AppError::Unavailable)?;
-    assert_eq!(version, 57, "SQLCipher user_version stays 57");
+    assert_eq!(version, 58, "SQLCipher user_version stays");
     Ok(())
 }
 
@@ -849,7 +874,7 @@ fn live_shell_keyboard_and_data_in_both_themes(cx: &mut TestAppContext) {
         tx.execute("INSERT INTO cal_instances(object_id,calendar_id,start_utc,end_utc,summary) VALUES(9,7,?1,?2,'Test')",[now,now+60000])?;
         Ok(())
     }).expect("seed calendar");
-    cx.update(|cx| cx.bind_keys(key_bindings(true)));
+    cx.update(|cx| cx.bind_keys(key_bindings()));
     let (shell, cx) = cx.add_window_view(|window, cx| {
         let shell = Shell::with_services(
             cx,
@@ -914,12 +939,10 @@ fn live_shell_keyboard_and_data_in_both_themes(cx: &mut TestAppContext) {
             sheet.send(cx);
         });
         cx.run_until_parked();
-        compose.update(cx, |sheet, cx| {
+        compose.update(cx, |sheet, _| {
             // Wave 5C: send enqueues a real outbox row (the seeded account
             // exists), so no blocker and the undo countdown starts.
             assert_eq!(sheet.last_send_blocked(), None);
-            assert!(sheet.send_queue().pending().is_some());
-            sheet.discard(cx);
             assert!(sheet.subject().is_empty());
         });
         cx.run_until_parked();
@@ -942,7 +965,7 @@ fn live_shell_keyboard_and_data_in_both_themes(cx: &mut TestAppContext) {
             ("m", "month-grid"),
             ("d", "time-grid"),
             ("w", "time-grid"),
-            ("n", "editor-slot"),
+            ("n", "event-editor"),
         ] {
             cx.simulate_keystrokes(key);
             cx.run_until_parked();
@@ -1096,12 +1119,7 @@ fn undo_send_countdown_lives_in_the_toast_host(cx: &mut TestAppContext) {
         shell
     });
     cx.run_until_parked();
-    // Isolate the countdown flow from unrelated setup toasts (a failing
-    // background read pushes a "sync failed" info toast at startup).
-    shell.update(cx, |s, _| {
-        s.toasts.current = None;
-        s.toasts.queue.clear();
-    });
+    shell.read_with(cx, |s, _| assert_eq!(s.toasts.current, None));
 
     // Queue a real send through the composer (the seeded account exists).
     cx.dispatch_action(NewCompose);
@@ -1116,16 +1134,6 @@ fn undo_send_countdown_lives_in_the_toast_host(cx: &mut TestAppContext) {
             });
         sheet.send(cx);
     });
-    cx.run_until_parked();
-    compose.read_with(cx, |sheet, _| {
-        assert!(
-            sheet.send_queue().pending().is_some(),
-            "the send is inside its undo window"
-        );
-    });
-
-    // The ticker reconciles the pending send into a countdown toast.
-    shell.update(cx, |s, cx| s.tick_toasts(cx));
     cx.run_until_parked();
     assert!(
         cx.debug_bounds("toast-host").is_some(),
@@ -1146,18 +1154,22 @@ fn undo_send_countdown_lives_in_the_toast_host(cx: &mut TestAppContext) {
     let send_now = cx.debug_bounds("toast-secondary").expect("send now");
     cx.simulate_click(send_now.center(), gpui::Modifiers::default());
     cx.run_until_parked();
-    compose.read_with(cx, |sheet, _| {
-        assert!(
-            sheet.send_queue().pending().is_none(),
-            "send now finished the undo window"
-        );
-    });
-    shell.update(cx, |s, cx| s.tick_toasts(cx));
-    cx.run_until_parked();
+    let wait: i64 = services
+        .db()
+        .read(|conn| {
+            conn.query_row("SELECT send_at - created_at FROM outbox", [], |row| {
+                row.get(0)
+            })
+        })
+        .expect("outbox row");
+    assert!(wait < 30_000, "the mail no longer waits for its undo time");
     shell.read_with(cx, |s, _| {
         assert!(
-            s.toasts.current.is_none(),
-            "the toast queue is empty after send now (debug_bounds keeps stale entries)"
+            s.toasts
+                .current
+                .as_ref()
+                .is_some_and(|toast| toast.countdown.is_none()),
+            "the countdown is over"
         );
     });
 }

@@ -1,8 +1,7 @@
 //! The add-account dialog: a standalone
 //! modal reusable from Settings → Accounts for Gmail/Microsoft (browser
 //! OAuth — Ferripost never sees the password) and generic IMAP account addition
-//! with host/port/SMTP/password, sync range, validation and a cancel-OAuth
-//! button.
+//! with host/port/SMTP/password, sync range and validation.
 //!
 //! The dialog emits events; the host performs the IPC and pushes results
 //! back. Passwords travel as [`Zeroizing`]`<String>` and every `Debug` impl
@@ -15,6 +14,7 @@ use ferripost_core::i18n::StringKey;
 use gpui::{Context, FocusHandle, actions};
 use zeroize::Zeroizing;
 
+use super::onboarding_wizard::ImapConnectForm;
 use crate::composer::ComposerEnv;
 
 actions!(ferripost, [AddAccountSubmit, AddAccountClose]);
@@ -93,35 +93,6 @@ impl AddAccountError {
     }
 }
 
-/// The validated IMAP form emitted to the host. The password travels as
-/// [`Zeroizing`]`<String>`; the `Debug` impl redacts it.
-#[derive(Clone, Eq, PartialEq)]
-pub struct ImapAccountForm {
-    pub account_name: String,
-    pub email: String,
-    pub password: Zeroizing<String>,
-    pub imap_host: String,
-    pub imap_port: u16,
-    pub smtp_host: String,
-    pub smtp_port: u16,
-    pub sync_days: Option<u32>,
-}
-
-impl std::fmt::Debug for ImapAccountForm {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ImapAccountForm")
-            .field("account_name", &self.account_name)
-            .field("email", &self.email)
-            .field("password", &"<redacted>")
-            .field("imap_host", &self.imap_host)
-            .field("imap_port", &self.imap_port)
-            .field("smtp_host", &self.smtp_host)
-            .field("smtp_port", &self.smtp_port)
-            .field("sync_days", &self.sync_days)
-            .finish()
-    }
-}
-
 /// Validates the IMAP fields (port of the dialog's submit gating).
 #[allow(clippy::too_many_arguments)]
 pub fn validate_imap_form(
@@ -133,7 +104,7 @@ pub fn validate_imap_form(
     smtp_host: &str,
     smtp_port: &str,
     sync_days: Option<u32>,
-) -> Result<ImapAccountForm, AddAccountError> {
+) -> Result<ImapConnectForm, AddAccountError> {
     let account_name = account_name.trim();
     if account_name.is_empty() {
         return Err(AddAccountError::AccountNameRequired);
@@ -160,7 +131,7 @@ pub fn validate_imap_form(
             .filter(|p| *p > 0)
             .ok_or(AddAccountError::PortInvalid)
     };
-    Ok(ImapAccountForm {
+    Ok(ImapConnectForm {
         account_name: account_name.to_owned(),
         email: email.to_owned(),
         password: Zeroizing::new(password.to_owned()),
@@ -181,11 +152,9 @@ pub enum AddAccountEvent {
         account_name: String,
         sync_days: Option<u32>,
     },
-    /// The cancel-OAuth button while the browser flow waits.
-    CancelOAuth,
     /// IMAP: connect with the validated form.
-    SubmitImap(ImapAccountForm),
-    /// Close the dialog.
+    SubmitImap(ImapConnectForm),
+    /// The dialog closed. A login that still waits for the browser ends.
     Close,
 }
 
@@ -202,7 +171,6 @@ impl std::fmt::Debug for AddAccountEvent {
                 .field("account_name", account_name)
                 .field("sync_days", sync_days)
                 .finish(),
-            Self::CancelOAuth => f.write_str("CancelOAuth"),
             Self::SubmitImap(form) => f.debug_tuple("SubmitImap").field(form).finish(),
             Self::Close => f.write_str("Close"),
         }
@@ -215,8 +183,6 @@ pub struct AddAccountDialog {
     pub(crate) env: ComposerEnv,
     focus: FocusHandle,
     inputs: [FocusHandle; 7],
-    /// The field Tab moves to next (`cycle_focus`).
-    tab_index: usize,
     open: bool,
     provider: AccountKind,
     account_name: String,
@@ -227,6 +193,8 @@ pub struct AddAccountDialog {
     smtp_host: String,
     smtp_port: String,
     sync_range: SyncRange,
+    /// The list of ranges is open.
+    sync_open: bool,
     busy: bool,
     error: Option<String>,
 }
@@ -241,7 +209,6 @@ impl AddAccountDialog {
             env,
             focus: cx.focus_handle(),
             inputs: std::array::from_fn(|_| cx.focus_handle()),
-            tab_index: 0,
             open: false,
             provider: AccountKind::Gmail,
             account_name: String::new(),
@@ -252,6 +219,7 @@ impl AddAccountDialog {
             smtp_host: String::new(),
             smtp_port: "465".to_owned(),
             sync_range: SyncRange::Default,
+            sync_open: false,
             busy: false,
             error: None,
         }
@@ -295,6 +263,7 @@ impl AddAccountDialog {
         self.smtp_host.clear();
         self.smtp_port = "465".to_owned();
         self.sync_range = SyncRange::Default;
+        self.sync_open = false;
         self.busy = false;
         self.error = None;
         cx.emit(AddAccountEvent::Close);
@@ -303,7 +272,7 @@ impl AddAccountDialog {
 
     pub fn set_provider(&mut self, provider: AccountKind, cx: &mut Context<Self>) {
         self.provider = provider;
-        self.tab_index = 0;
+        self.sync_open = false;
         self.error = None;
         cx.notify();
     }
@@ -337,6 +306,7 @@ impl AddAccountDialog {
     }
     pub fn set_sync_range(&mut self, range: SyncRange, cx: &mut Context<Self>) {
         self.sync_range = range;
+        self.sync_open = false;
         cx.notify();
     }
 
@@ -397,13 +367,6 @@ impl AddAccountDialog {
         }
     }
 
-    /// The cancel-OAuth button while the browser flow waits.
-    pub fn cancel_oauth(&mut self, cx: &mut Context<Self>) {
-        self.busy = false;
-        cx.emit(AddAccountEvent::CancelOAuth);
-        cx.notify();
-    }
-
     /// Tab cycles the focus through the visible form fields (Shift+Tab runs
     /// backwards). OAuth providers show only the account-name field; the
     /// IMAP form shows all seven.
@@ -417,12 +380,13 @@ impl AddAccountDialog {
             AccountKind::Imap => self.inputs.len(),
             _ => 1,
         };
-        self.tab_index = if backwards {
-            (self.tab_index + count - 1) % count
-        } else {
-            (self.tab_index + 1) % count
+        let fields = &self.inputs[..count];
+        let next = match fields.iter().position(|field| field.is_focused(window)) {
+            Some(i) if backwards => (i + count - 1) % count,
+            Some(i) => (i + 1) % count,
+            None => 0,
         };
-        window.focus(&self.inputs[self.tab_index]);
+        window.focus(&fields[next]);
         cx.notify();
     }
 
@@ -518,6 +482,25 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, _| assert!(first.is_focused(window)));
 
+        // Tab goes on from the field that was clicked.
+        let host = cx.debug_bounds("add-account-field-3").expect("server");
+        cx.simulate_click(host.center(), gpui::Modifiers::default());
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        let port = view.read_with(cx, |d, _| d.inputs[4].clone());
+        cx.update(|window, _| assert!(port.is_focused(window)));
+
+        // The range is picked from the list.
+        for selector in ["add-account-sync", "add-account-sync-3"] {
+            let area = cx.debug_bounds(selector).expect(selector);
+            cx.simulate_click(area.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            view.read_with(cx, |d, _| d.sync_range()),
+            SyncRange::Days365
+        );
+
         // Click outside the card closes the dialog.
         let scrim = cx.debug_bounds("add-account-scrim").expect("scrim");
         let corner = scrim.origin + gpui::point(gpui::px(8.), gpui::px(8.));
@@ -563,12 +546,13 @@ mod tests {
                 }]
             );
             assert!(view.read_with(cx, |d, _| d.busy()));
-            assert!(cx.debug_bounds("add-account-cancel-oauth").is_some());
-            // Cancel OAuth stops the wait.
-            view.update(cx, |d, cx| d.cancel_oauth(cx));
+            // Cancel stops the wait and closes the dialog.
+            let cancel = cx.debug_bounds("add-account-cancel").expect("cancel");
+            cx.simulate_click(cancel.center(), gpui::Modifiers::default());
             cx.run_until_parked();
-            assert_eq!(events.borrow().last(), Some(&AddAccountEvent::CancelOAuth));
-            assert!(!view.read_with(cx, |d, _| d.busy()));
+            assert_eq!(events.borrow().last(), Some(&AddAccountEvent::Close));
+            assert!(!view.read_with(cx, |d, _| d.busy() || d.is_open()));
+            view.update(cx, |d, cx| d.open(cx));
 
             // IMAP: invalid then valid.
             view.update(cx, |d, cx| {

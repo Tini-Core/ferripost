@@ -1,13 +1,13 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::{Mode, Theme};
 use chrono::{Local, NaiveDate, TimeZone};
 use ferripost_core::{Language, MeetingRoom};
 use ferripost_dav::itip::{
-    DeliveryChannel, DeliveryState, EventInvitationLink, EventSchedulingInfo, GuestDelivery,
+    self, DeliveryChannel, DeliveryState, EventInvitationLink, EventSchedulingInfo, GuestDelivery,
 };
-use gpui::TestAppContext;
+use gpui::{Task, TestAppContext};
 
 use super::*;
 use crate::reader::ReaderEnv;
@@ -23,7 +23,6 @@ fn test_env() -> ReaderEnv {
 
 fn base_form() -> EventForm {
     EventForm {
-        guests: String::new(),
         summary: "Sync".into(),
         location: "Room A".into(),
         description: "Line one\nLine two".into(),
@@ -39,6 +38,22 @@ fn base_form() -> EventForm {
         rec_custom: None,
         alarm: AlarmChoice::Minutes(15),
         transparency: Transparency::Opaque,
+    }
+}
+
+fn own_scheduling_info() -> EventSchedulingInfo {
+    EventSchedulingInfo {
+        account_id: 1,
+        server_sends: false,
+        server_host: None,
+        own_address: Some("me@example.invalid".into()),
+        my_addresses: ["me@example.invalid".to_owned()].into(),
+        organizer_is_me: true,
+        send_waiting: false,
+        delivery: Vec::new(),
+        answers: Vec::new(),
+        proposals: Vec::new(),
+        invitation: None,
     }
 }
 
@@ -149,21 +164,13 @@ fn organizer_tools_send_preview_role_toggle_tally_and_prompts(cx: &mut TestAppCo
         .on_save_request(move |req, _, _| {
             saved_clone.set(req.notify_attendees);
         })
-        .on_remind_attendee(|_, _, _| {})
+        .on_remind_guests(|_, _, _, _| {})
         .on_publish_event(|_, _, _, _| {})
     });
 
     view.update(cx, |ed, cx| {
         ed.set_scheduling_info(
             Some(EventSchedulingInfo {
-                account_id: 1,
-                auto_schedule: false,
-                server_sends: false,
-                server_host: None,
-                own_address: Some("me@example.invalid".into()),
-                my_addresses: vec!["me@example.invalid".into()],
-                organizer_is_me: true,
-                send_waiting: false,
                 delivery: vec![GuestDelivery {
                     uid: "u1".into(),
                     recipient: "bob@example.invalid".into(),
@@ -176,9 +183,7 @@ fn organizer_tools_send_preview_role_toggle_tally_and_prompts(cx: &mut TestAppCo
                     updated_at: 1000,
                     reminded_at: None,
                 }],
-                answers: Vec::new(),
-                proposals: Vec::new(),
-                invitation: None,
+                ..own_scheduling_info()
             }),
             cx,
         );
@@ -189,16 +194,7 @@ fn organizer_tools_send_preview_role_toggle_tally_and_prompts(cx: &mut TestAppCo
             }],
             cx,
         );
-        ed.set_availability(
-            vec![PersonAvailability {
-                email: "me@example.invalid".into(),
-                label: "me".into(),
-                is_self: true,
-                status: AvailabilityStatus::Ok,
-                busy: Vec::new(),
-            }],
-            cx,
-        );
+        ed.set_busy_loader(Rc::new(|_, _| Task::ready(Ok(BusyTimes::default()))), cx);
     });
     cx.run_until_parked();
 
@@ -210,7 +206,7 @@ fn organizer_tools_send_preview_role_toggle_tally_and_prompts(cx: &mut TestAppCo
 
     // Toggle role REQ -> OPT.
     view.update(cx, |ed, cx| {
-        ed.toggle_attendee_role("bob@example.invalid", cx)
+        ed.set_guest_role("bob@example.invalid", "OPT-PARTICIPANT", cx)
     });
     cx.run_until_parked();
     assert_eq!(
@@ -258,11 +254,10 @@ fn inline_rsvp_shows_for_foreign_invitation_event(cx: &mut TestAppContext) {
         ed.set_scheduling_info(
             Some(EventSchedulingInfo {
                 account_id: 1,
-                auto_schedule: false,
                 server_sends: false,
                 server_host: None,
                 own_address: Some("me@example.invalid".into()),
-                my_addresses: vec!["me@example.invalid".into()],
+                my_addresses: ["me@example.invalid".to_owned()].into(),
                 organizer_is_me: false,
                 send_waiting: false,
                 delivery: Vec::new(),
@@ -271,7 +266,6 @@ fn inline_rsvp_shows_for_foreign_invitation_event(cx: &mut TestAppContext) {
                 invitation: Some(EventInvitationLink {
                     invitation_id: 9,
                     partstat: Some("TENTATIVE".into()),
-                    organizer: Some("boss@example.invalid".into()),
                 }),
             }),
             cx,
@@ -286,126 +280,69 @@ fn inline_rsvp_shows_for_foreign_invitation_event(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn invitation_card_cancel_reply_join_newer_and_retry(cx: &mut TestAppContext) {
-    // 1. CANCEL card with local event -> Remove from calendar button.
-    let removed = Rc::new(Cell::new(false));
-    let rem_c = removed.clone();
-    let cancel_inv = InvitationView {
-        id: 7,
-        message_id: 1,
-        uid: "u-cancel".into(),
-        method: InvitationMethod::Cancel,
-        summary: Some("Cancelled Standup".into()),
-        organizer_email: Some("boss@example.invalid".into()),
-        organizer_name: Some("Boss".into()),
-        start_utc: Some(1_797_847_200_000),
-        end_utc: Some(1_797_850_800_000),
-        conference: Some(InvitationConference {
-            url: "https://meet.jit.si/ferripost-room".into(),
-            provider: Some("Jitsi".into()),
-            from_text: false,
-        }),
-        state: InvitationState::New,
-        local_event: Some(LocalEventRef {
-            object_id: 42,
-            calendar_id: 1,
-            calendar_name: "Work".into(),
-            my_partstat: None,
-            recurrence_id: None,
-        }),
-        time_zone_known: true,
-        ..Default::default()
-    };
-    let (_v, cx_cancel) = cx.add_window_view(|_, cx| {
-        InvitationCard::new(test_env(), cancel_inv, cx)
-            .on_remove_cancelled(move |_, _, _| rem_c.set(true))
+fn the_strip_asks_again_for_new_guests_and_finds_a_time_for_all(cx: &mut TestAppContext) {
+    let guest = |email: &str| CalendarAttendee::new(email.to_owned(), None);
+    let guests = vec![guest("Me@example.invalid"), guest("Alice@example.invalid")];
+    let mut form = base_form();
+    form.start_time = "09:00".into();
+    form.end_time = "09:30".into();
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        EventEditor::new(
+            test_env(),
+            form,
+            base_calendars(),
+            guests,
+            None,
+            false,
+            false,
+            true,
+            cx,
+        )
     });
-    cx_cancel.run_until_parked();
-    assert!(cx_cancel.debug_bounds("inv-join").is_some());
-    let btn = cx_cancel
-        .debug_bounds("inv-cancel-remove")
-        .expect("cancel remove");
-    cx_cancel.simulate_click(btn.center(), gpui::Modifiers::default());
-    cx_cancel.run_until_parked();
-    assert!(removed.get());
+    let asked: Rc<RefCell<Vec<BusyQuery>>> = Rc::default();
+    let log = asked.clone();
+    view.update(cx, |editor, cx| {
+        editor.set_scheduling_info(Some(own_scheduling_info()), cx);
+        editor.set_busy_loader(
+            Rc::new(move |query, _| {
+                log.borrow_mut().push(query.clone());
+                // Alice is never free in the first two days; nobody knows about Bob.
+                let alice = itip::BusyInterval {
+                    start_utc: query.start_utc,
+                    end_utc: query.start_utc + 48 * 3_600_000,
+                    busy_type: itip::BusyType::Busy,
+                };
+                Task::ready(Ok(BusyTimes {
+                    own: Vec::new(),
+                    guests: [("alice@example.invalid".to_owned(), vec![alice])].into(),
+                }))
+            }),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(asked.borrow().len(), 1);
+    assert_eq!(asked.borrow()[0].guests, ["alice@example.invalid"]);
+    assert!(cx.debug_bounds("fb-alice@example.invalid").is_some());
+    assert!(cx.debug_bounds("fb-me@example.invalid").is_none());
 
-    // 2. Outdated REQUEST with Newer link + reply_error retry.
-    let newer_opened = Rc::new(Cell::new(false));
-    let n_c = newer_opened.clone();
-    let retried = Rc::new(Cell::new(false));
-    let r_c = retried.clone();
-    let req_inv = InvitationView {
-        id: 8,
-        message_id: 2,
-        uid: "u-req".into(),
-        method: InvitationMethod::Request,
-        summary: Some("Planning".into()),
-        organizer_email: Some("org@example.invalid".into()),
-        organizer_name: Some("Org".into()),
-        start_utc: Some(1_797_847_200_000),
-        end_utc: Some(1_797_850_800_000),
-        state: InvitationState::Responded,
-        my_partstat: Some("ACCEPTED".into()),
-        responded_partstat: Some("ACCEPTED".into()),
-        time_zone_known: true,
-        outdated: true,
-        newer: Some(NewerInvite {
-            message_id: 3,
-            received_at: Some(1_797_847_000_000),
-            thread_key: "thread-newer".into(),
-        }),
-        reply_error: Some(ReplyError {
-            rejected: true,
-            code: Some("550".into()),
-            reason: Some("Mailbox unavailable".into()),
-        }),
-        ..Default::default()
-    };
-    let (_v2, cx_req) = cx.add_window_view(|_, cx| {
-        InvitationCard::new(test_env(), req_inv, cx)
-            .on_open_newer(move |tk, _, _| {
-                if tk == "thread-newer" {
-                    n_c.set(true);
-                }
-            })
-            .on_retry_reply(move |_, _, _| r_c.set(true))
+    view.update(cx, |editor, cx| {
+        editor.attendees.push(guest("bob@example.invalid"));
+        cx.notify();
     });
-    cx_req.run_until_parked();
-    let newer_btn = cx_req.debug_bounds("inv-go-newer").expect("go newer");
-    cx_req.simulate_click(newer_btn.center(), gpui::Modifiers::default());
-    let retry_btn = cx_req.debug_bounds("inv-retry-reply").expect("retry");
-    cx_req.simulate_click(retry_btn.center(), gpui::Modifiers::default());
-    cx_req.run_until_parked();
-    assert!(newer_opened.get());
-    assert!(retried.get());
+    cx.run_until_parked();
+    assert_eq!(asked.borrow().len(), 2);
 
-    // 3. REPLY card renders status + open-in-calendar link.
-    let reply_inv = InvitationView {
-        id: 9,
-        message_id: 4,
-        uid: "u-reply".into(),
-        method: InvitationMethod::Reply,
-        summary: Some("Planning".into()),
-        state: InvitationState::ReplyApplied,
-        reply: Some(ReplyInfo {
-            email: "alice@example.invalid".into(),
-            name: Some("Alice".into()),
-            partstat: "ACCEPTED".into(),
-        }),
-        local_event: Some(LocalEventRef {
-            object_id: 55,
-            calendar_id: 1,
-            calendar_name: "Work".into(),
-            my_partstat: None,
-            recurrence_id: None,
-        }),
-        time_zone_known: true,
-        ..Default::default()
-    };
-    let (_v3, cx_reply) = cx.add_window_view(|_, cx| {
-        InvitationCard::new(test_env(), reply_inv, cx).on_open_event(|_, _, _| {})
-    });
-    cx_reply.run_until_parked();
-    assert!(cx_reply.debug_bounds("inv-state").is_some());
-    assert!(cx_reply.debug_bounds("inv-reply-open").is_some());
+    let button = cx.debug_bounds("fb-next-slot").expect("button");
+    cx.simulate_click(button.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    let form = view.read_with(cx, |editor, _| editor.form().clone());
+    let today = chrono::Local::now().date_naive();
+    assert!(form.start_date >= today + chrono::Duration::days(2));
+    assert_eq!(
+        (form.start_time.as_str(), form.end_time.as_str()),
+        ("08:00", "08:30")
+    );
+    // Bob could not be considered.
+    assert!(cx.debug_bounds("fb-note").is_some());
 }

@@ -3,7 +3,7 @@
 //! OverrideMenu, ReportProblemDialog, and Settings help/report/reset triggers.
 
 use ferripost_core::Language;
-use ferripost_core::i18n::{StringKey, t};
+use ferripost_core::i18n::{StringKey, fmt, t};
 use ferripost_db::{DbError, repos};
 use ferripost_mail::outbox::OutboxPayload;
 use gpui::{AppContext, ClipboardItem, Context};
@@ -14,24 +14,19 @@ use crate::chrome::folder_tree::{
     AccountEntry as TreeAccount, FolderEntry, FolderRole, UnifiedTarget,
 };
 use crate::chrome::sidebar::SidebarEvent;
-use crate::composer::ReplyScope;
+use crate::composer::{ReplyMode, RichDocument, build_bodies, sanitize_outgoing_html};
 use crate::lists::Mbox;
 use crate::lists::account_filter::AccountFilterEvent;
 use crate::lists::inbox_list::{InboxActionEvent, RowAction};
-use crate::lists::tasks_list::{TaskFilter, TaskRow, TasksListEvent};
+use crate::lists::tasks_list::{TaskRow, TasksListEvent};
 use crate::lists::waiting_list::WaitingListEvent;
 use crate::overlays::override_menu::{AiCategory, OverrideEvent};
-use crate::reader::{TaskItem, TaskSyncState, WaitingItem, WaitingSheetEvent};
+use crate::reader::{TaskItem, WaitingItem, WaitingSheetEvent};
 use crate::settings_ui::rows::SettingsPageId;
 use crate::shell::{LIST, RAIL, Shell, ShellView};
 use crate::views::ReportProblemEvent;
 
-fn address_domain(address: &str) -> &str {
-    address
-        .rsplit_once('@')
-        .map(|(_, domain)| domain)
-        .unwrap_or("localhost")
-}
+use super::ferris_writes::Desk;
 
 fn category_slug(category: AiCategory) -> &'static str {
     match category {
@@ -74,22 +69,15 @@ impl Shell {
         cx.subscribe(&self.command_bar, |shell, _, action: &CmdAction, cx| {
             let selected = shell.inbox_list.read(cx).selected_key.clone();
             match action {
-                CmdAction::Reply => {
-                    shell.compose_from_thread(Some(ReplyScope::Sender), cx);
-                }
-                CmdAction::ReplyAll => {
-                    shell.compose_from_thread(Some(ReplyScope::All), cx);
-                }
+                CmdAction::Reply => shell.open_inline_reply(ReplyMode::Reply, cx),
+                CmdAction::ReplyAll => shell.open_inline_reply(ReplyMode::ReplyAll, cx),
                 CmdAction::Forward => {
-                    shell.compose_from_thread(None, cx);
+                    shell.forward_thread(cx);
                 }
                 CmdAction::ScheduleMeeting => {
                     shell.schedule_meeting_from_thread(cx);
                 }
-                CmdAction::Dictate => {
-                    shell.new_compose(cx);
-                    shell.toggle_compose_dictation(cx);
-                }
+                CmdAction::Dictate => shell.dictate_mail(cx),
                 CmdAction::File => {
                     if let Some(key) = selected {
                         shell.archive_thread(&key, cx);
@@ -251,76 +239,42 @@ impl Shell {
         .detach();
     }
 
+    /// Reads the folders and counts in the background and shows them.
     pub(crate) fn refresh_sidebar_folders(&mut self, cx: &mut Context<Self>) {
         let db = self.services.db().clone();
-        let read = db.read(|conn| {
-            let mut folders_out: Vec<FolderEntry> = Vec::new();
-            let mut stmt = conn.prepare(
-                "SELECT f.id, f.account_id, f.path, f.delimiter, f.special_use,
-                        (SELECT count(DISTINCT m.thread_key) FROM messages m WHERE m.folder_id = f.id AND m.seen = 0),
-                        (SELECT count(DISTINCT m.thread_key) FROM messages m WHERE m.folder_id = f.id)
-                 FROM folders f
-                 ORDER BY f.account_id, f.path COLLATE NOCASE",
-            )?;
-            let rows = stmt.query_map([], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, i64>(5)?,
-                    row.get::<_, i64>(6)?,
-                ))
-            })?;
-            for row in rows {
-                let (id, account_id, path, delimiter, special_use, unread, threads) = row?;
-                let name = match delimiter.as_deref() {
-                    Some(d) if !d.is_empty() => path.rsplit(d).next().unwrap_or(&path).to_owned(),
-                    _ => path.clone(),
+        let read = cx
+            .background_executor()
+            .spawn(async move { db.read_err(repos::sidebar_counts) });
+        self.sidebar_task = Some(cx.spawn(async move |shell, cx| {
+            let counts = read.await;
+            let _ = shell.update(cx, |shell, cx| match counts {
+                Ok(counts) => shell.show_sidebar_counts(counts, cx),
+                Err(error) => eprintln!("sidebar counts unavailable: {error}"),
+            });
+        }));
+    }
+
+    fn show_sidebar_counts(&mut self, counts: repos::SidebarCounts, cx: &mut Context<Self>) {
+        let folders: Vec<FolderEntry> = counts
+            .folders
+            .into_iter()
+            .map(|folder| {
+                let name = match folder.delimiter.as_deref() {
+                    Some(d) if !d.is_empty() => folder.path.rsplit(d).next(),
+                    _ => None,
                 };
-                folders_out.push(FolderEntry {
-                    id: id.unsigned_abs(),
-                    account_id: account_id.unsigned_abs(),
-                    name,
-                    path,
-                    delimiter,
-                    role: folder_role_of(special_use.as_deref()),
-                    unread_count: unread.max(0) as usize,
-                    thread_count: threads.max(0) as usize,
-                });
-            }
-            let open_tasks = repos::list_tasks(conn, repos::TaskStatus::Open, 500)
-                .map_err(DbError::into_rusqlite)?
-                .len();
-            let waiting_count = repos::list_open_followups(conn)
-                .map_err(DbError::into_rusqlite)?
-                .len();
-            let needs_you: i64 = conn.query_row(
-                "SELECT count(DISTINCT m.thread_key) FROM messages m
-                 JOIN folders f ON f.id = m.folder_id
-                 WHERE f.special_use = '\\Inbox' AND m.needs_reply = 1",
-                [],
-                |row| row.get(0),
-            )?;
-            let inbox_unread: i64 = conn.query_row(
-                "SELECT count(DISTINCT m.thread_key) FROM messages m
-                 JOIN folders f ON f.id = m.folder_id
-                 WHERE f.special_use = '\\Inbox' AND m.seen = 0",
-                [],
-                |row| row.get(0),
-            )?;
-            Ok((
-                folders_out,
-                open_tasks,
-                waiting_count,
-                needs_you.max(0) as usize,
-                inbox_unread.max(0) as usize,
-            ))
-        });
-        let Ok((folders, tasks_count, waiting_count, needs_you_count, inbox_unread)) = read else {
-            return;
-        };
+                FolderEntry {
+                    id: folder.id.unsigned_abs(),
+                    account_id: folder.account_id.unsigned_abs(),
+                    name: name.unwrap_or(&folder.path).to_owned(),
+                    role: folder_role_of(folder.special_use.as_deref()),
+                    path: folder.path,
+                    delimiter: folder.delimiter,
+                    unread_count: folder.unread as usize,
+                    thread_count: folder.threads as usize,
+                }
+            })
+            .collect();
         let tree_accounts: Vec<TreeAccount> = self
             .accounts
             .iter()
@@ -343,10 +297,10 @@ impl Shell {
             sidebar.folder_tree.spam_count = Some(spam_count);
             for item in &mut sidebar.items {
                 item.count = match item.id {
-                    crate::chrome::NavId::Inbox => Some(inbox_unread),
-                    crate::chrome::NavId::NeedsYou => Some(needs_you_count),
-                    crate::chrome::NavId::Waiting => Some(waiting_count),
-                    crate::chrome::NavId::Tasks => Some(tasks_count),
+                    crate::chrome::NavId::Inbox => Some(counts.inbox as usize),
+                    crate::chrome::NavId::NeedsYou => Some(counts.needs_you as usize),
+                    crate::chrome::NavId::Waiting => Some(counts.waiting as usize),
+                    crate::chrome::NavId::Tasks => Some(counts.open_tasks as usize),
                     _ => None,
                 };
             }
@@ -359,6 +313,9 @@ impl Shell {
     // ------------------------------------------------------------------
 
     fn connect_waiting(&mut self, cx: &mut Context<Self>) {
+        let editor = self.waiting_sheet.read(cx).editor();
+        cx.observe(&editor, |shell, _, cx| shell.schedule_draft_save(cx))
+            .detach();
         cx.subscribe(
             &self.waiting_list,
             |shell, _, event: &WaitingListEvent, cx| match event {
@@ -376,15 +333,10 @@ impl Shell {
                     body_html,
                 } => shell.send_waiting_nudge(*message_id, body_text, body_html, cx),
                 WaitingSheetEvent::StopWaiting(id) => shell.stop_waiting_followup(*id, cx),
-                WaitingSheetEvent::SaveDraft { message_id, body } => {
-                    let id = *message_id;
-                    let body = body.clone();
-                    let _ = shell.services.db().write(move |tx| {
-                        repos::cache_nudge_draft(tx, id, &body).map_err(DbError::into_rusqlite)
-                    });
+                WaitingSheetEvent::DictateRequested => shell.dictate_mail(cx),
+                WaitingSheetEvent::Ferris(event) => {
+                    shell.handle_ferris_bar(Desk::FollowUp, event, cx);
                 }
-                WaitingSheetEvent::DictateRequested => shell.toggle_waiting_dictation(cx),
-                WaitingSheetEvent::Ferris(ev) => shell.handle_waiting_ferris_event(ev.clone(), cx),
             },
         )
         .detach();
@@ -415,6 +367,12 @@ impl Shell {
             list.selected_id = Some(id.to_owned());
             cx.notify();
         });
+        let shown = self.waiting_sheet.read(cx).current_item();
+        let is_shown = shown.is_some_and(|item| item.message_id == message_id);
+        if !is_shown {
+            self.stop_ferris_writing(cx);
+            self.keep_follow_up_draft(cx);
+        }
         let db = self.services.db().clone();
         let now_ms = chrono::Local::now().timestamp_millis();
         let today = chrono::Local::now().date_naive();
@@ -478,14 +436,18 @@ impl Shell {
                 .map(|dt| dt.with_timezone(&chrono::Local).date_naive() == today)
                 .unwrap_or(false)
         });
+        let threat = self
+            .services
+            .db()
+            .read_err(|conn| ferripost_security::threat_assessment(conn, id));
         let mut source = crate::reader::MessageData {
             id,
+            threat: threat.ok().flatten(),
             from_name,
             from_addr,
             date,
             body_text: text,
             body_html: html,
-            overlay_active: self.overlay_active(cx),
             text_scale: self.state.read(cx).text_scale,
             ..Default::default()
         };
@@ -507,15 +469,12 @@ impl Shell {
         };
         self.waiting_sheet.update(cx, |sheet, cx| {
             sheet.set_item(Some(item), cx);
-            if let Some(draft_text) = draft {
-                let editor = sheet.editor();
-                editor.update(cx, |ed, cx| {
-                    ed.set_document(
-                        crate::composer::RichDocument::from_plain_text(&draft_text),
-                        cx,
-                    );
-                });
-                sheet.sync_ferris_has_text(cx);
+            // A refresh of the shown item leaves alone what is being written.
+            if !is_shown {
+                let draft = RichDocument::from_plain_text(draft.as_deref().unwrap_or_default());
+                sheet
+                    .editor()
+                    .update(cx, |editor, cx| editor.set_document(draft, cx));
             }
         });
     }
@@ -523,91 +482,62 @@ impl Shell {
     fn send_waiting_nudge(
         &mut self,
         message_id: i64,
-        body_text: &str,
-        body_html: &str,
+        text: &str,
+        html: &str,
         cx: &mut Context<Self>,
     ) {
-        let now_ms = chrono::Local::now().timestamp_millis();
-        let db = self.services.db().clone();
-        let meta = db.read(|conn| {
+        let sent = self.services.db().read(|conn| {
             conn.query_row(
-                "SELECT m.account_id, m.subject, m.to_json, m.message_id, m.refs
-                 FROM messages m WHERE m.id = ?1",
+                "SELECT account_id, COALESCE(subject, ''), COALESCE(to_json, '[]')
+                 FROM messages WHERE id = ?1",
                 [message_id],
-                |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, Option<String>>(1)?,
-                        r.get::<_, Option<String>>(2)?,
-                        r.get::<_, Option<String>>(3)?,
-                        r.get::<_, Option<String>>(4)?,
-                    ))
-                },
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
-            .optional()
         });
-        let Ok(Some((account_id, subject, to_json, parent_msgid, refs))) = meta else {
+        let Ok((account_id, subject, to)): Result<(i64, String, String), _> = sent else {
             self.read_failed(cx);
             return;
         };
-        let Some(account) = self.accounts.iter().find(|a| a.id == account_id) else {
+        let to: Vec<repos::Recipient> = serde_json::from_str(&to).unwrap_or_default();
+        let signature = self.load_signature_for_account(account_id);
+        let (text_body, html) = build_bodies(text, html, signature.as_ref());
+        let (Some(first), Ok(html)) = (to.first(), sanitize_outgoing_html(&html)) else {
             self.read_failed(cx);
             return;
         };
-        let to: Vec<String> = to_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<Vec<repos::Recipient>>(raw).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|r| r.address)
-            .collect();
-        if to.is_empty() {
-            self.read_failed(cx);
-            return;
-        }
-        let subj = subject.unwrap_or_default();
-        let reply_subject = if subj.to_lowercase().starts_with("re:") {
-            subj
-        } else {
-            format!("Re: {subj}")
-        };
-        let mut references: Vec<String> = refs
-            .as_deref()
-            .unwrap_or_default()
-            .split_ascii_whitespace()
-            .map(str::to_owned)
-            .collect();
-        references.extend(parent_msgid.iter().cloned());
+        let name = first.name.clone().unwrap_or_else(|| first.address.clone());
         let payload = OutboxPayload {
             encrypt: None,
-            to,
+            to: to.into_iter().map(|recipient| recipient.address).collect(),
             cc: Vec::new(),
             bcc: Vec::new(),
-            subject: reply_subject,
-            text_body: body_text.to_owned(),
-            html_body: (!body_html.is_empty()).then(|| body_html.to_owned()),
+            subject: if subject.to_lowercase().starts_with("re:") {
+                subject
+            } else {
+                format!("Re: {subject}")
+            },
+            text_body,
+            html_body: (!html.is_empty()).then_some(html),
             reply_to_message_id: Some(message_id),
-            in_reply_to: parent_msgid,
-            references,
+            in_reply_to: None,
+            references: Vec::new(),
             attachments: Vec::new(),
+            draft: None,
+            calendar: None,
         };
-        let domain = address_domain(&account.email);
-        let result = db.write(|tx| {
-            let (_, _, notify) = self
-                .services
-                .outbox
-                .enqueue_in_tx(tx, account_id, &payload, domain, false, None)
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            repos::mark_followup_nudged(tx, message_id, now_ms).map_err(DbError::into_rusqlite)?;
-            Ok(notify)
-        });
-        match result {
-            Ok(notify) => {
-                notify.notify_one();
-                self.load_waiting(cx);
-            }
-            Err(_) => self.read_failed(cx),
+        let now = chrono::Local::now().timestamp_millis();
+        let nudged = |tx: &rusqlite::Connection| {
+            repos::mark_followup_nudged(tx, message_id, now)?;
+            Ok(())
+        };
+        if self.queue_mail(account_id, payload, nudged, cx).is_err() {
+            self.read_failed(cx);
+            return;
         }
+        let lang = self.state.read(cx).language;
+        let text = fmt(lang, StringKey::ToastNudgeSent, &[("name", &name)]);
+        self.push_info_toast(text, now, cx);
+        self.load_waiting(cx);
     }
 
     pub(crate) fn stop_waiting_followup(&mut self, message_id: i64, cx: &mut Context<Self>) {
@@ -636,69 +566,32 @@ impl Shell {
     }
 
     pub(crate) fn load_tasks(&mut self, cx: &mut Context<Self>) {
-        let filter = {
-            let list = self.tasks_list.read(cx);
-            TaskFilter::from_flags(list.show_open, list.show_completed)
-        };
         let db = self.services.db().clone();
+        let now_ms = chrono::Utc::now().timestamp_millis();
         let read = db.read(|conn| {
             let mut records = Vec::new();
-            if matches!(filter, TaskFilter::Open | TaskFilter::All) {
-                records.extend(
-                    repos::list_tasks(conn, repos::TaskStatus::Open, 500)
-                        .map_err(DbError::into_rusqlite)?,
-                );
+            for status in [repos::TaskStatus::Open, repos::TaskStatus::Done] {
+                let listed = repos::list_tasks(conn, status, 500);
+                records.extend(listed.map_err(DbError::into_rusqlite)?);
             }
-            if matches!(filter, TaskFilter::Completed | TaskFilter::All) {
-                records.extend(
-                    repos::list_tasks(conn, repos::TaskStatus::Done, 500)
-                        .map_err(DbError::into_rusqlite)?,
-                );
-            }
+            let sync = ferripost_dav::vtodo::task_sync_states(conn, now_ms)?;
+            let mut subject = conn.prepare_cached("SELECT subject FROM messages WHERE id = ?1")?;
             let mut rows = Vec::with_capacity(records.len());
             for task in records {
                 let source_subject = match task.source_id {
-                    Some(msg_id) => conn
-                        .query_row(
-                            "SELECT from_name, subject FROM messages WHERE id = ?1",
-                            [msg_id],
-                            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)),
-                        )
+                    Some(id) => subject
+                        .query_row([id], |row| row.get::<_, Option<String>>(0))
                         .optional()?
-                        .map(|(from, subj)| match (from, subj) {
-                            (Some(f), Some(s)) if !f.is_empty() => format!("{f} — {s}"),
-                            (_, Some(s)) => s,
-                            (Some(f), None) => f,
-                            _ => String::new(),
-                        })
-                        .filter(|s| !s.is_empty()),
+                        .flatten()
+                        .filter(|subject| !subject.is_empty()),
                     None => None,
                 };
-                let sync_state = conn
-                    .query_row(
-                        "SELECT o.pending_op, tc.synced_etag
-                         FROM task_caldav tc
-                         LEFT JOIN cal_objects o ON o.calendar_id = tc.calendar_id AND o.uid = tc.uid
-                         WHERE tc.task_id = ?1 LIMIT 1",
-                        [task.id],
-                        |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)),
-                    )
-                    .optional()?
-                    .map(|(pending, etag)| {
-                        if pending.is_some() {
-                            TaskSyncState::Pending
-                        } else if etag.is_some() {
-                            TaskSyncState::Synced
-                        } else {
-                            TaskSyncState::Pending
-                        }
-                    });
                 rows.push(TaskRow {
                     id: task.id.unsigned_abs(),
                     title: task.title,
                     done: task.status != repos::TaskStatus::Open,
                     due_date: task.due_date,
-                    sync_state,
+                    sync_state: sync.get(&task.id).copied(),
                     source_subject,
                 });
             }
@@ -779,12 +672,17 @@ impl Shell {
                 Some(tk),
                 Some(crate::reader::MessageData {
                     id,
+                    threat: self
+                        .services
+                        .db()
+                        .read_err(|conn| ferripost_security::threat_assessment(conn, id))
+                        .ok()
+                        .flatten(),
                     from_name,
                     from_addr,
                     date,
                     body_text,
                     body_html,
-                    overlay_active: self.overlay_active(cx),
                     text_scale: self.state.read(cx).text_scale,
                     ..Default::default()
                 }),
@@ -848,7 +746,6 @@ impl Shell {
             &self.override_menu,
             |shell, _, event: &OverrideEvent, cx| {
                 shell.change(cx, |s| s.override_menu_open = false);
-                shell.sync_overlay_active(cx);
                 if let OverrideEvent::Pick(category) = event
                     && let Some(key) = shell.inbox_list.read(cx).selected_key.clone()
                 {
@@ -882,17 +779,28 @@ impl Shell {
 
         cx.subscribe(
             &self.report_problem,
-            |shell, _, event: &ReportProblemEvent, cx| match event {
+            |shell, dialog, event: &ReportProblemEvent, cx| match event {
                 ReportProblemEvent::CopyRequested { report } => {
                     cx.write_to_clipboard(ClipboardItem::new_string(report.clone()));
+                    dialog.update(cx, |dialog, cx| {
+                        dialog.set_status(StringKey::ReportCopied, cx);
+                    });
                 }
                 ReportProblemEvent::OpenRequested { url } => {
                     if url.starts_with("https://") {
                         cx.open_url(url);
+                        dialog.update(cx, |dialog, cx| {
+                            dialog.set_status(StringKey::ReportOpened, cx);
+                        });
                     }
                 }
+                // The log may be empty now.
                 ReportProblemEvent::Close => {
-                    shell.sync_overlay_active(cx);
+                    let count = dialog.read(cx).log_len();
+                    shell.settings.update(cx, |settings, cx| {
+                        settings.state.error_count = count;
+                        cx.notify();
+                    });
                 }
             },
         )
@@ -916,13 +824,11 @@ impl Shell {
                     cx.notify();
                 });
                 shell.change(cx, |s| s.help_open = true);
-                shell.sync_overlay_active(cx);
             }
             if report_open {
                 shell
                     .report_problem
                     .update(cx, |dialog, cx| dialog.open(cx));
-                shell.sync_overlay_active(cx);
             }
             if reset_widths {
                 shell.change(cx, |s| {

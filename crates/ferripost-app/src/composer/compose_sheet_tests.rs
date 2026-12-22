@@ -4,7 +4,6 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, SystemTime};
 
 use ferripost_core::Language;
 use gpui::TestAppContext;
@@ -14,7 +13,7 @@ use super::attachments::{AddRejection, OutgoingAttachment};
 use super::compose_sheet::{ComposeSheet, ComposeSheetEvent, RecipientField, ToggleBcc, ToggleCc};
 use super::from_picker::AccountSummary;
 use super::outgoing::SendBlocker;
-use super::send_state::{CancelResult, ComposerPhase, PendingSend, RestoredDraft};
+use super::send_state::{ComposerPhase, RestoredDraft};
 use crate::theme::{Mode, Theme};
 
 fn accounts() -> Vec<AccountSummary> {
@@ -58,11 +57,9 @@ fn sheet_renders_and_guards_send_in_both_themes(cx: &mut TestAppContext) {
             "ferris-bar",
             "editor-body",
             "from-picker-trigger",
-            "encryption-toggle",
             "recipient-input",
             "compose-send",
-            "compose-discard",
-            "cc-bcc-expander",
+            "toggle-cc",
         ] {
             assert!(cx.debug_bounds(selector).is_some(), "missing {selector}");
         }
@@ -103,6 +100,10 @@ fn sheet_renders_and_guards_send_in_both_themes(cx: &mut TestAppContext) {
             );
         });
         assert!(events.borrow().is_empty());
+        assert!(
+            cx.debug_bounds("encryption-toggle").is_some(),
+            "a mail with a recipient says how it is protected"
+        );
         view.update(cx, |sheet, cx| sheet.send(cx));
         cx.run_until_parked();
         {
@@ -127,7 +128,7 @@ fn sheet_renders_and_guards_send_in_both_themes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn attachment_caps_and_undo_send_restore(cx: &mut TestAppContext) {
+fn attachment_caps_and_draft_restore(cx: &mut TestAppContext) {
     let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::De);
     let (view, cx) = cx.add_window_view(|_, cx| ComposeSheet::new(env, accounts(), cx));
     cx.run_until_parked();
@@ -155,58 +156,26 @@ fn attachment_caps_and_undo_send_restore(cx: &mut TestAppContext) {
         assert_eq!(sheet.attachments().len(), 19);
     });
 
-    // Undo-send: begin a countdown, then undo inside the window.
-    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    // A draft replaces everything, and the snapshot gives the same back.
+    let draft = RestoredDraft {
+        account_id: Some(1),
+        to: vec!["lena@ferripost.example".to_owned()],
+        subject: "Entwurf".to_owned(),
+        text_body: "Zurückholtext".to_owned(),
+        encrypt: Some(true),
+        attachments: vec![file("plan", 10)],
+        ..RestoredDraft::default()
+    };
     view.update(cx, |sheet, cx| {
-        sheet.set_subject("Entwurf", cx);
-        sheet.begin_send(
-            PendingSend {
-                outbox_id: 5,
-                send_at: now + Duration::from_secs(30),
-                account_id: 1,
-                from_addr: "ferris@ferripost.example".to_owned(),
-                subject: "Entwurf".to_owned(),
-                to: vec!["lena@ferripost.example".to_owned()],
-                archive: None,
-                draft: RestoredDraft {
-                    account_id: Some(1),
-                    to: vec!["lena@ferripost.example".to_owned()],
-                    subject: "Entwurf".to_owned(),
-                    text_body: "Zurückholtext".to_owned(),
-                    ..RestoredDraft::default()
-                },
-            },
-            now,
-            cx,
-        );
-        assert_eq!(sheet.phase(), ComposerPhase::Sending);
-        let result = sheet.undo_send(now + Duration::from_secs(5), cx);
-        assert!(matches!(result, CancelResult::Undone(_)));
-        assert_eq!(sheet.phase(), ComposerPhase::Ready);
-        assert_eq!(sheet.subject(), "Entwurf");
-        assert_eq!(
-            sheet.editor().read(cx).document().to_plain_text(),
-            "Zurückholtext"
-        );
-        // After the window the undo is too late.
-        sheet.begin_send(
-            PendingSend {
-                outbox_id: 6,
-                send_at: now + Duration::from_secs(30),
-                account_id: 1,
-                from_addr: "ferris@ferripost.example".to_owned(),
-                subject: "Weg".to_owned(),
-                to: vec![],
-                archive: None,
-                draft: RestoredDraft::default(),
-            },
-            now,
-            cx,
-        );
-        assert_eq!(
-            sheet.undo_send(now + Duration::from_secs(31), cx),
-            CancelResult::TooLate
-        );
+        sheet.start_draft(&draft, cx);
+        let kept = sheet.snapshot(cx);
+        assert_eq!(kept.to, draft.to);
+        assert_eq!(kept.subject, draft.subject);
+        assert_eq!(kept.text_body, draft.text_body);
+        assert_eq!(kept.encrypt, draft.encrypt);
+        assert_eq!(kept.attachments, draft.attachments);
+        sheet.clear_fields(cx);
+        assert!(sheet.snapshot(cx).is_empty());
     });
 }
 

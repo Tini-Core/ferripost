@@ -5,6 +5,8 @@
 //! generating a random Jitsi room on the configured server, and Copy / Change /
 //! Remove controls when a link is set.
 
+use crate::corners::Corners as _;
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::StringKey;
 use ferripost_core::{
     MeetingRoom, conference_provider, host_of_address, https_address, jitsi_meeting_url,
@@ -14,7 +16,7 @@ use gpui::prelude::*;
 use gpui::{ClipboardItem, Context, Div, FontWeight, div, px, rgb};
 
 use crate::calendar_ui::event_editor::EventEditor;
-use crate::calendar_ui::text_buffer::PlainTextBuffer;
+use crate::text_edit::TextField;
 
 /// User-configured invitation/meeting settings passed into `CalendarSheet` and `EventEditor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,7 +50,7 @@ pub enum VideoCallMode {
 #[derive(Debug, Clone)]
 pub struct VideoCallState {
     pub mode: VideoCallMode,
-    pub draft: PlainTextBuffer,
+    pub draft: String,
     pub touched: bool,
     pub copied: bool,
     pub settings: InviteSettings,
@@ -58,7 +60,7 @@ impl VideoCallState {
     pub fn new(settings: InviteSettings) -> Self {
         Self {
             mode: VideoCallMode::Closed,
-            draft: PlainTextBuffer::new("", false, 2000),
+            draft: String::new(),
             touched: false,
             copied: false,
             settings,
@@ -72,7 +74,7 @@ impl VideoCallState {
     pub fn open_add(&mut self) {
         self.copied = false;
         if self.only_paste() {
-            self.draft.set_text("");
+            self.draft.clear();
             self.touched = false;
             self.mode = VideoCallMode::Paste;
         } else {
@@ -84,7 +86,7 @@ impl VideoCallState {
     }
 
     pub fn open_paste(&mut self, initial: &str) {
-        self.draft.set_text(initial);
+        self.draft = initial.to_owned();
         self.touched = false;
         self.copied = false;
         self.mode = VideoCallMode::Paste;
@@ -96,11 +98,11 @@ impl VideoCallState {
     }
 
     pub fn validated_draft(&self) -> Option<String> {
-        https_address(Some(self.draft.text()))
+        https_address(Some(&self.draft))
     }
 
     pub fn draft_error(&self) -> Option<StringKey> {
-        let raw = self.draft.text().trim();
+        let raw = self.draft.trim();
         if raw.is_empty() || !self.touched || self.validated_draft().is_some() {
             return None;
         }
@@ -140,7 +142,6 @@ fn fill_random_bytes(buf: &mut [u8]) -> bool {
 pub fn render_video_call_field(
     editor: &EventEditor,
     paste_focus: &gpui::FocusHandle,
-    window: &gpui::Window,
     cx: &mut Context<EventEditor>,
 ) -> Div {
     let env = &editor.env;
@@ -167,7 +168,7 @@ pub fn render_video_call_field(
             .mt_2()
             .px_2p5()
             .py_2()
-            .rounded_md()
+            .corner(6.)
             .border_1()
             .border_color(rgb(p.border))
             .bg(rgb(p.raised))
@@ -182,7 +183,7 @@ pub fn render_video_call_field(
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.accent))
                             .child(label),
@@ -198,7 +199,7 @@ pub fn render_video_call_field(
                                         .id("vc-copy")
                                         .debug_selector(|| "vc-copy".into())
                                         .cursor_pointer()
-                                        .text_xs()
+                                        .fs_xs()
                                         .text_color(rgb(if copied { p.success } else { p.text2 }))
                                         .on_click(cx.listener(move |ed, _, _, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
@@ -217,7 +218,7 @@ pub fn render_video_call_field(
                                         .id("vc-change")
                                         .debug_selector(|| "vc-change".into())
                                         .cursor_pointer()
-                                        .text_xs()
+                                        .fs_xs()
                                         .text_color(rgb(p.text2))
                                         .on_click(cx.listener(move |ed, _, window, cx| {
                                             ed.open_video_call_paste(&change_url, window, cx);
@@ -229,7 +230,7 @@ pub fn render_video_call_field(
                                         .id("vc-remove")
                                         .debug_selector(|| "vc-remove".into())
                                         .cursor_pointer()
-                                        .text_xs()
+                                        .fs_xs()
                                         .text_color(rgb(p.danger))
                                         .on_click(cx.listener(|ed, _, _, cx| {
                                             ed.clear_video_call(cx);
@@ -241,7 +242,7 @@ pub fn render_video_call_field(
             )
             .child(
                 div()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.text2))
                     .overflow_x_hidden()
                     .child(value),
@@ -249,7 +250,7 @@ pub fn render_video_call_field(
             .when(has_location, |el| {
                 el.child(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .child(env.t(StringKey::IvCallRoomFirst)),
                 )
@@ -261,7 +262,6 @@ pub fn render_video_call_field(
         let valid = vc.validated_draft();
         let recognized = valid.as_deref().and_then(|u| vc.provider_name(u));
         let err = vc.draft_error();
-        let focused = paste_focus.is_focused(window);
         let can_add = valid.is_some();
 
         return div()
@@ -269,7 +269,7 @@ pub fn render_video_call_field(
             .mt_2()
             .px_2p5()
             .py_2()
-            .rounded_md()
+            .corner(6.)
             .border_1()
             .border_color(rgb(p.border))
             .bg(rgb(p.content))
@@ -278,30 +278,31 @@ pub fn render_video_call_field(
             .gap_1p5()
             .child(
                 div()
-                    .text_xs()
+                    .fs_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text3))
                     .child(env.t(StringKey::IvCallAddress)),
             )
             .child(
-                vc.draft
-                    .render_box("https://…", focused, p)
-                    .id("vc-paste-input")
+                div()
                     .debug_selector(|| "vc-paste-input".into())
-                    .track_focus(paste_focus)
-                    .cursor(gpui::CursorStyle::IBeam)
-                    .on_click(cx.listener(|ed, _, window, _| {
-                        ed.focus_video_call_paste(window);
-                    }))
                     .on_key_down(cx.listener(|ed, ev: &gpui::KeyDownEvent, _, cx| {
                         ed.handle_video_call_paste_key(ev, cx);
-                    })),
+                    }))
+                    .child(
+                        TextField::bound(paste_focus, &vc.draft, p, cx, |ed, text, _| {
+                            ed.set_video_call_draft(text);
+                        })
+                        .placeholder("https://…")
+                        .max_chars(2000)
+                        .compact(),
+                    ),
             )
             .when_some(recognized, |el, prov| {
                 el.child(
                     div()
                         .debug_selector(|| "vc-recognized".into())
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.success))
                         .child(format!(
                             "✓ {}",
@@ -313,7 +314,7 @@ pub fn render_video_call_field(
                 el.child(
                     div()
                         .debug_selector(|| "vc-error".into())
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.danger))
                         .child(env.t(key)),
                 )
@@ -329,8 +330,8 @@ pub fn render_video_call_field(
                             .debug_selector(|| "vc-paste-submit".into())
                             .px_2p5()
                             .py_1()
-                            .rounded_md()
-                            .text_xs()
+                            .corner(6.)
+                            .fs_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .bg(rgb(if can_add { p.accent } else { p.border }))
                             .text_color(rgb(if can_add { p.on_accent } else { p.text3 }))
@@ -345,7 +346,7 @@ pub fn render_video_call_field(
                             .id("vc-paste-cancel")
                             .debug_selector(|| "vc-paste-cancel".into())
                             .cursor_pointer()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .on_click(cx.listener(|ed, _, _, cx| {
                                 ed.close_video_call_menu(cx);
@@ -369,7 +370,7 @@ pub fn render_video_call_field(
                 .id("vc-add-trigger")
                 .debug_selector(|| "vc-add-trigger".into())
                 .cursor_pointer()
-                .text_xs()
+                .fs_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(p.accent))
                 .on_click(cx.listener(|ed, _, window, cx| {
@@ -386,13 +387,13 @@ pub fn render_video_call_field(
             .jitsi_server
             .as_deref()
             .and_then(|s| host_of_address(Some(s)));
-        let has_settings_cb = editor.has_open_invite_settings();
+        let has_settings_cb = editor.on_open_invite_settings.is_some();
 
         let mut menu = div()
             .debug_selector(|| "video-call-menu".into())
             .mt_1()
             .p_1p5()
-            .rounded_md()
+            .corner(6.)
             .border_1()
             .border_color(rgb(p.border))
             .bg(rgb(p.raised))
@@ -408,21 +409,21 @@ pub fn render_video_call_field(
                 .cursor_pointer()
                 .px_2()
                 .py_1()
-                .rounded_sm()
+                .corner(4.)
                 .hover(|s| s.bg(rgb(p.accent_subtle)))
                 .on_click(cx.listener(|ed, _, window, cx| {
                     ed.open_video_call_paste("", window, cx);
                 }))
                 .child(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(p.text))
                         .child(env.t(StringKey::IvCallPaste)),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .fs_xs()
                         .text_color(rgb(p.text3))
                         .child(env.t(StringKey::IvCallPasteSub)),
                 ),
@@ -434,7 +435,7 @@ pub fn render_video_call_field(
                 div()
                     .px_2()
                     .pt_1()
-                    .text_xs()
+                    .fs_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text3))
                     .child(env.t(StringKey::IvCallRooms)),
@@ -448,21 +449,21 @@ pub fn render_video_call_field(
                         .cursor_pointer()
                         .px_2()
                         .py_1()
-                        .rounded_sm()
+                        .corner(4.)
                         .hover(|s| s.bg(rgb(p.accent_subtle)))
                         .on_click(cx.listener(move |ed, _, _, cx| {
                             ed.set_video_call_url(&url, cx);
                         }))
                         .child(
                             div()
-                                .text_xs()
+                                .fs_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.text))
                                 .child(room.name),
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .fs_xs()
                                 .text_color(rgb(p.text3))
                                 .overflow_x_hidden()
                                 .child(room.url),
@@ -480,21 +481,21 @@ pub fn render_video_call_field(
                     .cursor_pointer()
                     .px_2()
                     .py_1()
-                    .rounded_sm()
+                    .corner(4.)
                     .hover(|s| s.bg(rgb(p.accent_subtle)))
                     .on_click(cx.listener(|ed, _, _, cx| {
                         ed.insert_jitsi_video_call(cx);
                     }))
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.text))
                             .child(env.t(StringKey::IvCallJitsi)),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .fs_xs()
                             .text_color(rgb(p.text3))
                             .child(env.fmt(StringKey::IvCallJitsiSub, &[("server", &host)])),
                     ),
@@ -513,7 +514,7 @@ pub fn render_video_call_field(
                     .border_t_1()
                     .border_color(rgb(p.border))
                     .cursor_pointer()
-                    .text_xs()
+                    .fs_xs()
                     .text_color(rgb(p.accent))
                     .on_click(cx.listener(|ed, _, window, cx| {
                         ed.open_invite_settings(window, cx);

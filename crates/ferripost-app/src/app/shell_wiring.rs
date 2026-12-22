@@ -41,14 +41,22 @@ impl Shell {
                             shell.load_mailbox(cx);
                             shell.reload_calendars(cx);
                             shell.reload_settings(cx);
+                            shell.check_outgoing(cx);
                         });
                         continue;
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 };
                 let _ = shell.update(cx, |shell, cx| match event {
-                    AppEvent::CalendarsRefreshed => shell.reload_calendars(cx),
-                    AppEvent::CalendarChanged(_) => shell.load_calendar(cx),
+                    AppEvent::CalendarsRefreshed => {
+                        shell.reload_calendars(cx);
+                        shell.refresh_mail_cards(cx);
+                        shell.report_dropped_changes(cx);
+                    }
+                    AppEvent::CalendarChanged(_) => {
+                        shell.load_calendar(cx);
+                        shell.refresh_mail_cards(cx);
+                    }
                     AppEvent::AccountChanged(_) => {
                         super::accounts::reload_accounts(shell, cx);
                         shell.load_mailbox(cx);
@@ -57,12 +65,40 @@ impl Shell {
                         shell.load_tasks(cx);
                     }
                     AppEvent::FolderChanged(_) | AppEvent::MessageChanged(_) => {
+                        if shell.shows_onboarding() {
+                            // Step 2 counts the mails while they arrive.
+                            super::accounts::reload_accounts(shell, cx);
+                        }
                         shell.load_mailbox(cx);
                         shell.refresh_sidebar_folders(cx);
                         shell.load_waiting(cx);
                         shell.load_tasks(cx);
                     }
+                    AppEvent::SyncStateChanged(_) => {
+                        shell.show_sync_states(cx);
+                        shell.report_dropped_changes(cx);
+                    }
+                    AppEvent::AnnotationsChanged => {
+                        shell.load_mailbox(cx);
+                        shell.load_waiting(cx);
+                        shell.load_tasks(cx);
+                    }
+                    AppEvent::MailFinished {
+                        outbox_id,
+                        outcome,
+                        invitation,
+                    } => shell.mail_finished(outbox_id, outcome, invitation, cx),
+                    AppEvent::OpenEvent {
+                        object_id,
+                        recurrence_id,
+                        join,
+                    } => shell.open_reminded_event(object_id, recurrence_id.as_deref(), join, cx),
+                    AppEvent::OpenThread(key) => {
+                        cx.activate(true);
+                        shell.jump_to_thread(&key, cx);
+                    }
                     AppEvent::SettingsChanged(_) => shell.reload_settings(cx),
+                    AppEvent::SearchIndexChanged => shell.show_search_index(cx),
                     AppEvent::UpdateAvailable(version) => {
                         shell.show_update_banner(&version, cx);
                     }
@@ -70,6 +106,24 @@ impl Shell {
                 });
             }
         }));
+    }
+
+    fn show_sync_states(&mut self, cx: &mut Context<Self>) {
+        if self.shows_onboarding() {
+            super::accounts::reload_accounts(self, cx);
+            return;
+        }
+        let language = self.state.read(cx).language;
+        let services = self.services.clone();
+        self.settings.update(cx, |settings, cx| {
+            for account in &mut settings.state.accounts {
+                let Ok(id) = i64::try_from(account.id) else {
+                    continue;
+                };
+                (account.sync_state, account.error) = services.mail_sync.shown(id, language);
+            }
+            cx.notify();
+        });
     }
 
     /// Reloads the settings view state from the DB and pushes the kill
@@ -119,55 +173,14 @@ impl Shell {
     /// text and runs the hybrid search on change. The last-query guard
     /// prevents feedback loops (run_search updates hits, not the query).
     pub(crate) fn connect_search(&mut self, cx: &mut Context<Self>) {
-        use crate::overlays::PaletteAction;
-        use crate::shell::ShellView;
-        cx.subscribe(&self.palette, |shell, _, event, cx| {
-            shell.change(cx, |s| s.palette_open = false);
-            shell.sync_overlay_active(cx);
-            match event {
-                PaletteAction::OpenThread(key) => shell.jump_to_thread(key, cx),
-                PaletteAction::Ask(question) => {
-                    shell.set_view(ShellView::Ferris, cx);
-                    shell.ferris_view.update(cx, |view, cx| {
-                        view.set_query(question, cx);
-                        view.ask(cx);
-                    });
-                }
-                PaletteAction::Command(id) => match id.as_str() {
-                    "compose" => shell.new_compose(cx),
-                    "inbox" => shell.set_view(ShellView::Inbox, cx),
-                    "waiting" => shell.set_view(ShellView::Waiting, cx),
-                    "tasks" => shell.set_view(ShellView::Tasks, cx),
-                    "go-calendar" => shell.set_view(ShellView::Calendar, cx),
-                    "settings" => shell.set_view(ShellView::Settings, cx),
-                    "style" | "signature" | "add-account" => {
-                        if id == "add-account" {
-                            shell.add_account.update(cx, |d, cx| d.open(cx));
-                            shell.sync_overlay_active(cx);
-                        } else {
-                            shell.open_settings_page(
-                                crate::settings_ui::rows::SettingsPageId::Accounts,
-                                cx,
-                            );
-                        }
-                    }
-                    "shortcuts" => {
-                        shell.help.update(cx, |help, cx| {
-                            help.closed = false;
-                            cx.notify();
-                        });
-                        shell.change(cx, |s| s.help_open = true);
-                        shell.sync_overlay_active(cx);
-                    }
-                    "refresh" => {
-                        shell.load_mailbox(cx);
-                        shell.reload_calendars(cx);
-                    }
-                    "schedule-meeting" => shell.schedule_meeting_from_thread(cx),
-                    "dictate" => shell.toggle_dictation(cx),
-                    "language" => shell.toggle_language(cx),
-                    _ => {}
-                },
+        self.connect_palette(cx);
+        let mut searching = false;
+        cx.observe(&self.state, move |shell, state, cx| {
+            let state = state.read(cx);
+            let before = searching;
+            searching = state.palette_open || state.view == crate::shell::ShellView::Ferris;
+            if searching && !before {
+                shell.services.search_index.model().warm_up();
             }
         })
         .detach();

@@ -1,154 +1,98 @@
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use ferripost_core::AppError;
+use ferripost_db::DbHandle;
+use ferripost_search::QueryEmbedder;
+use rusqlite::params;
+
+use super::indexer::{clean_for_embedding, passage_text};
+use super::model::mean;
 use super::*;
-use std::sync::Mutex;
 
-/// Mock backend: applies the E5 prefixes (like a real backend must),
-/// records its inputs, and returns deterministic L2-normalized vectors.
-#[derive(Default)]
-struct MockBackend {
-    passages: Mutex<Vec<Vec<String>>>,
-    queries: Mutex<Vec<String>>,
-}
+/// Gives every text a vector that shows its length, and remembers the texts.
+#[derive(Clone, Default)]
+struct Recorder(Arc<Mutex<Vec<Vec<String>>>>);
 
-impl MockBackend {
-    fn vector_for(text: &str) -> Box<[f32; EMBEDDING_DIMENSIONS]> {
-        let mut vector = Box::new([0.0f32; EMBEDDING_DIMENSIONS]);
-        for (i, byte) in text.bytes().enumerate() {
-            vector[i % EMBEDDING_DIMENSIONS] += byte as f32;
-        }
-        if vector.iter().all(|v| *v == 0.0) {
-            vector[0] = 1.0;
-        }
-        l2_normalize(&mut vector);
-        vector
+impl Embedder for Recorder {
+    fn embed(&self, kind: TextKind, texts: Vec<String>) -> ServiceFuture<'_, Vec<Vector>> {
+        assert_eq!(kind, TextKind::Passage);
+        let vectors = texts
+            .iter()
+            .map(|text| Box::new([text.len() as f32; EMBEDDING_DIMENSIONS]))
+            .collect();
+        self.0.lock().expect("texts").push(texts);
+        Box::pin(async move { Ok(vectors) })
     }
 }
 
-impl EmbeddingBackend for MockBackend {
-    fn embed_passages<'a>(
-        &'a self,
-        texts: &'a [String],
-    ) -> ServiceFuture<'a, Vec<Box<[f32; EMBEDDING_DIMENSIONS]>>> {
-        Box::pin(async move {
-            let prefixed: Vec<String> = texts.iter().map(|t| passage_prefixed(t)).collect();
-            self.passages
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(prefixed.clone());
-            Ok(prefixed.iter().map(|t| Self::vector_for(t)).collect())
-        })
-    }
+/// A tiny model whose vectors count words, in the place of the real one.
+fn fixture_model() -> SearchModel {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/search-model");
+    SearchModel::new(ModelFiles { dir })
+}
 
-    fn embed_query<'a>(
-        &'a self,
-        text: &'a str,
-    ) -> ServiceFuture<'a, Box<[f32; EMBEDDING_DIMENSIONS]>> {
-        Box::pin(async move {
-            let prefixed = query_prefixed(text);
-            self.queries
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(prefixed.clone());
-            Ok(Self::vector_for(&prefixed))
-        })
-    }
+fn similarity(a: &Vector, b: &Vector) -> f32 {
+    a.iter().zip(b.iter()).map(|(a, b)| a * b).sum()
 }
 
 #[test]
-fn prefixes_and_normalization() {
-    assert_eq!(passage_prefixed("abc"), "passage: abc");
-    assert_eq!(query_prefixed("abc"), "query: abc");
-    let mut vector = Box::new([0.0f32; EMBEDDING_DIMENSIONS]);
-    vector[0] = 3.0;
-    vector[1] = 4.0;
-    l2_normalize(&mut vector);
-    assert!((vector[0] - 0.6).abs() < 1e-6);
-    assert!((vector[1] - 0.8).abs() < 1e-6);
-    let norm: f32 = vector.iter().map(|v| v * v).sum::<f32>().sqrt();
-    assert!((norm - 1.0).abs() < 1e-5);
+fn the_mean_leaves_padding_out() {
+    let mut states = vec![0.0; 2 * EMBEDDING_DIMENSIONS];
+    states[0] = 3.0;
+    states[1] = 4.0;
+    states[EMBEDDING_DIMENSIONS] = 100.0;
+    let vector = mean(&states, &[1, 0]);
+    assert!((vector[0] - 0.6).abs() < 1e-6 && (vector[1] - 0.8).abs() < 1e-6);
+}
+
+#[tokio::test]
+async fn the_model_answers_in_order_whatever_shares_a_batch() {
+    let model = fixture_model();
+    let texts = ["the invoice", "garden of the holiday roof"].map(str::to_owned);
+    let together = model
+        .embed(TextKind::Passage, texts.to_vec())
+        .await
+        .expect("both");
+    let alone = model
+        .embed(TextKind::Passage, vec![texts[0].clone()])
+        .await
+        .expect("one");
+    assert!((similarity(&together[0], &alone[0]) - 1.0).abs() < 1e-5);
+    let question = QueryEmbedder::embed_query(&model, "invoice")
+        .await
+        .expect("question");
+    let question = Box::new(<[f32; EMBEDDING_DIMENSIONS]>::try_from(question).expect("size"));
+    assert!(similarity(&question, &together[0]) > similarity(&question, &together[1]));
+}
+
+#[tokio::test]
+async fn without_the_model_there_is_no_vector_and_no_error() {
+    let model = SearchModel::new(ModelFiles::new(Path::new("/nonexistent")));
+    let vector = QueryEmbedder::embed_query(&model, "invoice").await;
+    assert_eq!(vector.expect("no error"), Vec::<f32>::new());
+    let refused = model.embed(TextKind::Passage, vec!["invoice".to_owned()]);
+    assert!(matches!(refused.await, Err(AppError::Unavailable)));
 }
 
 #[test]
 fn clean_for_embedding_removes_noise() {
-    let cleaned =
-        clean_for_embedding("See [image:photo.png] https://example.com/x (  ) ---- bold == text");
-    assert!(!cleaned.contains("http"));
-    assert!(!cleaned.contains("[image"));
-    assert!(!cleaned.contains("----"));
-    assert!(!cleaned.contains("(  )"));
-    assert!(!cleaned.contains("  "));
+    let text = "See [image:photo.png] https://example.com/x (  ) ---- bold == text";
+    assert_eq!(clean_for_embedding(text), "See bold == text");
 }
 
 #[test]
-fn passage_text_composition() {
+fn passage_text_names_sender_and_attachments() {
     let text = passage_text(
         Some("Betreff"),
         Some("Anna"),
         Some("anna@example.invalid"),
         "Body https://spam.example",
-        Some("a.pdf, b.png"),
+        Some("a.pdf b.png"),
     );
-    assert!(text.starts_with("Betreff\nVon: Anna\n"));
-    assert!(text.contains("Anhaenge: a.pdf, b.png"));
-    assert!(!text.contains("https://"));
-    // Fallback to the address when no name exists.
+    assert_eq!(text, "Betreff\nVon: Anna\nBody\nAnhaenge: a.pdf b.png");
     let text = passage_text(None, None, Some("bob@example.invalid"), "x", None);
-    assert!(text.contains("Von: bob@example.invalid"));
-}
-
-#[test]
-fn query_text_truncates() {
-    let long = "x".repeat(MAX_QUERY_CHARS + 100);
-    assert_eq!(query_text(&long).len(), MAX_QUERY_CHARS);
-}
-
-#[test]
-fn model_store_respects_local_only() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let store = OnnxModelStore::new(dir.path().to_path_buf());
-    assert!(!store.is_downloaded());
-    // Missing model + local_only: policy denial, never a download.
-    assert!(matches!(
-        store.ensure_available(true),
-        Err(AppError::PolicyDenied)
-    ));
-    assert!(matches!(
-        store.ensure_available(false),
-        Err(AppError::Unavailable)
-    ));
-    // A downloaded model is found.
-    let model = store.model_dir().join("onnx/model_q8.onnx");
-    std::fs::create_dir_all(model.parent().expect("parent")).expect("mkdir");
-    std::fs::write(&model, b"fake-onnx").expect("write");
-    assert!(store.is_downloaded());
-    assert!(store.ensure_available(true).is_ok());
-}
-
-#[tokio::test]
-async fn unavailable_backend_degrades_query_embedder() {
-    let service = E5EmbeddingService::new(UnavailableBackend);
-    // QueryEmbedder: empty vector = no vector channel, no error.
-    let vector = ferripost_search::QueryEmbedder::embed_query(&service, "test")
-        .await
-        .expect("degrade");
-    assert!(vector.is_empty());
-    // EmbeddingService: the error surfaces.
-    let result = crate::EmbeddingService::embed(&service, "test".to_owned()).await;
-    assert!(matches!(result, Err(AppError::Unavailable)));
-}
-
-#[tokio::test]
-async fn e5_service_applies_query_prefix() {
-    let service = E5EmbeddingService::new(MockBackend::default());
-    let vector = ferripost_search::QueryEmbedder::embed_query(&service, "Wintergarten")
-        .await
-        .expect("embed");
-    assert_eq!(vector.len(), EMBEDDING_DIMENSIONS);
-    let queries = service
-        .backend()
-        .queries
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    assert_eq!(queries.as_slice(), &["query: Wintergarten".to_owned()]);
+    assert_eq!(text, "\nVon: bob@example.invalid\nx");
 }
 
 /// File-backed DbHandle fixture (same pattern as ferripost-search tests).
@@ -178,7 +122,7 @@ impl Fixture {
                     [],
                 )?;
                 tx.execute(
-                    "INSERT INTO folders(account_id,path) VALUES(1,'INBOX')",
+                    "INSERT INTO folders(account_id,path,special_use) VALUES(1,'INBOX','\\Inbox')",
                     [],
                 )?;
                 Ok(())
@@ -193,8 +137,8 @@ impl Fixture {
         self.db
                 .write(|tx| {
                     let message: i64 = tx.query_row(
-                        "INSERT INTO messages(account_id,folder_id,uid,thread_key,subject,from_addr,from_name)
-                         VALUES(1,1,(SELECT coalesce(max(uid),0)+1 FROM messages WHERE folder_id=1),?1,?2,'sender@example.invalid','Sender') RETURNING id",
+                        "INSERT INTO messages(account_id,folder_id,uid,thread_key,subject,from_addr,from_name,body_state)
+                         VALUES(1,1,(SELECT coalesce(max(uid),0)+1 FROM messages WHERE folder_id=1),?1,?2,'sender@example.invalid','Sender','full') RETURNING id",
                         params![format!("thread-{subject}"), subject],
                         |r| r.get(0),
                     )?;
@@ -210,129 +154,127 @@ impl Fixture {
     }
 }
 
-#[tokio::test]
-async fn indexer_writes_768d_vectors_and_marks_indexed() {
-    let fixture = Fixture::new();
-    let message = fixture.seed_message("Wintergarten", "Der Wintergarten wird gebaut.");
-    let indexer = EmbeddingIndexer::new(Arc::clone(&fixture.db), MockBackend::default());
-    let written = indexer
-        .run_pending(50, &CancellationToken::new())
-        .await
-        .expect("run");
-    assert_eq!(written, 1);
-
-    // The vector row exists with 768 * 4 bytes.
-    let bytes: Vec<u8> = fixture
-        .db
-        .read(|conn| {
-            conn.query_row(
-                "SELECT embedding FROM message_vecs WHERE rowid = ?1",
-                params![message],
-                |r| r.get(0),
-            )
-        })
-        .expect("vector row");
-    assert_eq!(bytes.len(), EMBEDDING_DIMENSIONS * 4);
-
-    // The state row is marked indexed with the model literal.
-    let (embedded_hash, model): (String, String) = fixture
-            .db
-            .read(|conn| {
-                conn.query_row(
-                    "SELECT embedded_hash, embedding_model FROM message_embedding_state WHERE message_id = ?1",
-                    params![message],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-            })
-            .expect("state row");
-    let content_hash: String = fixture
-        .db
-        .read(|conn| {
-            conn.query_row(
-                "SELECT content_hash FROM message_embedding_state WHERE message_id = ?1",
-                params![message],
-                |r| r.get(0),
-            )
-        })
-        .expect("hash");
-    assert_eq!(embedded_hash, content_hash);
-    assert_eq!(model, EMBEDDING_MODEL);
-
-    // The backend saw the passage prefix and the composed text.
-    // (MockBackend applies prefixes itself; verify via a second run.)
-    // Nothing pending anymore: a second run writes nothing.
-    let written = indexer
-        .run_pending(50, &CancellationToken::new())
-        .await
-        .expect("run again");
-    assert_eq!(written, 0);
+async fn index_all(fixture: &Fixture) -> (usize, Vec<Vec<String>>) {
+    let recorder = Recorder::default();
+    let indexer = EmbeddingIndexer::new(Arc::clone(&fixture.db), recorder.clone());
+    let mut total = 0;
+    loop {
+        match indexer.run_batch().await.expect("batch") {
+            0 => break,
+            done => total += done,
+        }
+    }
+    let texts = recorder.0.lock().expect("texts").clone();
+    (total, texts)
 }
 
 #[tokio::test]
-async fn indexer_reembeds_when_content_hash_changes() {
+async fn new_and_changed_mail_gets_a_vector() {
     let fixture = Fixture::new();
-    let message = fixture.seed_message("Alt", "alter Body");
-    let indexer = EmbeddingIndexer::new(Arc::clone(&fixture.db), MockBackend::default());
-    assert_eq!(
-        indexer
-            .run_pending(50, &CancellationToken::new())
-            .await
-            .expect("run"),
-        1
-    );
-    // Body changes: the search index refresh invalidates the vector and
-    // re-pends the message.
+    let message = fixture.seed_message("Wintergarten", "Der Wintergarten wird gebaut.");
+    assert_eq!(index_all(&fixture).await.0, 1);
+    let counts = || fixture.db.read(index_counts).expect("counts");
+    assert_eq!((counts().eligible, counts().indexed), (1, 1));
+    let bytes: Vec<u8> = fixture
+        .db
+        .read(|conn| conn.query_row("SELECT embedding FROM message_vecs", [], |row| row.get(0)))
+        .expect("vector");
+    assert_eq!(bytes.len(), EMBEDDING_DIMENSIONS * 4);
+
     fixture
         .db
         .write(|tx| {
             tx.execute(
-                "UPDATE message_bodies SET text_plain = ?1 WHERE message_id = ?2",
-                params!["neuer Body", message],
+                "UPDATE message_bodies SET text_plain = NULL, html_raw = '<p>Neu</p>'
+                 WHERE message_id = ?1",
+                [message],
             )?;
-            ferripost_db::repos::messages::refresh_message_search_index(tx, message)
-                .map_err(db_err)?;
-            Ok(())
+            ferripost_db::repos::messages::refresh_message_search_index(tx, message).map_err(db_err)
         })
         .expect("update");
-    let written = indexer
-        .run_pending(50, &CancellationToken::new())
-        .await
-        .expect("run again");
-    assert_eq!(written, 1);
+    assert_eq!(counts().indexed, 0);
+    let (done, texts) = index_all(&fixture).await;
+    assert_eq!(done, 1);
+    // A mail without plain text counts with the text of its HTML.
+    assert!(texts[0][0].ends_with("\nNeu"));
 }
 
 #[tokio::test]
-async fn indexer_respects_cancellation() {
+async fn small_batches_with_the_newest_mail_first() {
     let fixture = Fixture::new();
-    fixture.seed_message("A", "body");
-    let indexer = EmbeddingIndexer::new(Arc::clone(&fixture.db), MockBackend::default());
-    let cancel = CancellationToken::new();
-    cancel.cancel();
-    let result = indexer.run_pending(50, &cancel).await;
-    assert!(matches!(result, Err(AppError::Cancelled)));
-}
-
-#[tokio::test]
-async fn indexer_batches_by_eight() {
-    let fixture = Fixture::new();
-    for i in 0..10 {
-        fixture.seed_message(&format!("Betreff {i}"), &format!("Body {i}"));
+    for day in 0..10 {
+        let id = fixture.seed_message(&format!("Tag {day}"), "Text");
+        let date = |tx: &rusqlite::Connection| {
+            tx.execute("UPDATE messages SET date = ?1 WHERE id = ?2", [day, id])
+        };
+        fixture.db.write(|tx| date(tx)).expect("date");
     }
-    let indexer = EmbeddingIndexer::new(Arc::clone(&fixture.db), MockBackend::default());
-    let written = indexer
-        .run_pending(50, &CancellationToken::new())
+    let (done, texts) = index_all(&fixture).await;
+    assert_eq!(done, 10);
+    assert_eq!(texts.iter().map(Vec::len).collect::<Vec<_>>(), [8, 2]);
+    assert!(texts[0][0].starts_with("Tag 9"));
+}
+
+#[tokio::test]
+async fn mail_the_ai_may_not_read_does_not_hold_up_the_rest() {
+    let fixture = Fixture::new();
+    fixture.seed_message("Offen", "Text");
+    // More than one batch, and newer.
+    for number in 0..9 {
+        let id = fixture.seed_message(&format!("Geheim {number}"), "Text");
+        fixture
+            .db
+            .write(|tx| {
+                tx.execute("UPDATE messages SET date = 5 WHERE id = ?1", [id])?;
+                tx.execute(
+                    "INSERT INTO message_security(message_id, format, encrypted, checked_at)
+                     VALUES (?1, 'pgp', 1, 0)",
+                    [id],
+                )?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO settings(key, value) VALUES ('pgp.aiPolicy', 'off')",
+                    [],
+                )
+            })
+            .expect("protect");
+    }
+    let (done, texts) = index_all(&fixture).await;
+    assert_eq!(done, 1);
+    assert!(texts[0][0].starts_with("Offen"));
+}
+
+/// Fetches about 300 MB; the CI runs it once on a real Mac.
+#[tokio::test]
+#[ignore = "downloads the real model"]
+async fn the_real_model_finds_meaning_across_languages() {
+    let dir = std::env::var_os("FERRIPOST_MODEL_DIR").map(PathBuf::from);
+    let files = ModelFiles::new(&dir.expect("FERRIPOST_MODEL_DIR"));
+    if !files.is_cached() {
+        files.download().await.expect("download");
+    }
+    let model = SearchModel::new(files);
+    let passages = [
+        "Your invoice for the kitchen renovation is attached.",
+        "Der Flug nach Lissabon startet am Freitag um neun Uhr.",
+        "The football match was cancelled because of rain.",
+    ];
+    let passages = model
+        .embed(TextKind::Passage, passages.map(str::to_owned).to_vec())
         .await
-        .expect("run");
-    assert_eq!(written, 10);
-    // 10 messages in batches of 8: two embed_passages calls (8 + 2).
-    let calls = indexer
-        .backend
-        .passages
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].len(), 8);
-    assert_eq!(calls[1].len(), 2);
-    // Every recorded input carries the passage prefix.
-    assert!(calls[0].iter().all(|t| t.starts_with("passage: ")));
+        .expect("passages");
+    for (question, expected) in [
+        ("Was kostet der Umbau der Küche?", 0),
+        ("when do we fly to Portugal", 1),
+        ("Spiel abgesagt", 2),
+    ] {
+        let vectors = model.embed(TextKind::Query, vec![question.to_owned()]);
+        let question_vector = &vectors.await.expect("question")[0];
+        let best = (0..passages.len())
+            .max_by(|a, b| {
+                similarity(question_vector, &passages[*a])
+                    .total_cmp(&similarity(question_vector, &passages[*b]))
+            })
+            .expect("best");
+        assert_eq!(best, expected, "{question}");
+    }
 }

@@ -7,6 +7,8 @@
 //! Reconciler uses SHA-256 `fields_hash` + `synced_etag` in `task_caldav`,
 //! server-wins on 412, 24 h dead-op suppression.
 
+use std::collections::HashMap;
+
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
@@ -637,6 +639,54 @@ fn reconcile_tasks_in_tx(
     }
 
     Ok(result)
+}
+
+/// How far a task is from its copy on the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskSync {
+    /// A local change still has to go out.
+    Pending,
+    Synced,
+    /// The server refused a change within the last day.
+    Conflict,
+}
+
+const REFUSED_FOR_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// The state of every task that lives in a task list on the server.
+pub fn task_sync_states(
+    conn: &Connection,
+    now_ms: i64,
+) -> Result<HashMap<i64, TaskSync>, rusqlite::Error> {
+    let mut mappings = conn.prepare_cached(
+        "SELECT tc.task_id, tc.synced_hash, tc.synced_etag, o.pending_op IS NOT NULL,
+                EXISTS (SELECT 1 FROM cal_pending_ops p WHERE p.calendar_id = tc.calendar_id
+                        AND p.uid = tc.uid AND p.status = 'dead' AND p.created_at > ?1),
+                t.title, t.notes, t.due_date, t.status = 'done'
+         FROM task_caldav tc
+         JOIN tasks t ON t.id = tc.task_id
+         LEFT JOIN cal_objects o ON o.calendar_id = tc.calendar_id AND o.uid = tc.uid
+                                AND o.component = 'VTODO'",
+    )?;
+    let states = mappings.query_map([now_ms - REFUSED_FOR_MS], |row| {
+        let hash = fields_hash(&TaskFields {
+            title: row.get(5)?,
+            notes: row.get(6)?,
+            due: row.get(7)?,
+            done: row.get(8)?,
+        });
+        let synced_hash: Option<String> = row.get(1)?;
+        let etag: Option<String> = row.get(2)?;
+        let state = if row.get(4)? {
+            TaskSync::Conflict
+        } else if row.get(3)? || etag.is_none() || synced_hash != Some(hash) {
+            TaskSync::Pending
+        } else {
+            TaskSync::Synced
+        };
+        Ok((row.get(0)?, state))
+    })?;
+    states.collect()
 }
 
 #[cfg(test)]

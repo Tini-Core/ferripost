@@ -5,12 +5,16 @@
 //! timestamp, the `EncryptionStatus` pill (PGP / S/MIME / post-quantum
 //! indicator / signature verdict) and the expandable details panel.
 
+use crate::icons::{IconKind, turned_icon};
+use crate::one_line::one_line;
+use crate::type_scale::TypeScale as _;
+use crate::ui_kit::Look;
 use ferripost_core::i18n::{StringKey, format_message_time};
 use gpui::prelude::*;
 use gpui::{FontWeight, Hsla, Window, div, hsla, px, rgb};
 
 use crate::reader::ReaderEnv;
-use crate::reader::header_details::{MessageDetails, render_details_panel};
+use crate::reader::header_details::{Fold, MessageDetails, render_details_panel};
 
 /// One recipient (name optional, address always present).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,7 +119,7 @@ pub enum SignatureState {
 }
 
 /// OpenPGP / S/MIME state of a message (ref: `MessageSecurityInfo`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EncryptionInfo {
     pub format: CryptoFormat,
     pub encrypted: bool,
@@ -273,6 +277,8 @@ pub struct MessageHeader {
     encryption: Option<EncryptionInfo>,
     details: Option<MessageDetails>,
     details_open: bool,
+    /// The unfolded parts of the details.
+    folds: Vec<Fold>,
 }
 
 impl MessageHeader {
@@ -298,6 +304,7 @@ impl MessageHeader {
             encryption,
             details,
             details_open: false,
+            folds: Vec::new(),
         }
     }
 
@@ -307,6 +314,14 @@ impl MessageHeader {
 
     pub fn toggle_details(&mut self, cx: &mut Context<Self>) {
         self.details_open = !self.details_open;
+        cx.notify();
+    }
+
+    pub(super) fn toggle_fold(&mut self, part: Fold, cx: &mut Context<Self>) {
+        match self.folds.iter().position(|open| *open == part) {
+            Some(at) => drop(self.folds.remove(at)),
+            None => self.folds.push(part),
+        }
         cx.notify();
     }
 
@@ -342,30 +357,28 @@ impl MessageHeader {
         let tone_color = match status.tone {
             StatusTone::Alert => rgb(p.accent),
             StatusTone::Ok => rgb(p.text),
-            StatusTone::Info => rgb(p.text3),
+            StatusTone::Info => rgb(p.text2),
         };
         let alert = status.tone == StatusTone::Alert;
         Some(
             div()
                 .debug_selector(|| "encryption-status".into())
                 .flex()
-                .rounded_md()
                 .border_1()
-                .border_color(rgb(p.border))
+                .border_color(rgb(if alert { p.accent } else { p.border }))
                 .bg(rgb(p.raised))
-                .overflow_hidden()
                 .child(div().w(px(3.)).bg(tone_color))
                 .child(
                     div()
                         .flex_1()
                         .flex()
                         .flex_col()
-                        .gap_1()
-                        .px_3()
-                        .py_2()
+                        .gap(px(3.))
+                        .px(px(14.))
+                        .py(px(8.))
                         .child(
                             div()
-                                .text_sm()
+                                .fs_sm()
                                 .text_color(rgb(p.text))
                                 .font_weight(if alert {
                                     FontWeight::SEMIBOLD
@@ -375,7 +388,7 @@ impl MessageHeader {
                                 .child(title),
                         )
                         .when_some(note, |el, note| {
-                            el.child(div().text_xs().text_color(rgb(p.text3)).child(note))
+                            el.child(div().fs_xs().text_color(rgb(p.text3)).child(note))
                         }),
                 ),
         )
@@ -395,32 +408,50 @@ impl Render for MessageHeader {
         } else {
             self.env.t(StringKey::MailDetailsShow)
         };
-        let chevron = if self.details_open { "▴" } else { "▾" };
-        let to_line = recipient_line(&self.to);
-        let cc_line = recipient_line(&self.cc);
-        let has_to = !self.to.is_empty();
-        let has_cc = !self.cc.is_empty();
+        let recipients = [
+            (StringKey::MailHeadTo, &self.to),
+            (StringKey::MailHeadCc, &self.cc),
+        ]
+        .into_iter()
+        .filter(|(_, list)| !list.is_empty())
+        .map(|(label, list)| {
+            div()
+                .flex()
+                .gap(px(5.))
+                .fs_sm()
+                .text_color(rgb(p.text2))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(rgb(p.text3))
+                        .child(self.env.t(label)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(one_line(recipient_line(list))),
+                )
+        });
         let pill = self.encryption_pill();
-        let details_open = self.details_open;
-        let details = self.details.clone();
-        let env = self.env.clone();
+        let details = self.details.as_ref().filter(|_| self.details_open);
+        let details =
+            details.map(|details| render_details_panel(&self.env, details, &self.folds, cx));
 
         div()
             .debug_selector(|| "message-header".into())
             .flex()
             .flex_col()
-            .gap_2()
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap_3()
+                    .items_start()
+                    .gap(px(12.))
                     .child(
                         div()
                             .debug_selector(|| "msg-avatar".into())
                             .flex_none()
-                            .w(px(40.))
-                            .h(px(40.))
+                            .size(px(40.))
                             .rounded_full()
                             .bg(avatar_color(&self.env, hue))
                             .flex()
@@ -428,48 +459,40 @@ impl Render for MessageHeader {
                             .justify_center()
                             .text_color(rgb(0xffffff))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_lg()
+                            .fs_lg()
+                            .line_height(gpui::relative(1.))
                             .child(initial),
                     )
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.))
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
+                            .min_w_0()
+                            .pt(px(1.))
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_baseline()
-                                    .gap_2()
+                                    .gap_x(px(8.))
+                                    .line_height(gpui::relative(1.4))
                                     .child(
                                         div()
+                                            .fs_md()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(p.text))
                                             .child(name.clone()),
                                     )
                                     .when(show_address, |el| {
                                         el.child(
-                                            div()
-                                                .text_sm()
-                                                .text_color(rgb(p.text3))
-                                                .child(self.from_addr.clone().unwrap_or_default()),
+                                            div().min_w_0().fs_sm().text_color(rgb(p.text2)).child(
+                                                one_line(
+                                                    self.from_addr.clone().unwrap_or_default(),
+                                                ),
+                                            ),
                                         )
                                     }),
                             )
-                            .when(has_to, |el| {
-                                el.child(div().text_sm().text_color(rgb(p.text3)).child(format!(
-                                    "{} {to_line}",
-                                    self.env.t(StringKey::MailHeadTo)
-                                )))
-                            })
-                            .when(has_cc, |el| {
-                                el.child(div().text_sm().text_color(rgb(p.text3)).child(format!(
-                                    "{} {cc_line}",
-                                    self.env.t(StringKey::MailHeadCc)
-                                )))
-                            }),
+                            .children(recipients),
                     )
                     .child(
                         div()
@@ -477,30 +500,45 @@ impl Render for MessageHeader {
                             .flex()
                             .flex_col()
                             .items_end()
-                            .gap_1()
-                            .child(div().text_sm().text_color(rgb(p.text3)).child(time))
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .fs_sm()
+                                    .line_height(gpui::relative(1.6))
+                                    .text_color(rgb(p.text2))
+                                    .child(time),
+                            )
                             .child(
                                 div()
                                     .id("message-details-toggle")
-                                    .cursor_pointer()
+                                    .debug_selector(|| "message-details-toggle".into())
                                     .flex()
                                     .items_center()
-                                    .gap_1()
-                                    .text_sm()
-                                    .text_color(rgb(p.accent))
+                                    .gap(px(4.))
+                                    .min_h(px(24.))
+                                    .px(px(4.))
+                                    .rounded(Look::new(self.env.theme, p).control())
+                                    .cursor_pointer()
+                                    .fs_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(p.text2))
+                                    .hover(|el| el.bg(rgb(p.hover)).text_color(rgb(p.text)))
                                     .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
                                         this.toggle_details(cx)
                                     }))
-                                    .child(format!("{details_label} {chevron}")),
+                                    .child(details_label)
+                                    .child(turned_icon(
+                                        IconKind::Down,
+                                        14.,
+                                        1.75,
+                                        rgb(p.text2),
+                                        if self.details_open { 0.5 } else { 0. },
+                                    )),
                             ),
                     ),
             )
-            .when_some(pill, |el, pill| el.child(pill))
-            .when(details_open, move |el| {
-                el.when_some(details, move |el, details| {
-                    el.child(render_details_panel(&env, &details))
-                })
-            })
+            .children(details)
+            .when_some(pill, |el, pill| el.child(div().pt(px(14.)).child(pill)))
     }
 }
 

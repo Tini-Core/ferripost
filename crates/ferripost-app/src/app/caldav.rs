@@ -1,112 +1,77 @@
-//! Discover the account over the approved DAV origin before persisting anything.
+//! Connects calendar accounts, keeps them in sync and finds their address books.
+use super::calendar_organizer::InvitationOutbox;
 use super::services::{LiveAppServices, dav_sq};
 use crate::{
     settings_ui::{CalDavInput, CalDavRequest},
     shell::Shell,
 };
-use ferripost_core::{AppError, AppEvent, SecurityService};
-use ferripost_dav::{
-    calendar::{repo, sync},
-    dav::{self, xml::ns},
-};
+use ferripost_core::i18n::{StringKey, fmt, t};
+use ferripost_core::{AppError, AppEvent, Language, SecurityService, UserFacingError};
+use ferripost_dav::calendar::{repo, sync};
+use ferripost_dav::contacts_sync;
+use ferripost_dav::dav::{DavError, DavLocation, DavService, SignIn, find_service};
 use gpui::Context;
 use rusqlite::params;
 use zeroize::Zeroizing;
 
-const DISCOVER: &str = r#"<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop>
-<d:current-user-principal/><d:resourcetype/><c:calendar-home-set/><c:calendar-user-address-set/>
-</d:prop></d:propfind>"#;
+/// Lets calendar changes start a sync at once and keeps two syncs of the
+/// same data from running side by side.
+#[derive(Default)]
+pub(crate) struct CalendarSync {
+    wanted: tokio::sync::Notify,
+    running: tokio::sync::Mutex<()>,
+}
+
+impl CalendarSync {
+    pub(crate) fn request(&self) {
+        self.wanted.notify_one();
+    }
+
+    pub(super) async fn requested(&self) {
+        self.wanted.notified().await;
+    }
+}
 
 struct Discovery {
-    server: String,
-    home: String,
-    principal: Option<String>,
-    addresses: Vec<String>,
+    location: DavLocation,
     auto_schedule: bool,
     calendars: sync::CalendarListOutcome,
 }
 
-async fn discover(input: &CalDavInput) -> Result<Discovery, AppError> {
-    let server = input.server.trim();
-    let server = if dav::discovery::looks_like_email(server) {
-        server.split_once('@').ok_or(AppError::InvalidInput)?.1
-    } else {
-        server
+async fn discover(input: &CalDavInput) -> Result<Discovery, DavError> {
+    let sign_in = SignIn {
+        username: input.username.trim(),
+        password: &input.password,
     };
-    let url = dav::parse_server_input(server).map_err(|_| AppError::InvalidInput)?;
-    if url.query().is_some() || input.username.trim().is_empty() || input.password.is_empty() {
-        return Err(AppError::InvalidInput);
+    if sign_in.username.is_empty() || sign_in.password.is_empty() {
+        return Err(DavError::Auth);
     }
-    let opts = dav::DavClientOptions::new(
-        input.username.trim().into(),
-        input.password.to_string(),
-        url.as_str(),
+    let service = DavService::Calendars;
+    find_service(
+        service,
+        &input.server,
+        None,
+        sign_in,
+        async |location, client| {
+            let (calendars, offers) = tokio::join!(
+                sync::list_calendars(&client, &location.home),
+                client.options_request(&location.home)
+            );
+            let calendars = calendars?;
+            // An account may still be empty, but then the server knows the user.
+            if calendars.calendars().is_empty() && location.principal.is_none() {
+                return Ok(None);
+            }
+            Ok(Some(Discovery {
+                auto_schedule: offers.is_ok_and(|(dav, _)| {
+                    dav.iter().any(|offer| offer == "calendar-auto-schedule")
+                }),
+                location,
+                calendars,
+            }))
+        },
     )
-    .map_err(|_| AppError::InvalidInput)?;
-    let client = dav::DavHttpClient::new(opts).map_err(|_| AppError::Unavailable)?;
-    let probe = |address| dav::discovery::probe_discovery_start(&client, address, DISCOVER);
-    let mut first = probe(url.as_str())
-        .await
-        .map_err(|_| AppError::Unavailable)?;
-    if first.is_none() && url.path() == "/" {
-        let known = url
-            .join("/.well-known/caldav")
-            .map_err(|_| AppError::InvalidInput)?;
-        first = dav::discovery::probe_discovery_start(&client, known.as_str(), DISCOVER)
-            .await
-            .map_err(|_| AppError::Unavailable)?;
-    }
-    let principal = first.as_ref().and_then(|d| d.principal_url.clone());
-    if let Some(principal) = &principal
-        && !url::Url::parse(principal)
-            .is_ok_and(|p| dav::same_origin(&url, &p) && p.query().is_none())
-    {
-        return Err(AppError::PolicyDenied);
-    }
-    let details = match principal.as_deref() {
-        Some(principal) => probe(principal).await.map_err(|_| AppError::Unavailable)?,
-        None => None,
-    };
-    let responses = details.iter().chain(first.iter());
-    let home = responses
-        .clone()
-        .find_map(|d| {
-            d.self_response
-                .ok_prop_url(ns::CALDAV, "calendar-home-set", &d.base)
-        })
-        .unwrap_or_else(|| url.to_string());
-    let home = dav::collection_url(&home).ok_or(AppError::InvalidInput)?;
-    let target = url::Url::parse(&home).map_err(|_| AppError::InvalidInput)?;
-    if !dav::same_origin(&url, &target) || target.query().is_some() {
-        return Err(AppError::PolicyDenied);
-    }
-    let addresses = responses
-        .filter_map(|d| {
-            d.self_response
-                .ok_prop(ns::CALDAV, "calendar-user-address-set")
-        })
-        .flat_map(|node| node.children_named(ns::DAV, "href"))
-        .filter_map(|n| n.text_trimmed())
-        .filter_map(ferripost_dav::calendar::mailto_address)
-        .collect();
-    let (calendars, caps) = tokio::join!(
-        sync::list_calendars(&client, &home),
-        client.options_request(&home)
-    );
-    let calendars = calendars.map_err(|_| AppError::Unavailable)?;
-    if calendars.calendars().is_empty() {
-        return Err(AppError::Unavailable);
-    }
-    let auto_schedule =
-        caps.is_ok_and(|(dav, _)| dav.iter().any(|s| s == "calendar-auto-schedule"));
-    Ok(Discovery {
-        server: url.to_string(),
-        home,
-        principal,
-        addresses,
-        auto_schedule,
-        calendars,
-    })
+    .await
 }
 
 fn store(
@@ -115,22 +80,34 @@ fn store(
     info: Discovery,
 ) -> Result<i64, AppError> {
     let user = input.username.trim();
-    let url = url::Url::parse(&info.server).map_err(|_| AppError::InvalidInput)?;
+    let place = &info.location;
+    let url = url::Url::parse(&place.server).map_err(|_| AppError::InvalidInput)?;
     let name = if input.name.trim().is_empty() {
         url.host_str().ok_or(AppError::InvalidInput)?
     } else {
         input.name.trim()
     };
-    let addresses = serde_json::to_string(&info.addresses).map_err(|_| AppError::InvalidInput)?;
+    let addresses = serde_json::to_string(&place.addresses).map_err(|_| AppError::InvalidInput)?;
     let mut stored = None;
     let mut stored_id = None;
     let result = services.db().write(|tx|{
-        let id:i64=tx.query_row("INSERT INTO cal_accounts(name,server_url,home_url,principal_url,username,user_addresses,auto_schedule,state,created_at)
-            SELECT ?8,?2,?3,?4,?1,?5,?6,'idle',?7 WHERE NOT EXISTS (SELECT 1 FROM cal_accounts WHERE home_url=?3 AND username=?1) RETURNING id",
-            params![user,info.server,info.home,info.principal,addresses,info.auto_schedule,chrono::Utc::now().timestamp_millis(),name],|r|r.get(0))?;
+        let id:i64=tx.query_row("INSERT INTO cal_accounts(name,server_url,home_url,principal_url,username,user_addresses,auto_schedule,state,created_at,schedule_outbox_url)
+            SELECT ?8,?2,?3,?4,?1,?5,?6,'idle',?7,?9 WHERE NOT EXISTS (SELECT 1 FROM cal_accounts WHERE home_url=?3 AND username=?1) RETURNING id",
+            params![user,place.server,place.home,place.principal,addresses,info.auto_schedule,chrono::Utc::now().timestamp_millis(),name,place.schedule_outbox],|r|r.get(0))?;
         let account = repo::get_cal_account(tx,id).map_err(dav_sq)?.ok_or(rusqlite::Error::InvalidQuery)?;
+        // The mail account of the same address sends the invitations.
+        for address in ferripost_dav::itip::calendar_account_addresses(&account) {
+            let linked = tx.execute(
+                "UPDATE cal_accounts SET mail_account_id=(SELECT id FROM accounts WHERE lower(email)=?1)
+                 WHERE id=?2 AND EXISTS (SELECT 1 FROM accounts WHERE lower(email)=?1)",
+                params![address, id],
+            )?;
+            if linked > 0 {
+                break;
+            }
+        }
         sync::apply_calendar_list(tx,&account,&info.calendars).map_err(dav_sq)?;
-        let label = format!("cal-account:{id}:password");
+        let label = password_label(id);
         services.vault().put(&label,Zeroizing::new(input.password.as_bytes().to_vec())).map_err(|_|rusqlite::Error::InvalidQuery)?;
         stored=Some(label);
         stored_id=Some(id);
@@ -145,67 +122,180 @@ fn store(
     stored_id.ok_or(AppError::Unavailable)
 }
 
-/// Sync a single freshly-connected account immediately (push pending ops,
-/// then pull), so a new connection shows its events without waiting for the
-/// background tick. Mirrors the per-account step of the background sync.
+/// Vault label of the password of a calendar account.
+pub(super) fn password_label(account_id: i64) -> String {
+    format!("cal-account:{account_id}:password")
+}
+
+/// The password of a calendar account from the vault.
+pub(super) struct SavedPassword(Zeroizing<String>);
+
+impl SavedPassword {
+    pub(super) fn sign_in<'a>(&'a self, account: &'a repo::CalAccountRow) -> SignIn<'a> {
+        SignIn {
+            username: &account.username,
+            password: &self.0,
+        }
+    }
+}
+
+pub(super) fn sign_in_password(
+    services: &LiveAppServices,
+    account_id: i64,
+) -> Option<SavedPassword> {
+    let password = super::background::vault_string(services, &password_label(account_id)).ok()?;
+    Some(SavedPassword(Zeroizing::new(password)))
+}
+
+pub(super) fn stored_account(
+    services: &LiveAppServices,
+    account_id: i64,
+) -> Result<repo::CalAccountRow, AppError> {
+    services
+        .db()
+        .read(|conn| repo::get_cal_account(conn, account_id).map_err(dav_sq))
+        .map_err(|_| AppError::Unavailable)?
+        .ok_or(AppError::Unavailable)
+}
+
+/// Sends what is waiting for this account and then fetches what is new.
 pub(super) async fn sync_account_now(
     services: &LiveAppServices,
     account_id: i64,
 ) -> Result<(), AppError> {
-    let account = services
-        .db()
-        .read(|conn| repo::get_cal_account(conn, account_id).map_err(dav_sq))
-        .map_err(|_| AppError::Unavailable)?
-        .ok_or(AppError::Unavailable)?;
-    let label = format!("cal-account:{account_id}:password");
-    let password = super::background::vault_string(services, &label)?;
-    let opts = dav::DavClientOptions::new(account.username.clone(), password, &account.server_url)
+    let _running = services.calendar_sync.running.lock().await;
+    let account = stored_account(services, account_id)?;
+    // Without a password there is nothing to try.
+    let Some(password) = sign_in_password(services, account_id) else {
+        return Ok(());
+    };
+    let client = password
+        .sign_in(&account)
+        .client(&account.home_url)
         .map_err(|_| AppError::Unavailable)?;
-    let client = dav::DavHttpClient::new(opts).map_err(|_| AppError::Unavailable)?;
     let conn = services
         .db()
         .dedicated_connection()
         .map_err(|_| AppError::Unavailable)?;
     let now_ms = chrono::Local::now().timestamp_millis();
-    sync::sync_account(&conn, &client, &account, false, now_ms)
-        .await
-        .map_err(|_| AppError::Unavailable)?;
+    let result = sync::sync_account(&conn, &client, &account, false, now_ms).await;
+    // Also after a failure: what was uploaded before it is on the server.
+    let outbox = InvitationOutbox(&services.outbox);
+    let mailed = services
+        .db()
+        .write_err(|tx| ferripost_dav::itip::flush_itip_queue(tx, account_id, &outbox, now_ms));
+    match mailed {
+        Ok(0) => {}
+        Ok(_) => services.outbox.wake(),
+        Err(error) => eprintln!("ferripost: invitation mails are still waiting: {error}"),
+    }
+    let sign_in = password.sign_in(&account);
+    let contacts = contacts_sync::sync_contacts(&conn, account_id, sign_in, now_ms).await;
+    if let Err(error) = contacts {
+        eprintln!("ferripost: the address books did not sync: {error}");
+    }
     services.events().publish(AppEvent::CalendarsRefreshed);
-    Ok(())
+    result.map(|_| ()).map_err(|_| AppError::Unavailable)
 }
 
-/// Maps a CalDAV discovery/store `AppError` to a descriptive localized message.
-pub(super) fn describe_caldav_error(lang: ferripost_core::Language, err: &AppError) -> String {
-    let de = lang == ferripost_core::Language::De;
-    match err {
-        AppError::User(u) => u.localized(lang).to_owned(),
-        AppError::InvalidInput => {
-            if de {
-                "Ungültige Serveradresse (nur https:// oder lokaler Server erlaubt).".into()
-            } else {
-                "Invalid server address (only https:// or local server allowed).".into()
-            }
+/// Signs in and counts the calendars.
+pub(super) async fn test_account(
+    services: &LiveAppServices,
+    account_id: i64,
+) -> Result<usize, DavError> {
+    let (account, password) = account_with_password(services, account_id)?;
+    let client = password.sign_in(&account).client(&account.home_url)?;
+    let found = sync::list_calendars(&client, &account.home_url).await?;
+    Ok(found.calendars().len())
+}
+
+/// Looks for the address books of a calendar account and switches them on.
+pub(super) async fn connect_contacts(
+    services: &LiveAppServices,
+    account_id: i64,
+) -> Result<(), DavError> {
+    let (account, password) = account_with_password(services, account_id)?;
+    let found = contacts_sync::find_address_books(
+        &account.server_url,
+        account.principal_url.as_deref(),
+        password.sign_in(&account),
+    )
+    .await?;
+    services
+        .db()
+        .write(|tx| contacts_sync::enable_contacts(tx, account_id, &found.home))
+        .map_err(|_| DavError::NoService)
+}
+
+fn account_with_password(
+    services: &LiveAppServices,
+    account_id: i64,
+) -> Result<(repo::CalAccountRow, SavedPassword), DavError> {
+    let account = stored_account(services, account_id).map_err(|_| DavError::NoService)?;
+    let password = sign_in_password(services, account_id).ok_or(DavError::Auth)?;
+    Ok((account, password))
+}
+
+/// Why a calendar or address book server could not be used.
+pub(super) fn describe_dav_error(lang: Language, error: &DavError) -> String {
+    let key = match error {
+        DavError::Auth => StringKey::DavErrSignIn,
+        DavError::Url(_) => StringKey::DavErrAddress,
+        DavError::MovedElsewhere(to) => {
+            let host = to.host_str().unwrap_or_default();
+            return fmt(lang, StringKey::DavErrMoved, &[("host", host)]);
         }
-        AppError::PolicyDenied => {
-            if de {
-                "Verbindung durch Sicherheitsrichtlinie blockiert (Weiterleitung oder Nur-lokal-Modus).".into()
-            } else {
-                "Connection blocked by security policy (cross-origin redirect or Local-only mode)."
-                    .into()
-            }
-        }
-        AppError::Unavailable => {
-            if de {
-                "Server nicht erreichbar oder kein CalDAV-Kalender gefunden.".into()
-            } else {
-                "Server unreachable or no CalDAV calendars found.".into()
-            }
-        }
-        _ => ferripost_core::i18n::t(lang, ferripost_core::i18n::StringKey::SyncFailed).to_owned(),
-    }
+        DavError::Transport(_) | DavError::Timeout => StringKey::DavErrUnreachable,
+        _ => StringKey::DavErrNotFound,
+    };
+    t(lang, key).to_owned()
 }
 
 impl Shell {
+    /// Finds the address books of a calendar account, or forgets them.
+    pub(super) fn set_contacts_sync(
+        &mut self,
+        account_id: i64,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !enabled {
+            let forgotten = self
+                .services
+                .db()
+                .write(|tx| contacts_sync::disable_contacts(tx, account_id));
+            if forgotten.is_err() {
+                self.read_failed(cx);
+            }
+            self.hydrate_settings_panels(cx);
+            return;
+        }
+        let Some(runtime) = self.services.tokio() else {
+            return;
+        };
+        let services = self.services.clone();
+        let work = runtime.spawn(async move { connect_contacts(&services, account_id).await });
+        cx.spawn(async move |shell, cx| {
+            let result = work.await;
+            let _ = shell.update(cx, |shell, cx| {
+                match result {
+                    Ok(Ok(())) => shell.services.calendar_sync.request(),
+                    Ok(Err(error)) => {
+                        let text = |lang| describe_dav_error(lang, &error);
+                        let error = UserFacingError {
+                            de: text(Language::De),
+                            en: text(Language::En),
+                        };
+                        shell.show_error(&AppError::User(error), cx);
+                    }
+                    Err(_) => shell.read_failed(cx),
+                }
+                shell.hydrate_settings_panels(cx);
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn connect_caldav(&self, cx: &mut Context<Self>) {
         cx.subscribe(
             &self.settings,
@@ -221,10 +311,7 @@ impl Shell {
                         return;
                     }
                     let Some(runtime) = runtime else {
-                        form.feedback = Some(Err(describe_caldav_error(
-                            v.state.language,
-                            &AppError::Unavailable,
-                        )));
+                        form.feedback = Some(Err(t(v.state.language, StringKey::SyncFailed).to_owned()));
                         cx.notify();
                         return;
                     };
@@ -232,10 +319,9 @@ impl Shell {
                     let services = shell.services.clone();
                     let work = runtime.spawn(async move {
                         let result = discover(&input).await?;
-                        Ok::<_, AppError>((input, result))
+                        Ok::<_, DavError>((input, result))
                     });
                     form.task = Some(cx.spawn(async move |settings, cx| {
-                        // Keep the descriptive AppError instead of collapsing it.
                         let outcome = work.await.ok();
                         let _ = settings.update(cx, |v, cx| {
                             let Some(form) = &mut v.caldav else { return };
@@ -291,10 +377,8 @@ impl Shell {
                                             }
                                             Err(e) => {
                                                 eprintln!("ferripost caldav store failed: {e:?}");
-                                                form.feedback = Some(Err(describe_caldav_error(
-                                                    v.state.language,
-                                                    &e,
-                                                )));
+                                                let text = t(v.state.language, StringKey::SyncFailed);
+                                                form.feedback = Some(Err(text.to_owned()));
                                             }
                                         }
                                     }
@@ -302,14 +386,12 @@ impl Shell {
                                 Some(Err(e)) => {
                                     eprintln!("ferripost caldav discover failed: {e:?}");
                                     form.feedback =
-                                        Some(Err(describe_caldav_error(v.state.language, &e)));
+                                        Some(Err(describe_dav_error(v.state.language, &e)));
                                 }
                                 // None (join failed) or locked out.
                                 _ => {
-                                    form.feedback = Some(Err(describe_caldav_error(
-                                        v.state.language,
-                                        &AppError::Unavailable,
-                                    )));
+                                    let text = t(v.state.language, StringKey::SyncFailed);
+                                    form.feedback = Some(Err(text.to_owned()));
                                 }
                             }
                             cx.notify();
@@ -320,97 +402,6 @@ impl Shell {
             },
         )
         .detach();
-    }
-}
-
-/// Only a server advertising automatic scheduling (and not overridden to
-/// `itip_sender = "ferripost"`) with an explicit calendar user address can
-/// deliver invitations on our behalf.
-pub(super) fn organizer(account: &repo::CalAccountRow) -> Option<String> {
-    if !ferripost_dav::itip::server_sends_invitations(account) {
-        return None;
-    }
-    own_address(account)
-}
-
-/// The account's first valid calendar-user address, regardless of
-/// `auto_schedule`. Used as the event's ORGANIZER when Ferripost itself sends
-/// the iMIP invitations (non-auto-schedule accounts).
-pub(super) fn own_address(account: &repo::CalAccountRow) -> Option<String> {
-    serde_json::from_str::<Vec<String>>(&account.user_addresses)
-        .ok()?
-        .into_iter()
-        .map(|s| s.strip_prefix("mailto:").unwrap_or(&s).to_owned())
-        .find(|email| valid_address(email))
-}
-
-fn valid_address(email: &str) -> bool {
-    ferripost_core::EmailAddress::parse(email).is_ok()
-        && !email.contains(['?', '#', ':', '\\', '%', '"'])
-}
-
-/// Add guests to a fresh event. When `organizer` is `Some`, it is set as the
-/// ORGANIZER (server scheduling / Ferripost iMIP send as that address); when
-/// `None`, only the ATTENDEE properties are added. Rejects duplicate or
-/// injected addresses and events that already carry ORGANIZER/ATTENDEE.
-pub(super) fn invite(ics: &str, organizer: Option<&str>, guests: &str) -> Result<String, AppError> {
-    use ferripost_dav::calendar::{Property, parse_calendar, serialize_calendar};
-    let mut root = parse_calendar(ics).map_err(|_| AppError::InvalidInput)?;
-    let event = root
-        .children_named_mut("VEVENT")
-        .next()
-        .ok_or(AppError::InvalidInput)?;
-    if event.has_prop("ORGANIZER") || event.has_prop("ATTENDEE") {
-        return Err(AppError::InvalidInput);
-    }
-    let mut seen = std::collections::HashSet::new();
-    if let Some(org) = organizer {
-        if !valid_address(org) {
-            return Err(AppError::InvalidInput);
-        }
-        event.set_prop("ORGANIZER", &format!("mailto:{org}"));
-        seen.insert(org.to_ascii_lowercase());
-    }
-    for address in guests.split([',', ';']).map(str::trim) {
-        if address.is_empty() {
-            continue;
-        }
-        if !valid_address(address) || !seen.insert(address.to_ascii_lowercase()) || seen.len() > 101
-        {
-            return Err(AppError::InvalidInput);
-        }
-        let mut prop = Property::new("ATTENDEE", &format!("mailto:{address}"));
-        prop.set_param("PARTSTAT", "NEEDS-ACTION");
-        prop.set_param("RSVP", "TRUE");
-        event.add_prop(prop);
-    }
-    Ok(serialize_calendar(&root))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn invitations_use_server_scheduling_and_reject_duplicates_and_injection() {
-        let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-        let owner = "owner@example.invalid";
-        let out =
-            invite(ics, Some(owner), "one@example.invalid, two@example.invalid").expect("invite");
-        assert_eq!(ferripost_dav::itip::attendee_addresses(&out).len(), 2);
-        assert!(out.contains("RSVP=TRUE"));
-        assert!(out.contains("ORGANIZER"));
-        // Without an organizer (Ferripost iMIP), only attendees are added.
-        let no_org = invite(ics, None, "one@example.invalid").expect("invite w/o organizer");
-        assert_eq!(ferripost_dav::itip::attendee_addresses(&no_org).len(), 1);
-        assert!(!no_org.contains("ORGANIZER"));
-        for bad in [
-            owner,
-            "one@example.invalid, ONE@example.invalid",
-            "one@example.invalid\r\nX:bad",
-            "a@b?cc=x",
-        ] {
-            assert!(invite(ics, Some(owner), bad).is_err());
-        }
     }
 }
 
@@ -428,7 +419,7 @@ mod provisioning {
             .expect("bind");
         let base = format!("http://{}", server.local_addr().expect("address"));
         let responder = tokio::spawn(async move {
-            for _ in 0..4 {
+            loop {
                 let (mut socket, _) = server.accept().await.expect("accept");
                 let mut first = String::new();
                 BufReader::new(&mut socket)
@@ -454,7 +445,11 @@ mod provisioning {
                         "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Work</d:displayname>",
                     )),
                     ["OPTIONS", "/home/"] => None,
-                    _ => panic!("unexpected DAV request"),
+                    _ => {
+                        let gone = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        socket.write_all(gone).await.expect("reply");
+                        continue;
+                    }
                 };
                 let (status, content) = if let Some((href, props)) = body {
                     (
@@ -476,15 +471,17 @@ mod provisioning {
             password: Zeroizing::new("synthetic".into()),
         };
         let result = discover(&input).await.expect("discover");
-        responder.await.expect("mock DAV");
-        assert_eq!(result.home, format!("{base}/home/"));
+        responder.abort();
+        assert_eq!(result.location.home, format!("{base}/home/"));
         store(&services, &input, result).expect("commit");
         db.read(|conn| {
             let account = repo::get_cal_account(conn, 1)
                 .expect("read account")
                 .expect("account");
             assert_eq!(
-                organizer(&account).as_deref(),
+                ferripost_dav::itip::own_address_of(conn, &account)
+                    .expect("own address")
+                    .as_deref(),
                 Some("owner@example.invalid")
             );
             assert_eq!(

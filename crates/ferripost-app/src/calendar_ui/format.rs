@@ -5,6 +5,7 @@ use chrono::{DateTime, Datelike, NaiveDate, Timelike};
 use ferripost_core::Language;
 
 use crate::calendar_ui::state::CalendarViewMode;
+use ferripost_dav::calendar::Zone;
 
 const EN_WEEKDAY_SHORT: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const EN_WEEKDAY_LONG: [&str; 7] = [
@@ -61,7 +62,7 @@ const DE_MONTH_LONG: [&str; 12] = [
     "Dezember",
 ];
 
-fn weekday_short(lang: Language, d: NaiveDate) -> &'static str {
+pub fn weekday_short(lang: Language, d: NaiveDate) -> &'static str {
     let i = d.weekday().num_days_from_monday() as usize;
     match lang {
         Language::De => DE_WEEKDAY_SHORT[i],
@@ -77,7 +78,7 @@ fn weekday_long(lang: Language, d: NaiveDate) -> &'static str {
     }
 }
 
-fn month_short(lang: Language, month: u32) -> &'static str {
+pub fn month_short(lang: Language, month: u32) -> &'static str {
     let i = (month.saturating_sub(1) % 12) as usize;
     match lang {
         Language::De => DE_MONTH_SHORT[i],
@@ -166,33 +167,24 @@ pub fn period_title(
         CalendarViewMode::Week => {
             let first = days.first().copied().unwrap_or(anchor);
             let last = days.last().copied().unwrap_or(first);
-            let mon_first = month_short(lang, first.month());
-            let mon_last = month_short(lang, last.month());
+            let dot = if lang == Language::De { "." } else { "" };
+            let end = format!(
+                "{}{dot} {} {}",
+                last.day(),
+                month_short(lang, last.month()),
+                last.year()
+            );
+            let start = format!("{}{dot}", first.day());
+            if first.year() != last.year() {
+                let month = month_short(lang, first.month());
+                return format!("{start} {month} {} – {end}", first.year());
+            }
+            if first.month() != last.month() {
+                return format!("{start} {} – {end}", month_short(lang, first.month()));
+            }
             match lang {
-                Language::En if first.month() == last.month() => format!(
-                    "{} – {} {mon_last} {}",
-                    first.day(),
-                    last.day(),
-                    last.year()
-                ),
-                Language::En => format!(
-                    "{} {mon_first} – {} {mon_last} {}",
-                    first.day(),
-                    last.day(),
-                    last.year()
-                ),
-                Language::De if first.month() == last.month() => format!(
-                    "{}. – {}. {mon_last} {}",
-                    first.day(),
-                    last.day(),
-                    last.year()
-                ),
-                Language::De => format!(
-                    "{}. {mon_first} – {}. {mon_last} {}",
-                    first.day(),
-                    last.day(),
-                    last.year()
-                ),
+                Language::En => format!("{start} – {end}"),
+                Language::De => format!("{start}–{end}"),
             }
         }
     }
@@ -253,9 +245,8 @@ pub fn meeting_day(recurrence_id: &str, lang: Language) -> String {
     let date = NaiveDate::parse_from_str(recurrence_id, "%Y-%m-%d")
         .ok()
         .or_else(|| {
-            chrono::NaiveDateTime::parse_from_str(recurrence_id, "%Y-%m-%dT%H:%M:%S")
-                .ok()
-                .map(|dt| dt.date())
+            let at = ferripost_dav::calendar::ics::recurrence_id_to_utc_ms(recurrence_id)?;
+            local_dt(at).map(|at| at.date_naive())
         });
     match date {
         Some(d) => short_day_month(lang, d),
@@ -300,7 +291,8 @@ pub fn format_invitation_when(
     let day = dt.date_naive();
     let head = format!("{}, {}", full_day_with_year(lang, day), hhmm(start));
     let end = end_utc.filter(|&e| e > start);
-    match end {
+    let zone = Zone::system().short_name(lang, start);
+    let when = match end {
         None => head,
         Some(end) => {
             let end_dt = local_dt(end);
@@ -317,7 +309,8 @@ pub fn format_invitation_when(
                 head
             }
         }
-    }
+    };
+    format!("{when} {zone}")
 }
 
 fn full_day_with_year(lang: Language, d: NaiveDate) -> String {
@@ -426,9 +419,8 @@ pub fn proposed_when(start_utc: i64, end_utc: i64, lang: Language) -> String {
     let Some(start) = local_dt(start_utc) else {
         return String::new();
     };
-    let day = start.date_naive();
-    let date = medium_date(lang, day);
-    format!("{date}, {}", time_range(start_utc, end_utc))
+    let day = short_day_month(lang, start.date_naive());
+    format!("{day}, {} – {}", hhmm(start_utc), hhmm(end_utc))
 }
 
 /// Parse the `YYYY-MM-DD` head of a suggestion's local wall time.
@@ -576,9 +568,20 @@ mod tests {
             period_title(Language::En, CalendarViewMode::Day, anchor, &[]),
             "Wednesday, 15 July 2026"
         );
-        let week = crate::calendar_ui::dates::view_days(CalendarViewMode::Week, anchor);
-        let title = period_title(Language::En, CalendarViewMode::Week, anchor, &week);
-        assert!(title.contains("2026"), "week title has year: {title}");
+        let title = |lang, from: NaiveDate| {
+            let week = crate::calendar_ui::dates::view_days(CalendarViewMode::Week, from);
+            period_title(lang, CalendarViewMode::Week, from, &week)
+        };
+        assert_eq!(title(Language::En, d(2026, 12, 22)), "21 – 27 Dec 2026");
+        assert_eq!(title(Language::De, d(2026, 12, 22)), "21.–27. Dez. 2026");
+        assert_eq!(
+            title(Language::De, d(2026, 10, 1)),
+            "28. Sept. – 4. Okt. 2026"
+        );
+        assert_eq!(
+            title(Language::De, d(2026, 12, 30)),
+            "28. Dez. 2026 – 3. Jan. 2027"
+        );
     }
 
     #[test]
@@ -658,10 +661,7 @@ mod tests {
     #[test]
     fn meeting_day_parses_recurrence_ids() {
         assert_eq!(meeting_day("2026-10-13", Language::En), "Tue 13 Oct");
-        assert_eq!(
-            meeting_day("2026-10-13T09:00:00", Language::En),
-            "Tue 13 Oct"
-        );
+        assert_eq!(meeting_day("20261013T120000Z", Language::En), "Tue 13 Oct");
         assert_eq!(meeting_day("not-a-date", Language::En), "not-a-date");
     }
 }

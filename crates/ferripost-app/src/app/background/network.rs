@@ -7,31 +7,37 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ferripost_core::{AccountId, AppError, AppEvent, FolderId};
 use ferripost_db::repos;
 use ferripost_mail::imap::{
-    IMAP_CONNECT_TIMEOUT, IMAP_IO_TIMEOUT, ImapAuth, ImapSessionFactory, ImapSyncEngineHandle,
+    IMAP_CONNECT_TIMEOUT, IMAP_IO_TIMEOUT, ImapAuth, ImapSession, ImapSyncEngineHandle,
     ImapTlsMode, LoopbackPinning, PriorityScheduler, SyncPriority, WireImapConfig,
-    probe_loopback_tls_mode, wire_session_factory,
 };
 use ferripost_mail::loopback_tls::{PinStore, PinningLoopbackVerifier};
 use ferripost_mail::smtp::SmtpConfig;
-use futures_util::{StreamExt, stream};
-use tokio::sync::broadcast;
+use futures_util::{StreamExt, stream::FuturesUnordered};
+use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use super::super::accounts::password_label;
-use super::super::services::{LiveAppServices, NotificationKind};
+use super::super::intake::store_raw_mail;
+use super::super::services::LiveAppServices;
 use super::{
-    IMAP_SYNC_INTERVAL, SUPERVISE_MIN_BACKOFF, hide_content_setting, is_oauth, supervise,
+    IMAP_SYNC_INTERVAL, SUPERVISE_MAX_BACKOFF, SUPERVISE_MIN_BACKOFF, is_oauth, supervise,
     vault_string,
 };
 
-/// How many recent messages per inbox folder get a body backfill per cycle
-/// (P1-3, bounded so background work never starves foreground reads).
-const BODY_BACKFILL_BATCH: usize = 25;
+/// Mail texts fetched in one request.
+const BODY_BATCH: usize = 10;
+const BODY_BATCH_BYTES: i64 = 16 * 1024 * 1024;
+/// How long one IDLE lasts. Short enough to notice a dead connection soon.
+const WATCH_LIMIT: Duration = Duration::from_secs(300);
+const WATCH_MAX_BACKOFF: Duration = Duration::from_secs(600);
+/// How often an inbox without IDLE is read.
+const POLL_INTERVAL: Duration = Duration::from_secs(120);
 
 fn oauth_access(
     services: &LiveAppServices,
@@ -148,267 +154,505 @@ pub fn build_smtp_config(
     })
 }
 
-/// The session factory resolving each account's wire config on first use.
-/// Loopback TLS modes come from the probe cache filled by the sync loop.
-fn build_session_factory(
-    services: &Arc<LiveAppServices>,
-    probe_cache: Arc<tokio::sync::Mutex<HashMap<i64, ImapTlsMode>>>,
-) -> ImapSessionFactory {
-    let services = Arc::clone(services);
-    wire_session_factory(Arc::new(move |account_id: AccountId| {
-        let record = services
-            .account_records()?
-            .into_iter()
-            .find(|record| record.id == account_id.0.get())
-            .ok_or(AppError::Unavailable)?;
-        let probed = probe_cache
-            .try_lock()
-            .ok()
-            .and_then(|cache| cache.get(&record.id).copied());
-        resolve_imap_config(&services, &record, probed)
-    }))
-}
+/// Background connections, one per account. They stay open between passes.
+#[derive(Default)]
+struct Connections(HashMap<i64, Arc<dyn ImapSession>>);
 
-/// Probes the IMAP TLS greeting mode for one loopback account (P1-9) and
-/// caches the result for the session factory.
-async fn probe_account_tls_mode(
-    account: &repos::AccountRecord,
-    cache: &Arc<tokio::sync::Mutex<HashMap<i64, ImapTlsMode>>>,
-    cancel: &CancellationToken,
-) {
-    if !ferripost_core::is_loopback_host(&account.imap_host) {
-        return;
-    }
-    let Ok(port) = u16::try_from(account.imap_port) else {
-        return;
-    };
-    let mode =
-        probe_loopback_tls_mode(&account.imap_host, port, IMAP_CONNECT_TIMEOUT, cancel).await;
-    if let Ok(mut cache) = cache.try_lock() {
-        cache.insert(account.id, mode);
-    }
-}
-
-/// Syncs one account: folder discovery (P1-1), op-queue drain (P1-2),
-/// per-folder sync and bounded body backfill (P1-3).
-async fn sync_one_account(
-    services: &Arc<LiveAppServices>,
-    account: &repos::AccountRecord,
-    factory: &ImapSessionFactory,
-    scheduler: &Arc<PriorityScheduler>,
-    dedicated: &rusqlite::Connection,
-    cancel: &CancellationToken,
-) -> Result<bool, AppError> {
-    let account_id = AccountId::try_from(account.id)?;
-    let session = factory(account_id);
-
-    // P1-1: discover folders from the server BEFORE listing local ones, so
-    // a freshly added account immediately finds INBOX/Sent/Archive/Trash.
-    if let Err(error) =
-        ferripost_mail::imap::sync_folder_list(session.as_ref(), dedicated, account_id, cancel)
-            .await
-    {
-        eprintln!(
-            "ferripost folder discovery failed for account {}: {error:?}",
-            account.id
-        );
-    }
-
-    // P1-2: drain the op queue so queued SetFlags/Move ops actually reach
-    // the server (previously zero production callers).
-    if let Err(error) =
-        ferripost_mail::imap::process_op_queue(session.as_ref(), dedicated, account_id, cancel)
-            .await
-    {
-        eprintln!(
-            "ferripost op-queue drain failed for account {}: {error:?}",
-            account.id
-        );
-    }
-
-    let folders = services
-        .db()
-        .read(|conn| {
-            repos::list_folders(conn, account.id).map_err(ferripost_db::DbError::into_rusqlite)
-        })
-        .map_err(|_| AppError::Unavailable)?;
-
-    let engine = ImapSyncEngineHandle::new(
-        account_id,
-        session.clone(),
-        Arc::clone(scheduler),
-        services.db().clone(),
-    )
-    .with_cancellation(cancel.clone());
-
-    let mut synced_any = false;
-    for folder in &folders {
-        if cancel.is_cancelled() {
-            return Err(AppError::Cancelled);
+impl Connections {
+    async fn get(
+        &mut self,
+        services: &LiveAppServices,
+        account: &repos::AccountRecord,
+        cancel: &CancellationToken,
+    ) -> Result<Arc<dyn ImapSession>, AppError> {
+        if let Some(session) = self.0.get(&account.id) {
+            return Ok(Arc::clone(session));
         }
-        let Ok(folder_id) = FolderId::try_from(folder.id) else {
-            continue;
-        };
+        let session = services
+            .mail_sessions()
+            .connect(services, account, cancel)
+            .await?;
+        self.0.insert(account.id, Arc::clone(&session));
+        Ok(session)
+    }
+}
+
+/// How much of an account a pass covers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Everything,
+    Inbox,
+}
+
+/// The start of the period an account keeps, or `None` for all mail. Folders
+/// the search covers go back further by default.
+fn sync_since(account: &repos::AccountRecord, searchable: bool) -> Option<i64> {
+    const DAY_MS: i64 = 24 * 3_600 * 1_000;
+    let days = match account.sync_days {
+        Some(0) => return None,
+        Some(days) => days,
+        None if searchable => 183,
+        None => 90,
+    };
+    Some(chrono::Utc::now().timestamp_millis() - days * DAY_MS)
+}
+
+/// Whether mail in this folder is read completely, not only listed.
+fn is_searchable(folder: &repos::FolderRecord) -> bool {
+    matches!(
+        folder.role.as_deref(),
+        Some("\\Inbox" | "\\Sent" | "\\Archive")
+    )
+}
+
+fn folders_of(
+    services: &LiveAppServices,
+    account_id: i64,
+) -> Result<Vec<repos::FolderRecord>, AppError> {
+    Ok(services
+        .db()
+        .read_err::<_, ferripost_db::DbError>(|conn| repos::list_folders(conn, account_id))?)
+}
+
+/// Sends queued changes, then reads the folders in `scope`.
+async fn sync_account(
+    services: &LiveAppServices,
+    account: &repos::AccountRecord,
+    session: &Arc<dyn ImapSession>,
+    scope: Scope,
+    cancel: &CancellationToken,
+) -> Result<(), AppError> {
+    let account_id = AccountId::try_from(account.id)?;
+    if scope == Scope::Everything {
+        // A new account has no folders yet; discovery comes first.
+        let db = services.db().dedicated_connection()?;
+        ferripost_mail::imap::sync_folder_list(session.as_ref(), &db, account_id, cancel).await?;
+    }
+    send_changes(services, account, session, cancel).await?;
+
+    let scheduler = Arc::new(PriorityScheduler::new(cancel.clone()));
+    let mut folders = folders_of(services, account.id)?;
+    folders
+        .retain(|folder| scope == Scope::Everything || folder.role.as_deref() == Some("\\Inbox"));
+    // The inbox is what the user looks at first.
+    folders.sort_by_key(|folder| folder.role.as_deref() != Some("\\Inbox"));
+    let mut result = Err(AppError::Unavailable);
+    for folder in &folders {
+        let folder_id = FolderId::try_from(folder.id)?;
+        let engine = ImapSyncEngineHandle::new(
+            account_id,
+            Arc::clone(session),
+            Arc::clone(&scheduler),
+            services.db().clone(),
+        )
+        .with_cancellation(cancel.clone())
+        .since(sync_since(account, is_searchable(folder)));
         match engine
             .sync_with_priority(folder_id, SyncPriority::Background, cancel)
             .await
         {
             Ok(()) => {
-                synced_any = true;
-                if matches!(folder.role.as_deref(), Some("\\Inbox" | "\\Sent")) {
-                    backfill_recent_bodies(session.as_ref(), dedicated, folder, cancel).await?;
-                }
+                result = Ok(());
                 services
                     .events()
                     .publish(AppEvent::FolderChanged(folder_id));
             }
-            Err(error) => {
-                // Log (redacted) and continue with the next folder — one
-                // failing folder must not starve the rest (P1-14).
-                eprintln!("ferripost sync failed for folder {}: {error:?}", folder.id);
-            }
+            Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+            // One failing folder does not hold up the others.
+            Err(error) => eprintln!("ferripost sync failed for folder {}: {error:?}", folder.id),
         }
     }
-
-    Ok(synced_any)
+    result
 }
 
-async fn backfill_recent_bodies(
-    session: &dyn ferripost_mail::imap::ImapSession,
-    db: &rusqlite::Connection,
-    folder: &repos::FolderRecord,
+/// Carries out queued moves and flag changes on the server.
+async fn send_changes(
+    services: &LiveAppServices,
+    account: &repos::AccountRecord,
+    session: &Arc<dyn ImapSession>,
     cancel: &CancellationToken,
 ) -> Result<(), AppError> {
-    let candidates =
-        repos::messages::list_pending_body_backfill(db, folder.id, BODY_BACKFILL_BATCH, 5)
-            .map_err(|_| AppError::Unavailable)?;
-    for row in candidates {
-        if cancel.is_cancelled() {
-            return Err(AppError::Cancelled);
-        }
-        let uid = u32::try_from(row.uid).map_err(|_| AppError::InvalidInput)?;
-        match ferripost_mail::imap::backfill_body(session, db, &folder.path, row.id, uid, cancel)
-            .await
-        {
-            Ok(()) => {}
-            Err(AppError::Cancelled) => return Err(AppError::Cancelled),
-            Err(_) => {
-                repos::messages::record_body_attempt(db, row.id)
-                    .map_err(|_| AppError::Unavailable)?;
-            }
-        }
-    }
+    let account_id = AccountId::try_from(account.id)?;
+    let db = services.db().dedicated_connection()?;
+    ferripost_mail::imap::process_op_queue(session.as_ref(), &db, account_id, cancel).await?;
     Ok(())
 }
 
-/// One full sync pass over every configured account. Returns whether any
-/// account synced new mail (detected via max(id) delta, P2 #19).
-async fn sync_all_accounts(
-    services: &Arc<LiveAppServices>,
-    factory: &ImapSessionFactory,
-    probe_cache: &Arc<tokio::sync::Mutex<HashMap<i64, ImapTlsMode>>>,
+/// Runs `sync_account` and tries once more on a new connection: servers close
+/// idle connections, and access tokens expire.
+async fn sync_with_retry(
+    services: &LiveAppServices,
+    account: &repos::AccountRecord,
+    connections: &mut Connections,
+    scope: Scope,
+    cancel: &CancellationToken,
+) -> Result<(), AppError> {
+    let reused = connections.0.contains_key(&account.id);
+    let session = connections.get(services, account, cancel).await?;
+    let mut result = sync_account(services, account, &session, scope, cancel).await;
+    if reused && matches!(result, Err(ref error) if *error != AppError::Cancelled) {
+        connections.0.remove(&account.id);
+        let session = connections.get(services, account, cancel).await?;
+        result = sync_account(services, account, &session, scope, cancel).await;
+    }
+    if result.is_err() {
+        connections.0.remove(&account.id);
+    }
+    result
+}
+
+/// Fetches the next few missing mail texts of an account, newest first.
+/// Returns whether there may be more.
+async fn load_bodies(
+    services: &LiveAppServices,
+    account: &repos::AccountRecord,
+    session: &dyn ImapSession,
     cancel: &CancellationToken,
 ) -> Result<bool, AppError> {
-    let accounts = services
-        .account_records()
-        .map_err(|_| AppError::Unavailable)?;
-    if accounts.is_empty() {
-        return Ok(false);
-    }
-    let scheduler = Arc::new(PriorityScheduler::new(cancel.clone()));
-
-    let max_id_before = services
-        .db()
-        .read(|conn| {
-            conn.query_row("SELECT coalesce(max(id), 0) FROM messages", [], |row| {
-                row.get::<_, i64>(0)
+    let mut more = false;
+    for folder in folders_of(services, account.id)?
+        .iter()
+        .filter(|folder| is_searchable(folder))
+    {
+        let since = sync_since(account, true).unwrap_or(0);
+        let mut pending = services.db().read_err::<_, ferripost_db::DbError>(|conn| {
+            repos::list_pending_body_backfill(conn, folder.id, since, BODY_BATCH)
+        })?;
+        if pending.is_empty() {
+            continue;
+        }
+        more = true;
+        let mut bytes = 0;
+        let fitting = pending
+            .iter()
+            .take_while(|mail| {
+                bytes += mail.size;
+                bytes <= BODY_BATCH_BYTES
             })
-        })
-        .unwrap_or(0);
+            .count();
+        pending.truncate(fitting.max(1));
+        let uids: Vec<u32> = pending
+            .iter()
+            .filter_map(|mail| u32::try_from(mail.uid).ok())
+            .collect();
+        let sources = session.fetch_raw_batch(&folder.path, &uids, cancel).await?;
+        for mail in &pending {
+            let source = sources
+                .iter()
+                .find(|(uid, _)| i64::from(*uid) == mail.uid)
+                .map(|(_, source)| source);
+            let stored =
+                source.is_some_and(|source| store_raw_mail(services, mail.id, source).is_ok());
+            if !stored {
+                services.db().write_err::<_, ferripost_db::DbError>(|tx| {
+                    repos::record_body_attempt(tx, mail.id)
+                })?;
+            }
+        }
+        services
+            .events()
+            .publish(AppEvent::FolderChanged(FolderId::try_from(folder.id)?));
+    }
+    Ok(more)
+}
 
-    let mut passes = stream::iter(&accounts)
+/// Reports new mail in one inbox as it arrives (IMAP IDLE), or asks for a look
+/// every two minutes when the server does not offer that.
+async fn watch_inbox(
+    services: Arc<LiveAppServices>,
+    account: repos::AccountRecord,
+    changed: mpsc::Sender<i64>,
+    cancel: CancellationToken,
+) {
+    let mut backoff = SUPERVISE_MIN_BACKOFF;
+    loop {
+        let result = watch_until_error(&services, &account, &changed, &mut backoff, &cancel).await;
+        match &result {
+            AppError::Cancelled => return,
+            AppError::PolicyDenied => backoff = POLL_INTERVAL,
+            // The next full pass reports this.
+            error if *error == ferripost_mail::imap::sign_in_rejected() => return,
+            _ => {}
+        }
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = tokio::time::sleep(backoff) => {}
+        }
+        if result == AppError::PolicyDenied && changed.send(account.id).await.is_err() {
+            return;
+        }
+        backoff = (backoff * 2).min(WATCH_MAX_BACKOFF);
+    }
+}
+
+async fn watch_until_error(
+    services: &LiveAppServices,
+    account: &repos::AccountRecord,
+    changed: &mpsc::Sender<i64>,
+    backoff: &mut Duration,
+    cancel: &CancellationToken,
+) -> AppError {
+    let inbox = match folders_of(services, account.id) {
+        Ok(folders) => folders
+            .into_iter()
+            .find(|folder| folder.role.as_deref() == Some("\\Inbox")),
+        Err(error) => return error,
+    };
+    let Some(inbox) = inbox else {
+        return AppError::Unavailable;
+    };
+    let session = match services
+        .mail_sessions()
+        .connect(services, account, cancel)
+        .await
+    {
+        Ok(session) => session,
+        Err(error) => return error,
+    };
+    loop {
+        match session
+            .wait_for_change(&inbox.path, WATCH_LIMIT, cancel)
+            .await
+        {
+            Ok(news) => {
+                *backoff = SUPERVISE_MIN_BACKOFF;
+                if news && changed.send(account.id).await.is_err() {
+                    return AppError::Cancelled;
+                }
+            }
+            Err(error) => return error,
+        }
+    }
+}
+
+/// One full pass over every account. The AI queue announces new mail once it
+/// knows how important it is.
+async fn sync_everything(
+    services: &LiveAppServices,
+    accounts: &[repos::AccountRecord],
+    connections: &mut Connections,
+    cancel: &CancellationToken,
+) -> Result<(), AppError> {
+    let mut passes: FuturesUnordered<_> = accounts
+        .iter()
         .map(|account| {
-            let scheduler = &scheduler;
+            let mut own = Connections::default();
+            if let Some(session) = connections.0.remove(&account.id) {
+                own.0.insert(account.id, session);
+            }
             async move {
-                services.oauth.refresh(account).await?;
-                probe_account_tls_mode(account, probe_cache, cancel).await;
-                let dedicated = services
-                    .db()
-                    .dedicated_connection()
-                    .map_err(|_| AppError::Unavailable)?;
-                sync_one_account(services, account, factory, scheduler, &dedicated, cancel).await
+                if services.mail_sync.sign_in_needed(account.id) {
+                    return (own, Err(ferripost_mail::imap::sign_in_rejected()));
+                }
+                services.mail_sync.started(account.id, services.events());
+                let result =
+                    sync_with_retry(services, account, &mut own, Scope::Everything, cancel).await;
+                services
+                    .mail_sync
+                    .ended(account.id, &result, services.events());
+                (own, result)
             }
         })
-        .buffer_unordered(4);
-    let mut any_synced = false;
-    while let Some(result) = passes.next().await {
+        .collect();
+    let mut any_synced = accounts.is_empty();
+    while let Some((own, result)) = passes.next().await {
+        connections.0.extend(own.0);
         match result {
-            Ok(synced) => any_synced |= synced,
+            Ok(()) => any_synced = true,
             Err(AppError::Cancelled) => return Err(AppError::Cancelled),
             Err(error) => eprintln!("ferripost account sync error: {error:?}"),
         }
     }
-    if !any_synced {
-        return Err(AppError::Unavailable);
+    if any_synced {
+        Ok(())
+    } else {
+        Err(AppError::Unavailable)
     }
-
-    // P2 #19: detect new mail via max(id) delta, not COUNT(*) (expunges
-    // offsetting inserts no longer hide new mail).
-    let max_id_after = services
-        .db()
-        .read(|conn| {
-            conn.query_row("SELECT coalesce(max(id), 0) FROM messages", [], |row| {
-                row.get::<_, i64>(0)
-            })
-        })
-        .unwrap_or(0);
-    Ok(max_id_after > max_id_before)
 }
 
-/// The Network stage's IMAP loop: sync on startup, on account/folder/message
-/// changes and every [`IMAP_SYNC_INTERVAL`]. Supervised (P1-14): a transient
-/// error backs off and re-enters instead of killing the loop.
+/// Why the loop goes on.
+enum Wake {
+    Stop,
+    /// The time for a full pass has come.
+    Everything,
+    /// The user asked for one.
+    Requested,
+    AccountsChanged,
+    Inbox(i64),
+    /// The user moved or marked mail.
+    Changes,
+}
+
+async fn next_wake(
+    events: &mut broadcast::Receiver<AppEvent>,
+    inboxes: &mut mpsc::Receiver<i64>,
+    deadline: tokio::time::Instant,
+    cancel: &CancellationToken,
+) -> Wake {
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => return Wake::Stop,
+            Some(account) = inboxes.recv() => return Wake::Inbox(account),
+            event = events.recv() => match event {
+                Ok(AppEvent::AccountChanged(_)) => return Wake::AccountsChanged,
+                Ok(AppEvent::MessageChanged(_)) => return Wake::Changes,
+                Ok(AppEvent::SyncRequested) => return Wake::Requested,
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => return Wake::Changes,
+                Err(broadcast::error::RecvError::Closed) => return Wake::Stop,
+            },
+            _ = tokio::time::sleep_until(deadline) => return Wake::Everything,
+        }
+    }
+}
+
+/// Keeps all accounts in sync: a full pass at the start and every
+/// [`IMAP_SYNC_INTERVAL`], the inbox as soon as the server reports news, and
+/// the user's changes right away. In between it loads missing mail texts.
 pub(crate) async fn run_network_loop(services: Arc<LiveAppServices>, cancel: CancellationToken) {
-    let probe_cache = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
-    let factory = build_session_factory(&services, Arc::clone(&probe_cache));
     let mut events = services.events().subscribe();
     let mut backoff = SUPERVISE_MIN_BACKOFF;
-    loop {
-        if cancel.is_cancelled() {
-            return;
-        }
-        let result = sync_all_accounts(&services, &factory, &probe_cache, &cancel).await;
-        if let Ok(true) = result {
-            // New mail: a generic alert through the lock gate. An unavailable
-            // sink (unbundled dev run) is ignored, never fatal.
-            let _ = services.deliver_notification(
-                "ferripost-new-mail",
-                NotificationKind::Mail,
-                hide_content_setting(&services),
-                "Ferripost",
-                "New mail",
-            );
-        }
-        if let Err(error) = result {
-            if !supervise(&cancel, &mut backoff, "network", Err(error)).await {
+    while !cancel.is_cancelled() {
+        // Ends the watchers of the previous round.
+        let round = cancel.child_token();
+        let _end_round = round.clone().drop_guard();
+        services.mail_sessions().reset();
+        let mut connections = Connections::default();
+        let Ok(accounts) = services.account_records() else {
+            if !supervise(&cancel, &mut backoff, "network", Err(AppError::Unavailable)).await {
                 return;
             }
             continue;
-        }
-        backoff = SUPERVISE_MIN_BACKOFF;
-        let deadline = tokio::time::Instant::now() + IMAP_SYNC_INTERVAL;
+        };
+        let (news, mut inboxes) = mpsc::channel(8);
+        let mut watching = false;
         loop {
-            tokio::select! {
-                _ = cancel.cancelled() => return,
-                _ = tokio::time::sleep_until(deadline) => break,
-                event = events.recv() => match event {
-                    Ok(AppEvent::AccountChanged(_))
-                    | Ok(AppEvent::MessageChanged(_)) => break,
-                    Ok(_) => {}
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(broadcast::error::RecvError::Closed) => return,
-                },
+            let result = sync_everything(&services, &accounts, &mut connections, &cancel).await;
+            if result.is_err() {
+                let deadline = tokio::time::Instant::now() + backoff;
+                backoff = (backoff * 2).min(SUPERVISE_MAX_BACKOFF);
+                match next_wake(&mut events, &mut inboxes, deadline, &cancel).await {
+                    Wake::Stop => return,
+                    Wake::AccountsChanged | Wake::Requested => services.mail_sync.retry(),
+                    _ => {}
+                }
+                break;
+            }
+            backoff = SUPERVISE_MIN_BACKOFF;
+            if !watching {
+                // Only now every account knows its inbox.
+                watching = true;
+                for account in &accounts {
+                    tokio::spawn(watch_inbox(
+                        Arc::clone(&services),
+                        account.clone(),
+                        news.clone(),
+                        round.clone(),
+                    ));
+                }
+            }
+            let deadline = tokio::time::Instant::now() + IMAP_SYNC_INTERVAL;
+            match serve(
+                &services,
+                &accounts,
+                &mut connections,
+                &mut events,
+                &mut inboxes,
+                deadline,
+                &cancel,
+            )
+            .await
+            {
+                Wake::Stop => return,
+                Wake::AccountsChanged => {
+                    services.mail_sync.retry();
+                    break;
+                }
+                Wake::Requested => services.mail_sync.retry(),
+                _ => {}
             }
         }
     }
+}
+
+/// Between two full passes: answers wakes and works off missing mail texts.
+async fn serve(
+    services: &LiveAppServices,
+    accounts: &[repos::AccountRecord],
+    connections: &mut Connections,
+    events: &mut broadcast::Receiver<AppEvent>,
+    inboxes: &mut mpsc::Receiver<i64>,
+    deadline: tokio::time::Instant,
+    cancel: &CancellationToken,
+) -> Wake {
+    let mut missing: Vec<&repos::AccountRecord> = accounts.iter().collect();
+    loop {
+        let wake = next_wake(events, inboxes, deadline, cancel);
+        let wake = if missing.is_empty() {
+            wake.await
+        } else if let Ok(wake) = tokio::time::timeout(Duration::from_millis(20), wake).await {
+            wake
+        } else {
+            let mut left = Vec::new();
+            for account in missing {
+                let loaded = match connections.get(services, account, cancel).await {
+                    Ok(session) => load_bodies(services, account, session.as_ref(), cancel).await,
+                    Err(error) => Err(error),
+                };
+                match loaded {
+                    Ok(true) => left.push(account),
+                    Ok(false) => {}
+                    Err(AppError::Cancelled) => return Wake::Stop,
+                    // The next pass tries again on a new connection.
+                    Err(_) => {
+                        connections.0.remove(&account.id);
+                    }
+                }
+            }
+            missing = left;
+            continue;
+        };
+        match wake {
+            Wake::Inbox(id) => {
+                let Some(account) = accounts.iter().find(|account| account.id == id) else {
+                    continue;
+                };
+                let scope = Scope::Inbox;
+                if let Err(error) =
+                    sync_with_retry(services, account, connections, scope, cancel).await
+                {
+                    eprintln!("ferripost inbox sync error: {error:?}");
+                }
+                if !missing.iter().any(|known| known.id == id) {
+                    missing.push(account);
+                }
+            }
+            Wake::Changes => {
+                for account in accounts {
+                    if !has_ready_changes(services, account.id) {
+                        continue;
+                    }
+                    for _ in 0..2 {
+                        let sent = match connections.get(services, account, cancel).await {
+                            Ok(session) => send_changes(services, account, &session, cancel).await,
+                            Err(error) => Err(error),
+                        };
+                        if sent.is_ok() {
+                            break;
+                        }
+                        connections.0.remove(&account.id);
+                    }
+                }
+            }
+            other => return other,
+        }
+    }
+}
+
+fn has_ready_changes(services: &LiveAppServices, account_id: i64) -> bool {
+    let now = chrono::Utc::now().timestamp_millis();
+    services
+        .db()
+        .read_err::<_, ferripost_db::DbError>(|conn| repos::list_ready_ops(conn, account_id, now))
+        .is_ok_and(|ops| !ops.is_empty())
 }

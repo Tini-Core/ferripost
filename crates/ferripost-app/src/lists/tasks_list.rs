@@ -1,5 +1,7 @@
 //! Task rows show completion, title, sync status and due date.
 
+use crate::one_line::one_line;
+use crate::type_scale::TypeScale as _;
 use chrono::{DateTime, Local};
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, IntoElement, Render, SharedString, Window, div,
@@ -10,9 +12,13 @@ use ferripost_core::Language;
 use ferripost_core::i18n::{DueWhen, StringKey, due_label, fmt, t};
 
 use crate::keyboard::ToggleTaskDone;
-use crate::lists::{empty_state, list_header};
-use crate::reader::TaskSyncState;
+use crate::lists::filter_controls::{
+    FilterOption, filter_label, filter_legend, filter_popup, funnel_button,
+};
+use crate::lists::{empty_state, list_header, plain_row};
 use crate::theme::{Mode, Palette, Theme};
+use crate::ui_kit::Look;
+use ferripost_dav::vtodo::TaskSync;
 
 /// One task row.
 #[derive(Clone, Debug, PartialEq)]
@@ -23,7 +29,7 @@ pub struct TaskRow {
     /// The due date as an ISO date (YYYY-MM-DD), when set.
     pub due_date: Option<String>,
     /// The CalDAV sync state (`TaskSyncGlyph`); unassigned tasks show nothing.
-    pub sync_state: Option<TaskSyncState>,
+    pub sync_state: Option<TaskSync>,
     /// The subject of the mail the task came from.
     pub source_subject: Option<String>,
 }
@@ -88,8 +94,10 @@ pub fn due_badge(
         }
     };
     div()
+        .debug_selector(|| "due-badge".into())
         .flex_none()
-        .text_sm()
+        .fs_sm()
+        .line_height(gpui::relative(1.3))
         .font_weight(gpui::FontWeight::MEDIUM)
         .whitespace_nowrap()
         .text_color(rgb(color))
@@ -100,28 +108,37 @@ pub fn due_badge(
 
 /// The sync glyph of a task (`TaskSyncGlyph`): ○ pending, ● in sync, !
 /// conflict; unassigned tasks show nothing.
-fn sync_glyph(lang: Language, state: TaskSyncState, row_id: u64, palette: &Palette) -> AnyElement {
+pub fn sync_glyph(
+    lang: Language,
+    state: TaskSync,
+    place: impl std::fmt::Display,
+    palette: &Palette,
+) -> AnyElement {
     let label = t(
         lang,
         match state {
-            TaskSyncState::Pending => StringKey::TaskSyncPending,
-            TaskSyncState::Synced => StringKey::TaskSyncSynced,
-            TaskSyncState::Conflict => StringKey::TaskSyncConflict,
+            TaskSync::Pending => StringKey::TaskSyncPending,
+            TaskSync::Synced => StringKey::TaskSyncSynced,
+            TaskSync::Conflict => StringKey::TaskSyncConflict,
         },
     )
     .to_owned();
     div()
-        .id(SharedString::from(format!("task-sync-{row_id}")))
+        .id(SharedString::from(format!("task-sync-{place}")))
         .debug_selector(|| "task-sync-glyph".into())
         .flex_none()
-        .text_xs()
+        .fs_xs()
         .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(rgb(if state == TaskSyncState::Conflict {
+        .text_color(rgb(if state == TaskSync::Conflict {
             palette.accent
         } else {
             palette.text3
         }))
-        .child(state.glyph())
+        .child(match state {
+            TaskSync::Pending => "○",
+            TaskSync::Synced => "●",
+            TaskSync::Conflict => "!",
+        })
         .tooltip(move |_window, cx| {
             cx.new(|_| {
                 crate::chrome::sidebar::TooltipLabel::new(
@@ -162,7 +179,7 @@ impl TasksList {
             rows: Vec::new(),
             selected_id: None,
             show_open: true,
-            show_completed: true,
+            show_completed: false,
             now: Local::now(),
             status_menu_open: false,
             focus: None,
@@ -238,23 +255,8 @@ impl TasksList {
 
     fn render_row(&self, row: &TaskRow, palette: &Palette, entity: &Entity<Self>) -> AnyElement {
         let selected = self.selected_id == Some(row.id);
-        let radius = crate::chrome::control_radius(self.theme);
         let id = row.id;
-        let row_selector = format!("task-row-{id}");
-        div()
-            .id(SharedString::from(format!("task-row-{id}")))
-            .debug_selector(move || row_selector)
-            .flex()
-            .flex_col()
-            .gap_1()
-            .w_full()
-            .px_4()
-            .py_2()
-            .border_b_1()
-            .border_color(rgb(palette.border))
-            .cursor_pointer()
-            .when(selected, |el| el.bg(rgb(palette.selected)))
-            .when(!selected, |el| el.hover(|el| el.bg(rgb(palette.hover))))
+        plain_row(format!("task-row-{id}"), selected, palette)
             .on_click({
                 let entity = entity.clone();
                 move |_, _, cx: &mut App| {
@@ -265,21 +267,19 @@ impl TasksList {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(10.))
                     // The checkbox square (`checkbox-square`).
                     .child(
                         div()
                             .id(SharedString::from(format!("task-check-{id}")))
                             .debug_selector(move || format!("task-check-{id}"))
-                            .w(px(16.))
-                            .h(px(16.))
+                            .size(px(12.))
                             .flex_none()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .border_1()
+                            .border(px(1.5))
                             .border_color(rgb(palette.border_strong))
-                            .rounded(px(radius.min(3.)))
                             .cursor_pointer()
                             .on_click({
                                 let entity = entity.clone();
@@ -290,22 +290,20 @@ impl TasksList {
                                 }
                             })
                             .when(row.done, |el| {
-                                el.child(div().w(px(6.)).h(px(6.)).bg(rgb(palette.text)))
+                                el.child(div().size(px(6.)).bg(rgb(palette.text)))
                             }),
                     )
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_sm()
+                            .min_w_0()
+                            .fs_md()
+                            .line_tight()
                             .when(row.done, |el| {
                                 el.line_through().text_color(rgb(palette.text3))
                             })
                             .when(!row.done, |el| el.text_color(rgb(palette.text)))
-                            .child(row.title.clone()),
+                            .child(one_line(row.title.clone())),
                     )
                     .when_some(row.sync_state, |el, state| {
                         el.child(sync_glyph(self.lang, state, row.id, palette))
@@ -317,176 +315,122 @@ impl TasksList {
             .when_some(row.source_subject.clone(), |el, subject| {
                 el.child(
                     div()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .pl_6()
+                        .min_w_0()
+                        .mt(px(3.))
+                        .pl(px(22.))
                         .italic()
-                        .text_xs()
+                        .fs_xs()
+                        .line_tight()
                         .text_color(rgb(palette.text3))
-                        .child(fmt(self.lang, StringKey::TaskFrom, &[("src", &subject)])),
+                        .child(one_line(fmt(
+                            self.lang,
+                            StringKey::TaskFrom,
+                            &[("src", &subject)],
+                        ))),
                 )
             })
             .into_any_element()
     }
 
-    /// The status filter trigger for the header (`TaskStatusFilter`).
-    fn status_trigger(&self, palette: &Palette, entity: &Entity<Self>) -> AnyElement {
-        let radius = crate::chrome::control_radius(self.theme);
-        let active = !(self.show_open && self.show_completed);
+    /// "Status": the current choice and the menu that changes it.
+    fn status_filter(&self, look: Look, entity: &Entity<Self>) -> AnyElement {
+        let toggle = entity.clone();
         div()
-            .id("task-status-filter")
-            .debug_selector(|| "task-status-filter".into())
+            .relative()
             .flex()
             .items_center()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .rounded(px(radius))
-            .border_1()
-            .border_color(rgb(palette.border))
-            .cursor_pointer()
-            .text_xs()
-            .when(active, |el| {
-                el.text_color(rgb(palette.accent))
-                    .bg(rgb(palette.accent_subtle))
-            })
-            .when(!active, |el| {
-                el.text_color(rgb(palette.text3))
-                    .hover(|el| el.bg(rgb(palette.hover)))
-            })
-            // Clicks on the trigger never reach the list's outside-dismiss.
-            .on_click({
-                let entity = entity.clone();
-                move |_, _, cx: &mut App| {
+            .gap(px(5.))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .child(filter_label(
+                t(self.lang, StringKey::TasksFilterStatus),
+                look,
+            ))
+            .child(
+                div()
+                    .text_color(rgb(look.palette.text))
+                    .child(self.filter_label()),
+            )
+            .child(
+                funnel_button(
+                    "task-status-filter",
+                    self.status_menu_open,
+                    !(self.show_open && self.show_completed),
+                    look,
+                )
+                .on_click(move |_, _, cx: &mut App| {
+                    // The list closes the menu on any click that reaches it.
                     cx.stop_propagation();
-                    cx.update_entity(&entity, |this, cx| {
+                    toggle.update(cx, |this, cx| {
                         this.status_menu_open = !this.status_menu_open;
                         cx.notify();
                     });
-                }
+                }),
+            )
+            .when(self.status_menu_open, |el| {
+                el.child(
+                    gpui::deferred(
+                        div()
+                            .absolute()
+                            .top(px(28.))
+                            .right_0()
+                            .child(self.status_menu(look, entity)),
+                    )
+                    .with_priority(1),
+                )
             })
-            .child(div().child(self.filter_label().to_owned()))
-            .child(div().child("▾"))
             .into_any_element()
     }
 
-    /// The open status filter popover: Open/Completed checkboxes with their
-    /// counts.
-    fn status_popover(&self, palette: &Palette, entity: &Entity<Self>) -> AnyElement {
-        let radius = crate::chrome::control_radius(self.theme);
-        let open_count = self.rows.iter().filter(|row| !row.done).count();
+    /// The status menu: open and completed tasks with their counts.
+    fn status_menu(&self, look: Look, entity: &Entity<Self>) -> AnyElement {
         let completed_count = self.rows.iter().filter(|row| row.done).count();
-
-        let option = |id: &'static str,
-                      checked: bool,
-                      label: String,
-                      count: usize,
-                      on_press: Box<dyn Fn(&mut App)>| {
-            div()
-                .id(SharedString::from(id))
-                .debug_selector(move || id.to_owned())
-                .flex()
-                .items_center()
-                .gap_2()
-                .w_full()
-                .px_2()
-                .py_1()
-                .rounded(px(radius.min(6.)))
-                .cursor_pointer()
-                .hover(|el| el.bg(rgb(palette.hover)))
-                .on_click(move |_, _, cx: &mut App| on_press(cx))
-                .child(
-                    div()
-                        .w(px(12.))
-                        .h(px(12.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .border_1()
-                        .border_color(rgb(palette.border_strong))
-                        .rounded(px(radius.min(3.)))
-                        .when(checked, |el| {
-                            el.child(div().w(px(6.)).h(px(6.)).bg(rgb(palette.accent)))
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .text_sm()
-                        .text_color(rgb(palette.text))
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(palette.text3))
-                        .child(count.to_string()),
-                )
-                .into_any_element()
+        let option = |id, checked, label, count| FilterOption {
+            id,
+            checked,
+            label: t(self.lang, label),
+            note: None,
+            count,
+            key: None,
         };
-
-        div()
-            .id("task-status-filter-popover")
-            .debug_selector(|| "task-status-filter-popover".into())
-            .flex()
-            .flex_col()
-            .w_full()
-            .px_3()
-            .pb_1()
-            .gap_1()
-            .on_click(|_, _, cx: &mut App| cx.stop_propagation())
+        let open = option(
+            "task-filter-open",
+            self.show_open,
+            StringKey::TasksFilterOpen,
+            self.rows.len() - completed_count,
+        );
+        let completed = option(
+            "task-filter-completed",
+            self.show_completed,
+            StringKey::TasksFilterCompleted,
+            completed_count,
+        );
+        let (on_open, on_completed) = (entity.clone(), entity.clone());
+        filter_popup("task-status-filter-popover", 212., look)
+            .child(filter_legend(
+                t(self.lang, StringKey::TasksFilterStatus),
+                look,
+            ))
+            .child(open.render(look, move |cx| {
+                on_open.update(cx, |this, cx| {
+                    this.set_filter(!this.show_open, this.show_completed, cx);
+                });
+            }))
+            .child(completed.render(look, move |cx| {
+                on_completed.update(cx, |this, cx| {
+                    this.set_filter(this.show_open, !this.show_completed, cx);
+                });
+            }))
             .child(
                 div()
-                    .p_1()
-                    .rounded(px(radius))
-                    .border_1()
-                    .border_color(rgb(palette.border))
-                    .bg(rgb(palette.raised))
-                    .shadow_sm()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .px_2()
-                            .pt_1()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(rgb(palette.text3))
-                            .child(t(self.lang, StringKey::TasksFilterStatus)),
-                    )
-                    .child(option(
-                        "task-filter-open",
-                        self.show_open,
-                        t(self.lang, StringKey::TasksFilterOpen).to_owned(),
-                        open_count,
-                        Box::new({
-                            let entity = entity.clone();
-                            move |cx: &mut App| {
-                                cx.update_entity(&entity, |this, cx| {
-                                    let next = !this.show_open;
-                                    this.set_filter(next, this.show_completed, cx);
-                                });
-                            }
-                        }),
-                    ))
-                    .child(option(
-                        "task-filter-completed",
-                        self.show_completed,
-                        t(self.lang, StringKey::TasksFilterCompleted).to_owned(),
-                        completed_count,
-                        Box::new({
-                            let entity = entity.clone();
-                            move |cx: &mut App| {
-                                cx.update_entity(&entity, |this, cx| {
-                                    let next = !this.show_completed;
-                                    this.set_filter(this.show_open, next, cx);
-                                });
-                            }
-                        }),
-                    )),
+                    .px(px(10.))
+                    .pt(px(7.))
+                    .pb(px(8.))
+                    .fs_xs()
+                    .font_weight(gpui::FontWeight::NORMAL)
+                    .whitespace_normal()
+                    .text_color(rgb(look.palette.text3))
+                    .child(t(self.lang, StringKey::TasksSub)),
             )
             .into_any_element()
     }
@@ -495,6 +439,7 @@ impl TasksList {
 impl Render for TasksList {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette();
+        let look = Look::new(self.theme, palette);
         let entity = cx.entity();
         let visible = self.visible_rows();
         let open_count = self.rows.iter().filter(|row| !row.done).count();
@@ -523,9 +468,13 @@ impl Render for TasksList {
             empty_state(line, sub, palette).into_any_element()
         } else {
             div()
+                .id("task-rows")
                 .flex()
                 .flex_col()
+                .flex_1()
+                .min_h_0()
                 .w_full()
+                .overflow_y_scroll()
                 .children(
                     visible
                         .iter()
@@ -534,7 +483,7 @@ impl Render for TasksList {
                 .into_any_element()
         };
 
-        let mut col = div()
+        div()
             .debug_selector(|| "tasks-list".into())
             .id("tasks-list-view")
             .when_some(self.focus.clone(), |el, focus| el.track_focus(&focus))
@@ -565,13 +514,10 @@ impl Render for TasksList {
             }))
             .child(list_header(
                 t(self.lang, StringKey::TasksHead),
-                Some(self.status_trigger(palette, &entity)),
+                Some(self.status_filter(look, &entity)),
                 palette,
-            ));
-        if self.status_menu_open {
-            col = col.child(self.status_popover(palette, &entity));
-        }
-        col.child(body)
+            ))
+            .child(body)
     }
 }
 
@@ -705,7 +651,7 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("task-status-filter-popover").is_some());
 
-        // Unchecking "Completed" hides the done row and emits.
+        // Completed tasks are hidden until "Completed" is checked.
         let completed = cx
             .debug_bounds("task-filter-completed")
             .expect("completed option");
@@ -713,13 +659,13 @@ mod tests {
         cx.run_until_parked();
         view.read_with(cx, |list, _| {
             assert!(list.show_open);
-            assert!(!list.show_completed);
-            assert_eq!(list.visible_rows().len(), 1);
+            assert!(list.show_completed);
+            assert_eq!(list.visible_rows().len(), 2);
         });
         assert!(
             events
                 .borrow()
-                .contains(&TasksListEvent::FilterChanged(TaskFilter::Open))
+                .contains(&TasksListEvent::FilterChanged(TaskFilter::All))
         );
     }
 
@@ -729,7 +675,7 @@ mod tests {
             let mut list =
                 TasksList::new(Theme::Ferripost, Mode::Light, Language::En).with_focus(cx);
             let mut row = task(1, "Synced task", false, None);
-            row.sync_state = Some(TaskSyncState::Synced);
+            row.sync_state = Some(TaskSync::Synced);
             list.rows = vec![row];
             window.focus(list.focus.as_ref().expect("focus handle"));
             list
@@ -745,8 +691,6 @@ mod tests {
     fn status_filter_hides_rows() {
         let mut list = TasksList::new(Theme::Ferripost, Mode::Light, Language::En);
         list.rows = vec![task(1, "Open", false, None), task(2, "Done", true, None)];
-        assert_eq!(list.visible_rows().len(), 2);
-        list.show_completed = false;
         assert_eq!(list.visible_rows().len(), 1);
         assert_eq!(
             list.filter_label(),

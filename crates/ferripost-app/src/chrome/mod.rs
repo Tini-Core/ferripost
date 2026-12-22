@@ -10,6 +10,7 @@ pub mod pane_frame;
 pub mod sidebar;
 pub mod toast;
 pub mod top_bar;
+pub mod turned_text;
 
 pub use ai_status::{AiHealth, AiStatus, AiStatusTone, AiStatusView, ai_status_view};
 pub use command_bar::{CommandBar, CommandBarMode, Mbox};
@@ -21,8 +22,9 @@ pub use pane_frame::{
 };
 pub use sidebar::{NavId, Sidebar, SidebarItem};
 pub use toast::{
-    Countdown, INFO_TOAST_MS, RESHOW_FRESH_MS, Toast, ToastAction, ToastKind, ToastQueue,
-    remaining_fraction, seconds_left, show_ferris_eyes, swap_to_done, toast_alive, toast_host,
+    Countdown, INFO_TOAST_MS, RESHOW_FRESH_MS, Toast, ToastAction, ToastCommand, ToastKind,
+    ToastQueue, remaining_fraction, seconds_left, show_ferris_eyes, swap_to_done, toast_alive,
+    toast_host,
 };
 pub use top_bar::TopBar;
 
@@ -36,20 +38,4 @@ pub fn control_radius(theme: Theme) -> f32 {
 /// `--r-card`: 12 px, or 0 px in the square (Paper) theme.
 pub fn card_radius(theme: Theme) -> f32 {
     if theme == Theme::Paper { 0. } else { 12. }
-}
-
-/// The type scale of `tokens.css` (at text-size scale 1) with a 13 px
-/// readability floor (`MIN_FONT`).
-pub mod font_size {
-    pub const MIN_FONT: f32 = 13.;
-    pub const XS: f32 = 13.;
-    pub const SM: f32 = 13.;
-    pub const MD: f32 = 14.;
-    pub const BASE: f32 = 15.;
-    pub const LG: f32 = 17.;
-    pub const XL: f32 = 21.;
-
-    pub fn scaled(base: f32, scale: f32) -> f32 {
-        (base * scale).max(MIN_FONT)
-    }
 }

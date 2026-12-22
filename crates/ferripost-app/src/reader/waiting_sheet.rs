@@ -3,21 +3,26 @@
 //! SILENCE callout + a working nudge composer ([`RichEditorView`], [`FerrisBar`],
 //! [`DictationStrip`]) + the original sent mail (reusing `MailFrameView` /
 //! `PlainTextBody` through [`OriginalMailBody`]). `⌘↵` sends the nudge, the
-//! draft autosaves debounced through [`WaitingSheetEvent::SaveDraft`], and
+//! draft is saved by the shell shortly after the last change, and
 //! "Stop waiting" (`D`) drops the follow-up. Once nudged today, the composer
 //! is replaced by the "Nudged today" note.
 
+use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::StringKey;
 use gpui::prelude::*;
 use gpui::{App, Entity, FontWeight, Window, actions, div, px, rgb};
 
+use crate::composer::parts::{ActionRow, ComposerAction};
 use crate::composer::{
-    DictationStrip, FerrisBar, FerrisBarEvent, FerrisNoteStore, FerrisVariant, RichEditorView,
-    nudge_note_slot,
+    DictationState, DictationStrip, FerrisBar, FerrisBarEvent, FerrisNoteStore, FerrisVariant,
+    RichEditorView, nudge_note_slot,
 };
+use crate::overlays::sheet_empty;
 use crate::reader::ReaderEnv;
 use crate::reader::message_box::{MessageData, OriginalMailBody};
+use crate::reader::sheet_parts::{hairline, sheet, sheet_label, sheet_page, sheet_title};
 use crate::theme::Palette;
+use crate::ui_kit::{Look, measure_width};
 
 /// One waiting follow-up: a sent mail nobody has answered yet.
 #[derive(Clone, Default)]
@@ -32,17 +37,6 @@ pub struct WaitingItem {
     pub loading: bool,
 }
 
-/// The hairline between sheet sections (the renderer's `.double-rule` is a
-/// single 1px line — the second line was dropped as ornament).
-pub fn hairline(p: &Palette) -> impl IntoElement {
-    div()
-        .border_t_1()
-        .border_color(rgb(p.border))
-        .w_full()
-        .mt_4()
-        .mb_4()
-}
-
 /// Events the waiting sheet emits to the shell.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WaitingSheetEvent {
@@ -54,8 +48,6 @@ pub enum WaitingSheetEvent {
     },
     /// "Stop waiting" (`D`): drop the follow-up for `message_id`.
     StopWaiting(i64),
-    /// Debounced nudge-draft autosave.
-    SaveDraft { message_id: i64, body: String },
     /// `⌘D` or the mic button: start/stop dictating the nudge.
     DictateRequested,
     /// Ferris bar asked for a rewrite (forwarded from the embedded bar).
@@ -64,10 +56,7 @@ pub enum WaitingSheetEvent {
 
 impl gpui::EventEmitter<WaitingSheetEvent> for WaitingSheet {}
 
-actions!(
-    ferripost,
-    [WaitingSendNudge, WaitingStopWaiting, WaitingDictate]
-);
+actions!(ferripost, [WaitingSendNudge, WaitingDictate]);
 
 /// The waiting sheet for one follow-up.
 pub struct WaitingSheet {
@@ -78,6 +67,8 @@ pub struct WaitingSheet {
     editor: Entity<RichEditorView>,
     ferris_bar: Entity<FerrisBar>,
     dictation: Entity<DictationStrip>,
+    /// Width of the composer, measured while drawing.
+    width: f32,
     /// Keeps FerrisBar → WaitingSheet event forwarding alive.
     _ferris_subscription: Option<gpui::Subscription>,
 }
@@ -89,7 +80,7 @@ impl WaitingSheet {
             cx.new(|cx| OriginalMailBody::new(env.clone(), item.source.as_ref(), item.loading, cx))
         });
         let editor = cx.new(|cx| RichEditorView::new(composer_env, cx));
-        let ferris_notes = cx.new(|_| FerrisNoteStore::new());
+        let ferris_notes = FerrisNoteStore::shared(cx);
         let slot = item
             .as_ref()
             .map(|item| nudge_note_slot(item.message_id))
@@ -100,15 +91,15 @@ impl WaitingSheet {
                 ferris_notes.clone(),
                 &slot,
                 FerrisVariant::Nudge,
+                editor.clone(),
                 cx,
             )
         });
         let dictation = cx.new(|cx| DictationStrip::new(composer_env, cx));
-        // ⌘↵ sends the nudge, D stops waiting, ⌘D dictates (port of the
+        // ⌘↵ sends the nudge, ⌘D dictates (port of the
         // waiting-view keymap; a bare Enter never sends).
         cx.bind_keys([
             gpui::KeyBinding::new("cmd-enter", WaitingSendNudge, Some("WaitingSheet")),
-            gpui::KeyBinding::new("d", WaitingStopWaiting, Some("WaitingSheet")),
             gpui::KeyBinding::new("cmd-d", WaitingDictate, Some("WaitingSheet")),
         ]);
         let mut sheet = Self {
@@ -118,6 +109,7 @@ impl WaitingSheet {
             editor,
             ferris_bar,
             dictation,
+            width: 0.,
             _ferris_subscription: None,
         };
         sheet.wire_ferris_bar(cx);
@@ -126,11 +118,8 @@ impl WaitingSheet {
 
     /// Forwards the embedded FerrisBar's events as [`WaitingSheetEvent::Ferris`].
     fn wire_ferris_bar(&mut self, cx: &mut Context<Self>) {
-        let weak = cx.weak_entity();
-        self._ferris_subscription = Some(cx.subscribe(&self.ferris_bar, move |_, _, event, cx| {
-            let _ = weak.update(cx, |_, cx| {
-                cx.emit(WaitingSheetEvent::Ferris(event.clone()));
-            });
+        self._ferris_subscription = Some(cx.subscribe(&self.ferris_bar, |_, _, event, cx| {
+            cx.emit(WaitingSheetEvent::Ferris(event.clone()));
         }));
     }
 
@@ -149,21 +138,12 @@ impl WaitingSheet {
         self.ferris_bar.update(cx, |bar, cx| {
             bar.set_slot(next_slot, cx);
         });
-        self.sync_ferris_has_text(cx);
         cx.notify();
     }
 
     /// The currently displayed follow-up item, if any.
     pub fn current_item(&self) -> Option<&WaitingItem> {
         self.item.as_ref()
-    }
-
-    /// Syncs the embedded FerrisBar's `has_text` flag from the nudge editor.
-    pub fn sync_ferris_has_text(&mut self, cx: &mut Context<Self>) {
-        let has_text = !self.draft_text(cx).trim().is_empty();
-        self.ferris_bar.update(cx, |bar, cx| {
-            bar.set_has_text(has_text, cx);
-        });
     }
 
     pub fn is_empty(&self) -> bool {
@@ -217,279 +197,223 @@ impl WaitingSheet {
         let message_id = item.message_id;
         cx.emit(WaitingSheetEvent::StopWaiting(message_id));
     }
+}
 
-    /// Emits the debounced draft save for the current item.
-    pub fn save_draft(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = &self.item else {
-            return;
+impl WaitingSheet {
+    /// The composer for the reminder, with the same parts as a reply.
+    fn nudge_composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let height = (f32::from(window.viewport_size().height) * 0.24).clamp(140., 420.);
+        self.editor
+            .update(cx, |editor, _| editor.set_min_height(height));
+        let env = self.env.composer_env();
+        let p = env.palette();
+        let editor = self.editor.read(cx);
+        let has_text = !editor.document().to_plain_text().trim().is_empty();
+        let dictation = self.dictation.read(cx).state();
+        let actions = ActionRow {
+            env,
+            prefix: "nudge",
+            send_label: env.t(StringKey::SendNudge).into(),
+            can_send: has_text,
+            listening: dictation == DictationState::Listening,
+            busy: dictation == DictationState::Transcribing || self.ferris_bar.read(cx).is_busy(),
+            attach: false,
+            format_open: editor.is_format_bar_visible(),
+            note: None,
+            leave: None,
+            width: self.width,
         };
-        if item.nudged_today {
-            return;
-        }
-        let body = self.draft_text(cx);
-        // Respect the column's contract limit (nudge_draft, max 10,000 chars).
-        let body: String = body.chars().take(10_000).collect();
-        cx.emit(WaitingSheetEvent::SaveDraft {
-            message_id: item.message_id,
-            body,
-        });
+        let (sheet, measured) = (cx.weak_entity(), cx.weak_entity());
+        div()
+            .debug_selector(|| "nudge-composer".into())
+            .relative()
+            .mt(px(10.))
+            .flex()
+            .flex_col()
+            .border_b_1()
+            .border_color(rgb(if editor.focus_handle().is_focused(window) {
+                p.accent
+            } else {
+                p.border
+            }))
+            .child(measure_width(move |width, cx| {
+                let _ = measured.update(cx, |sheet, cx| {
+                    if sheet.width != width {
+                        sheet.width = width;
+                        cx.notify();
+                    }
+                });
+            }))
+            .child(self.ferris_bar.clone())
+            .child(self.editor.clone())
+            .child(self.dictation.clone())
+            .child(actions.render(move |action, _, cx| {
+                let _ = sheet.update(cx, |sheet, cx| match action {
+                    ComposerAction::Send => sheet.send_nudge(cx),
+                    ComposerAction::Dictate => cx.emit(WaitingSheetEvent::DictateRequested),
+                    ComposerAction::Format => sheet
+                        .editor
+                        .update(cx, |editor, cx| editor.toggle_format_bar(cx)),
+                    ComposerAction::Attach | ComposerAction::Leave => {}
+                });
+            }))
+    }
+
+    /// "Stop waiting" with its key.
+    fn stop_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.env.palette();
+        let look = Look::new(self.env.theme, p);
+        div()
+            .id("stop-waiting-button")
+            .debug_selector(|| "stop-waiting-button".into())
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .min_h(px(34.))
+            .px(px(11.))
+            .border_1()
+            .border_color(rgb(p.border))
+            .rounded(look.control())
+            .cursor_pointer()
+            .fs_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(p.text2))
+            .hover(|el| el.bg(rgb(p.selected)).text_color(rgb(p.text)))
+            .on_click(cx.listener(|this, _, _, cx| this.stop_waiting(cx)))
+            .child(look.kbd("D"))
+            .child(self.env.t(StringKey::StopWaiting))
     }
 }
 
-impl Render for WaitingSheet {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.env.palette();
-        let Some(item) = self.item.clone() else {
-            return div()
-                .id("waiting-sheet-empty")
-                .debug_selector(|| "waiting-sheet".into())
-                .flex()
-                .flex_col()
+/// A framed line with a short label and an italic sentence.
+fn callout(selector: &'static str, label: &'static str, text: String, p: &Palette) -> gpui::Div {
+    div()
+        .debug_selector(move || selector.into())
+        .mt(px(16.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .px(px(12.))
+        .py(px(8.))
+        .border_1()
+        .line_tight()
+        .child(
+            div()
+                .flex_none()
+                .fs_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.accent))
+                .child(label),
+        )
+        .child(
+            div()
                 .flex_1()
-                .items_center()
-                .justify_center()
-                .gap_1()
-                .child(
-                    div()
-                        .debug_selector(|| "waiting-sheet-empty".into())
-                        .text_lg()
-                        .text_color(rgb(p.text2))
-                        .child(self.env.t(StringKey::WaitingEmpty)),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(p.text3))
-                        .child(self.env.t(StringKey::WaitingEmptySub)),
-                );
+                .min_w_0()
+                .fs_md()
+                .italic()
+                .text_color(rgb(p.text2))
+                .child(text),
+        )
+}
+
+impl Render for WaitingSheet {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let env = &self.env;
+        let p = env.palette();
+        let Some(item) = &self.item else {
+            return sheet("waiting-sheet").child(
+                div()
+                    .debug_selector(|| "waiting-sheet-empty".into())
+                    .flex()
+                    .flex_1()
+                    .child(sheet_empty(
+                        env.t(StringKey::WaitingEmpty),
+                        env.t(StringKey::WaitingEmptySub),
+                        p,
+                    )),
+            );
         };
 
-        let subject = item.subject.clone().unwrap_or_else(|| "—".to_owned());
-        let to = item
-            .to_addrs
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "?".to_owned());
-        let days = item.days_waiting;
-        let d = days.to_string();
-        let sent = if days == 0 {
-            self.env.t(StringKey::SentToday).to_owned()
-        } else {
-            self.env.fmt(StringKey::SentDaysAgo, &[("d", &d)])
+        let to = item.to_addrs.first().map_or("?", String::as_str);
+        let days = item.days_waiting.to_string();
+        let since = |today, ago| match item.days_waiting {
+            0 => env.t(today).to_owned(),
+            _ => env.fmt(ago, &[("d", &days)]),
         };
-        let silence_line = if days == 0 {
-            self.env.t(StringKey::SilenceToday).to_owned()
-        } else {
-            self.env.fmt(StringKey::SilenceLine, &[("d", &d)])
-        };
+        let sent = since(StringKey::SentToday, StringKey::SentDaysAgo);
+        let silence = since(StringKey::SilenceToday, StringKey::SilenceLine);
         let nudged_today = item.nudged_today;
+        let head = div()
+            .flex()
+            .items_baseline()
+            .gap(px(8.))
+            .mt(px(14.))
+            .line_tight()
+            .child(
+                div()
+                    .fs_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.accent))
+                    .child(env.t(StringKey::NudgeLabel)),
+            )
+            .child(
+                div()
+                    .fs_xs()
+                    .text_color(rgb(p.text2))
+                    .child(env.t(StringKey::NudgeSub)),
+            );
         let editor_focus = self.editor.read(cx).focus_handle();
 
-        div()
-            .id("waiting-sheet")
-            .debug_selector(|| "waiting-sheet".into())
+        sheet("waiting-sheet")
             .track_focus(&editor_focus)
             .key_context("WaitingSheet")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(0.))
-            .overflow_y_scroll()
-            .on_action(cx.listener(|this, _: &WaitingSendNudge, _, cx| {
-                this.send_nudge(cx);
-            }))
-            .on_action(cx.listener(|this, _: &WaitingStopWaiting, _, cx| {
-                this.stop_waiting(cx);
-            }))
+            .on_action(cx.listener(|this, _: &WaitingSendNudge, _, cx| this.send_nudge(cx)))
             .on_action(cx.listener(|_, _: &WaitingDictate, _, cx| {
                 cx.emit(WaitingSheetEvent::DictateRequested);
             }))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .max_w(px(680.))
-                    .pt_6()
-                    .px_7()
-                    .pb_7()
+                sheet_page()
+                    .child(sheet_title(
+                        "waiting-sheet-subject",
+                        item.subject.clone().unwrap_or_else(|| "—".to_owned()),
+                        p,
+                    ))
                     .child(
-                        div()
-                            .debug_selector(|| "waiting-sheet-subject".into())
-                            .text_xl()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(p.text))
-                            .child(subject),
+                        sheet_label(format!("{} {to} · {sent}", env.t(StringKey::YouArrow)), p)
+                            .mt(px(5.)),
                     )
                     .child(
-                        div()
-                            .mt_1()
-                            .text_sm()
-                            .text_color(rgb(p.text3))
-                            .child(format!("{} {to} · {sent}", self.env.t(StringKey::YouArrow))),
+                        callout("silence-callout", env.t(StringKey::Silence), silence, p)
+                            .border_color(rgb(p.accent)),
                     )
-                    // SILENCE callout.
-                    .child(
-                        div()
-                            .debug_selector(|| "silence-callout".into())
-                            .mt_4()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_3()
-                            .py_2()
-                            .border_1()
-                            .border_color(rgb(p.accent))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.accent))
-                                    .child(self.env.t(StringKey::Silence)),
-                            )
-                            .child(div().italic().text_color(rgb(p.text2)).child(silence_line)),
-                    )
-                    .child(hairline(p))
-                    // Nudge composer (when not yet nudged today).
-                    .when(!nudged_today, |el| {
-                        el.child(
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(p.accent))
-                                        .child(self.env.t(StringKey::NudgeLabel)),
+                    .child(hairline(p).mt(px(18.)))
+                    .map(|el| {
+                        if nudged_today {
+                            el.child(
+                                callout(
+                                    "nudged-today-note",
+                                    env.t(StringKey::NudgedToday),
+                                    env.t(StringKey::NudgedNote).to_owned(),
+                                    p,
                                 )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(p.text3))
-                                        .child(self.env.t(StringKey::NudgeSub)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .debug_selector(|| "nudge-composer".into())
-                                .mt_3()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .child(self.ferris_bar.clone())
-                                .child(self.dictation.clone())
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .min_h(px(80.))
-                                        .child(self.editor.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .mt_2()
-                                        .flex()
-                                        .items_center()
-                                        .gap_3()
-                                        .child(
-                                            div()
-                                                .id("nudge-button")
-                                                .debug_selector(|| "nudge-button".into())
-                                                .cursor_pointer()
-                                                .px_3()
-                                                .py_1()
-                                                .rounded_md()
-                                                .bg(rgb(p.accent))
-                                                .text_sm()
-                                                .text_color(rgb(p.on_accent))
-                                                .on_click(cx.listener(
-                                                    |this, _: &gpui::ClickEvent, _, cx| {
-                                                        this.send_nudge(cx);
-                                                    },
-                                                ))
-                                                .child(format!(
-                                                    "{} ⌘↵",
-                                                    self.env.t(StringKey::SendNudge)
-                                                )),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("stop-waiting-button")
-                                                .debug_selector(|| "stop-waiting-button".into())
-                                                .cursor_pointer()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .text_sm()
-                                                .text_color(rgb(p.text3))
-                                                .on_click(cx.listener(
-                                                    |this, _: &gpui::ClickEvent, _, cx| {
-                                                        this.stop_waiting(cx);
-                                                    },
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .flex_none()
-                                                        .px_1()
-                                                        .border_1()
-                                                        .border_color(rgb(p.border))
-                                                        .rounded_md()
-                                                        .text_xs()
-                                                        .child("D"),
-                                                )
-                                                .child(self.env.t(StringKey::StopWaiting)),
-                                        ),
-                                ),
-                        )
-                    })
-                    .when(nudged_today, |el| {
-                        el.child(
-                            div()
-                                .debug_selector(|| "nudged-today-note".into())
-                                .mt_4()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .px_3()
-                                .py_2()
-                                .border_1()
                                 .border_dashed()
-                                .border_color(rgb(p.border))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(p.accent))
-                                        .child(self.env.t(StringKey::NudgedToday)),
-                                )
-                                .child(
-                                    div()
-                                        .italic()
-                                        .text_color(rgb(p.text2))
-                                        .child(self.env.t(StringKey::NudgedNote)),
-                                ),
-                        )
+                                .border_color(rgb(p.border)),
+                            )
+                        } else {
+                            el.child(head)
+                                .child(self.nudge_composer(window, cx))
+                                .child(div().flex().mt(px(18.)).child(self.stop_button(cx)))
+                        }
                     })
-                    .child(hairline(p))
+                    .child(hairline(p).mt(px(20.)))
+                    .child(sheet_label(self.env.t(StringKey::OriginalSentMail), p).mt(px(14.)))
                     .child(
                         div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.text3))
-                            .child(self.env.t(StringKey::OriginalSentMail)),
-                    )
-                    .child(
-                        div()
-                            .mt_2()
-                            .p_3()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(rgb(p.border))
-                            .bg(rgb(p.raised))
-                            .when_some(self.original.clone(), |el, original| el.child(original)),
+                            .mt(px(8.))
+                            .px(px(14.))
+                            .py(px(12.))
+                            .children(self.original.clone()),
                     ),
             )
     }
@@ -529,7 +453,7 @@ mod tests {
         assert!(cx.debug_bounds("waiting-sheet-subject").is_some());
         assert!(cx.debug_bounds("silence-callout").is_some());
         assert!(cx.debug_bounds("nudge-composer").is_some());
-        assert!(cx.debug_bounds("nudge-button").is_some());
+        assert!(cx.debug_bounds("nudge-send").is_some());
         assert!(cx.debug_bounds("stop-waiting-button").is_some());
         assert!(cx.debug_bounds("ferris-bar").is_some());
         assert!(cx.debug_bounds("original-mail-body").is_some());
@@ -544,7 +468,7 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("nudged-today-note").is_some());
         assert!(cx.debug_bounds("nudge-composer").is_none());
-        assert!(cx.debug_bounds("nudge-button").is_none());
+        assert!(cx.debug_bounds("nudge-send").is_none());
         view.read_with(cx, |view, _| assert!(!view.is_empty()));
     }
 
@@ -611,20 +535,6 @@ mod tests {
         {
             let captured = events.borrow();
             assert!(captured.contains(&WaitingSheetEvent::StopWaiting(42)));
-        }
-
-        // Save draft emits SaveDraft with the current body.
-        view.update(cx, |sheet, cx| {
-            sheet.save_draft(cx);
-        });
-        cx.run_until_parked();
-        {
-            let captured = events.borrow();
-            assert!(
-                captured
-                    .iter()
-                    .any(|e| matches!(e, WaitingSheetEvent::SaveDraft { message_id: 42, .. }))
-            );
         }
     }
 

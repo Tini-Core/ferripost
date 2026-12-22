@@ -16,6 +16,7 @@
 //! The pane and overlay rendering helpers live in
 //! [`crate::app::shell_panes`] to keep this file scannable.
 
+use crate::type_scale::TypeScale as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -34,10 +35,11 @@ use crate::calendar_ui::{
 use crate::chrome::{CommandBar, DragEnd, PaneDrag, PaneId, Sidebar, ToastQueue, TopBar};
 use crate::composer::{AccountSummary, ComposeSheet, ComposerEnv};
 use crate::keyboard::{
-    ArchiveMail, CalendarState as EscapeCalendarState, ComposerState, DeleteMail, EscapeCascade,
-    EscapeState, EscapeTarget, ForwardMail, GoCalendar, GoFerris, GoInbox, GoTasks, GoWaiting,
-    NewCompose, OpenHelp, OpenOverrideMenu, OpenPalette, OpenSettings, ReplyAllMail, ReplyMail,
-    TextSizeDown, TextSizeReset, TextSizeUp, UndoAction, View as KeyView, resolve_escape,
+    ArchiveMail, CalendarState as EscapeCalendarState, ComposerState, DeleteMail, Dictate,
+    EscapeCascade, EscapeState, EscapeTarget, ForwardMail, GoCalendar, GoFerris, GoInbox, GoTasks,
+    GoWaiting, NewCompose, OpenHelp, OpenOverrideMenu, OpenPalette, OpenSettings, ReplyAllMail,
+    ReplyMail, TextSizeDown, TextSizeReset, TextSizeUp, ToggleFerrisBar, UndoAction,
+    View as KeyView, resolve_escape,
 };
 use crate::lists::{InboxList, TasksList, WaitingList};
 use crate::overlays::{HelpOverlay, OverrideMenu, PaperPalette};
@@ -250,6 +252,8 @@ pub struct Shell {
     pub(crate) rail_task: Option<gpui::Task<()>>,
     /// The toast expiry/countdown ticker (rail_wire).
     pub(crate) toast_task: Option<gpui::Task<()>>,
+    /// Waits for answers to invitations that are due.
+    pub(crate) held_answers_task: Option<gpui::Task<()>>,
     /// The running AI-health probe, if any (rail_wire).
     pub(crate) ai_probe_task: Option<gpui::Task<()>>,
     /// The last probed AI health shown in the top bar.
@@ -257,6 +261,14 @@ pub struct Shell {
     /// Toast id sequence for shell-pushed toasts (1 and 2 are taken by the
     /// read-failed and dictation toasts).
     pub(crate) toast_seq: u64,
+    /// Mails sent in this session, the latest first.
+    pub(crate) outgoing: Vec<crate::app::sending::OutgoingMail>,
+    /// A reply that did not go out and opens again with its thread.
+    pub(crate) unsent_reply: Option<(String, crate::composer::RestoredDraft)>,
+    /// The unsent new mail that made room for another one.
+    /// The link of a mail that waits for "Open anyway".
+    pub(crate) suspicious_link: Option<String>,
+    pub(crate) compose_aside: Option<crate::composer::RestoredDraft>,
     /// The draft thread keys in display order (rail row index → thread).
     pub(crate) rail_draft_keys: Vec<String>,
     /// The waiting follow-up message ids in display order (rail row index → id).
@@ -268,12 +280,29 @@ pub struct Shell {
     /// Subscription to the current `EmailSheet` entity.
     pub(crate) email_sheet_subscription: Option<gpui::Subscription>,
     /// Active inline reply card metadata (`EmailSheet` reply slot).
+    /// What the reader shows, so a background refresh leaves it alone.
+    pub(crate) shown_thread: Option<crate::app::open_thread::ShownThread>,
+    /// The thread that the user chose, so it counts as read once it is open.
+    pub(crate) read_on_open: Option<String>,
+    /// The open thread that the user marked as unread again.
+    pub(crate) keep_unread: Option<String>,
+    /// What was already requested from the server for the open thread.
+    pub(crate) fetched_for: Option<(String, std::collections::HashSet<i64>)>,
+    pub(crate) inline_images: Arc<crate::app::open_thread::InlineImageCache>,
+    /// An archived or deleted thread that can still come back.
+    pub(crate) pending_removal: Option<crate::app::mail_actions::PendingRemoval>,
+    /// Messages the decision model was already asked about.
+    pub(crate) threat_checks: std::collections::HashSet<i64>,
+    pub(crate) dropped_changes: crate::app::dropped_changes::DroppedChanges,
+    /// Watches which calendar the open event editor has chosen.
+    pub(crate) edited_calendar: Option<gpui::Subscription>,
     pub(crate) inline_reply_thread: Option<String>,
     pub(crate) inline_reply_account: Option<i64>,
-    pub(crate) inline_reply_subscription: Option<gpui::Subscription>,
-    /// Streaming Ferris assist task & undo snapshot for `WaitingSheet`.
-    pub(crate) waiting_ferris_task: Option<gpui::Task<()>>,
-    pub(crate) waiting_ferris_undo: Option<(i64, String)>,
+    pub(crate) inline_reply_subscription: Option<Vec<gpui::Subscription>>,
+    pub(crate) encryption_planning: crate::app::recipients::EncryptionPlanning,
+    /// Saves what is being written shortly after the last change.
+    pub(crate) draft_save: Option<gpui::Task<()>>,
+    pub(crate) ferris_writing: Option<crate::app::ferris_writes::FerrisWriting>,
     focused_once: bool,
     inbox_signalled: bool,
     // Chrome.
@@ -282,12 +311,17 @@ pub struct Shell {
     pub(crate) command_bar: Entity<CommandBar>,
     // Left pane.
     pub(crate) mailbox_task: Option<gpui::Task<()>>,
+    pub(crate) sidebar_task: Option<gpui::Task<()>>,
     pub(crate) thread_task: Option<gpui::Task<()>>,
     /// The active search task; replacing it cancels stale result delivery.
     /// Read by the wiring tests; the drop-on-replace is the cancel mechanism.
     pub(crate) search_task: Option<gpui::Task<()>>,
+    /// Counts how far the index is.
+    pub(crate) index_status_task: Option<gpui::Task<()>>,
     pub(crate) dictation_task: Option<gpui::Task<()>>,
     pub(crate) dictation_stop: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Shows the running dictation.
+    pub(crate) dictation_strip: Option<Entity<crate::composer::DictationStrip>>,
     pub(crate) oauth_task: Option<gpui::Task<()>>,
     pub(crate) ferris_task: Option<gpui::Task<()>>,
     pub(crate) event_task: Option<gpui::Task<()>>,
@@ -325,6 +359,7 @@ impl Shell {
         services: Arc<LiveAppServices>,
         scheduler: Arc<StartupBackgroundScheduler>,
     ) -> Self {
+        let error_log = services.error_log.clone();
         let mode = match cx.window_appearance() {
             WindowAppearance::Dark | WindowAppearance::VibrantDark => Mode::Dark,
             _ => Mode::Light,
@@ -336,6 +371,10 @@ impl Shell {
         let theme = Theme::Ferripost;
         let env = ComposerEnv::new(theme, mode, language);
         let reader_env = ReaderEnv::new(theme, mode, language);
+        let dropped_changes = services
+            .db()
+            .read(crate::app::dropped_changes::DroppedChanges::known)
+            .unwrap_or_default();
         let account_result = services.account_records();
         let calendar_result = services.calendar_summaries();
         let account_names = services.calendar_accounts();
@@ -418,29 +457,47 @@ impl Shell {
             rail_handle_focus: cx.focus_handle(),
             rail_task: None,
             toast_task: None,
+            held_answers_task: None,
             ai_probe_task: None,
             ai_health: None,
             toast_seq: 100,
+            outgoing: Vec::new(),
+            unsent_reply: None,
+            suspicious_link: None,
+            compose_aside: None,
             rail_draft_keys: Vec::new(),
             rail_waiting_ids: Vec::new(),
             observed_editor: None,
             active_folder_id: None,
             email_sheet_subscription: None,
+            shown_thread: None,
+            read_on_open: None,
+            keep_unread: None,
+            fetched_for: None,
+            inline_images: Arc::default(),
+            pending_removal: None,
+            threat_checks: std::collections::HashSet::new(),
+            dropped_changes,
+            edited_calendar: None,
             inline_reply_thread: None,
             inline_reply_account: None,
             inline_reply_subscription: None,
-            waiting_ferris_task: None,
-            waiting_ferris_undo: None,
+            encryption_planning: Default::default(),
+            ferris_writing: None,
+            draft_save: None,
             focused_once: false,
             inbox_signalled: false,
-            top_bar: cx.new(|cx| TopBar::new(theme, mode, language).with_focus(cx)),
+            top_bar: cx.new(|_| TopBar::new(theme, mode, language)),
             sidebar: cx.new(|cx| Sidebar::new(theme, mode, language).with_focus(cx)),
             command_bar: cx.new(|cx| CommandBar::new(theme, mode, language).with_focus(cx)),
             mailbox_task: None,
+            sidebar_task: None,
             thread_task: None,
             search_task: None,
+            index_status_task: None,
             dictation_task: None,
             dictation_stop: None,
+            dictation_strip: None,
             oauth_task: None,
             ferris_task: None,
             event_task: None,
@@ -535,7 +592,7 @@ impl Shell {
             rail_agenda: cx.new(|cx| {
                 RailAgenda::new(reader_env.clone(), &calendars, &[], &Default::default(), cx)
             }),
-            palette: cx.new(|cx| PaperPalette::new(theme, mode, language).with_focus(cx)),
+            palette: cx.new(|cx| PaperPalette::new(theme, mode, language, cx).with_focus(cx)),
             help: cx.new(|cx| HelpOverlay::new(theme, mode, language).with_focus(cx)),
             override_menu: cx
                 .new(|cx| OverrideMenu::new(theme, mode, language, String::new()).with_focus(cx)),
@@ -543,7 +600,7 @@ impl Shell {
             report_problem: cx.new(|cx| {
                 ReportProblemDialog::from_org_config(
                     env,
-                    ferripost_core::ErrorLog::new(env!("CARGO_PKG_VERSION"), 32),
+                    error_log,
                     ferripost_core::ErrorReportEnv {
                         app_version: env!("CARGO_PKG_VERSION").to_owned(),
                         platform: std::env::consts::OS.to_owned(),
@@ -573,6 +630,14 @@ impl Shell {
             });
         }
         shell.connect_mailbox(cx);
+        // An archive or delete still counts when the app quits right after it.
+        cx.on_app_quit(|shell, cx| {
+            shell.commit_removal(cx);
+            shell.stop_ferris_writing(cx);
+            shell.save_drafts(cx);
+            async {}
+        })
+        .detach();
         shell.connect_preferences(cx);
         shell.connect_calendar(cx);
         shell.connect_accounts(cx);
@@ -597,8 +662,7 @@ impl Shell {
         self.state.read(cx).view
     }
 
-    /// Whether any global overlay is open — the flag propagated to
-    /// `MailFrameView` so native web view layers never punch through.
+    /// Whether a dialog, the palette or the like lies over the whole window.
     pub fn overlay_active(&self, cx: &App) -> bool {
         let state = self.state.read(cx);
         state.overlay_open()
@@ -639,25 +703,24 @@ impl Shell {
         });
     }
 
-    /// Propagates [`Shell::overlay_active`] to the mail frames.
-    pub(crate) fn sync_overlay_active(&self, cx: &mut Context<Self>) {
-        let active = self.overlay_active(cx);
-        self.email_sheet
-            .update(cx, |sheet, cx| sheet.set_overlay_active(active, cx));
-    }
-
     pub(crate) fn set_view(&mut self, view: ShellView, cx: &mut Context<Self>) {
         use crate::chrome::NavId;
         // P1-17: leaving the composer autosaves the active draft.
         if self.view(cx) == ShellView::Compose && view != ShellView::Compose {
             self.save_compose_draft(cx);
         }
+        if self.view(cx) == ShellView::Inbox && view != ShellView::Inbox {
+            self.save_inline_reply_draft(cx);
+        }
         if self.view(cx) == ShellView::Settings && view != ShellView::Settings {
             self.settings
                 .update(cx, |settings, _| settings.clear_sensitive_fields());
         }
-        if self.view(cx) == ShellView::Ferris && view != ShellView::Ferris {
+        if self.view(cx) != view {
             self.cancel_dictation(cx);
+            if view == ShellView::Settings {
+                self.hydrate_settings_panels(cx);
+            }
         }
         self.focused_once = false;
         self.change(cx, |state| state.view = view);
@@ -683,6 +746,9 @@ impl Shell {
     /// onboarding → ferris query → calendar sub-states → compose → settings →
     /// waiting. An open dialog always takes precedence over the view behind.
     fn escape(&mut self, cx: &mut Context<Self>) {
+        if !self.overlay_active(cx) && self.stop_ferris_or_dictation(cx) {
+            return;
+        }
         let ferris_query = !self.ferris_view.read(cx).query().is_empty();
         let composer = if let Some(card) = self.email_sheet.read(cx).reply_card() {
             let editor = card.read(cx).editor();
@@ -736,6 +802,7 @@ impl Shell {
                     palette.closed = true;
                     cx.notify();
                 });
+                self.cancel_dictation(cx);
                 self.change(cx, |state| state.palette_open = false);
             }
             EscapeTarget::CloseHelp => {
@@ -798,9 +865,14 @@ impl Shell {
                 self.calendar_state.selected_key = None;
                 self.sync_calendar_state(cx);
             }
-            EscapeTarget::ComposeEscape
-            | EscapeTarget::SettingsBack
-            | EscapeTarget::WaitingEscape => {
+            EscapeTarget::ComposeEscape => {
+                let draft = self.compose_sheet.read(cx).snapshot(cx);
+                self.set_view(ShellView::Inbox, cx);
+                if !draft.is_empty() {
+                    self.toast_key(ferripost_core::i18n::StringKey::ComposeDraftFiled, cx);
+                }
+            }
+            EscapeTarget::SettingsBack | EscapeTarget::WaitingEscape => {
                 self.set_view(ShellView::Inbox, cx);
             }
             EscapeTarget::InboxComposerClose => {
@@ -809,7 +881,6 @@ impl Shell {
             // The open composer handles Esc itself; nothing left to close.
             EscapeTarget::ComposerEscape | EscapeTarget::None => {}
         }
-        self.sync_overlay_active(cx);
         cx.notify();
     }
 
@@ -1002,6 +1073,13 @@ impl gpui::Render for Shell {
             }
             self.focused_once = true;
         }
+        // Whatever had the keyboard may be gone with this frame, such as a
+        // closed dialog. Then the shortcuts of the shell must still work.
+        cx.defer_in(window, |shell, window, cx| {
+            if !shell.focus.contains_focused(window, cx) {
+                window.focus(&shell.focus);
+            }
+        });
         if !self.inbox_signalled
             && self.state.read(cx).view == ShellView::Inbox
             && !self.shows_onboarding()
@@ -1012,6 +1090,7 @@ impl gpui::Render for Shell {
         }
         let (palette, view, onboarding, text_scale) = {
             let state = self.state.read(cx);
+            crate::corners::apply(state.theme);
             (
                 state.theme.palette(state.mode),
                 state.view,
@@ -1019,7 +1098,7 @@ impl gpui::Render for Shell {
                 state.text_scale,
             )
         };
-        window.set_rem_size(gpui::px(16.0 * text_scale));
+        window.set_rem_size(gpui::px(crate::type_scale::ROOT_FONT_SIZE * text_scale));
         let body = if onboarding {
             div()
                 .debug_selector(|| "onboarding".into())
@@ -1039,13 +1118,9 @@ impl gpui::Render for Shell {
         div()
             .debug_selector(|| "shell-root".into())
             .track_focus(&self.focus)
-            .when(
-                self.shortcuts_active(cx) && self.inbox_list.read(cx).single_keys,
-                |el| el.key_context("SingleKeys"),
-            )
-            .on_key_down(
-                cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| this.navigate(event, cx)),
-            )
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                this.navigate(event, window, cx);
+            }))
             .on_action(
                 cx.listener(|this, _: &crate::keyboard::ToggleNeedsYou, _, cx| {
                     this.set_view(ShellView::Inbox, cx);
@@ -1060,8 +1135,17 @@ impl gpui::Render for Shell {
             .size_full()
             .flex()
             .flex_col()
+            .font_family(crate::type_scale::UI_FONT)
+            .fs_md()
+            .line_height(gpui::relative(1.5))
             .bg(rgb(palette.app))
             .text_color(rgb(palette.text))
+            .child(crate::native_cover::begin(self.overlay_active(cx)))
+            .on_action(
+                cx.listener(|this, clicked: &crate::reader::MailLinkClicked, _, cx| {
+                    this.follow_mail_link(&clicked.0, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 let open = !this.state.read(cx).sidebar_open;
                 this.change(cx, |state| state.sidebar_open = open);
@@ -1091,22 +1175,16 @@ impl gpui::Render for Shell {
                 });
             }))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
+                let commands = this.palette_commands(cx);
                 this.palette
-                    .update(cx, |palette, cx| palette.open(window, cx));
+                    .update(cx, |palette, cx| palette.open(commands, window, cx));
                 this.change(cx, |state| state.palette_open = true);
-                this.sync_overlay_active(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenHelp, window, cx| {
-                let focus = this.help.update(cx, |help, cx| {
-                    help.closed = false;
-                    cx.notify();
-                    help.focus_handle()
-                });
-                if let Some(focus) = focus {
+                this.open_help(cx);
+                if let Some(focus) = this.help.read(cx).focus_handle() {
                     window.focus(&focus);
                 }
-                this.change(cx, |state| state.help_open = true);
-                this.sync_overlay_active(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenOverrideMenu, window, cx| {
                 let subject = this
@@ -1131,7 +1209,6 @@ impl gpui::Render for Shell {
                     window.focus(&focus);
                 }
                 this.change(cx, |state| state.override_menu_open = true);
-                this.sync_overlay_active(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenAddAccount, window, cx| {
                 let focus = this.add_account.update(cx, |dialog, cx| {
@@ -1139,7 +1216,6 @@ impl gpui::Render for Shell {
                     dialog.focus_handle()
                 });
                 window.focus(&focus);
-                this.sync_overlay_active(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenReportProblem, window, cx| {
                 let focus = this.report_problem.update(cx, |dialog, cx| {
@@ -1147,7 +1223,6 @@ impl gpui::Render for Shell {
                     dialog.focus_handle()
                 });
                 window.focus(&focus);
-                this.sync_overlay_active(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                 this.set_view(ShellView::Settings, cx);
@@ -1155,11 +1230,7 @@ impl gpui::Render for Shell {
             .on_action(
                 cx.listener(|this, _: &crate::chrome::top_bar::OpenAiSettings, _, cx| {
                     // The AI status pill opens Ferris settings.
-                    this.set_view(ShellView::Settings, cx);
-                    this.settings.update(cx, |settings, cx| {
-                        settings.page = crate::settings_ui::rows::SettingsPageId::Ferris;
-                        cx.notify();
-                    });
+                    this.open_settings_page(crate::settings_ui::rows::SettingsPageId::Ferris, cx);
                 }),
             )
             .on_action(cx.listener(|this, _: &SettingsBack, _, cx| {
@@ -1169,13 +1240,19 @@ impl gpui::Render for Shell {
                 this.new_compose(cx);
             }))
             .on_action(cx.listener(|this, _: &ReplyMail, _, cx| {
-                this.compose_from_thread(Some(crate::composer::ReplyScope::Sender), cx);
+                this.open_inline_reply(crate::composer::ReplyMode::Reply, cx);
             }))
             .on_action(cx.listener(|this, _: &ReplyAllMail, _, cx| {
-                this.compose_from_thread(Some(crate::composer::ReplyScope::All), cx);
+                this.open_inline_reply(crate::composer::ReplyMode::ReplyAll, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFerrisBar, _, cx| {
+                this.focus_ferris_note(cx);
+            }))
+            .on_action(cx.listener(|this, _: &Dictate, _, cx| {
+                this.dictate_mail(cx);
             }))
             .on_action(cx.listener(|this, _: &ForwardMail, _, cx| {
-                this.compose_from_thread(None, cx);
+                this.forward_thread(cx);
             }))
             .on_action(cx.listener(|this, _: &ArchiveMail, _, cx| {
                 if let Some(key) = this.inbox_selection(cx) {
@@ -1189,28 +1266,17 @@ impl gpui::Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &UndoAction, _, cx| {
                 if this.view(cx) == ShellView::Inbox && !this.overlay_active(cx) {
-                    this.undo_send(cx);
+                    this.undo_last(cx);
                 } else {
                     cx.propagate();
                 }
             }))
             .on_action(cx.listener(|this, _: &GoInbox, _, cx| {
-                this.active_folder_id = None;
-                this.inbox_list.update(cx, |list, cx| {
-                    list.mbox = crate::lists::Mbox::Inbox;
+                this.inbox_list.update(cx, |list, _| {
                     list.account_filter.filter = None;
-                    list.show_folders = false;
-                    list.folder_label = None;
                     list.needs_you_only = false;
-                    cx.notify();
                 });
-                this.sidebar.update(cx, |sidebar, cx| {
-                    sidebar.folder_tree.active_folder = None;
-                    sidebar.folder_tree.active_unified = None;
-                    cx.notify();
-                });
-                this.set_view(ShellView::Inbox, cx);
-                this.load_mailbox(cx);
+                this.show_mailbox(crate::lists::Mbox::Inbox, cx);
             }))
             .on_action(cx.listener(|this, _: &GoWaiting, _, cx| {
                 this.set_view(ShellView::Waiting, cx);

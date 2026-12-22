@@ -75,84 +75,49 @@ impl Shell {
     pub(crate) fn cancel_dictation(&mut self, cx: &mut Context<Self>) {
         self.dictation_task = None;
         self.dictation_stop = None;
-        self.ferris_view
-            .read(cx)
-            .dictation()
-            .update(cx, |strip, cx| strip.set_state(DictationState::Idle, cx));
-        self.compose_sheet
-            .read(cx)
-            .dictation()
-            .update(cx, |strip, cx| strip.set_state(DictationState::Idle, cx));
-        self.waiting_sheet
-            .read(cx)
-            .dictation()
-            .update(cx, |strip, cx| strip.set_state(DictationState::Idle, cx));
-        self.ferris_view.update(cx, |_, cx| cx.notify());
+        if let Some(strip) = self.dictation_strip.take() {
+            strip.update(cx, |strip, cx| strip.set_state(DictationState::Idle, cx));
+        }
+    }
+
+    /// Esc: stops what is running in a composer. Returns whether there was
+    /// anything to stop.
+    pub(crate) fn stop_ferris_or_dictation(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.dictation_task.is_some() {
+            self.cancel_dictation(cx);
+            return true;
+        }
+        self.stop_ferris_writing(cx)
     }
 
     pub(super) fn toggle_dictation(&mut self, cx: &mut Context<Self>) {
-        let strip = self.ferris_view.read(cx).dictation();
-        let locale = self.ferris_view.read(cx).env().label("de-DE", "en-US");
         let view = self.ferris_view.clone();
-        self.start_dictation_into(strip, locale, cx, move |shell, text, cx| {
-            view.update(cx, |v, cx| {
-                if let Some(text) = text {
-                    v.insert_text(&text, cx);
-                } else {
-                    let msg = v.env().label(
-                        "Diktat fehlgeschlagen. Sprachmodul und Berechtigungen prüfen.",
-                        "Dictation failed. Check the speech helper and microphone permissions.",
-                    );
-                    let now = chrono::Local::now().timestamp_millis();
-                    shell
-                        .toasts
-                        .push(crate::chrome::Toast::info(2, msg, now), now);
-                }
+        let strip = view.read(cx).dictation();
+        self.dictate(strip, cx, move |text, cx| {
+            view.update(cx, |view, cx| {
+                view.insert_text(text, cx);
                 cx.notify();
             });
         });
     }
 
-    pub(crate) fn toggle_compose_dictation(&mut self, cx: &mut Context<Self>) {
-        let sheet = self.compose_sheet.clone();
-        let strip = sheet.read(cx).dictation();
-        let locale = sheet.read(cx).env.label("de-DE", "en-US");
-        let editor = sheet.read(cx).editor();
-        self.start_dictation_into(strip, locale, cx, move |shell, text, cx| {
-            if let Some(text) = text {
-                editor.update(cx, |ed, cx| ed.insert_text(&text, cx));
-                sheet.update(cx, |_, cx| cx.notify());
-            } else {
-                let msg = sheet.read(cx).env.label(
+    /// Starts to listen, or ends what is running. `insert` gets the text.
+    pub(super) fn dictate(
+        &mut self,
+        strip: gpui::Entity<crate::composer::DictationStrip>,
+        cx: &mut Context<Self>,
+        insert: impl FnOnce(&str, &mut Context<Self>) + 'static,
+    ) {
+        let locale = strip.read(cx).env.label("de-DE", "en-US");
+        self.start_dictation_into(strip, locale, cx, move |shell, text, cx| match text {
+            Some(text) => insert(&text, cx),
+            None => {
+                let message = shell.state.read(cx).language.pick(
                     "Diktat fehlgeschlagen. Sprachmodul und Berechtigungen prüfen.",
                     "Dictation failed. Check the speech helper and microphone permissions.",
                 );
                 let now = chrono::Local::now().timestamp_millis();
-                shell
-                    .toasts
-                    .push(crate::chrome::Toast::info(2, msg, now), now);
-            }
-        });
-    }
-
-    pub(crate) fn toggle_waiting_dictation(&mut self, cx: &mut Context<Self>) {
-        let sheet = self.waiting_sheet.clone();
-        let strip = sheet.read(cx).dictation();
-        let locale = sheet.read(cx).env.label("de-DE", "en-US");
-        let editor = sheet.read(cx).editor();
-        self.start_dictation_into(strip, locale, cx, move |shell, text, cx| {
-            if let Some(text) = text {
-                editor.update(cx, |ed, cx| ed.insert_text(&text, cx));
-                sheet.update(cx, |_, cx| cx.notify());
-            } else {
-                let msg = sheet.read(cx).env.label(
-                    "Diktat fehlgeschlagen. Sprachmodul und Berechtigungen prüfen.",
-                    "Dictation failed. Check the speech helper and microphone permissions.",
-                );
-                let now = chrono::Local::now().timestamp_millis();
-                shell
-                    .toasts
-                    .push(crate::chrome::Toast::info(2, msg, now), now);
+                shell.push_info_toast(message.to_owned(), now, cx);
             }
         });
     }
@@ -173,6 +138,7 @@ impl Shell {
         }
         let (stop, rx) = oneshot::channel();
         self.dictation_stop = Some(stop);
+        self.dictation_strip = Some(strip.clone());
         let (tx, mut updates) = mpsc::unbounded_channel();
         let cancel = CancellationToken::new();
         let guard = cancel.clone().drop_guard();
@@ -199,6 +165,8 @@ impl Shell {
             };
             let _ = shell.update(cx, |shell, cx| {
                 shell.dictation_stop = None;
+                shell.dictation_strip = None;
+                shell.dictation_task = None;
                 strip.update(cx, |strip, cx| strip.set_state(DictationState::Idle, cx));
                 if let Some(cb) = on_finish.take() {
                     cb(shell, text, cx);

@@ -316,7 +316,7 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::ComposeAttachFailed, "The file could not be read.", "Die Datei konnte nicht gelesen werden."),
     (StringKey::ComposeForgotAttachment, "Your text mentions an attachment, but nothing is attached.", "Dein Text erwähnt einen Anhang, aber es ist nichts angehängt."),
     (StringKey::ComposeSendAnyway, "Send anyway", "Trotzdem senden"),
-    (StringKey::ComposeDraftSetAside, "Your unsent email was set aside for the forward.", "Deine ungesendete E-Mail wurde für die Weiterleitung beiseitegelegt."),
+    (StringKey::ComposeDraftSetAside, "Your unsent email was set aside.", "Deine ungesendete E-Mail wurde beiseitegelegt."),
     (StringKey::ComposeDraftBringBack, "Bring back", "Zurückholen"),
     (StringKey::HelpForward, "Forward", "Weiterleiten"),
     (StringKey::HelpDelete, "Delete (with undo)", "Löschen (mit Rückgängig)"),
