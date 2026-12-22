@@ -1,0 +1,177 @@
+//! What the settings store, and what they say when they can't.
+
+use ferripost_core::AppEvent;
+use ferripost_core::i18n::{StringKey, t};
+use ferripost_db::DbHandle;
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use zeroize::Zeroizing;
+
+use super::caldav::{password_label, sync_account_now};
+use super::wiring_tests::{seed_calendar, seed_mail, test_services, test_shell};
+use crate::settings_ui::{FerrisMode, SettingsAction};
+use crate::shell::Shell;
+
+fn emit(shell: &Entity<Shell>, cx: &mut VisualTestContext, action: SettingsAction) {
+    let settings = shell.read_with(cx, |shell, _| shell.settings.clone());
+    settings.update(cx, |_, cx| cx.emit(action));
+    cx.run_until_parked();
+}
+
+/// Takes the notice off the screen.
+fn notice(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
+    shell.update(cx, |shell, _| {
+        shell.toasts.current.take().map(|toast| toast.text)
+    })
+}
+
+fn setting(db: &DbHandle, key: &str) -> Option<String> {
+    db.read_err(|conn| ferripost_db::repos::get_setting(conn, key))
+        .expect("read")
+}
+
+fn refuse(db: &DbHandle, change: &str, table: &str) {
+    let sql = format!(
+        "CREATE TRIGGER refuse_{table} BEFORE {change} ON {table}
+         BEGIN SELECT RAISE(ABORT, 'full'); END"
+    );
+    db.write(|tx| tx.execute_batch(&sql)).expect("trigger");
+}
+
+#[gpui::test]
+fn a_setting_that_is_not_stored_says_so(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("dir");
+    let (services, _lock, db) = test_services(&dir).expect("services");
+    let (account_id, ..) = seed_mail(&db).expect("seed");
+    let (shell, cx) = test_shell(cx, services);
+    cx.run_until_parked();
+    let actions = || {
+        [
+            SettingsAction::SetStyleLearn {
+                account_id,
+                enabled: false,
+            },
+            SettingsAction::SaveStyleInstructions {
+                account_id,
+                instructions: "Short".to_owned(),
+            },
+            SettingsAction::SaveSignature {
+                account_id,
+                config_json: "{}".to_owned(),
+                plaintext: "Lena".to_owned(),
+            },
+            SettingsAction::SwitchFerrisMode(FerrisMode::Off),
+            SettingsAction::SetTasksSyncCalendar { calendar_id: None },
+        ]
+    };
+    let failed = t(
+        shell.read_with(cx, |shell, cx| shell.state.read(cx).language),
+        StringKey::ToastNotSaved,
+    );
+    notice(&shell, cx);
+    for action in actions() {
+        emit(&shell, cx, action);
+        assert_ne!(notice(&shell, cx).as_deref(), Some(failed));
+    }
+    assert_eq!(setting(&db, "ai.enabled").as_deref(), Some("0"));
+
+    refuse(&db, "INSERT", "settings");
+    for (index, action) in actions().into_iter().enumerate() {
+        emit(&shell, cx, action);
+        assert_eq!(
+            notice(&shell, cx).as_deref(),
+            Some(failed),
+            "action {index}"
+        );
+    }
+}
+
+#[gpui::test]
+fn a_calendar_account_keeps_its_password_until_it_is_gone(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("dir");
+    let (services, _lock, db) = test_services(&dir).expect("services");
+    seed_calendar(&db).expect("seed");
+    let label = password_label(42);
+    let secret = Zeroizing::new(b"synthetic".to_vec());
+    services.vault().put(&label, secret).expect("password");
+    let (shell, cx) = test_shell(cx, services.clone());
+    cx.run_until_parked();
+    let accounts = || -> i64 {
+        db.read(|conn| conn.query_row("SELECT count(*) FROM cal_accounts", [], |r| r.get(0)))
+            .expect("count")
+    };
+    let has_password = || services.vault().get(&label).expect("vault").is_some();
+
+    refuse(&db, "DELETE", "cal_accounts");
+    emit(
+        &shell,
+        cx,
+        SettingsAction::RemoveCalAccount { account_id: 42 },
+    );
+    assert!(notice(&shell, cx).is_some());
+    assert_eq!((accounts(), has_password()), (1, true));
+
+    db.write(|tx| tx.execute_batch("DROP TRIGGER refuse_cal_accounts"))
+        .expect("allow");
+    emit(
+        &shell,
+        cx,
+        SettingsAction::RemoveCalAccount { account_id: 42 },
+    );
+    assert_eq!((accounts(), has_password()), (0, false));
+}
+
+#[gpui::test]
+fn the_calendar_chosen_for_tasks_gets_them(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("dir");
+    let (services, _lock, db) = test_services(&dir).expect("services");
+    seed_calendar(&db).expect("seed");
+    db.write(|tx| {
+        tx.execute_batch(
+            "UPDATE cal_accounts SET home_url = 'http://127.0.0.1:1/home/';
+             UPDATE calendars SET components = 'VEVENT,VTODO', url = 'http://127.0.0.1:1/home/work/';
+             INSERT INTO tasks(source_kind,title,status,created_at) VALUES('manual','Plan','open',0);",
+        )
+    })
+    .expect("task");
+    let secret = Zeroizing::new(b"synthetic".to_vec());
+    services
+        .vault()
+        .put(&password_label(42), secret)
+        .expect("password");
+    let (shell, cx) = test_shell(cx, services.clone());
+    cx.run_until_parked();
+    let uploads = || -> i64 {
+        db.read(|conn| {
+            conn.query_row(
+                "SELECT count(*) FROM cal_pending_ops WHERE ics LIKE '%SUMMARY:Plan%'",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .expect("count")
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+
+    // No server listens there. The upload stays queued.
+    assert!(runtime.block_on(sync_account_now(&services, 42)).is_err());
+    assert_eq!(uploads(), 0, "no calendar is chosen");
+    emit(
+        &shell,
+        cx,
+        SettingsAction::SetTasksSyncCalendar {
+            calendar_id: Some(7),
+        },
+    );
+    assert!(runtime.block_on(sync_account_now(&services, 42)).is_err());
+    assert_eq!(uploads(), 1);
+
+    notice(&shell, cx);
+    services.events().publish(AppEvent::TasksSynced {
+        kept_aside: vec!["Plan".to_owned()],
+    });
+    cx.run_until_parked();
+    assert!(notice(&shell, cx).is_some_and(|text| text.contains("Plan")));
+}

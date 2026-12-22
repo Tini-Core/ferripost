@@ -9,6 +9,7 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::TaskSyncOff, "Off", "Aus"),
     (StringKey::TaskSyncPending, "Waiting to sync", "Wartet auf Abgleich"),
     (StringKey::TaskSyncSynced, "In sync with CalDAV", "Mit CalDAV abgeglichen"),
+    (StringKey::TaskKeptAside, "“{title}” was changed here and on the server. Both versions are in your tasks now.", "„{title}“ wurde hier und auf dem Server geändert. Beide Fassungen stehen jetzt in deinen Aufgaben."),
     (StringKey::TaskSyncConflict, "Conflict — the server version was kept", "Konflikt – die Version vom Server wurde behalten"),
     (StringKey::CalNote, "Nextcloud, mailbox.org, Fastmail, Posteo, iCloud (app password) and other CalDAV servers. Sign-in works over HTTPS only.", "Nextcloud, mailbox.org, Fastmail, Posteo, iCloud (App-Passwort) und andere CalDAV-Server. Die Anmeldung funktioniert nur über HTTPS."),
     (StringKey::CalAdd, "+ Add calendar", "+ Kalender hinzufügen"),

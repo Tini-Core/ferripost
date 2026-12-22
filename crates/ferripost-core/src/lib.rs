@@ -64,6 +64,12 @@ pub enum AppEvent {
     CalendarChanged(CalendarId),
     /// A sync may also create or remove entire calendar collections.
     CalendarsRefreshed,
+    /// The tasks were brought in step with the calendar chosen for them.
+    TasksSynced {
+        /// Titles of tasks that changed here and on the server. Both versions
+        /// are tasks now.
+        kept_aside: Vec<String>,
+    },
     SettingsChanged(SettingsKey),
     LockChanged(bool),
     /// A mail left the outbox or finally failed.

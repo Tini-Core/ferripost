@@ -10,6 +10,7 @@ use ferripost_core::{AppError, AppEvent, Language, SecurityService, UserFacingEr
 use ferripost_dav::calendar::{repo, sync};
 use ferripost_dav::contacts_sync;
 use ferripost_dav::dav::{DavError, DavLocation, DavService, SignIn, find_service};
+use ferripost_dav::vtodo;
 use gpui::Context;
 use rusqlite::params;
 use zeroize::Zeroizing;
@@ -158,6 +159,33 @@ pub(super) fn stored_account(
         .ok_or(AppError::Unavailable)
 }
 
+/// Brings the tasks in step with the calendar chosen for them. `true` when
+/// something waits for its upload.
+fn reconcile_tasks(services: &LiveAppServices, account_id: i64, now_ms: i64) -> bool {
+    let db = services.db();
+    match db.write_err(|tx| vtodo::reconcile_account(tx, account_id, now_ms)) {
+        Ok(None) => false,
+        Ok(Some(result)) => {
+            services.events().publish(AppEvent::TasksSynced {
+                kept_aside: result.kept_aside,
+            });
+            result.queued
+        }
+        Err(error) => {
+            eprintln!("ferripost: the tasks did not sync: {error}");
+            false
+        }
+    }
+}
+
+/// Uploads changed tasks at once when a calendar is chosen for them.
+pub(super) fn sync_tasks_soon(services: &LiveAppServices) {
+    let chosen = services.db().read_err(vtodo::tasks_calendar);
+    if matches!(chosen, Ok(Some(_))) {
+        services.calendar_sync.request();
+    }
+}
+
 /// Sends what is waiting for this account and then fetches what is new.
 pub(super) async fn sync_account_now(
     services: &LiveAppServices,
@@ -178,7 +206,12 @@ pub(super) async fn sync_account_now(
         .dedicated_connection()
         .map_err(|_| AppError::Unavailable)?;
     let now_ms = chrono::Local::now().timestamp_millis();
+    // Queues what changed here for the upload, then takes over what came back.
+    reconcile_tasks(services, account_id, now_ms);
     let result = sync::sync_account(&conn, &client, &account, false, now_ms).await;
+    if reconcile_tasks(services, account_id, now_ms) && result.is_ok() {
+        services.calendar_sync.request();
+    }
     // Also after a failure: what was uploaded before it is on the server.
     let outbox = InvitationOutbox(&services.outbox);
     let mailed = services

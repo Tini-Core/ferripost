@@ -147,6 +147,7 @@ impl Shell {
             cx.notify();
         });
         if accept {
+            super::caldav::sync_tasks_soon(&self.services);
             self.toast_key(StringKey::InYourTasks, cx);
         }
         // Loads the suggestions as well.

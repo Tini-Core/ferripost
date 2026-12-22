@@ -4,8 +4,9 @@
 //! `done<->STATUS:COMPLETED+COMPLETED+PERCENT-COMPLETE:100`,
 //! `source_mail<->X-FERRIPOST-MESSAGE-ID + URL:mid:<id>`. Only changed fields are
 //! patched; `RRULE`, `PRIORITY`, `VALARM`, `RELATED-TO`, `X-*` are preserved.
-//! Reconciler uses SHA-256 `fields_hash` + `synced_etag` in `task_caldav`,
-//! server-wins on 412, 24 h dead-op suppression.
+//! `task_caldav` holds the SHA-256 `fields_hash` and the ETag that were last in
+//! step. When a task changed on both sides, the server's version stays in the
+//! task and the local one becomes a task of its own, so neither is lost.
 
 use std::collections::HashMap;
 
@@ -17,7 +18,10 @@ use crate::calendar::repo::{self, CalObjectRow, CalendarRow};
 use crate::calendar::tz::format_utc_ics;
 
 pub const MESSAGE_ID_PROP: &str = "X-FERRIPOST-MESSAGE-ID";
-pub const DEAD_OP_WINDOW_MS: i64 = 24 * 3600 * 1000;
+/// A change that the server refused is offered again after this time.
+const RETRY_REFUSED_MS: i64 = 24 * 3600 * 1000;
+/// Setting with the id of the calendar whose task list is kept in sync.
+const TASKS_CALENDAR_KEY: &str = "tasks.caldavCalendar";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskFields {
@@ -39,9 +43,15 @@ pub struct TodoFields {
     pub message_id: Option<String>,
 }
 
-/// Stable UID of a locally created task (dedupe when re-enabling).
-pub fn task_uid(task_id: i64) -> String {
-    format!("ferripost-task-{task_id}@ferripost")
+impl TodoFields {
+    fn task_fields(&self) -> TaskFields {
+        TaskFields {
+            title: self.title.clone(),
+            notes: self.notes.clone(),
+            due: self.due.clone(),
+            done: self.done,
+        }
+    }
 }
 
 /// SHA-256 hash of the sync fields with normalized line endings and edge
@@ -254,7 +264,8 @@ pub struct MappingRow {
 pub struct ReconcileResult {
     pub tasks_changed: bool,
     pub queued: bool,
-    pub conflicts: Vec<(String, Option<String>)>,
+    /// Titles of the local versions that became tasks of their own.
+    pub kept_aside: Vec<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -263,6 +274,47 @@ pub enum ReconcileError {
     Sql(#[from] rusqlite::Error),
     #[error(transparent)]
     Repo(#[from] repo::RepoError),
+    #[error(transparent)]
+    Db(#[from] ferripost_db::DbError),
+}
+
+/// The calendar the user chose for tasks. `None` when there is none, or when it
+/// can't take tasks any more.
+pub fn tasks_calendar(db: &Connection) -> Result<Option<CalendarRow>, ReconcileError> {
+    let chosen = ferripost_db::repos::get_setting(db, TASKS_CALENDAR_KEY)?;
+    let Some(id) = chosen.and_then(|id| id.parse().ok()) else {
+        return Ok(None);
+    };
+    let calendar = repo::get_calendar(db, id)?;
+    Ok(calendar.filter(|calendar| !calendar.read_only && calendar.components.contains("VTODO")))
+}
+
+/// Chooses the calendar for tasks, or none. All tasks stay on this device, and
+/// what was uploaded to another calendar stays there.
+pub fn set_tasks_calendar(
+    tx: &Connection,
+    calendar_id: Option<i64>,
+) -> Result<(), ferripost_db::DbError> {
+    if let Some(id) = calendar_id {
+        tx.execute("DELETE FROM task_caldav WHERE calendar_id <> ?1", [id])?;
+    }
+    let value = calendar_id.map(|id| id.to_string()).unwrap_or_default();
+    ferripost_db::repos::set_setting(tx, TASKS_CALENDAR_KEY, &value)
+}
+
+/// Brings tasks and the chosen calendar in step when it belongs to the account.
+/// `None` when it does not.
+pub fn reconcile_account(
+    tx: &Connection,
+    account_id: i64,
+    now_ms: i64,
+) -> Result<Option<ReconcileResult>, ReconcileError> {
+    match tasks_calendar(tx)? {
+        Some(calendar) if calendar.account_id == account_id => {
+            reconcile_tasks(tx, &calendar, now_ms).map(Some)
+        }
+        _ => Ok(None),
+    }
 }
 
 fn task_fields_of(t: &TaskRow) -> TaskFields {
@@ -297,27 +349,41 @@ fn get_task(db: &Connection, id: i64) -> Result<Option<TaskRow>, rusqlite::Error
     .optional()
 }
 
-fn object_by_uid(
-    db: &Connection,
-    calendar_id: i64,
-    uid: &str,
-) -> Result<Option<CalObjectRow>, repo::RepoError> {
-    repo::get_object_by_uid(db, calendar_id, uid)
-}
-
-fn has_recent_dead_op(
+/// Whether the server refused a change of this task a short time ago.
+fn refused_recently(
     db: &Connection,
     calendar_id: i64,
     uid: &str,
     now_ms: i64,
 ) -> Result<bool, rusqlite::Error> {
-    let count: i64 = db.query_row(
-        "SELECT COUNT(*) FROM cal_pending_ops
-         WHERE calendar_id = ?1 AND uid = ?2 AND status = 'dead' AND created_at > ?3",
-        params![calendar_id, uid, now_ms - DEAD_OP_WINDOW_MS],
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM cal_pending_ops
+         WHERE calendar_id = ?1 AND uid = ?2 AND status = 'dead' AND created_at > ?3)",
+        params![calendar_id, uid, now_ms - RETRY_REFUSED_MS],
         |r| r.get(0),
+    )
+}
+
+/// Whether an upload of exactly this version was given up. The mapping counts a
+/// queued version as synced, but this one never arrived.
+fn never_arrived(
+    db: &Connection,
+    calendar_id: i64,
+    uid: &str,
+    version: &str,
+) -> Result<bool, rusqlite::Error> {
+    let mut given_up = db.prepare_cached(
+        "SELECT ics FROM cal_pending_ops WHERE calendar_id = ?1 AND uid = ?2
+         AND status = 'dead' AND kind <> 'delete' AND ics IS NOT NULL",
     )?;
-    Ok(count > 0)
+    let mut rows = given_up.query(params![calendar_id, uid])?;
+    while let Some(row) = rows.next()? {
+        let todo = read_todo(row.get_ref(0)?.as_str()?);
+        if todo.is_ok_and(|todo| fields_hash(&todo.task_fields()) == version) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn set_mapping(
@@ -350,12 +416,11 @@ fn apply_to_task(
     task_id: i64,
     f: &TodoFields,
     now_ms: i64,
-) -> Result<(), rusqlite::Error> {
-    let title: String = f.title.chars().take(500).collect();
-    db.execute(
+) -> Result<bool, rusqlite::Error> {
+    let changed = db.execute(
         "UPDATE OR IGNORE tasks SET title = ?1, notes = ?2, due_date = ?3, status = ?4, completed_at = ?5 WHERE id = ?6",
         params![
-            title,
+            f.title,
             f.notes,
             f.due,
             if f.done { "done" } else { "open" },
@@ -363,12 +428,53 @@ fn apply_to_task(
             task_id,
         ],
     )?;
-    Ok(())
+    Ok(changed > 0)
 }
 
-/// Reconcile tasks and VTODOs of the selected list. Idempotent; pure DB
-/// operations in a single transaction. Server wins on conflict (412);
-/// dead ops within 24 h suppress re-creation.
+fn insert_task(db: &Connection, f: &TaskFields, now_ms: i64) -> Result<i64, rusqlite::Error> {
+    db.execute(
+        "INSERT INTO tasks (source_kind, title, notes, due_date, status, created_at, completed_at)
+         VALUES ('manual', ?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            f.title,
+            f.notes,
+            f.due,
+            if f.done { "done" } else { "open" },
+            now_ms,
+            f.done.then_some(now_ms),
+        ],
+    )?;
+    Ok(db.last_insert_rowid())
+}
+
+/// The to-dos on the server that belong to no task yet.
+fn unmapped_todos(
+    db: &Connection,
+    calendar_id: i64,
+) -> Result<Vec<(CalObjectRow, TaskFields)>, ReconcileError> {
+    let ids: Vec<i64> = db
+        .prepare(
+            "SELECT o.id FROM cal_objects o
+             WHERE o.calendar_id = ?1 AND o.component = 'VTODO' AND o.pending_op IS NULL
+               AND NOT EXISTS (SELECT 1 FROM task_caldav tc
+                               WHERE tc.calendar_id = o.calendar_id AND tc.uid = o.uid)",
+        )?
+        .query_map([calendar_id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut todos = Vec::with_capacity(ids.len());
+    for id in ids {
+        if let Some(object) = repo::get_object(db, id)?
+            && let Ok(todo) = read_todo(&object.ics)
+        {
+            todos.push((object, todo.task_fields()));
+        }
+    }
+    Ok(todos)
+}
+
+/// Brings the tasks and the to-dos of a calendar in step, in one transaction.
+/// Changes only the database: uploads are queued, and what the server has comes
+/// from the last calendar sync.
 pub fn reconcile_tasks(
     db: &Connection,
     calendar: &CalendarRow,
@@ -410,7 +516,7 @@ fn reconcile_tasks_in_tx(
 
     for m in &mappings {
         let task = get_task(tx, m.task_id)?;
-        let obj = object_by_uid(tx, calendar.id, &m.uid)?;
+        let obj = repo::get_object_by_uid(tx, calendar.id, &m.uid)?;
 
         // Deleted or dismissed locally → delete on the server
         let Some(task) = task else {
@@ -441,10 +547,10 @@ fn reconcile_tasks_in_tx(
             // must be preserved and re-pushed, not silently destroyed.
             let local = task_fields_of(&task);
             let local_changed = m.synced_hash.as_deref() != Some(fields_hash(&local).as_str());
-            if local_changed {
+            if local_changed || never_arrived(tx, calendar.id, &m.uid, &fields_hash(&local))? {
                 // Local edit not yet synced: re-create the VTODO on the server
                 // instead of deleting the local task.
-                if !has_recent_dead_op(tx, calendar.id, &m.uid, now_ms)? {
+                if !refused_recently(tx, calendar.id, &m.uid, now_ms)? {
                     let ics = build_todo_ics(&m.uid, &local, now_ms, None);
                     repo::enqueue_create(tx, calendar, &m.uid, &ics, now_ms)?;
                     result.queued = true;
@@ -466,29 +572,27 @@ fn reconcile_tasks_in_tx(
             continue; // never overwrite an unreadable VTODO
         };
         let local = task_fields_of(&task);
-        let server_task = TaskFields {
-            title: server.title.clone(),
-            notes: server.notes.clone(),
-            due: server.due.clone(),
-            done: server.done,
-        };
+        let server_task = server.task_fields();
         let h_local = fields_hash(&local);
         let h_server = fields_hash(&server_task);
         let pending = obj.pending_op.is_some();
         let local_changed = m.synced_hash.as_deref() != Some(h_local.as_str());
+        // Some servers send no ETag. Then only the content tells.
         let server_changed = !pending
-            && obj.etag.as_deref() != m.synced_etag.as_deref()
+            && (obj.etag.is_none() || obj.etag != m.synced_etag)
             && m.synced_hash.as_deref() != Some(h_server.as_str());
 
         if server_changed {
-            if local_changed && h_local != h_server {
-                result
-                    .conflicts
-                    .push((m.uid.clone(), server.title.clone().into()));
-            }
             if h_local != h_server {
-                apply_to_task(tx, task.id, &server, now_ms)?;
+                if !apply_to_task(tx, task.id, &server, now_ms)? {
+                    // The same mail already has a task of that name.
+                    continue;
+                }
                 result.tasks_changed = true;
+                if local_changed || never_arrived(tx, calendar.id, &m.uid, &h_local)? {
+                    insert_task(tx, &local, now_ms)?;
+                    result.kept_aside.push(local.title);
+                }
             }
             set_mapping(
                 tx,
@@ -499,9 +603,14 @@ fn reconcile_tasks_in_tx(
                 obj.etag.as_deref(),
                 now_ms,
             )?;
-        } else if local_changed && h_local != h_server {
-            let ics = patch_todo_ics(&obj.ics, &local, &server_task, now_ms)
-                .unwrap_or_else(|_| obj.ics.clone());
+        } else if h_local != h_server
+            && (local_changed
+                || never_arrived(tx, calendar.id, &m.uid, &h_local)?
+                    && !refused_recently(tx, calendar.id, &m.uid, now_ms)?)
+        {
+            let Ok(ics) = patch_todo_ics(&obj.ics, &local, &server_task, now_ms) else {
+                continue;
+            };
             repo::enqueue_update(tx, &obj, calendar, &ics, now_ms)?;
             result.queued = true;
             set_mapping(
@@ -514,6 +623,9 @@ fn reconcile_tasks_in_tx(
                 now_ms,
             )?;
         } else if !pending
+            && h_local == h_server
+            // Without an ETag the upload was refused.
+            && obj.etag.is_some()
             && (obj.etag.as_deref() != m.synced_etag.as_deref()
                 || m.synced_hash.as_deref() != Some(h_local.as_str()))
         {
@@ -530,7 +642,8 @@ fn reconcile_tasks_in_tx(
         }
     }
 
-    // 2. Active tasks without a mapping → create (or adopt by UID)
+    // 2. Open tasks without a mapping belong to an equal to-do on the server, for
+    // example after the calendar was chosen again. The others are uploaded.
     let unmapped: Vec<TaskRow> = {
         let mut stmt = tx.prepare(&format!(
             "SELECT t.{TASK_COLS} FROM tasks t LEFT JOIN task_caldav tc ON tc.task_id = t.id
@@ -540,102 +653,47 @@ fn reconcile_tasks_in_tx(
             .collect::<Result<Vec<_>, _>>()?
     };
 
+    let mut todos = unmapped_todos(tx, calendar.id)?;
     for task in &unmapped {
-        let uid = task_uid(task.id);
-        let existing = object_by_uid(tx, calendar.id, &uid)?;
-        if let Some(obj) = existing {
-            // Already on the server: adopt, don't duplicate
-            if let Ok(server) = read_todo(&obj.ics) {
-                if obj.pending_op.is_none() {
-                    apply_to_task(tx, task.id, &server, now_ms)?;
-                    result.tasks_changed = true;
-                }
-                let server_task = TaskFields {
-                    title: server.title.clone(),
-                    notes: server.notes.clone(),
-                    due: server.due.clone(),
-                    done: server.done,
-                };
-                set_mapping(
-                    tx,
-                    task.id,
-                    calendar.id,
-                    &obj.uid,
-                    Some(&fields_hash(&server_task)),
-                    obj.etag.as_deref(),
-                    now_ms,
-                )?;
-            }
-            continue;
-        }
-        if has_recent_dead_op(tx, calendar.id, &uid, now_ms)? {
-            continue; // 24 h dead-op suppression
-        }
         let fields = task_fields_of(task);
-        let ics = build_todo_ics(&uid, &fields, now_ms, None);
-        repo::enqueue_create(tx, calendar, &uid, &ics, now_ms)?;
-        result.queued = true;
-        set_mapping(
-            tx,
-            task.id,
-            calendar.id,
-            &uid,
-            Some(&fields_hash(&fields)),
-            None,
-            now_ms,
-        )?;
+        let version = fields_hash(&fields);
+        let twin = todos
+            .iter()
+            .position(|(_, todo)| fields_hash(todo) == version);
+        let (uid, etag) = match twin.map(|index| todos.swap_remove(index).0) {
+            Some(object) => (object.uid, object.etag),
+            None => {
+                // Random, as another device may number its tasks the same way.
+                let uid: String = tx.query_row(
+                    "SELECT 'ferripost-task-' || lower(hex(randomblob(16))) || '@ferripost'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                let ics = build_todo_ics(&uid, &fields, now_ms, None);
+                repo::enqueue_create(tx, calendar, &uid, &ics, now_ms)?;
+                result.queued = true;
+                (uid, None)
+            }
+        };
+        let etag = etag.as_deref();
+        set_mapping(tx, task.id, calendar.id, &uid, Some(&version), etag, now_ms)?;
     }
 
-    // 3. Server VTODOs without a task → create as a task
-    let orphan_ids: Vec<i64> = {
-        let mut stmt = tx.prepare(
-            "SELECT o.id FROM cal_objects o
-             WHERE o.calendar_id = ?1 AND o.component = 'VTODO' AND o.pending_op IS NULL
-               AND NOT EXISTS (SELECT 1 FROM task_caldav tc WHERE tc.calendar_id = o.calendar_id AND tc.uid = o.uid)",
+    // 3. The remaining to-dos on the server become tasks
+    for (object, todo) in &todos {
+        let task_id = insert_task(tx, todo, now_ms)?;
+        let version = fields_hash(todo);
+        let etag = object.etag.as_deref();
+        set_mapping(
+            tx,
+            task_id,
+            calendar.id,
+            &object.uid,
+            Some(&version),
+            etag,
+            now_ms,
         )?;
-        stmt.query_map([calendar.id], |r| r.get(0))?
-            .collect::<Result<Vec<_>, _>>()?
-    };
-
-    for obj_id in orphan_ids {
-        let Some(obj) = repo::get_object(tx, obj_id)? else {
-            continue;
-        };
-        let Ok(server) = read_todo(&obj.ics) else {
-            continue;
-        };
-        let title: String = server.title.chars().take(500).collect();
-        let inserted = tx.execute(
-            "INSERT OR IGNORE INTO tasks (source_kind, source_id, account_id, title, notes, due_date, status, created_at, completed_at)
-             VALUES ('manual', NULL, NULL, ?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                title,
-                server.notes,
-                server.due,
-                if server.done { "done" } else { "open" },
-                now_ms,
-                if server.done { Some(now_ms) } else { None },
-            ],
-        )?;
-        if inserted > 0 {
-            let task_id = tx.last_insert_rowid();
-            let server_task = TaskFields {
-                title: server.title.clone(),
-                notes: server.notes.clone(),
-                due: server.due.clone(),
-                done: server.done,
-            };
-            set_mapping(
-                tx,
-                task_id,
-                calendar.id,
-                &obj.uid,
-                Some(&fields_hash(&server_task)),
-                obj.etag.as_deref(),
-                now_ms,
-            )?;
-            result.tasks_changed = true;
-        }
+        result.tasks_changed = true;
     }
 
     Ok(result)
@@ -650,8 +708,6 @@ pub enum TaskSync {
     /// The server refused a change within the last day.
     Conflict,
 }
-
-const REFUSED_FOR_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// The state of every task that lives in a task list on the server.
 pub fn task_sync_states(
@@ -668,7 +724,7 @@ pub fn task_sync_states(
          LEFT JOIN cal_objects o ON o.calendar_id = tc.calendar_id AND o.uid = tc.uid
                                 AND o.component = 'VTODO'",
     )?;
-    let states = mappings.query_map([now_ms - REFUSED_FOR_MS], |row| {
+    let states = mappings.query_map([now_ms - RETRY_REFUSED_MS], |row| {
         let hash = fields_hash(&TaskFields {
             title: row.get(5)?,
             notes: row.get(6)?,
@@ -775,10 +831,5 @@ mod tests {
         let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:t@1\r\nSUMMARY:Done task\r\nSTATUS:COMPLETED\r\nPERCENT-COMPLETE:100\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
         let todo = read_todo(ics).expect("read");
         assert!(todo.done);
-    }
-
-    #[test]
-    fn task_uid_format() {
-        assert_eq!(task_uid(42), "ferripost-task-42@ferripost");
     }
 }

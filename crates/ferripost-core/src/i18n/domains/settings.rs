@@ -29,6 +29,7 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::CredSave, "Save", "Speichern"),
     (StringKey::CredChecking, "checking···", "wird geprüft···"),
     (StringKey::CredCancel, "Cancel", "Abbrechen"),
+    (StringKey::ToastNotSaved, "This change could not be saved. Please try again.", "Diese Änderung konnte nicht gespeichert werden. Bitte versuch es noch einmal."),
     (StringKey::ToastCredUpdated, "Password updated", "Passwort aktualisiert"),
     (StringKey::ToastReauthorized, "Signed in again", "Erneut angemeldet"),
     (StringKey::SyncUnreachable, "The mail server can’t be reached.", "Der Mailserver ist nicht erreichbar."),
