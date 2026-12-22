@@ -601,6 +601,7 @@ impl Shell {
             ToastCommand::UndoRemoval => self.undo_last(cx),
             ToastCommand::UndoSend(id) => self.undo_send(id, cx),
             ToastCommand::SendNow(id) => self.send_now(id, cx),
+            ToastCommand::UndoAnswer(id) => self.undo_answer(id, cx),
             ToastCommand::OpenFailed(id) => self.open_failed(id, cx),
             ToastCommand::BringBackDraft => self.bring_back_draft(cx),
         }

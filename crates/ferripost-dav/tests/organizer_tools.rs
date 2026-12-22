@@ -3,9 +3,8 @@ use ferripost_dav::calendar::{
     create_event_ics, parse_calendar, read_attendees, repo, update_ics,
 };
 use ferripost_dav::itip::{
-    DeliveryChannel, DeliveryState, RemoveCancelledOutcome, build_publish_ics, list_delivery,
-    load_scheduling_info, record_mail_outcome, record_queued_mail, record_schedule_status,
-    remove_cancelled_event,
+    DeliveryChannel, DeliveryState, build_publish_ics, list_delivery, load_scheduling_info,
+    record_mail_outcome, record_queued_mail, record_schedule_status, remove_cancelled_event,
 };
 use ferripost_test_harness::TestDb;
 use rusqlite::params;
@@ -207,10 +206,7 @@ fn scheduling_info_and_safe_cancel_removal() {
             |r| r.get(0),
         )
         .expect("bad cancel");
-    assert_eq!(
-        remove_cancelled_event(&db.conn, bad_inv, 2000).expect("remove"),
-        RemoveCancelledOutcome::OrganizerMismatch
-    );
+    assert!(remove_cancelled_event(&db.conn, bad_inv, 2000).is_err());
 
     // Matching organizer succeeds and marks CANCEL invitation removed.
     let good_inv: i64 = db
@@ -223,10 +219,7 @@ fn scheduling_info_and_safe_cancel_removal() {
             |r| r.get(0),
         )
         .expect("good cancel");
-    assert_eq!(
-        remove_cancelled_event(&db.conn, good_inv, 2000).expect("remove"),
-        RemoveCancelledOutcome::Removed
-    );
+    remove_cancelled_event(&db.conn, good_inv, 2000).expect("remove");
     let state: String = db
         .conn
         .query_row(

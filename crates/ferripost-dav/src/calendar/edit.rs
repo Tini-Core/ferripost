@@ -114,8 +114,7 @@ fn make_time_prop(name: &str, all_day: bool, wall: Wall, tzid: Option<&str>) -> 
         prop.set_param("VALUE", "DATE");
         prop.value = format!("{:04}{:02}{:02}", wall.y, wall.m, wall.d);
     } else {
-        let is_utc = tzid.is_none() || tzid == Some("UTC");
-        if is_utc {
+        if tzid == Some("UTC") {
             prop.value = format!(
                 "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
                 wall.y, wall.m, wall.d, wall.h, wall.mi, wall.s
@@ -359,6 +358,12 @@ pub fn create_event_ics(
     )
 }
 
+/// The finished calendar, with a definition of each zone it uses.
+fn with_zones(mut root: Component) -> String {
+    super::vtimezone::define_zones(&mut root);
+    serialize_calendar(&root)
+}
+
 /// Create with the same validated field semantics used by edits.
 pub fn create_patched_event(
     patch: &EventPatch,
@@ -378,7 +383,7 @@ pub fn create_patched_event(
     stamp_now(&mut ev, now_ms, false);
     apply_patch(&mut ev, patch, true)?;
     root.children.push(ev);
-    Ok(serialize_calendar(&root))
+    Ok(with_zones(root))
 }
 
 pub struct UpdateArgs {
@@ -529,7 +534,7 @@ pub fn update_ics(
         apply_patch(target, &args.patch, false)?;
         stamp_now(target, now_ms, true);
         return Ok(UpdateResult {
-            ics: serialize_calendar(&root),
+            ics: with_zones(root),
             created: None,
         });
     };
@@ -577,7 +582,7 @@ pub fn update_ics(
                 }
             }
             Ok(UpdateResult {
-                ics: serialize_calendar(&root),
+                ics: with_zones(root),
                 created: None,
             })
         }
@@ -594,7 +599,7 @@ pub fn update_ics(
                 apply_patch(existing, &args.patch, false)?;
                 stamp_now(existing, now_ms, true);
                 return Ok(UpdateResult {
-                    ics: serialize_calendar(&root),
+                    ics: with_zones(root),
                     created: None,
                 });
             }
@@ -603,7 +608,7 @@ pub fn update_ics(
             stamp_now(&mut ov, now_ms, true);
             root.children.push(ov);
             Ok(UpdateResult {
-                ics: serialize_calendar(&root),
+                ics: with_zones(root),
                 created: None,
             })
         }
@@ -727,10 +732,10 @@ pub fn update_ics(
             }
 
             Ok(UpdateResult {
-                ics: serialize_calendar(&root),
+                ics: with_zones(root),
                 created: Some(SplitSeries {
                     uid: new_uid.to_owned(),
-                    ics: serialize_calendar(&new_root),
+                    ics: with_zones(new_root),
                 }),
             })
         }
@@ -865,7 +870,7 @@ pub fn delete_from_ics(
             let master = series_mut(&mut root)?;
             master.add_prop(exdate);
             stamp_now(master, now_ms, !as_guest);
-            Ok(DeleteResult::Update(serialize_calendar(&root)))
+            Ok(DeleteResult::Update(with_zones(root)))
         }
         EditScope::Following => {
             // Remove exceptions at/after split
@@ -888,7 +893,7 @@ pub fn delete_from_ics(
             set_until(master, &master_times.start, split_utc)?;
             keep_dates(master, |utc_ms| utc_ms < split_utc);
             stamp_now(master, now_ms, true);
-            Ok(DeleteResult::Update(serialize_calendar(&root)))
+            Ok(DeleteResult::Update(with_zones(root)))
         }
         EditScope::All => Ok(DeleteResult::Delete),
     }

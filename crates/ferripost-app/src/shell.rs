@@ -252,6 +252,8 @@ pub struct Shell {
     pub(crate) rail_task: Option<gpui::Task<()>>,
     /// The toast expiry/countdown ticker (rail_wire).
     pub(crate) toast_task: Option<gpui::Task<()>>,
+    /// Waits for answers to invitations that are due.
+    pub(crate) held_answers_task: Option<gpui::Task<()>>,
     /// The running AI-health probe, if any (rail_wire).
     pub(crate) ai_probe_task: Option<gpui::Task<()>>,
     /// The last probed AI health shown in the top bar.
@@ -443,6 +445,7 @@ impl Shell {
             rail_handle_focus: cx.focus_handle(),
             rail_task: None,
             toast_task: None,
+            held_answers_task: None,
             ai_probe_task: None,
             ai_health: None,
             toast_seq: 100,

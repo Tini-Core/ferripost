@@ -976,12 +976,8 @@ fn calendar_event_save_creates_object_and_instances(cx: &mut TestAppContext) {
         ferripost_dav::calendar::read_alarms(event)[0].offset_seconds,
         -900
     );
-    assert!(
-        ferripost_dav::calendar::read_time(event.prop("DTSTART"), None)
-            .expect("start")
-            .tzid
-            .is_some()
-    );
+    let start = ferripost_dav::calendar::read_time(event.prop("DTSTART"), None).expect("start");
+    assert_eq!(start.tzid, form.tzid);
     // cal_instances row exists (materialized).
     let instance_count: i64 = db
         .read(|conn| conn.query_row("SELECT count(*) FROM cal_instances", [], |row| row.get(0)))

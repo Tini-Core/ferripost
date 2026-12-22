@@ -318,10 +318,11 @@ pub enum IconKind {
     Bell,
     Comment,
     Swap,
+    Camera,
 }
 
 impl IconKind {
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 49] = [
         Self::Search,
         Self::Inbox,
         Self::Clock,
@@ -370,6 +371,7 @@ impl IconKind {
         Self::Bell,
         Self::Comment,
         Self::Swap,
+        Self::Camera,
     ];
 
     /// SVG paths for the shared icon set.
@@ -437,6 +439,7 @@ impl IconKind {
                 "M6 17.25V10.5a6 6 0 0 1 12 0v6.75l1.8 1.8H4.2zM9.9 21.3a2.25 2.25 0 0 0 4.2 0"
             }
             Self::Comment => "M3.75 4.5h16.5v11.25h-9.75L6 19.5v-3.75H3.75z",
+            Self::Camera => "M3 6h13v12H3zM16 11l5-3v8l-5-3",
             Self::Swap => "M3.75 8.25h15l-3.75-3.75M20.25 15.75h-15l3.75 3.75",
         }
     }

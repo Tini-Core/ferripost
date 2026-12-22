@@ -19,7 +19,7 @@ use ferripost_dav::contacts::{parse_vcard, strip_binary_properties};
 use ferripost_dav::dav::client::{DavClientOptions, DavError, DavHttpClient, DavRequestInit};
 use ferripost_dav::dav::url::{assert_secure_url, is_related_host};
 use ferripost_dav::dav::xml::parse_xml;
-use ferripost_dav::itip::answers::{ReplyApplication, UNDO_WINDOW_MS, may_auto_apply_reply};
+use ferripost_dav::itip::{UNDO_WINDOW_MS, authorize_sender};
 use ferripost_dav::vtodo::{TaskFields, build_todo_ics, fields_hash, read_todo};
 
 // ---------------------------------------------------------------------------
@@ -596,21 +596,9 @@ fn vtodo_done_detection() {
 
 #[test]
 fn itip_reply_requires_verified_sender() {
-    // Verified + matching sender → auto-apply
-    assert_eq!(
-        may_auto_apply_reply("bob@example.com", "bob@example.com", true),
-        ReplyApplication::AutoApply
-    );
-    // Unverified → needs confirmation
-    assert_eq!(
-        may_auto_apply_reply("bob@example.com", "bob@example.com", false),
-        ReplyApplication::NeedsConfirmation
-    );
-    // Verified but wrong sender → needs confirmation
-    assert_eq!(
-        may_auto_apply_reply("mallory@evil.com", "bob@example.com", true),
-        ReplyApplication::NeedsConfirmation
-    );
+    assert!(authorize_sender("bob@example.com", "bob@example.com", true).is_ok());
+    assert!(authorize_sender("bob@example.com", "bob@example.com", false).is_err());
+    assert!(authorize_sender("mallory@evil.com", "bob@example.com", true).is_err());
 }
 
 #[test]

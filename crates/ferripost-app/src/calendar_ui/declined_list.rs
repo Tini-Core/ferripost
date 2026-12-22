@@ -194,7 +194,7 @@ impl CalendarSheet {
                 _ => StringKey::DcHeldSilent,
             };
             let now = env.now.timestamp_millis();
-            let seconds = super::seconds_left(Some(held.sends_at), now).to_string();
+            let seconds = super::invitation::seconds_left(Some(held.sends_at), now).to_string();
             let text = env.fmt(text, &[("s", &seconds), ("organizer", &organizer)]);
             return row
                 .gap(px(24.))

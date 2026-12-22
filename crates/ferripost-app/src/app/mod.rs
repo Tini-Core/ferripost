@@ -14,6 +14,7 @@ mod ai_setup;
 pub mod background;
 mod caldav;
 mod calendar;
+mod calendar_instances;
 mod calendar_organizer;
 mod compose_assist;
 mod compose_wire;
@@ -23,6 +24,7 @@ mod encryption;
 mod ferris_wire;
 pub(crate) mod ferris_writes;
 pub(crate) mod intake;
+pub(crate) mod invitations_wire;
 pub(crate) mod keys_wire;
 pub(crate) mod mail_actions;
 mod mail_sync_state;
@@ -52,6 +54,8 @@ mod background_tests;
 mod ferris_writes_tests;
 #[cfg(test)]
 mod integration_tests;
+#[cfg(test)]
+mod invitations_tests;
 #[cfg(test)]
 mod recipients_tests;
 #[cfg(test)]

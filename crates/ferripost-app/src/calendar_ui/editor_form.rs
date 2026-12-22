@@ -5,9 +5,10 @@ use chrono::NaiveDate;
 use ferripost_core::i18n::StringKey;
 
 use crate::calendar_ui::rrule::{
-    MAX_INTERVAL, RecurrenceEnd, RecurrenceFreq, RecurrenceSpec, WEEKDAYS,
+    AlarmChoice, MAX_INTERVAL, NO_RECURRENCE, RecurrenceEnd, RecurrenceFreq, RecurrenceSpec,
+    WEEKDAYS,
 };
-use crate::calendar_ui::types::EventForm;
+use crate::calendar_ui::types::{EventForm, EventSuggestionView, Transparency};
 
 /// Validate a form (`validateForm`): returns the error key if invalid.
 pub fn validate_form(form: &EventForm) -> Option<StringKey> {
@@ -43,6 +44,38 @@ pub fn validate_form(form: &EventForm) -> Option<StringKey> {
         return Some(StringKey::CvErrUntil);
     }
     None
+}
+
+/// The editor's fields for an event that was found in a mail.
+pub fn form_from_suggestion(suggestion: &EventSuggestionView) -> Option<EventForm> {
+    let day = |local: &str| local.get(..10)?.parse::<NaiveDate>().ok();
+    let time = |local: &str| local.get(11..16).map(str::to_owned);
+    let start_date = day(&suggestion.start_local)?;
+    let end_date = day(&suggestion.end_local)?;
+    let all_day = suggestion.all_day;
+    let system = Some(ferripost_dav::calendar::Zone::system().id);
+    Some(EventForm {
+        summary: suggestion.title.clone(),
+        location: suggestion.location.clone().unwrap_or_default(),
+        description: suggestion.link.clone().unwrap_or_default(),
+        conference: String::new(),
+        all_day,
+        start_date,
+        start_time: time(&suggestion.start_local).unwrap_or_else(|| "09:00".to_owned()),
+        // The end of whole days is exclusive; the form shows the last day.
+        end_date: if all_day {
+            end_date.pred_opt()?.max(start_date)
+        } else {
+            end_date
+        },
+        end_time: time(&suggestion.end_local).unwrap_or_else(|| "10:00".to_owned()),
+        tzid: suggestion.tzid.clone().filter(|_| !all_day).or(system),
+        calendar_id: suggestion.calendar_id,
+        rec: NO_RECURRENCE,
+        rec_custom: None,
+        alarm: AlarmChoice::None,
+        transparency: Transparency::Opaque,
+    })
 }
 
 /// Turns a weekday of a weekly series on or off. One day always stays.

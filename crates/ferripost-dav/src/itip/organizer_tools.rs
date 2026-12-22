@@ -5,13 +5,14 @@ use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::mailer::{SchedulingError, refuse};
 use super::proposals::first_attendee;
+use super::respond::leave_event;
 use super::scheduling::has_waiting_mail;
 use super::{
-    GuestDelivery, GuestProposal, comment_of, list_delivery, my_addresses, open_proposals,
-    organizer_of, own_address_of,
+    GuestDelivery, GuestProposal, ItipMethod, comment_of, find_event_by_uid, get_invitation,
+    is_outdated, list_delivery, my_addresses, open_proposals, organizer_of, own_address_of,
 };
-use crate::calendar::edit::{DeleteResult, EditScope, delete_from_ics};
 use crate::calendar::repo::{self, CalAccountRow, CalObjectRow, RepoError};
 
 /// What a guest answered with, from their last answer to the current version.
@@ -150,76 +151,43 @@ fn guest_answers(db: &Connection, event: &CalObjectRow) -> rusqlite::Result<Vec<
     Ok(out)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RemoveCancelledOutcome {
-    Removed,
-    AlreadyGone,
-    OrganizerMismatch,
-    InvalidMethod,
-}
-
-/// Safely removes the local calendar event referenced by a `CANCEL` invitation.
-///
-/// Security invariant: verifies that the cancellation's organizer matches the
-/// stored event's `ORGANIZER` before deleting or modifying the local copy.
+/// "Remove from calendar" after a cancellation. Only when the organizer of
+/// the stored event is the one who cancels (otherwise anyone could cancel
+/// other people's events) and the cancellation is not outdated.
 pub fn remove_cancelled_event(
     db: &Connection,
     invitation_id: i64,
     now_ms: i64,
-) -> Result<RemoveCancelledOutcome, RepoError> {
-    let row = db
-        .query_row(
-            "SELECT uid, method, organizer, recurrence_id FROM invitations WHERE id = ?1",
-            [invitation_id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                ))
-            },
-        )
-        .optional()?;
-    let Some((uid, method, cancel_org, recurrence_id)) = row else {
-        return Ok(RemoveCancelledOutcome::AlreadyGone);
-    };
-    if !method.eq_ignore_ascii_case("CANCEL") {
-        return Ok(RemoveCancelledOutcome::InvalidMethod);
+) -> Result<(), SchedulingError> {
+    let cancellation = get_invitation(db, invitation_id)?;
+    if cancellation.method != Some(ItipMethod::Cancel) {
+        return refuse("Keine Absage", "Not a cancellation");
     }
-    let Some(obj) = repo::find_object_by_uid_any_calendar(db, &uid)? else {
-        db.execute(
-            "UPDATE invitations SET state = 'removed' WHERE uid = ?1 AND method = 'CANCEL'",
-            [&uid],
-        )?;
-        return Ok(RemoveCancelledOutcome::AlreadyGone);
-    };
-    let stored_org = organizer_of(&obj.ics);
-    let cancel_norm = cancel_org.as_deref().map(|s| s.trim().to_ascii_lowercase());
-    if stored_org.is_some() && stored_org != cancel_norm {
-        return Ok(RemoveCancelledOutcome::OrganizerMismatch);
-    }
-    let Some(cal) = repo::get_calendar(db, obj.calendar_id)? else {
-        return Ok(RemoveCancelledOutcome::AlreadyGone);
-    };
-    let scope = if recurrence_id.is_some() && obj.has_rrule {
-        EditScope::This
-    } else {
-        EditScope::All
-    };
-    let deleted = delete_from_ics(&obj.ics, scope, recurrence_id.as_deref(), now_ms, true)
-        .map_err(|_| RepoError::ObjectNotFound)?;
-    match deleted {
-        DeleteResult::Delete => {
-            repo::enqueue_delete(db, &obj, &cal, now_ms)?;
+    if let Some(event) = find_event_by_uid(db, &cancellation.uid)? {
+        let by_organizer = organizer_of(&event.ics)
+            .zip(cancellation.organizer.as_deref())
+            .is_some_and(|(stored, sent)| stored.eq_ignore_ascii_case(sent));
+        if !by_organizer {
+            return refuse(
+                "Der Absender der Absage ist nicht der Organisator des Termins",
+                "The cancellation was not sent by the event organizer",
+            );
         }
-        DeleteResult::Update(updated_ics) => {
-            repo::enqueue_update(db, &obj, &cal, &updated_ics, now_ms)?;
+        if is_outdated(db, &cancellation.revision(), Some(&event))? {
+            return refuse(
+                "Diese Absage ist nicht mehr aktuell",
+                "This cancellation is out of date",
+            );
         }
+        let meeting = cancellation
+            .recurrence_id
+            .as_deref()
+            .filter(|_| event.has_rrule);
+        leave_event(db, event.id, meeting, now_ms)?;
     }
     db.execute(
         "UPDATE invitations SET state = 'removed' WHERE uid = ?1 AND method = 'CANCEL'",
-        [&uid],
+        [&cancellation.uid],
     )?;
-    Ok(RemoveCancelledOutcome::Removed)
+    Ok(())
 }

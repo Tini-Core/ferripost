@@ -115,6 +115,15 @@ impl Zone {
         }
     }
 
+    /// The zone of this computer.
+    pub fn system() -> Self {
+        let tz = TimeZone::system();
+        Self {
+            id: tz.iana_name().unwrap_or("UTC").to_owned(),
+            tz,
+        }
+    }
+
     pub fn iana(tzid: &str) -> Option<Self> {
         let tz = TimeZone::get(tzid).ok()?;
         Some(Self {
@@ -272,6 +281,12 @@ pub fn find_zone(tzid: &str) -> Option<Zone> {
     if let Some(iana) = windows_to_iana(tzid) {
         return Zone::iana(iana);
     }
+    if let Some(rule) = super::vtimezone::zone_rule(tzid) {
+        return Some(Zone {
+            id: super::vtimezone::zone_name(tzid).to_owned(),
+            tz: TimeZone::posix(rule).ok()?,
+        });
+    }
     // Path prefixes like /freeassociation.sourceforge.net/Europe/Berlin
     let segs: Vec<&str> = tzid.split('/').collect();
     for n in (1..=2).rev() {
@@ -285,10 +300,10 @@ pub fn find_zone(tzid: &str) -> Option<Zone> {
     None
 }
 
-/// Resolve a TZID to a zone. `None`/empty = floating → UTC substitute
-/// (callers that need the system zone pass it explicitly).
+/// Resolve a TZID to a zone. A time without one, or with a name nobody knows,
+/// is meant in the zone of this computer.
 pub fn resolve_zone(tzid: Option<&str>) -> Zone {
-    tzid.and_then(find_zone).unwrap_or_else(Zone::utc)
+    tzid.and_then(find_zone).unwrap_or_else(Zone::system)
 }
 
 pub const DAY_MS: i64 = 24 * 3600 * 1000;

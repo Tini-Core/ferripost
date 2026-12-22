@@ -80,6 +80,14 @@ fn linked_mail_account(
     }
 }
 
+/// The mail account that owns the address.
+pub(super) fn mail_account_with_address(
+    db: &Connection,
+    address: &str,
+) -> rusqlite::Result<Option<SendingAccount>> {
+    sending_account(db, "lower(email) = ?1", &address.to_ascii_lowercase())
+}
+
 /// The mail account that owns the address, or the one linked to the calendar
 /// account.
 pub fn mail_account_for_address(
@@ -87,7 +95,7 @@ pub fn mail_account_for_address(
     address: &str,
     fallback: &CalAccountRow,
 ) -> rusqlite::Result<Option<SendingAccount>> {
-    match sending_account(db, "lower(email) = ?1", &address.to_ascii_lowercase())? {
+    match mail_account_with_address(db, address)? {
         Some(found) => Ok(Some(found)),
         None => linked_mail_account(db, fallback),
     }

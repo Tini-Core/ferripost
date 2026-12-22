@@ -5,6 +5,7 @@ use chrono::{DateTime, Datelike, NaiveDate, Timelike};
 use ferripost_core::Language;
 
 use crate::calendar_ui::state::CalendarViewMode;
+use ferripost_dav::calendar::Zone;
 
 const EN_WEEKDAY_SHORT: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const EN_WEEKDAY_LONG: [&str; 7] = [
@@ -61,7 +62,7 @@ const DE_MONTH_LONG: [&str; 12] = [
     "Dezember",
 ];
 
-fn weekday_short(lang: Language, d: NaiveDate) -> &'static str {
+pub fn weekday_short(lang: Language, d: NaiveDate) -> &'static str {
     let i = d.weekday().num_days_from_monday() as usize;
     match lang {
         Language::De => DE_WEEKDAY_SHORT[i],
@@ -253,9 +254,8 @@ pub fn meeting_day(recurrence_id: &str, lang: Language) -> String {
     let date = NaiveDate::parse_from_str(recurrence_id, "%Y-%m-%d")
         .ok()
         .or_else(|| {
-            chrono::NaiveDateTime::parse_from_str(recurrence_id, "%Y-%m-%dT%H:%M:%S")
-                .ok()
-                .map(|dt| dt.date())
+            let at = ferripost_dav::calendar::ics::recurrence_id_to_utc_ms(recurrence_id)?;
+            local_dt(at).map(|at| at.date_naive())
         });
     match date {
         Some(d) => short_day_month(lang, d),
@@ -300,7 +300,8 @@ pub fn format_invitation_when(
     let day = dt.date_naive();
     let head = format!("{}, {}", full_day_with_year(lang, day), hhmm(start));
     let end = end_utc.filter(|&e| e > start);
-    match end {
+    let zone = Zone::system().short_name(lang, start);
+    let when = match end {
         None => head,
         Some(end) => {
             let end_dt = local_dt(end);
@@ -317,7 +318,8 @@ pub fn format_invitation_when(
                 head
             }
         }
-    }
+    };
+    format!("{when} {zone}")
 }
 
 fn full_day_with_year(lang: Language, d: NaiveDate) -> String {
@@ -426,9 +428,8 @@ pub fn proposed_when(start_utc: i64, end_utc: i64, lang: Language) -> String {
     let Some(start) = local_dt(start_utc) else {
         return String::new();
     };
-    let day = start.date_naive();
-    let date = medium_date(lang, day);
-    format!("{date}, {}", time_range(start_utc, end_utc))
+    let day = short_day_month(lang, start.date_naive());
+    format!("{day}, {} – {}", hhmm(start_utc), hhmm(end_utc))
 }
 
 /// Parse the `YYYY-MM-DD` head of a suggestion's local wall time.
@@ -658,10 +659,7 @@ mod tests {
     #[test]
     fn meeting_day_parses_recurrence_ids() {
         assert_eq!(meeting_day("2026-10-13", Language::En), "Tue 13 Oct");
-        assert_eq!(
-            meeting_day("2026-10-13T09:00:00", Language::En),
-            "Tue 13 Oct"
-        );
+        assert_eq!(meeting_day("20261013T120000Z", Language::En), "Tue 13 Oct");
         assert_eq!(meeting_day("not-a-date", Language::En), "not-a-date");
     }
 }

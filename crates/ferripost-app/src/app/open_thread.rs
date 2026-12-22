@@ -22,6 +22,7 @@ use crate::reader::{
 use crate::shell::Shell;
 
 use super::intake;
+use super::invitations_wire::{MailCards, load_cards};
 
 /// Inline images of the mails read last; more would only cost memory.
 const MAX_CACHED_IMAGE_MAILS: usize = 8;
@@ -70,6 +71,7 @@ struct LoadedThread {
     messages: Vec<LoadedMessage>,
     suggestion: Option<repos::ThreadTaskSuggestion>,
     has_saved_draft: bool,
+    cards: Vec<MailCards>,
 }
 
 type InlineImages = Arc<HashMap<String, InlineImage>>;
@@ -171,6 +173,8 @@ impl Shell {
                 .update(cx, |sheet, cx| sheet.set_reply_card(reply, cx));
             self.shown_thread = Some(shown);
         }
+        self.email_sheet
+            .update(cx, |sheet, cx| sheet.set_cards(thread.cards, cx));
         let suggested = thread.suggestion.map(|s| SuggestedTask {
             label: s.label,
             due: s.due,
@@ -445,6 +449,12 @@ impl Shell {
                     message,
                     MessageBoxEvent::AttachmentOpen(id) | MessageBoxEvent::AttachmentSave(id),
                 ) => shell.save_attachment(*message, *id, cx),
+                EmailSheetEvent::Message(_, MessageBoxEvent::Invitation(event)) => {
+                    shell.on_invitation_event(event, cx);
+                }
+                EmailSheetEvent::Message(_, MessageBoxEvent::Suggestion(id, action)) => {
+                    shell.on_suggestion_action(*id, *action, cx);
+                }
             },
         ));
         self.email_sheet = sheet;
@@ -476,9 +486,11 @@ fn load_thread(
     let messages = rows
         .into_iter()
         .map(|row| load_message(conn, row))
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<Vec<LoadedMessage>, _>>()?;
+    let ids = messages.iter().map(|message| message.data.id);
     Ok(LoadedThread {
         subject,
+        cards: load_cards(conn, ids, chrono::Local::now().timestamp_millis()),
         messages,
         suggestion: repos::get_thread_task_suggestion(conn, key)?,
         has_saved_draft: repos::get_draft(conn, key)?

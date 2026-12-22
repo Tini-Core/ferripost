@@ -11,6 +11,7 @@ use ferripost_dav::calendar::{self as dav, EditScope};
 use gpui::{App, Context};
 use rusqlite::params;
 
+use super::calendar_instances;
 use super::services::dav_sq;
 
 /// Generates a calendar object UID from OS randomness.
@@ -292,23 +293,12 @@ impl Shell {
 
     /// Map a stored declined row into the view record.
     fn declined_view(row: &ferripost_dav::itip::declined::DeclinedRow) -> cal::DeclinedEvent {
-        let pending = match (&row.pending_restore, row.pending_until) {
-            (Some(payload), Some(until)) => {
-                let partstat = serde_json::from_str::<serde_json::Value>(payload)
-                    .ok()
-                    .and_then(|v| {
-                        v.get("partstat")
-                            .and_then(|p| p.as_str())
-                            .map(str::to_owned)
-                    })
-                    .and_then(|p| cal::RsvpPartstat::parse(&p));
-                Some(cal::DeclinedPending {
-                    partstat,
-                    sends_at: until,
-                })
+        let pending = ferripost_dav::itip::held_restore(row).map(|(restore, sends_at)| {
+            cal::DeclinedPending {
+                partstat: restore.partstat,
+                sends_at,
             }
-            _ => None,
-        };
+        });
         cal::DeclinedEvent {
             id: row.id,
             uid: row.uid.clone(),
@@ -333,11 +323,11 @@ impl Shell {
     pub(crate) fn load_declined(&mut self, cx: &mut Context<Self>) {
         let db = self.services.db().clone();
         let now_ms = Local::now().timestamp_millis();
+        // Reading the list also drops entries that are long over.
         let read = cx.background_executor().spawn(async move {
-            db.read(|conn| {
-                ferripost_dav::itip::declined::list_declined(conn, now_ms)
-                    .map(|rows| rows.iter().map(Self::declined_view).collect::<Vec<_>>())
-                    .map_err(|_| rusqlite::Error::InvalidQuery)
+            db.write(|tx| {
+                let rows = ferripost_dav::itip::list_declined(tx, now_ms)?;
+                Ok(rows.iter().map(Self::declined_view).collect::<Vec<_>>())
             })
         });
         cx.spawn(async move |shell, cx| {
@@ -360,50 +350,6 @@ impl Shell {
         .detach();
     }
 
-    /// Handle an action on a Declined-list row (restore/undo/delete).
-    pub(crate) fn declined_action(
-        &mut self,
-        id: i64,
-        action: cal::DeclinedAction,
-        cx: &mut Context<Self>,
-    ) {
-        use cal::DeclinedAction as A;
-        let now_ms = Local::now().timestamp_millis();
-        let db = self.services.db().clone();
-        let result = db.write(|tx| match action {
-            A::Delete => {
-                ferripost_dav::itip::declined::delete_declined(tx, id).map_err(|_| rusqlite::Error::InvalidQuery)
-            }
-            A::Undo => tx
-                .execute(
-                    "UPDATE cal_declined SET pending_restore = NULL, pending_until = NULL WHERE id = ?1",
-                    [id],
-                )
-                .map(|_| ())
-                .map_err(|_| rusqlite::Error::InvalidQuery),
-            A::RestoreNow => {
-                // Skip the undo window: clear any held restore and forget the entry.
-                ferripost_dav::itip::declined::delete_declined(tx, id)
-                    .map_err(|_| rusqlite::Error::InvalidQuery)
-            }
-            A::Restore(partstat) => {
-                // Hold the restore inside its undo window; the background
-                // flush tick carries it out when the window elapses.
-                let payload = serde_json::json!({ "partstat": partstat.map(|p| p.as_str()) });
-                let until = now_ms + ferripost_dav::itip::answers::UNDO_WINDOW_MS;
-                ferripost_dav::itip::declined::hold_restore(tx, id, &payload.to_string(), until)
-                    .map_err(|_| rusqlite::Error::InvalidQuery)
-            }
-        });
-        match result {
-            Ok(_) => {
-                self.load_declined(cx);
-                self.sync_calendar_state(cx);
-            }
-            Err(_) => self.read_failed(cx),
-        }
-    }
-
     /// Delete every Declined-list entry (the "Empty list" action).
     pub(crate) fn empty_declined(&mut self, cx: &mut Context<Self>) {
         let db = self.services.db().clone();
@@ -419,6 +365,7 @@ impl Shell {
 
     pub(crate) fn connect_calendar(&mut self, cx: &mut Context<Self>) {
         self.connect_caldav(cx);
+        self.watch_held_answers(cx);
         // Keep the indicator aligned with wall time, even across sleep.
         cx.spawn(async move |shell, cx| {
             loop {
@@ -731,7 +678,11 @@ impl Shell {
         }
     }
 
-    fn open_calendar_editor(&mut self, instance: &CalendarInstance, cx: &mut Context<Self>) {
+    pub(super) fn open_calendar_editor(
+        &mut self,
+        instance: &CalendarInstance,
+        cx: &mut Context<Self>,
+    ) {
         let result = self.services.db().read(|conn| {
             let object = ferripost_dav::calendar::repo::get_object(conn, instance.object_id)
                 .map_err(dav_sq)?
@@ -967,39 +918,15 @@ impl Shell {
         let start = cal::ms_of_local_midnight(first, &Local);
         let end = cal::ms_of_local_midnight(last, &Local);
         let (today, after_tomorrow) = cal::agenda_range(Local::now().date_naive());
-        // "Show declined" overlays declined instances (dashed/struck) on the grid.
-        let status_filter = if state.show_declined {
-            "coalesce(i.status, '') NOT IN ('CANCELLED')"
-        } else {
-            "coalesce(i.status, '') NOT IN ('CANCELLED', 'DECLINED')"
-        };
+        let with_declined = state.show_declined;
         let read = cx.background_executor().spawn(async move {
             db.read(|conn| {
-                let mut stmt = conn.prepare(&format!(
-                    "SELECT i.object_id, i.calendar_id, i.recurrence_id, i.start_utc, i.end_utc,
-                            i.all_day, i.start_day, i.end_day, i.summary, i.location, i.status,
-                            o.has_rrule, i.is_override, o.pending_op IS NOT NULL, c.read_only
-                     FROM cal_instances i JOIN cal_objects o ON o.id=i.object_id
-                     JOIN calendars c ON c.id=i.calendar_id
-                     WHERE ((i.start_utc < ?2 AND i.end_utc > ?1) OR (i.start_utc < ?4 AND i.end_utc > ?3))
-                       AND {status_filter}
-                     ORDER BY i.start_utc"
-                ))?;
-                stmt.query_map([start, end, today, after_tomorrow], |r| {
-                    let object_id = r.get(0)?;
-                    let recurrence_id: Option<String> = r.get(2)?;
-                    let day = |i: usize| -> rusqlite::Result<Option<NaiveDate>> {
-                        Ok(r.get::<_,Option<String>>(i)?.and_then(|date| date.parse().ok()))
-                    };
-                    Ok(CalendarInstance {
-                        key: CalendarInstance::instance_key(object_id, recurrence_id.as_deref()),
-                        object_id, calendar_id: r.get(1)?, recurrence_id,
-                        start_utc: r.get(3)?, end_utc: r.get(4)?, all_day: r.get(5)?,
-                        start_day: day(6)?, end_day: day(7)?, summary: r.get::<_,Option<String>>(8)?.unwrap_or_default(),
-                        location: r.get(9)?, status: r.get(10)?, recurring: r.get(11)?, is_override: r.get(12)?,
-                        pending: r.get(13)?, read_only: r.get(14)?,
-                    })
-                })?.collect::<Result<Vec<_>, _>>()
+                calendar_instances::in_ranges(
+                    conn,
+                    (start, end),
+                    (today, after_tomorrow),
+                    with_declined,
+                )
             })
         });
         self.calendar_task = Some(cx.spawn(async move |shell, cx| {

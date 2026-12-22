@@ -4,7 +4,7 @@
 //! - Handles `SaveEventRequest` (with attendees, roles, `notify_attendees`, guest message)
 //! - Handles `DeleteEventRequest` (with `EditScope` and optional cancellation mail)
 //! - Handles Remind guests, Send again, Send as information (`METHOD:PUBLISH`),
-//!   inline RSVP from EventEditor, and safe CANCEL removal.
+//!   and the thread of a guest's proposal.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -16,8 +16,7 @@ use ferripost_core::{
 };
 use ferripost_dav::calendar::{self as dav, EditScope, PatchAttendee};
 use ferripost_dav::itip::{
-    self, ItipMail, ItipOutbox, Partstat, RemoveCancelledOutcome, SchedulingError,
-    SchedulingOptions, load_scheduling_info, remove_cancelled_event,
+    self, ItipMail, ItipOutbox, SchedulingError, SchedulingOptions, load_scheduling_info,
 };
 use ferripost_db::repos;
 use ferripost_mail::outbox::{CalendarMessage, EventDrivenOutboxWorker, OutboxPayload};
@@ -26,7 +25,7 @@ use rusqlite::Connection;
 
 use crate::calendar_ui::{
     self as cal, AvailabilityStatus, BusyInterval, CalendarEditScope, ContactSuggestion,
-    DeleteEventRequest, InviteSettings, PersonAvailability, RsvpPartstat, SaveEventRequest,
+    DeleteEventRequest, InviteSettings, PersonAvailability, SaveEventRequest,
 };
 use crate::shell::{Shell, ShellView};
 
@@ -233,10 +232,14 @@ impl Shell {
     ) {
         let now_ms = Local::now().timestamp_millis();
         let rid = existing_object_id.and_then(|id| self.edit_rid(id).map(str::to_owned));
-        let saved = self
-            .services
-            .db()
-            .write_err(|tx| save_event(tx, req, existing_object_id, rid, now_ms));
+        let suggestion = self.calendar_state.edited_suggestion();
+        let saved = self.services.db().write_err(|tx| {
+            let calendar = save_event(tx, req, existing_object_id, rid, now_ms)?;
+            if let Some(id) = suggestion {
+                itip::settle_event_suggestion(tx, id)?;
+            }
+            Ok::<_, SchedulingError>(calendar)
+        });
         self.event_changed(saved.map_err(AppError::from), cx);
     }
 
@@ -405,68 +408,6 @@ impl Shell {
         };
         let text = fmt(lang, done, &[("who", &who)]);
         self.push_info_toast(text, Local::now().timestamp_millis(), cx);
-    }
-
-    /// Handles inline RSVP clicks inside `EventEditor` for foreign invitations.
-    pub(super) fn inline_rsvp_from_editor(
-        &mut self,
-        invitation_id: i64,
-        partstat: RsvpPartstat,
-        cx: &mut Context<Self>,
-    ) {
-        let now_ms = Local::now().timestamp_millis();
-        let dav_ps = match partstat {
-            RsvpPartstat::Accepted => Partstat::Accepted,
-            RsvpPartstat::Tentative => Partstat::Tentative,
-            RsvpPartstat::Declined => Partstat::Declined,
-        };
-        let res = self.services.db().write(|tx| {
-            itip::answers::record_pending_answer(tx, invitation_id, dav_ps, None, now_ms)
-                .map_err(|_| rusqlite::Error::InvalidQuery)
-        });
-        if let Some(editor) = self.calendar_sheet.read(cx).editor().cloned() {
-            editor.update(cx, |ed, cx| ed.set_rsvp_busy(false, cx));
-        }
-        match res {
-            Ok(_) => {
-                let lang = self.state.read(cx).language;
-                let msg = ferripost_core::i18n::t(lang, StringKey::CvRsvpSent).to_owned();
-                self.push_info_toast(msg, now_ms, cx);
-                if partstat == RsvpPartstat::Declined {
-                    self.calendar_state.close_editor();
-                }
-                self.sync_calendar_state(cx);
-            }
-            Err(_) => self.read_failed(cx),
-        }
-    }
-
-    /// Safely removes the local event referenced by a `CANCEL` invitation.
-    #[allow(dead_code)]
-    pub(crate) fn remove_cancelled_invitation(
-        &mut self,
-        invitation_id: i64,
-        cx: &mut Context<Self>,
-    ) {
-        let now_ms = Local::now().timestamp_millis();
-        let res = self
-            .services
-            .db()
-            .write(|tx| remove_cancelled_event(tx, invitation_id, now_ms).map_err(dav_sq));
-        match res {
-            Ok(RemoveCancelledOutcome::Removed) => {
-                self.reload_calendars(cx);
-                let lang = self.state.read(cx).language;
-                let msg = ferripost_core::i18n::t(lang, StringKey::IcCanceledRemoved).to_owned();
-                self.push_info_toast(msg, now_ms, cx);
-            }
-            Ok(RemoveCancelledOutcome::AlreadyGone) => {
-                let lang = self.state.read(cx).language;
-                let msg = ferripost_core::i18n::t(lang, StringKey::IcCanceledNotThere).to_owned();
-                self.push_info_toast(msg, now_ms, cx);
-            }
-            _ => self.read_failed(cx),
-        }
     }
 
     pub(super) fn open_proposal_thread_from_editor(

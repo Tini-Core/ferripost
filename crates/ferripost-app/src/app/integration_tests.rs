@@ -1117,12 +1117,7 @@ fn undo_send_countdown_lives_in_the_toast_host(cx: &mut TestAppContext) {
         shell
     });
     cx.run_until_parked();
-    // Isolate the countdown flow from unrelated setup toasts (a failing
-    // background read pushes a "sync failed" info toast at startup).
-    shell.update(cx, |s, _| {
-        s.toasts.current = None;
-        s.toasts.queue.clear();
-    });
+    shell.read_with(cx, |s, _| assert_eq!(s.toasts.current, None));
 
     // Queue a real send through the composer (the seeded account exists).
     cx.dispatch_action(NewCompose);

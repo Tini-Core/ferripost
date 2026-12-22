@@ -36,22 +36,6 @@ async fn sync_calendar_accounts(
     Ok(())
 }
 
-/// Flush held iMIP answers and declined restores whose undo window elapsed:
-/// they are finalized into the durable ledger / cleared so the held state
-/// does not linger. Returns how many were flushed.
-fn flush_held_answers(services: &Arc<LiveAppServices>, now_ms: i64) -> usize {
-    services
-        .db()
-        .write(|conn| {
-            let answers = ferripost_dav::itip::answers::resume_expired_answers(conn, now_ms)
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let restores = ferripost_dav::itip::declined::resume_expired_restores(conn, now_ms)
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            Ok(answers.len() + restores.len())
-        })
-        .unwrap_or(0)
-}
-
 /// The Calendar stage loop: reminder ticks over materialized instances,
 /// every due notice routed through the lock-gated delivery, plus a CalDAV
 /// sync pass (P1-16). Skips cleanly when no calendar accounts exist.
@@ -66,8 +50,6 @@ pub(crate) async fn run_calendar_loop(services: Arc<LiveAppServices>, cancel: Ca
         }
         let now_ms = chrono::Local::now().timestamp_millis();
         let enabled = services.calendar_accounts().is_ok_and(|a| !a.is_empty());
-        // Flush held iMIP answers / declined restores whose undo window elapsed.
-        flush_held_answers(&services, now_ms);
         let tick_result = services.db().write(|conn| {
             scheduler.tick(conn, now_ms, enabled).map_err(|e| match e {
                 ferripost_dav::calendar::RepoError::Sql(inner) => inner,

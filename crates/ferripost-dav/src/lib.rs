@@ -35,7 +35,6 @@ use ferripost_core::{
 use std::sync::Arc;
 
 use ferripost_db::DbHandle;
-use rusqlite::OptionalExtension;
 
 pub struct DavObject {
     pub href: String,
@@ -45,17 +44,6 @@ pub struct DavObject {
 
 pub trait DavClient: Send + Sync {
     fn fetch(&self, calendar: CalendarId, href: String) -> ServiceFuture<'_, DavObject>;
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Attendance {
-    Accepted,
-    Tentative,
-    Declined,
-}
-
-pub trait InvitationService: Send + Sync {
-    fn reply(&self, event: EventId, attendance: Attendance) -> ServiceFuture<'_, ()>;
 }
 
 pub trait ContactsService: Send + Sync {
@@ -150,50 +138,6 @@ impl ContactsService for DbContactsService {
                     .iter()
                     .filter_map(|e| EmailAddress::parse(e).ok())
                     .collect::<Vec<_>>())
-            })
-            .await
-            .map_err(|e| e.0)
-        })
-    }
-}
-
-/// Concrete [`InvitationService`] backed by the real schema. Records the
-/// user's attendance as a pending answer on the matching invitation row.
-pub struct DbInvitationService {
-    db: Arc<DbHandle>,
-}
-
-impl DbInvitationService {
-    pub fn new(db: Arc<DbHandle>) -> Self {
-        Self { db }
-    }
-}
-
-impl InvitationService for DbInvitationService {
-    fn reply(&self, event: EventId, attendance: Attendance) -> ServiceFuture<'_, ()> {
-        let db = Arc::clone(&self.db);
-        Box::pin(async move {
-            db.write_with::<_, ServiceErr, _>(move |tx| {
-                let partstat = match attendance {
-                    Attendance::Accepted => itip::Partstat::Accepted,
-                    Attendance::Tentative => itip::Partstat::Tentative,
-                    Attendance::Declined => itip::Partstat::Declined,
-                };
-                // Find the invitation linked to this calendar object.
-                let invitation_id: Option<i64> = tx
-                    .query_row(
-                        "SELECT id FROM invitations WHERE cal_object_id = ?1 ORDER BY id DESC LIMIT 1",
-                        [event.0.get()],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                let Some(invitation_id) = invitation_id else {
-                    return Err(ServiceErr(AppError::InvalidInput));
-                };
-                let now = calendar::repo::now_ms();
-                itip::answers::record_pending_answer(tx, invitation_id, partstat, None, now)
-                    .map_err(|_| ServiceErr(AppError::Unavailable))?;
-                Ok(())
             })
             .await
             .map_err(|e| e.0)

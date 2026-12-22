@@ -8,6 +8,9 @@
 //! the [`MessageBoxEvent`]s of its messages into [`EmailSheetEvent`] so the
 //! shell subscribes to one stream.
 
+use crate::app::invitations_wire::MailCards;
+use crate::calendar_ui::invitation::InvitationCard;
+use crate::calendar_ui::{DayStripData, EventSuggestionView};
 use crate::chrome::sidebar::tooltip_for;
 use crate::icons::{IconKind, icon_with_stroke};
 use crate::lists::tasks_list::due_badge;
@@ -109,17 +112,13 @@ impl EmailSheet {
     /// Forwards each message's [`MessageBoxEvent`] as
     /// [`EmailSheetEvent::Message`]. Called once after construction.
     fn wire_message_events(&mut self, cx: &mut Context<Self>) {
-        let weak = cx.weak_entity();
         self._subscriptions = self
             .messages
             .iter()
             .enumerate()
             .map(|(index, message)| {
-                let weak = weak.clone();
                 cx.subscribe(message, move |_, _, event: &MessageBoxEvent, cx| {
-                    let _ = weak.update(cx, |_, cx| {
-                        cx.emit(EmailSheetEvent::Message(index, event.clone()));
-                    });
+                    cx.emit(EmailSheetEvent::Message(index, event.clone()));
                 })
             })
             .collect();
@@ -146,6 +145,58 @@ impl EmailSheet {
                 message.set_attachment_state(attachment, state, cx);
             });
         }
+    }
+
+    pub fn message_ids(&self, cx: &gpui::App) -> Vec<i64> {
+        let ids = self.messages.iter().map(|message| message.read(cx).id());
+        ids.collect()
+    }
+
+    /// Shows the invitations and event suggestions of the mails.
+    pub(crate) fn set_cards(&mut self, cards: Vec<MailCards>, cx: &mut Context<Self>) {
+        for card in cards {
+            for message in &self.messages {
+                if message.read(cx).id() == card.message_id {
+                    message.update(cx, |message, cx| {
+                        message.set_cards(card.invitations.clone(), card.suggestions.clone(), cx);
+                    });
+                }
+            }
+        }
+    }
+
+    fn invitation_card(&self, id: i64, cx: &gpui::App) -> Option<Entity<InvitationCard>> {
+        self.messages
+            .iter()
+            .find_map(|message| message.read(cx).invitation_card(id, cx))
+    }
+
+    /// The proposal for another time went out.
+    pub fn close_proposal_form(&self, invitation: i64, cx: &mut Context<Self>) {
+        if let Some(card) = self.invitation_card(invitation, cx) {
+            card.update(cx, |card, cx| card.close_form(cx));
+        }
+    }
+
+    /// The user's hours around a time that they are about to propose.
+    pub fn set_proposal_day(
+        &self,
+        invitation: i64,
+        start_utc: i64,
+        day: &DayStripData,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(card) = self.invitation_card(invitation, cx) {
+            card.update(cx, |card, cx| {
+                card.set_proposal_day(start_utc, day.clone(), cx);
+            });
+        }
+    }
+
+    pub fn suggestion(&self, id: i64, cx: &gpui::App) -> Option<EventSuggestionView> {
+        self.messages
+            .iter()
+            .find_map(|message| message.read(cx).suggestion(id).cloned())
     }
 
     pub fn message_count(&self) -> usize {

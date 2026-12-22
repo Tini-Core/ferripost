@@ -48,8 +48,14 @@ impl Shell {
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 };
                 let _ = shell.update(cx, |shell, cx| match event {
-                    AppEvent::CalendarsRefreshed => shell.reload_calendars(cx),
-                    AppEvent::CalendarChanged(_) => shell.load_calendar(cx),
+                    AppEvent::CalendarsRefreshed => {
+                        shell.reload_calendars(cx);
+                        shell.refresh_mail_cards(cx);
+                    }
+                    AppEvent::CalendarChanged(_) => {
+                        shell.load_calendar(cx);
+                        shell.refresh_mail_cards(cx);
+                    }
                     AppEvent::AccountChanged(_) => {
                         super::accounts::reload_accounts(shell, cx);
                         shell.load_mailbox(cx);

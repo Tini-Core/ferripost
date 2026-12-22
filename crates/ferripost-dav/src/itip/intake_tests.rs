@@ -112,3 +112,16 @@ fn the_same_invitation_is_stored_once_and_broken_parts_are_skipped() {
     assert_eq!(address, "me@example.invalid");
     assert!(event.is_some());
 }
+
+#[test]
+fn the_user_can_confirm_an_unverified_answer() {
+    let db = database("guest@example.invalid");
+    store(&db, &[&invitation("REPLY", "ACCEPTED", 1)], false);
+    apply_unverified_reply(&db, 1, 6).expect("confirm");
+    assert_eq!(states(&db), ["reply-applied"]);
+    assert!(guest_accepted(&db));
+    // Reading the mail again changes nothing.
+    store(&db, &[&invitation("REPLY", "ACCEPTED", 1)], false);
+    assert_eq!(states(&db), ["reply-applied"]);
+    assert!(apply_unverified_reply(&db, 1, 7).is_err());
+}

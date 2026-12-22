@@ -44,6 +44,8 @@ pub enum ToastCommand {
     UndoRemoval,
     UndoSend(i64),
     SendNow(i64),
+    /// Takes back an answer to an invitation, named by its id.
+    UndoAnswer(i64),
     /// Opens the draft of a mail that could not be sent.
     OpenFailed(i64),
     /// Brings back the new mail that made room for another one.
@@ -339,6 +341,8 @@ pub fn toast_host(
         .child(dot)
         .child(
             div()
+                .debug_selector(|| "toast-text".into())
+                .flex()
                 .min_w_0()
                 .fs_sm()
                 .line_tight()

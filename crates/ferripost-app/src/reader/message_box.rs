@@ -1,7 +1,7 @@
 //! One message of the open thread and the reusable original-mail body.
 //!
-//! `MessageBox` combines header, security banner, invitation/event-summary
-//! slots, the body (`MailFrameView` for HTML, `PlainTextBody` for text),
+//! `MessageBox` combines header, security banner, invitation and event
+//! suggestion cards, the body (`MailFrameView` for HTML, `PlainTextBody` for text),
 //! collapsible quoted text and attachments — no box around it, hairline
 //! separation happens in the sheet.
 
@@ -14,6 +14,10 @@ use ferripost_security::{InlineImage, ThreatAssessment};
 use gpui::prelude::*;
 use gpui::{Entity, Window, div, px, rgb};
 
+use crate::calendar_ui::invitation::{
+    InvitationCard, InvitationEvent, SuggestionAction, suggestion_card,
+};
+use crate::calendar_ui::{EventSuggestionView, InvitationView};
 use crate::reader::ReaderEnv;
 use crate::reader::attachments::{AttachmentInfo, AttachmentSaveState, MessageAttachments};
 use crate::reader::header_details::MessageDetails;
@@ -39,25 +43,13 @@ pub enum MessageBoxEvent {
     AttachmentSave(i64),
     /// "Move to junk" was chosen on the security banner.
     MoveToJunk,
+    /// Something was chosen on an invitation card.
+    Invitation(InvitationEvent),
+    /// Something was chosen on an event suggestion.
+    Suggestion(i64, SuggestionAction),
 }
 
 impl gpui::EventEmitter<MessageBoxEvent> for MessageBox {}
-
-/// An invitation summary slot above the body (the interactive cards land in
-/// a later wave).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct InvitationSummary {
-    pub title: String,
-    pub when: String,
-    pub location: Option<String>,
-}
-
-/// An event-suggestion summary slot above the body.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct EventSuggestionSummary {
-    pub title: String,
-    pub when: String,
-}
 
 /// Everything a [`MessageBox`] needs, assembled by the composition root.
 ///
@@ -83,8 +75,6 @@ pub struct MessageData {
     pub remote_images_allowed: bool,
     pub sender_domain_verified: bool,
     pub e2e_encrypted: bool,
-    pub invitation: Option<InvitationSummary>,
-    pub event_suggestion: Option<EventSuggestionSummary>,
     pub text_scale: f32,
     pub strip_tracking: bool,
     pub overlay_active: bool,
@@ -110,8 +100,6 @@ impl Default for MessageData {
             remote_images_allowed: false,
             sender_domain_verified: false,
             e2e_encrypted: false,
-            invitation: None,
-            event_suggestion: None,
             text_scale: 1.0,
             strip_tracking: true,
             overlay_active: false,
@@ -142,8 +130,12 @@ pub struct MessageBox {
     env: ReaderEnv,
     header: Entity<MessageHeader>,
     banner: Entity<MailSecurityBanner>,
-    invitation: Option<InvitationSummary>,
-    event_suggestion: Option<EventSuggestionSummary>,
+    id: i64,
+    invitations: Vec<Entity<InvitationCard>>,
+    suggestions: Vec<EventSuggestionView>,
+    /// Something lies over the whole window, or a card's menu over the mail.
+    overlay_active: bool,
+    menu_open: bool,
     html_frame: Option<Entity<MailFrameView>>,
     text_body: Option<Entity<PlainTextBody>>,
     /// The expanded quoted text as a linkified `PlainTextBody` (links in
@@ -215,8 +207,11 @@ impl MessageBox {
             env,
             header,
             banner,
-            invitation: data.invitation.clone(),
-            event_suggestion: data.event_suggestion.clone(),
+            id: data.id,
+            invitations: Vec::new(),
+            suggestions: Vec::new(),
+            overlay_active: data.overlay_active,
+            menu_open: false,
             html_frame,
             text_body,
             quoted_body,
@@ -318,10 +313,73 @@ impl MessageBox {
 
     /// GPUI overlays call this so native web view layers never punch through.
     pub fn set_overlay_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        self.overlay_active = active;
+        self.cover_frame(cx);
+    }
+
+    fn cover_frame(&mut self, cx: &mut Context<Self>) {
+        let active = self.overlay_active || self.menu_open;
         if let Some(frame) = &self.html_frame {
             frame.update(cx, |frame, cx| frame.set_overlay_active(active, cx));
         }
         cx.notify();
+    }
+
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+
+    /// Shows invitations and suggestions as they are now. A card that is
+    /// already there keeps what the user has open in it.
+    pub fn set_cards(
+        &mut self,
+        invitations: Vec<InvitationView>,
+        suggestions: Vec<EventSuggestionView>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut old = std::mem::take(&mut self.invitations);
+        for invitation in invitations {
+            let known = old
+                .iter()
+                .position(|card| card.read(cx).invitation_id() == invitation.id);
+            let card = match known {
+                Some(at) => {
+                    let card = old.swap_remove(at);
+                    card.update(cx, |card, cx| card.set_invitation(invitation, cx));
+                    card
+                }
+                None => {
+                    let env = self.env.clone();
+                    let card = cx.new(|cx| InvitationCard::new(env, invitation, cx));
+                    cx.subscribe(&card, |this, _, event: &InvitationEvent, cx| {
+                        if let InvitationEvent::MenuOpen(open) = event {
+                            this.menu_open = *open;
+                            this.cover_frame(cx);
+                        } else {
+                            cx.emit(MessageBoxEvent::Invitation(event.clone()));
+                        }
+                    })
+                    .detach();
+                    card
+                }
+            };
+            self.invitations.push(card);
+        }
+        self.suggestions = suggestions;
+        cx.notify();
+    }
+
+    pub fn invitation_card(&self, id: i64, cx: &gpui::App) -> Option<Entity<InvitationCard>> {
+        self.invitations
+            .iter()
+            .find(|card| card.read(cx).invitation_id() == id)
+            .cloned()
+    }
+
+    pub fn suggestion(&self, id: i64) -> Option<&EventSuggestionView> {
+        self.suggestions
+            .iter()
+            .find(|suggestion| suggestion.id == id)
     }
 
     fn quote_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -352,9 +410,15 @@ impl Render for MessageBox {
         let has_quoted_text = self.quoted_body.is_some();
         let show_quote = self.show_quote && has_quoted_text;
         let quoted_body = self.quoted_body.clone();
-        let invitation = self.invitation.clone();
-        let event_suggestion = self.event_suggestion.clone();
-        let env = self.env.clone();
+        let suggestions = self.suggestions.iter().map(|suggestion| {
+            let id = suggestion.id;
+            suggestion_card(&self.env, suggestion, |action| {
+                cx.listener(move |_, _: &gpui::ClickEvent, _, cx| {
+                    cx.emit(MessageBoxEvent::Suggestion(id, action));
+                })
+            })
+        });
+        let suggestions: Vec<_> = suggestions.collect();
 
         div()
             .debug_selector(|| "message-box".into())
@@ -365,12 +429,8 @@ impl Render for MessageBox {
             .child(self.header.clone())
             .child(div().h(px(14.)))
             .child(self.banner.clone())
-            .when_some(invitation, |el, invitation| {
-                el.child(render_invitation_summary(&env, &invitation))
-            })
-            .when_some(event_suggestion, |el, suggestion| {
-                el.child(render_event_suggestion(&env, &suggestion))
-            })
+            .children(self.invitations.iter().cloned())
+            .children(suggestions)
             .when_some(self.html_frame.clone(), |el, frame| el.child(frame))
             .when_some(self.text_body.clone(), |el, body| {
                 el.child(
@@ -399,55 +459,6 @@ impl Render for MessageBox {
                 })
             })
     }
-}
-
-fn render_invitation_summary(env: &ReaderEnv, invitation: &InvitationSummary) -> impl IntoElement {
-    let p = env.palette();
-    div()
-        .debug_selector(|| "invitation-summary".into())
-        .flex()
-        .items_center()
-        .gap_2()
-        .px_3()
-        .py_2()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(p.border))
-        .bg(rgb(p.accent_subtle))
-        .child(div().child("✉"))
-        .child(div().flex_1().fs_md().child(invitation.title.clone()))
-        .child(
-            div()
-                .fs_md()
-                .text_color(rgb(p.text3))
-                .child(invitation.when.clone()),
-        )
-}
-
-fn render_event_suggestion(
-    env: &ReaderEnv,
-    suggestion: &EventSuggestionSummary,
-) -> impl IntoElement {
-    let p = env.palette();
-    div()
-        .debug_selector(|| "event-suggestion-summary".into())
-        .flex()
-        .items_center()
-        .gap_2()
-        .px_3()
-        .py_2()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(p.border))
-        .bg(rgb(p.accent_subtle))
-        .child(div().child("◷"))
-        .child(div().flex_1().fs_md().child(suggestion.title.clone()))
-        .child(
-            div()
-                .fs_md()
-                .text_color(rgb(p.text3))
-                .child(suggestion.when.clone()),
-        )
 }
 
 /// The full text of a source mail, in the same secure frame as in the inbox

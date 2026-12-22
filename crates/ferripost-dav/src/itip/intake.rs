@@ -5,9 +5,12 @@ use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::mailer::refuse;
+use super::updates::apply_organizer_update;
 use super::{
-    ItipMessage, ItipMethod, ReplyApplication, authorize_mutation, find_my_attendee,
-    may_auto_apply_reply, my_addresses, organizer_of, parse_itip, set_attendee_partstat,
+    ItipMessage, ItipMethod, MutationProof, SchedulingError, StoredInvitation, authorize_sender,
+    find_my_attendee, get_invitation, my_addresses, organizer_of, parse_itip,
+    set_attendee_partstat, user_confirmed,
 };
 use crate::calendar::repo::{self, CalObjectRow, RepoError};
 
@@ -41,18 +44,19 @@ pub fn find_event_by_uid(db: &Connection, uid: &str) -> Result<Option<CalObjectR
     }
 }
 
-/// Stores the invitations of a mail and applies attendee answers. Parts that
+/// Stores the invitations of a mail, and applies attendee answers and updates
+/// from the organizer. Parts that
 /// are no valid invitation are skipped, so a broken one never blocks a mail.
 ///
 /// `sender_verified` says whether the receiving server authenticated the
-/// sender's domain. Without that an answer waits for the user.
+/// sender's domain. Without that an answer or an update waits for the user.
 pub fn store_invitations(
     db: &Connection,
     message_id: i64,
     parts: &[CalendarPart<'_>],
     sender_verified: bool,
     now_ms: i64,
-) -> Result<(), RepoError> {
+) -> Result<(), SchedulingError> {
     if parts.is_empty() {
         return Ok(());
     }
@@ -94,16 +98,20 @@ pub fn store_invitations(
             now_ms,
         )?;
         part_index += 1;
-        if parsed.method == ItipMethod::Reply {
-            apply_reply(
-                db,
-                invitation,
-                &parsed,
-                sender.as_deref(),
-                sender_verified,
-                &mine,
-                now_ms,
-            )?;
+        let sender = sender.as_deref().unwrap_or_default();
+        match parsed.method {
+            ItipMethod::Reply => {
+                let reply = get_invitation(db, invitation)?;
+                // A mail can be read again after its answer was handled.
+                if reply.state == "new" {
+                    take_reply(db, &reply, sender, sender_verified, now_ms)?;
+                }
+            }
+            ItipMethod::Request => {
+                let update = get_invitation(db, invitation)?;
+                apply_organizer_update(db, &update, sender, sender_verified, now_ms)?;
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -177,76 +185,131 @@ fn store_one(
     )?)
 }
 
-/// Applies an attendee's answer when all of this holds: the user organizes
-/// the event, the mail comes from that attendee, the attendee is on the guest
-/// list, and the answer is not about an older version. Anything else is
-/// ignored; an unverified sender leaves the answer for the user to confirm.
-fn apply_reply(
+/// A guest's answer that can be entered into the event it is about.
+struct GuestReply {
+    event: CalObjectRow,
+    email: String,
+    partstat: String,
+}
+
+/// The answer counts when all of this holds: the user organizes the event,
+/// the mail comes from the guest who answers, and the answer is not about an
+/// older version.
+fn guest_reply(
     db: &Connection,
-    invitation: i64,
-    reply: &ItipMessage,
-    sender: Option<&str>,
-    sender_verified: bool,
-    mine: &HashSet<String>,
-    now_ms: i64,
-) -> Result<(), RepoError> {
-    let ignore = || -> Result<(), RepoError> {
-        db.execute(
-            "UPDATE invitations SET state = 'reply-ignored' WHERE id = ?1",
-            [invitation],
-        )?;
-        Ok(())
-    };
-    let Some((sender, answer)) = sender.and_then(|sender| {
-        let answer = reply
-            .attendees
-            .iter()
-            .find(|attendee| attendee.email.eq_ignore_ascii_case(sender))?;
-        matches!(
-            answer.partstat.as_str(),
-            "ACCEPTED" | "TENTATIVE" | "DECLINED"
-        )
-        .then_some((sender, answer))
+    reply: &StoredInvitation,
+    sender: &str,
+) -> Result<Option<GuestReply>, RepoError> {
+    let Some(guest) = reply.attendees.iter().find(|guest| {
+        guest.email.eq_ignore_ascii_case(sender)
+            && matches!(
+                guest.partstat.as_str(),
+                "ACCEPTED" | "TENTATIVE" | "DECLINED"
+            )
     }) else {
-        return ignore();
+        return Ok(None);
     };
     let Some(event) = find_event_by_uid(db, &reply.uid)? else {
-        return ignore();
+        return Ok(None);
     };
-    let organized_by_me = organizer_of(&event.ics)
-        .is_some_and(|organizer| mine.contains(&organizer.to_ascii_lowercase()));
-    let calendar =
-        repo::get_calendar(db, event.calendar_id)?.filter(|calendar| !calendar.read_only);
-    let (true, Some(calendar)) = (
-        organized_by_me && reply.sequence >= event.sequence,
-        calendar,
-    ) else {
-        return ignore();
+    let mine = my_addresses(db)?;
+    let organized_by_me =
+        organizer_of(&event.ics).is_some_and(|organizer| mine.contains(&organizer));
+    let writable =
+        repo::get_calendar(db, event.calendar_id)?.is_some_and(|calendar| !calendar.read_only);
+    if !organized_by_me || !writable || reply.sequence < event.sequence {
+        return Ok(None);
+    }
+    Ok(Some(GuestReply {
+        event,
+        email: guest.email.to_ascii_lowercase(),
+        partstat: guest.partstat.clone(),
+    }))
+}
+
+/// Applies an incoming answer; one from an unverified sender is left for the
+/// user to confirm.
+fn take_reply(
+    db: &Connection,
+    reply: &StoredInvitation,
+    sender: &str,
+    sender_verified: bool,
+    now_ms: i64,
+) -> Result<(), RepoError> {
+    let applied = match guest_reply(db, reply, sender)? {
+        Some(answer) => match authorize_sender(sender, &answer.email, sender_verified) {
+            Ok(proof) => enter_answer(db, reply, &answer, &proof, now_ms)?,
+            Err(_) => return Ok(()),
+        },
+        None => false,
     };
-    let allowed = may_auto_apply_reply(sender, &answer.email, sender_verified);
-    let (ReplyApplication::AutoApply, Ok(proof)) =
-        (allowed, authorize_mutation(sender_verified, false))
-    else {
-        return Ok(());
-    };
+    if !applied {
+        db.execute(
+            "UPDATE invitations SET state = 'reply-ignored' WHERE id = ?1",
+            [reply.id],
+        )?;
+    }
+    Ok(())
+}
+
+/// Enters the answer into the guest list. False when the guest is not on it.
+fn enter_answer(
+    db: &Connection,
+    reply: &StoredInvitation,
+    answer: &GuestReply,
+    proof: &MutationProof,
+    now_ms: i64,
+) -> Result<bool, RepoError> {
+    let event = &answer.event;
     let updated = set_attendee_partstat(
         &event.ics,
-        &HashSet::from([answer.email.to_ascii_lowercase()]),
+        &HashSet::from([answer.email.clone()]),
         &answer.partstat,
         reply.recurrence_id.as_deref(),
-        &proof,
+        proof,
     );
     if !updated.matched {
-        return ignore();
+        return Ok(false);
     }
-    if updated.changed {
-        repo::enqueue_update(db, &event, &calendar, &updated.ics, now_ms)?;
+    if updated.changed
+        && let Some(calendar) = repo::get_calendar(db, event.calendar_id)?
+    {
+        repo::enqueue_update(db, event, &calendar, &updated.ics, now_ms)?;
+        repo::materialize_instances(db, event.id, None)?;
     }
     db.execute(
         "UPDATE invitations SET state = 'reply-applied', cal_object_id = ?1 WHERE id = ?2",
-        params![event.id, invitation],
+        params![event.id, reply.id],
     )?;
-    Ok(())
+    Ok(true)
+}
+
+/// The user confirms an answer whose sender could not be verified.
+pub fn apply_unverified_reply(
+    db: &Connection,
+    invitation_id: i64,
+    now_ms: i64,
+) -> Result<(), SchedulingError> {
+    let reply = get_invitation(db, invitation_id)?;
+    let sender: Option<String> = db
+        .query_row(
+            "SELECT from_addr FROM messages WHERE id = ?1",
+            [reply.message_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    if reply.method == Some(ItipMethod::Reply)
+        && reply.state == "new"
+        && let Some(answer) = guest_reply(db, &reply, sender.as_deref().unwrap_or_default())?
+        && enter_answer(db, &reply, &answer, &user_confirmed(), now_ms)?
+    {
+        return Ok(());
+    }
+    refuse(
+        "Diese Antwort passt nicht zu deinem Termin",
+        "This answer does not match your event",
+    )
 }
 
 #[cfg(test)]
