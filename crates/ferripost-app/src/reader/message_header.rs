@@ -14,7 +14,7 @@ use gpui::prelude::*;
 use gpui::{FontWeight, Hsla, Window, div, hsla, px, rgb};
 
 use crate::reader::ReaderEnv;
-use crate::reader::header_details::{MessageDetails, render_details_panel};
+use crate::reader::header_details::{Fold, MessageDetails, render_details_panel};
 
 /// One recipient (name optional, address always present).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -277,6 +277,8 @@ pub struct MessageHeader {
     encryption: Option<EncryptionInfo>,
     details: Option<MessageDetails>,
     details_open: bool,
+    /// The unfolded parts of the details.
+    folds: Vec<Fold>,
 }
 
 impl MessageHeader {
@@ -302,6 +304,7 @@ impl MessageHeader {
             encryption,
             details,
             details_open: false,
+            folds: Vec::new(),
         }
     }
 
@@ -311,6 +314,14 @@ impl MessageHeader {
 
     pub fn toggle_details(&mut self, cx: &mut Context<Self>) {
         self.details_open = !self.details_open;
+        cx.notify();
+    }
+
+    pub(super) fn toggle_fold(&mut self, part: Fold, cx: &mut Context<Self>) {
+        match self.folds.iter().position(|open| *open == part) {
+            Some(at) => drop(self.folds.remove(at)),
+            None => self.folds.push(part),
+        }
         cx.notify();
     }
 
@@ -423,9 +434,9 @@ impl Render for MessageHeader {
                 )
         });
         let pill = self.encryption_pill();
-        let details_open = self.details_open;
-        let details = self.details.clone();
-        let env = self.env.clone();
+        let details = self.details.as_ref().filter(|_| self.details_open);
+        let details =
+            details.map(|details| render_details_panel(&self.env, details, &self.folds, cx));
 
         div()
             .debug_selector(|| "message-header".into())
@@ -526,11 +537,7 @@ impl Render for MessageHeader {
                             ),
                     ),
             )
-            .when(details_open, move |el| {
-                el.when_some(details, move |el, details| {
-                    el.child(render_details_panel(&env, &details))
-                })
-            })
+            .children(details)
             .when_some(pill, |el, pill| el.child(div().pt(px(14.)).child(pill)))
     }
 }

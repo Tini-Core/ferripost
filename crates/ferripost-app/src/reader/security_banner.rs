@@ -133,10 +133,10 @@ impl Render for MailSecurityBanner {
         else {
             return div();
         };
-        let (edge, background) = if clear_warning {
-            (p.danger, p.danger_subtle)
+        let (edge, line) = if clear_warning {
+            (p.accent, p.accent)
         } else {
-            (p.warning, p.warning_subtle)
+            (p.text2, p.border)
         };
         let reasons = self.reasons();
         let on_move = self.on_move_to_junk.clone();
@@ -149,70 +149,81 @@ impl Render for MailSecurityBanner {
             .debug_selector(|| "mail-security-banner".into())
             .my(px(12.))
             .flex()
-            .flex_col()
-            .px(px(14.))
-            .py(px(10.))
             .border_1()
-            .border_l(px(3.))
-            .border_color(rgb(edge))
-            .bg(rgb(background))
+            .border_l_0()
+            .border_color(rgb(line))
+            .bg(rgb(p.pane))
+            .child(div().flex_none().w(px(3.)).bg(rgb(edge)))
             .child(
                 div()
-                    .fs_md()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.text))
-                    .child(self.env.t(title)),
-            )
-            .when(!reasons.is_empty(), |banner| {
-                banner.child(
-                    div()
-                        .mt(px(6.))
-                        .flex()
-                        .flex_col()
-                        .fs_sm()
-                        .text_color(rgb(p.text2))
-                        .child(div().fs_xs().child(self.env.t(StringKey::PhishingSignals)))
-                        .children(reasons.into_iter().map(|reason| {
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(14.))
+                    .py(px(10.))
+                    .child(
+                        div()
+                            .fs_md()
+                            .line_height(gpui::relative(1.45))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text))
+                            .child(self.env.t(title)),
+                    )
+                    .when(!reasons.is_empty(), |banner| {
+                        banner.child(
                             div()
+                                .mt(px(6.))
                                 .flex()
-                                .gap(px(8.))
-                                .child("•")
-                                .child(div().flex_1().min_w_0().child(reason))
-                        })),
-                )
-            })
-            .child(
-                div()
-                    .mt(px(8.))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(12.))
-                    .fs_xs()
-                    .when(self.can_move && !assessment.in_junk, |row| {
-                        row.child(
-                            div()
-                                .debug_selector(|| "move-to-junk".into())
-                                .id("move-to-junk")
-                                .cursor_pointer()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(p.text))
-                                .underline()
-                                .on_click(cx.listener(
-                                    move |_, _: &gpui::ClickEvent, window, cx| {
-                                        if let Some(callback) = &on_move {
-                                            callback(window, cx);
-                                        }
-                                    },
-                                ))
-                                .child(self.env.t(StringKey::SecurityMoveToJunk)),
+                                .flex_col()
+                                .fs_sm()
+                                .text_color(rgb(p.text2))
+                                .child(
+                                    div()
+                                        .fs_xs()
+                                        .mb(px(4.))
+                                        .child(self.env.t(StringKey::PhishingSignals)),
+                                )
+                                .children(reasons.into_iter().map(|reason| {
+                                    div()
+                                        .flex()
+                                        .gap(px(8.))
+                                        .child("•")
+                                        .child(div().flex_1().min_w_0().child(reason))
+                                })),
                         )
                     })
                     .child(
                         div()
-                            .debug_selector(|| "security-banner-note".into())
-                            .text_color(rgb(p.text3))
-                            .child(self.env.t(note)),
+                            .mt(px(8.))
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(12.))
+                            .fs_xs()
+                            .when(self.can_move && !assessment.in_junk, |row| {
+                                row.child(
+                                    div()
+                                        .debug_selector(|| "move-to-junk".into())
+                                        .id("move-to-junk")
+                                        .cursor_pointer()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(p.text))
+                                        .underline()
+                                        .on_click(cx.listener(
+                                            move |_, _: &gpui::ClickEvent, window, cx| {
+                                                if let Some(callback) = &on_move {
+                                                    callback(window, cx);
+                                                }
+                                            },
+                                        ))
+                                        .child(self.env.t(StringKey::SecurityMoveToJunk)),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .debug_selector(|| "security-banner-note".into())
+                                    .text_color(rgb(p.text3))
+                                    .child(self.env.t(note)),
+                            ),
                     ),
             )
     }

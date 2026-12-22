@@ -4,6 +4,7 @@
 
 pub mod accounts;
 pub mod contacts;
+pub mod delivery;
 pub mod drafts_outbox;
 pub mod folders;
 pub mod headers;
@@ -20,6 +21,7 @@ pub mod threads;
 
 pub use accounts::*;
 pub use contacts::*;
+pub use delivery::*;
 pub use drafts_outbox::*;
 pub use folders::*;
 pub use headers::*;

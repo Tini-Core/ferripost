@@ -66,6 +66,8 @@ pub struct MessageData {
     pub body_html: Option<String>,
     pub inline_cid_images: Arc<HashMap<String, InlineImage>>,
     pub attachments: Vec<AttachmentInfo>,
+    /// There are attachments, but the mail is still being fetched.
+    pub attachments_pending: bool,
     pub encryption: Option<EncryptionInfo>,
     pub threat: Option<ThreatAssessment>,
     /// The message lies in the inbox (the banner offers "Move to junk").
@@ -91,6 +93,7 @@ impl Default for MessageData {
             body_html: None,
             inline_cid_images: Arc::default(),
             attachments: Vec::new(),
+            attachments_pending: false,
             encryption: None,
             threat: None,
             in_inbox: false,
@@ -194,8 +197,13 @@ impl MessageBox {
                 )
             }
         };
-        let attachments =
-            cx.new(|cx| MessageAttachments::new(env.clone(), data.attachments.clone(), cx));
+        let attachments = cx.new(|_| {
+            MessageAttachments::new(
+                env.clone(),
+                data.attachments.clone(),
+                data.attachments_pending,
+            )
+        });
         Self {
             env,
             header,

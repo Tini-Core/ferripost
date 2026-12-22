@@ -129,9 +129,9 @@ fn collapse_ws(value: &str) -> String {
 
 /// A parsed header field (name + unfolded value).
 #[derive(Debug, Clone)]
-struct HeaderField {
-    name: String,
-    value: String,
+pub(super) struct HeaderField {
+    pub(super) name: String,
+    pub(super) value: String,
 }
 
 /// Parse a raw header block into fields.
@@ -142,7 +142,7 @@ struct HeaderField {
 /// their field with a single space across the FULL header block, before any
 /// field (e.g. the topmost `Authentication-Results`) is selected. Parsing
 /// stops at the first empty line (end of headers).
-fn parse_header_fields(raw: &str) -> Vec<HeaderField> {
+pub(super) fn parse_header_fields(raw: &str) -> Vec<HeaderField> {
     let cleaned = safe_header_text(raw);
     let normalized = cleaned.replace("\r\n", "\n").replace('\r', "\n");
     let mut fields: Vec<HeaderField> = Vec::new();
@@ -178,7 +178,7 @@ fn parse_header_fields(raw: &str) -> Vec<HeaderField> {
 
 /// Extract the domain part from an address value (strips `<>`, takes the
 /// part after the last `@`).
-fn domain_from_address(value: &str) -> Option<String> {
+pub(super) fn domain_from_address(value: &str) -> Option<String> {
     let cleaned = value.replace(['<', '>'], "");
     let cleaned = cleaned.trim();
     let at = cleaned.rfind('@')?;
@@ -221,7 +221,7 @@ fn aligned_domain(domain: Option<&str>, from_domain: &str) -> bool {
 
 /// One lexed token of an Authentication-Results value.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum AuthToken {
+pub(super) enum AuthToken {
     /// Bare word outside comments and quotes (may contain `key=value`).
     Word(String),
     /// Content of a quoted string (a potential property value).
@@ -238,7 +238,7 @@ enum AuthToken {
 /// `safe_header_text` substitutes for BiDi/control characters) taints the
 /// value and the caller fails closed. Non-ASCII chars also act as word
 /// separators so they can never glue themselves onto a property key.
-fn tokenize_auth_results(value: &str) -> (Vec<AuthToken>, bool) {
+pub(super) fn tokenize_auth_results(value: &str) -> (Vec<AuthToken>, bool) {
     let mut tokens: Vec<AuthToken> = Vec::new();
     let mut word = String::new();
     let mut quoted = String::new();
@@ -316,7 +316,7 @@ fn tokenize_auth_results(value: &str) -> (Vec<AuthToken>, bool) {
 
 /// One parsed `method=result` clause with its properties.
 #[derive(Debug)]
-struct AuthClause {
+pub(super) struct AuthClause {
     /// Lowercase method name, e.g. `dmarc`, `dkim`, `spf`.
     method: String,
     /// Lowercase result, e.g. `pass`, `fail`.
@@ -326,7 +326,7 @@ struct AuthClause {
 }
 
 impl AuthClause {
-    fn prop(&self, key: &str) -> Option<&str> {
+    pub(super) fn prop(&self, key: &str) -> Option<&str> {
         self.props
             .iter()
             .find(|(k, _)| k == key)
@@ -388,7 +388,7 @@ fn parse_auth_clause(tokens: &[&AuthToken]) -> Option<AuthClause> {
 
 /// Split lexed tokens into the `authserv-id` (first token before the first
 /// `;`) and the result clauses.
-fn parse_auth_results(tokens: &[AuthToken]) -> (Option<String>, Vec<AuthClause>) {
+pub(super) fn parse_auth_results(tokens: &[AuthToken]) -> (Option<String>, Vec<AuthClause>) {
     // The authserv-id is the first token; a leading `;` (or empty value)
     // means there is none.
     let authserv_id = match tokens.first() {

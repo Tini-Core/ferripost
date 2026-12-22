@@ -15,9 +15,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::chrome::command_bar::ThreadState;
 use crate::lists::Mbox;
 use crate::reader::{
-    AttachmentInfo, AttachmentSaveState, CryptoFormat, DecryptionState, EmailSheet,
-    EmailSheetEvent, EncryptionInfo, MailboxKind, MessageBoxEvent, MessageData, MessageDetails,
-    ReaderEnv, Recipient, SignatureState, SuggestedTask,
+    AttachmentInfo, AttachmentSaveState, CryptoFormat, DecryptionState, DetailsLoadState,
+    EmailSheet, EmailSheetEvent, EncryptionInfo, MailboxKind, MessageBoxEvent, MessageData,
+    MessageDetails, ReaderEnv, Recipient, SignatureState, SuggestedTask,
 };
 use crate::shell::Shell;
 
@@ -492,16 +492,17 @@ fn load_message(
     row: repos::ThreadMessageDetail,
 ) -> Result<LoadedMessage, ferripost_db::DbError> {
     let headers = repos::get_message_header_details(conn, row.id)?;
-    let (message_id, received_at, size, in_inbox) = conn.query_row(
-        "SELECT m.message_id, m.internal_date, m.size, coalesce(f.special_use = '\\Inbox', 0)
+    let (message_id, received_at, size, in_inbox, has_attachments) = conn.query_row(
+        "SELECT m.message_id, m.internal_date, m.size, coalesce(f.special_use = '\\Inbox', 0),
+                coalesce(m.has_attachments, 0)
          FROM messages m JOIN folders f ON f.id = m.folder_id WHERE m.id = ?1",
         [row.id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
     )?;
     let attachments = visible_attachments(conn, row.id, row.body_html.as_deref())?;
     let to: Vec<Recipient> = row.to.into_iter().map(recipient).collect();
     let cc: Vec<Recipient> = row.cc.into_iter().map(recipient).collect();
-    let details = MessageDetails {
+    let mut details = MessageDetails {
         from: row
             .from_addr
             .iter()
@@ -518,13 +519,26 @@ fn load_message(
         received_at,
         size,
         message_id,
-        raw_headers: headers
-            .as_ref()
-            .map(|headers| parse_raw_headers(&headers.raw_headers))
-            .unwrap_or_default(),
-        raw_headers_truncated: headers.is_some_and(|headers| headers.raw_headers_truncated),
+        load_state: if row.body_state == "none" {
+            DetailsLoadState::Loading
+        } else {
+            DetailsLoadState::Unavailable
+        },
         ..Default::default()
     };
+    if let Some(headers) = headers {
+        let people = |json: &str| {
+            let list = serde_json::from_str::<Vec<repos::Recipient>>(json).unwrap_or_default();
+            list.into_iter().map(recipient).collect()
+        };
+        details.sender = people(&headers.sender_json);
+        details.bcc = people(&headers.bcc_json);
+        details.evidence =
+            repos::delivery_evidence(&headers.raw_headers, headers.raw_headers_truncated);
+        details.raw_headers = headers.raw_headers;
+        details.raw_headers_truncated = headers.raw_headers_truncated;
+        details.load_state = DetailsLoadState::Loaded;
+    }
     Ok(LoadedMessage {
         seen: row.seen,
         text_missing: row.body_state == "none",
@@ -538,6 +552,9 @@ fn load_message(
             date: row.date,
             body_text: row.body_text,
             body_html: row.body_html,
+            attachments_pending: has_attachments
+                && attachments.is_empty()
+                && row.body_state == "none",
             attachments,
             encryption: encryption_info(conn, row.id)?,
             threat: ferripost_security::threat_assessment(conn, row.id)?,
@@ -616,21 +633,4 @@ fn encryption_info(conn: &Connection, message_id: i64) -> rusqlite::Result<Optio
         },
     )
     .optional()
-}
-
-fn parse_raw_headers(raw: &str) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    for line in raw.lines() {
-        if line.starts_with(' ') || line.starts_with('\t') {
-            if let Some((_, val)) = out.last_mut() {
-                val.push(' ');
-                val.push_str(line.trim());
-            }
-            continue;
-        }
-        if let Some((name, val)) = line.split_once(':') {
-            out.push((name.trim().to_owned(), val.trim().to_owned()));
-        }
-    }
-    out
 }
