@@ -21,6 +21,21 @@ tokio.workspace = true
 raw-window-handle = "=0.6.2"
 block2 = "=0.6.2"
 objc2 = "=0.6.5"
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "CFCGTypes",
+] }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "CGPath",
+] }
+objc2-quartz-core = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "CALayer",
+  "CAShapeLayer",
+  "objc2-core-foundation",
+  "objc2-core-graphics",
+] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = [
   "std",
   "block2",
@@ -39,10 +54,14 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = [
   "NSURL",
   "NSURLRequest",
   "NSRunLoop",
+  "NSValue",
 ] }
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
   "std",
   "NSApplication",
+  "NSEvent",
+  "NSGraphics",
+  "NSImage",
   "NSOpenPanel",
   "NSPanel",
   "NSResponder",
@@ -50,6 +69,8 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
   "NSView",
   "NSWindow",
   "NSWorkspace",
+  "objc2-core-foundation",
+  "objc2-quartz-core",
 ] }
 objc2-local-authentication = { version = "=0.3.2", default-features = false, features = [
   "std",
@@ -74,9 +95,12 @@ objc2-web-kit = { version = "=0.3.2", default-features = false, features = [
   "objc2-core-foundation",
   "WKContentRuleList",
   "WKContentRuleListStore",
+  "WKContentWorld",
+  "WKFrameInfo",
   "WKNavigation",
   "WKNavigationAction",
   "WKNavigationDelegate",
+  "WKSnapshotConfiguration",
   "WKUserContentController",
   "WKWebView",
   "WKWebViewConfiguration",

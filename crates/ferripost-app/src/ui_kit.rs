@@ -75,6 +75,7 @@ impl Look {
             .shadow(drop_shadow(2., 8., 0.12))
             .overflow_hidden()
             .occlude()
+            .child(crate::native_cover::menu())
     }
 
     /// A borderless square button with one icon.

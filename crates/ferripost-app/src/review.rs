@@ -9,6 +9,7 @@ pub mod ferris_sprite;
 pub mod icons;
 pub mod keyboard;
 pub mod lists;
+mod native_cover;
 mod one_line;
 pub mod overlays;
 pub mod reader;
@@ -108,7 +109,18 @@ fn seed_review_data(db: &ferripost_db::DbHandle) {
                 ],
             )?;
             let html = (i == 0).then_some(
-                "<h2>Winter issue</h2><p>The new cover and opening spread are ready to review.</p><p>Could you check the captions by <strong>Thursday</strong>?</p><p>Thanks,<br>Linden Studio</p>",
+                concat!(
+                    "<h2>Winter issue</h2><p>The new cover and opening spread are ready to review.</p>",
+                    "<p>Could you check the captions by <strong>Thursday</strong>?</p>",
+                    "<table width=\"600\" cellpadding=\"12\" style=\"background:#f4ece0\">",
+                    "<tr><td>Cover</td><td>Final</td></tr><tr><td>Opening spread</td><td>Captions open</td></tr>",
+                    "<tr><td>Interview</td><td>With the author</td></tr></table>",
+                    "<p>The proofs are at <a href=\"https://files.example/winter\">https://linden.example/proofs</a>, ",
+                    "and the plan is on <a href=\"https://linden.example/plan\">our page</a>.</p>",
+                    "<h3>What is left</h3><ul><li>Captions for the opening spread</li><li>Credits</li>",
+                    "<li>The index</li></ul><p>We print on Tuesday, so everything has to be in by Monday noon.</p>",
+                    "<p>Thanks,<br>Linden Studio</p>",
+                ),
             );
             tx.execute(
                 "INSERT INTO message_bodies(message_id,text_plain,html_raw) VALUES(?1,?2,?3)",

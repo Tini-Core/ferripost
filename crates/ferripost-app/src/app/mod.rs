@@ -27,6 +27,7 @@ pub(crate) mod intake;
 pub(crate) mod invitations_wire;
 pub(crate) mod keys_wire;
 pub(crate) mod mail_actions;
+mod mail_links;
 mod mail_sync_state;
 pub(crate) mod mailbox;
 pub mod menus;

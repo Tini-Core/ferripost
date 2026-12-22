@@ -192,10 +192,6 @@ fn a_click_answers_once_until_the_state_comes_back(cx: &mut TestAppContext) {
 fn the_menu_silences_the_answer(cx: &mut TestAppContext) {
     let (_, events, cx) = show(invitation(), cx);
     click("inv-more", cx);
-    assert!(matches!(
-        events.borrow().as_slice(),
-        [InvitationEvent::MenuOpen(true)]
-    ));
     click("inv-menu-0", cx);
     click("inv-maybe", cx);
     match events.borrow().last() {

@@ -41,7 +41,6 @@ impl Shell {
             }
             shell.cancel_dictation(cx);
             shell.change(cx, |s| s.palette_open = false);
-            shell.sync_overlay_active(cx);
             match event {
                 PaletteAction::OpenThread(key) => shell.jump_to_thread(key, cx),
                 PaletteAction::Ask(question) => {
@@ -246,7 +245,6 @@ impl Shell {
             "tech" => self.open_settings_page(SettingsPageId::Help, cx),
             "add-account" => {
                 self.add_account.update(cx, |dialog, cx| dialog.open(cx));
-                self.sync_overlay_active(cx);
             }
             "shortcuts" => self.open_help(cx),
             "language" => {
@@ -301,7 +299,6 @@ impl Shell {
             cx.notify();
         });
         self.change(cx, |state| state.help_open = true);
-        self.sync_overlay_active(cx);
     }
 }
 

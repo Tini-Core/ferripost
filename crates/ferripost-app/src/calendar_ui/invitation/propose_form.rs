@@ -275,7 +275,6 @@ impl InvitationCard {
         if let Some(form) = &mut self.form {
             form.answers_open = open;
         }
-        cx.emit(InvitationEvent::MenuOpen(open));
         cx.notify();
     }
 }

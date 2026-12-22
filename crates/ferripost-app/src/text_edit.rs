@@ -10,13 +10,14 @@ use std::time::Duration;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, Entity, FocusHandle,
-    GlobalElementId, Hsla, InputHandler, InspectorElementId, KeyDownEvent, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, Point, SharedString, Style, TextRun, UTF16Selection,
-    Window, div, fill, point, prelude::*, px, relative,
+    GlobalElementId, Hsla, InputHandler, InspectorElementId, KeyDownEvent, Keystroke, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, SharedString, Style, TextRun,
+    UTF16Selection, Window, div, fill, point, prelude::*, px, relative,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::composer::RichDocument;
+use crate::keyboard::{CopyText, CutText, PasteText, SelectAllText};
 
 mod field;
 mod layout;
@@ -318,6 +319,18 @@ pub fn text_area<V: TextHost>(host: &V, cx: &mut Context<V>) -> gpui::Div {
                 cx.stop_propagation();
             }
         }))
+        .on_action(cx.listener(|host: &mut V, _: &CutText, window, cx| {
+            press(host, "cmd-x", window, cx);
+        }))
+        .on_action(cx.listener(|host: &mut V, _: &CopyText, window, cx| {
+            press(host, "cmd-c", window, cx);
+        }))
+        .on_action(cx.listener(|host: &mut V, _: &PasteText, window, cx| {
+            press(host, "cmd-v", window, cx);
+        }))
+        .on_action(cx.listener(|host: &mut V, _: &SelectAllText, window, cx| {
+            press(host, "cmd-a", window, cx);
+        }))
         .child(TextElement { host: cx.entity() })
 }
 
@@ -373,6 +386,17 @@ fn mouse_move<V: TextHost>(
 
 fn mouse_up<V: TextHost>(host: &mut V, _: &gpui::MouseUpEvent, _: &mut Window, _: &mut Context<V>) {
     host.text_core_mut().selecting = false;
+}
+
+/// Does what a key does, for the entries of the Edit menu.
+fn press<V: TextHost>(host: &mut V, key: &str, window: &mut Window, cx: &mut Context<V>) {
+    if let Ok(keystroke) = Keystroke::parse(key) {
+        let event = KeyDownEvent {
+            keystroke,
+            is_held: false,
+        };
+        key_down(host, &event, window, cx);
+    }
 }
 
 /// Handles keys that move, delete, or use the clipboard. Typed characters

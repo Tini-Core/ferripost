@@ -24,6 +24,7 @@ pub mod ferris_sprite;
 pub mod icons;
 pub mod keyboard;
 pub mod lists;
+mod native_cover;
 mod one_line;
 pub mod overlays;
 pub mod reader;

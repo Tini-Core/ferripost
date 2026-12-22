@@ -50,6 +50,8 @@ pub enum ToastCommand {
     OpenFailed(i64),
     /// Brings back the new mail that made room for another one.
     BringBackDraft,
+    /// Opens the suspicious link the user was warned about.
+    OpenLink,
 }
 
 /// A button on the toast. The key chip acts identically to the button.
@@ -421,7 +423,13 @@ pub fn toast_host(
             .right(px(0.))
             .flex()
             .justify_center()
-            .child(div().max_w(relative(0.7)).child(bar))
+            .child(
+                div()
+                    .relative()
+                    .max_w(relative(0.7))
+                    .child(bar)
+                    .child(crate::native_cover::notice()),
+            )
             .into_any_element(),
     )
 }

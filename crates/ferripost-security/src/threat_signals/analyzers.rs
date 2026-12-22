@@ -53,10 +53,43 @@ fn decode_attribute(raw: &str) -> String {
 
 /// Text and target of every link in the HTML (index scan, no DOM).
 pub fn extract_links(html: &str) -> Vec<(String, String)> {
-    let lower = html.to_ascii_lowercase();
     let mut out = Vec::new();
+    each_link(html, |text, href| {
+        out.push((link_text(text, " "), href));
+        out.len() < MAX_LINKS
+    });
+    out
+}
+
+/// The texts of all links whose target `leads_there`, however many links the
+/// mail has.
+pub fn link_texts(html: &str, leads_there: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut out = Vec::new();
+    each_link(html, |text, href| {
+        if leads_there(&href) {
+            // As a browser joins it: tags leave no gap to hide behind.
+            out.push(link_text(text, ""));
+        }
+        true
+    });
+    out
+}
+
+/// The words inside of a link, with `gap` in place of each tag.
+fn link_text(inner: &str, gap: &str) -> String {
+    let text = TAG.replace_all(inner, gap).replace("&nbsp;", " ");
+    decode_attribute(&text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Calls `visit` with the inner HTML and the target of each link, until it returns
+/// `false`.
+fn each_link(html: &str, mut visit: impl FnMut(&str, String) -> bool) {
+    let lower = html.to_ascii_lowercase();
     let mut pos = 0;
-    while out.len() < MAX_LINKS {
+    loop {
         let Some(open) = lower[pos..].find("<a").map(|at| at + pos) else {
             break;
         };
@@ -82,14 +115,10 @@ pub fn extract_links(html: &str) -> Vec<(String, String)> {
             Some(close) => &html[tag_end + 1..close],
             None => cap(&html[tag_end + 1..], MAX_LINK_TEXT),
         };
-        let text = TAG.replace_all(inner, " ").replace("&nbsp;", " ");
-        let text = decode_attribute(&text)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        out.push((text, href));
+        if !visit(inner, href) {
+            break;
+        }
     }
-    out
 }
 
 fn count_matches(text: &str, patterns: &[Regex]) -> usize {

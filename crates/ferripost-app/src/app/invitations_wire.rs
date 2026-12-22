@@ -153,7 +153,6 @@ impl Shell {
                     cx.open_url(url);
                 }
             }
-            InvitationEvent::MenuOpen(_) => {}
         }
     }
 

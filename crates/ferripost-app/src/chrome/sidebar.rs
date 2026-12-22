@@ -45,6 +45,7 @@ impl Render for TooltipLabel {
             .bg(rgb(self.bg))
             .fs_xs()
             .text_color(rgb(self.fg))
+            .child(crate::native_cover::notice())
             .child(self.text.clone())
     }
 }

@@ -70,8 +70,6 @@ pub enum InvitationEvent {
     OpenThread(String),
     ShowDeclined,
     Join(String),
-    /// A menu lies over the mail text now, or no longer.
-    MenuOpen(bool),
 }
 
 /// One card. It lives as long as its mail is open.

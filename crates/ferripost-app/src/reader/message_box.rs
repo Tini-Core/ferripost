@@ -26,7 +26,7 @@ use crate::reader::message_header::{EncryptionInfo, MessageHeader, Recipient};
 use crate::reader::plain_text::PlainTextBody;
 use crate::reader::quotes::{split_html_quote, split_text_quote};
 use crate::reader::security_banner::MailSecurityBanner;
-use crate::reader::webview_bridge::{LinkClickDecision, MailFrameConfig};
+use crate::reader::webview_bridge::MailFrameConfig;
 
 /// Events a [`MessageBox`] emits to its parent ([`EmailSheet`]), which
 /// aggregates them into [`EmailSheetEvent`] for the shell.
@@ -34,7 +34,6 @@ use crate::reader::webview_bridge::{LinkClickDecision, MailFrameConfig};
 pub enum MessageBoxEvent {
     /// A link was clicked in the HTML frame or the plain-text body; the
     /// decision is the classified outcome (open externally, confirm first).
-    LinkClicked(LinkClickDecision),
     /// "Always allow from {sender}" was tapped on the remote-image banner.
     AllowSender(String),
     /// An attachment chip was clicked (open).
@@ -77,7 +76,6 @@ pub struct MessageData {
     pub e2e_encrypted: bool,
     pub text_scale: f32,
     pub strip_tracking: bool,
-    pub overlay_active: bool,
 }
 
 impl Default for MessageData {
@@ -102,7 +100,6 @@ impl Default for MessageData {
             e2e_encrypted: false,
             text_scale: 1.0,
             strip_tracking: true,
-            overlay_active: false,
         }
     }
 }
@@ -133,9 +130,6 @@ pub struct MessageBox {
     id: i64,
     invitations: Vec<Entity<InvitationCard>>,
     suggestions: Vec<EventSuggestionView>,
-    /// Something lies over the whole window, or a card's menu over the mail.
-    overlay_active: bool,
-    menu_open: bool,
     html_frame: Option<Entity<MailFrameView>>,
     text_body: Option<Entity<PlainTextBody>>,
     /// The expanded quoted text as a linkified `PlainTextBody` (links in
@@ -177,7 +171,6 @@ impl MessageBox {
                         remote_allowed: data.remote_images_allowed,
                         text_scale: data.text_scale,
                         strip_tracking: data.strip_tracking,
-                        overlay_active: data.overlay_active,
                     },
                 };
                 (
@@ -210,8 +203,6 @@ impl MessageBox {
             id: data.id,
             invitations: Vec::new(),
             suggestions: Vec::new(),
-            overlay_active: data.overlay_active,
-            menu_open: false,
             html_frame,
             text_body,
             quoted_body,
@@ -235,37 +226,11 @@ impl MessageBox {
             });
         }
         if let Some(frame) = &self.html_frame {
-            let weak_link = weak.clone();
             let weak_allow = weak.clone();
             frame.update(cx, |frame, _| {
-                frame.set_on_link(move |decision, _, cx| {
-                    let _ = weak_link.update(cx, |_, cx| {
-                        cx.emit(MessageBoxEvent::LinkClicked(decision.clone()));
-                    });
-                });
                 frame.set_on_allow_sender(move |addr, _, cx| {
                     let _ = weak_allow.update(cx, |_, cx| {
                         cx.emit(MessageBoxEvent::AllowSender(addr.to_owned()));
-                    });
-                });
-            });
-        }
-        if let Some(body) = &self.text_body {
-            let weak = weak.clone();
-            body.update(cx, |body, _| {
-                body.set_on_link(move |decision, _, cx| {
-                    let _ = weak.update(cx, |_, cx| {
-                        cx.emit(MessageBoxEvent::LinkClicked(decision.clone()));
-                    });
-                });
-            });
-        }
-        if let Some(quoted) = &self.quoted_body {
-            let weak = weak.clone();
-            quoted.update(cx, |body, _| {
-                body.set_on_link(move |decision, _, cx| {
-                    let _ = weak.update(cx, |_, cx| {
-                        cx.emit(MessageBoxEvent::LinkClicked(decision.clone()));
                     });
                 });
             });
@@ -311,20 +276,6 @@ impl MessageBox {
         cx.notify();
     }
 
-    /// GPUI overlays call this so native web view layers never punch through.
-    pub fn set_overlay_active(&mut self, active: bool, cx: &mut Context<Self>) {
-        self.overlay_active = active;
-        self.cover_frame(cx);
-    }
-
-    fn cover_frame(&mut self, cx: &mut Context<Self>) {
-        let active = self.overlay_active || self.menu_open;
-        if let Some(frame) = &self.html_frame {
-            frame.update(cx, |frame, cx| frame.set_overlay_active(active, cx));
-        }
-        cx.notify();
-    }
-
     pub fn id(&self) -> i64 {
         self.id
     }
@@ -351,13 +302,8 @@ impl MessageBox {
                 None => {
                     let env = self.env.clone();
                     let card = cx.new(|cx| InvitationCard::new(env, invitation, cx));
-                    cx.subscribe(&card, |this, _, event: &InvitationEvent, cx| {
-                        if let InvitationEvent::MenuOpen(open) = event {
-                            this.menu_open = *open;
-                            this.cover_frame(cx);
-                        } else {
-                            cx.emit(MessageBoxEvent::Invitation(event.clone()));
-                        }
+                    cx.subscribe(&card, |_, _, event: &InvitationEvent, cx| {
+                        cx.emit(MessageBoxEvent::Invitation(event.clone()));
                     })
                     .detach();
                     card
@@ -468,7 +414,6 @@ pub struct OriginalMailBody {
     loading: bool,
     frame: Option<Entity<MailFrameView>>,
     text: Option<Entity<PlainTextBody>>,
-    on_link: Option<crate::reader::LinkHandler>,
 }
 
 impl OriginalMailBody {
@@ -493,7 +438,6 @@ impl OriginalMailBody {
                         remote_allowed: source.remote_images_allowed,
                         text_scale: source.text_scale,
                         strip_tracking: source.strip_tracking,
-                        overlay_active: source.overlay_active,
                     },
                 };
                 frame = Some(cx.new(|cx| MailFrameView::new(env.clone(), input, cx)));
@@ -510,43 +454,11 @@ impl OriginalMailBody {
             loading,
             frame,
             text,
-            on_link: None,
         }
     }
 
     pub fn is_empty(&self) -> bool {
         self.frame.is_none() && self.text.is_none()
-    }
-
-    /// Wires the link callbacks of the inner frame/body to `handler`. Called
-    /// by the parent after construction.
-    pub fn wire_link_handler(
-        &mut self,
-        handler: crate::reader::LinkHandler,
-        cx: &mut Context<Self>,
-    ) {
-        self.on_link = Some(handler);
-        let on_link = self.on_link.clone();
-        if let Some(frame) = &self.frame {
-            let on_link = on_link.clone();
-            frame.update(cx, |frame, _| {
-                frame.set_on_link(move |decision, window, cx| {
-                    if let Some(handler) = &on_link {
-                        handler(decision, window, cx);
-                    }
-                });
-            });
-        }
-        if let Some(text) = &self.text {
-            let on_link = on_link.clone();
-            text.update(cx, |text, _| {
-                text.set_on_link(move |decision, window, cx| {
-                    if let Some(handler) = &on_link {
-                        handler(decision, window, cx);
-                    }
-                });
-            });
-        }
     }
 }
 

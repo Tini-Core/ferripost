@@ -604,6 +604,7 @@ impl Shell {
             ToastCommand::UndoAnswer(id) => self.undo_answer(id, cx),
             ToastCommand::OpenFailed(id) => self.open_failed(id, cx),
             ToastCommand::BringBackDraft => self.bring_back_draft(cx),
+            ToastCommand::OpenLink => self.open_suspicious_link(cx),
         }
     }
 }

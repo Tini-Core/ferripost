@@ -7,18 +7,14 @@
 //! [`LinkClickDecision::ConfirmSuspicious`] instead of a silent open.
 
 use std::ops::Range;
-use std::rc::Rc;
 use std::sync::LazyLock;
 
 use gpui::prelude::*;
-use gpui::{
-    App, HighlightStyle, InteractiveText, StyledText, UnderlineStyle, Window, div, px, rgb,
-};
+use gpui::{HighlightStyle, InteractiveText, StyledText, UnderlineStyle, Window, div, px, rgb};
 use regex::Regex;
 
-use crate::reader::LinkHandler;
 use crate::reader::ReaderEnv;
-use crate::reader::webview_bridge::{LinkClickDecision, evaluate_link_click};
+use crate::reader::webview_bridge::{MailLinkClicked, evaluate_link_click};
 
 /// The auto-link pattern: the renderer's `/(https?:\/\/[^\s<>"]+)/g` plus
 /// `mailto:` (the task requires mailto links to be clickable too).
@@ -52,15 +48,13 @@ pub fn linkify_text(text: &str) -> Vec<TextPart> {
 }
 
 /// Auto-linkified plain-text body. Link clicks are classified by
-/// [`evaluate_link_click`] and handed to the `on_link` callback (open
-/// externally or ask for confirmation first).
+/// [`evaluate_link_click`] and sent to the shell as [`MailLinkClicked`].
 pub struct PlainTextBody {
     env: ReaderEnv,
     text: String,
     /// Byte range in `text` plus href for every link, in document order.
     links: Vec<(Range<usize>, String)>,
     strip_tracking: bool,
-    on_link: Option<LinkHandler>,
 }
 
 impl PlainTextBody {
@@ -87,21 +81,7 @@ impl PlainTextBody {
             text,
             links,
             strip_tracking,
-            on_link: None,
         }
-    }
-
-    pub fn on_link(
-        mut self,
-        f: impl Fn(&LinkClickDecision, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_link = Some(Rc::new(f));
-        self
-    }
-
-    /// Sets the link handler after construction (for parent event wiring).
-    pub fn set_on_link(&mut self, f: impl Fn(&LinkClickDecision, &mut Window, &mut App) + 'static) {
-        self.on_link = Some(Rc::new(f));
     }
 
     /// The linkified ranges, for tests and for accessibility tooling.
@@ -132,7 +112,6 @@ impl Render for PlainTextBody {
         let styled = StyledText::new(self.text.clone()).with_highlights(highlights);
         let hrefs: Vec<String> = self.links.iter().map(|(_, href)| href.clone()).collect();
         let strip_tracking = self.strip_tracking;
-        let on_link = self.on_link.clone();
         let interactive = InteractiveText::new("plain-text-body-links", styled).on_click(
             ranges,
             move |index, window, cx| {
@@ -142,9 +121,7 @@ impl Render for PlainTextBody {
                 // In plain text the anchor text is the URL itself, so a host
                 // mismatch is impossible; target risks still apply.
                 let decision = evaluate_link_click(href, href, strip_tracking);
-                if let Some(callback) = &on_link {
-                    callback(&decision, window, cx);
-                }
+                window.dispatch_action(Box::new(MailLinkClicked(decision)), cx);
             },
         );
         div()
@@ -159,11 +136,13 @@ impl Render for PlainTextBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reader::webview_bridge::LinkClickDecision;
     use crate::theme::{Mode, Theme};
     use ferripost_core::Language;
     use ferripost_core::LinkRisk;
-    use gpui::TestAppContext;
+    use gpui::{Modifiers, TestAppContext, point};
     use std::cell::RefCell;
+    use std::rc::Rc;
 
     fn env() -> ReaderEnv {
         ReaderEnv::new(Theme::Ferripost, Mode::Light, Language::En)
@@ -200,50 +179,40 @@ mod tests {
     }
 
     #[gpui::test]
-    fn plain_text_body_renders_and_classifies_link_clicks(cx: &mut TestAppContext) {
-        let decisions: Rc<RefCell<Vec<LinkClickDecision>>> = Rc::new(RefCell::new(Vec::new()));
+    fn a_click_on_a_link_reaches_the_shell_classified(cx: &mut TestAppContext) {
+        let decisions: Rc<RefCell<Vec<LinkClickDecision>>> = Rc::default();
         let recorded = decisions.clone();
-        let (view, cx) = cx.add_window_view(|_, cx| {
+        cx.update(|cx| {
+            cx.on_action(move |clicked: &MailLinkClicked, _| {
+                recorded.borrow_mut().push(clicked.0.clone());
+            });
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| {
             PlainTextBody::new(
                 env(),
-                "See https://example.com/p?utm_source=x&id=42 or https://xn--pypal-4ve.com/ now",
+                "https://example.com/p?utm_source=x&id=42\nhttps://xn--pypal-4ve.com/",
                 true,
                 cx,
             )
-            .on_link(move |decision, _, _| {
-                recorded.borrow_mut().push(decision.clone());
-            })
         });
         cx.run_until_parked();
-        assert!(cx.debug_bounds("plain-text-body").is_some());
-        view.read_with(cx, |view, _| {
-            assert_eq!(view.links().len(), 2);
-            assert_eq!(
-                view.links()[0].1,
-                "https://example.com/p?utm_source=x&id=42"
-            );
-        });
-
-        // Simulate the host routing both clicks through the same classification
-        // the InteractiveText callback uses.
-        view.read_with(cx, |view, _| {
-            for (_, href) in view.links() {
-                decisions
-                    .borrow_mut()
-                    .push(evaluate_link_click(href, href, true));
-            }
-        });
-        let decisions = decisions.borrow();
-        assert_eq!(
-            decisions[0],
-            LinkClickDecision::OpenExternal("https://example.com/p?id=42".to_owned())
-        );
-        match &decisions[1] {
-            LinkClickDecision::ConfirmSuspicious { risks, .. } => {
-                assert_eq!(risks, &vec![LinkRisk::Punycode]);
-            }
-            other => panic!("expected ConfirmSuspicious, got {other:?}"),
+        let body = cx.debug_bounds("plain-text-body").expect("body");
+        for share in [0.25, 0.75] {
+            let at = body.origin + point(px(30.), body.size.height * share);
+            cx.simulate_click(at, Modifiers::default());
         }
+        assert_eq!(
+            decisions.borrow().as_slice(),
+            [
+                LinkClickDecision::OpenExternal("https://example.com/p?id=42".to_owned()),
+                LinkClickDecision::ConfirmSuspicious {
+                    href: "https://xn--pypal-4ve.com/".to_owned(),
+                    display_host: String::new(),
+                    target_host: "xn--pypal-4ve.com".to_owned(),
+                    risks: vec![LinkRisk::Punycode],
+                },
+            ]
+        );
     }
 
     #[gpui::test]

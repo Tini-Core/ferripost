@@ -27,6 +27,8 @@ mod header_details;
 mod mail_frame_view;
 mod message_box;
 mod message_header;
+#[cfg(target_os = "macos")]
+mod native_surface;
 mod plain_text;
 mod quotes;
 mod security_banner;
@@ -61,9 +63,6 @@ use crate::theme::{Mode, Palette, Theme};
 
 /// A UI callback taking the window and app context.
 pub type WindowHandler = Rc<dyn Fn(&mut Window, &mut App)>;
-
-/// A UI callback passing a classified link click to the app.
-pub type LinkHandler = Rc<dyn Fn(&LinkClickDecision, &mut Window, &mut App)>;
 
 /// Everything a reader view needs from the shell: which palette to paint
 /// with, which language to speak and what "now" is (injectable for tests).

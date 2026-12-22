@@ -266,6 +266,8 @@ pub struct Shell {
     /// A reply that did not go out and opens again with its thread.
     pub(crate) unsent_reply: Option<(String, crate::composer::RestoredDraft)>,
     /// The unsent new mail that made room for another one.
+    /// The link of a mail that waits for "Open anyway".
+    pub(crate) suspicious_link: Option<String>,
     pub(crate) compose_aside: Option<crate::composer::RestoredDraft>,
     /// The draft thread keys in display order (rail row index → thread).
     pub(crate) rail_draft_keys: Vec<String>,
@@ -451,6 +453,7 @@ impl Shell {
             toast_seq: 100,
             outgoing: Vec::new(),
             unsent_reply: None,
+            suspicious_link: None,
             compose_aside: None,
             rail_draft_keys: Vec::new(),
             rail_waiting_ids: Vec::new(),
@@ -646,8 +649,7 @@ impl Shell {
         self.state.read(cx).view
     }
 
-    /// Whether any global overlay is open — the flag propagated to
-    /// `MailFrameView` so native web view layers never punch through.
+    /// Whether a dialog, the palette or the like lies over the whole window.
     pub fn overlay_active(&self, cx: &App) -> bool {
         let state = self.state.read(cx);
         state.overlay_open()
@@ -686,13 +688,6 @@ impl Shell {
                     .update(cx, |sidebar, cx| sidebar.set_state(state, cx));
             });
         });
-    }
-
-    /// Propagates [`Shell::overlay_active`] to the mail frames.
-    pub(crate) fn sync_overlay_active(&self, cx: &mut Context<Self>) {
-        let active = self.overlay_active(cx);
-        self.email_sheet
-            .update(cx, |sheet, cx| sheet.set_overlay_active(active, cx));
     }
 
     pub(crate) fn set_view(&mut self, view: ShellView, cx: &mut Context<Self>) {
@@ -865,7 +860,6 @@ impl Shell {
             // The open composer handles Esc itself; nothing left to close.
             EscapeTarget::ComposerEscape | EscapeTarget::None => {}
         }
-        self.sync_overlay_active(cx);
         cx.notify();
     }
 
@@ -1124,6 +1118,12 @@ impl gpui::Render for Shell {
             .line_height(gpui::relative(1.5))
             .bg(rgb(palette.app))
             .text_color(rgb(palette.text))
+            .child(crate::native_cover::begin(self.overlay_active(cx)))
+            .on_action(
+                cx.listener(|this, clicked: &crate::reader::MailLinkClicked, _, cx| {
+                    this.follow_mail_link(&clicked.0, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 let open = !this.state.read(cx).sidebar_open;
                 this.change(cx, |state| state.sidebar_open = open);
@@ -1157,7 +1157,6 @@ impl gpui::Render for Shell {
                 this.palette
                     .update(cx, |palette, cx| palette.open(commands, window, cx));
                 this.change(cx, |state| state.palette_open = true);
-                this.sync_overlay_active(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenHelp, window, cx| {
                 this.open_help(cx);
@@ -1188,7 +1187,6 @@ impl gpui::Render for Shell {
                     window.focus(&focus);
                 }
                 this.change(cx, |state| state.override_menu_open = true);
-                this.sync_overlay_active(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenAddAccount, window, cx| {
                 let focus = this.add_account.update(cx, |dialog, cx| {
@@ -1196,7 +1194,6 @@ impl gpui::Render for Shell {
                     dialog.focus_handle()
                 });
                 window.focus(&focus);
-                this.sync_overlay_active(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenReportProblem, window, cx| {
                 let focus = this.report_problem.update(cx, |dialog, cx| {
@@ -1204,7 +1201,6 @@ impl gpui::Render for Shell {
                     dialog.focus_handle()
                 });
                 window.focus(&focus);
-                this.sync_overlay_active(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                 this.set_view(ShellView::Settings, cx);

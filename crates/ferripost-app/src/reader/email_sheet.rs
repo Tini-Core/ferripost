@@ -236,14 +236,6 @@ impl EmailSheet {
     pub fn suggested_task(&self) -> Option<&SuggestedTask> {
         self.suggested_task.as_ref()
     }
-
-    /// GPUI overlays call this so native web view layers never punch through.
-    pub fn set_overlay_active(&mut self, active: bool, cx: &mut Context<Self>) {
-        for message in &self.messages {
-            message.update(cx, |message, cx| message.set_overlay_active(active, cx));
-        }
-        cx.notify();
-    }
 }
 
 impl Render for EmailSheet {

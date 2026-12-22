@@ -418,7 +418,6 @@ impl InvitationCard {
     pub(super) fn set_menu(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.menu_open != open {
             self.menu_open = open;
-            cx.emit(InvitationEvent::MenuOpen(open));
             cx.notify();
         }
     }

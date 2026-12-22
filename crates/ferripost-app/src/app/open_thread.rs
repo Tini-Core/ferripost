@@ -16,8 +16,8 @@ use crate::chrome::command_bar::ThreadState;
 use crate::lists::Mbox;
 use crate::reader::{
     AttachmentInfo, AttachmentSaveState, CryptoFormat, DecryptionState, EmailSheet,
-    EmailSheetEvent, EncryptionInfo, LinkClickDecision, MailboxKind, MessageBoxEvent, MessageData,
-    MessageDetails, ReaderEnv, Recipient, SignatureState, SuggestedTask,
+    EmailSheetEvent, EncryptionInfo, MailboxKind, MessageBoxEvent, MessageData, MessageDetails,
+    ReaderEnv, Recipient, SignatureState, SuggestedTask,
 };
 use crate::shell::Shell;
 
@@ -131,7 +131,6 @@ impl Shell {
     fn show_loaded_thread(&mut self, key: String, thread: LoadedThread, cx: &mut Context<Self>) {
         self.fetch_missing_content(&key, &thread);
         let strip_tracking = self.settings.read(cx).state.strip_tracking;
-        let overlay_active = self.overlay_active(cx);
         let text_scale = self.state.read(cx).text_scale;
         let mut unread = Vec::new();
         let messages: Vec<MessageData> = thread
@@ -145,7 +144,6 @@ impl Shell {
                 MessageData {
                     inline_cid_images: images.unwrap_or_default(),
                     strip_tracking,
-                    overlay_active,
                     text_scale,
                     ..message.data
                 }
@@ -407,15 +405,6 @@ impl Shell {
         self.email_sheet_subscription = Some(cx.subscribe(
             &sheet,
             |shell, _, event: &EmailSheetEvent, cx| match event {
-                EmailSheetEvent::Message(_, MessageBoxEvent::LinkClicked(decision)) => {
-                    if let LinkClickDecision::OpenExternal(url) = decision
-                        && (url.starts_with("https://")
-                            || url.starts_with("http://")
-                            || url.starts_with("mailto:"))
-                    {
-                        cx.open_url(url);
-                    }
-                }
                 EmailSheetEvent::Message(_, MessageBoxEvent::AllowSender(addr)) => {
                     let key = format!("images.allow.{}", addr.trim().to_lowercase());
                     let _ = shell.services.db().write(move |tx| {

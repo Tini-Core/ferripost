@@ -448,7 +448,6 @@ impl Shell {
             date,
             body_text: text,
             body_html: html,
-            overlay_active: self.overlay_active(cx),
             text_scale: self.state.read(cx).text_scale,
             ..Default::default()
         };
@@ -684,7 +683,6 @@ impl Shell {
                     date,
                     body_text,
                     body_html,
-                    overlay_active: self.overlay_active(cx),
                     text_scale: self.state.read(cx).text_scale,
                     ..Default::default()
                 }),
@@ -748,7 +746,6 @@ impl Shell {
             &self.override_menu,
             |shell, _, event: &OverrideEvent, cx| {
                 shell.change(cx, |s| s.override_menu_open = false);
-                shell.sync_overlay_active(cx);
                 if let OverrideEvent::Pick(category) = event
                     && let Some(key) = shell.inbox_list.read(cx).selected_key.clone()
                 {
@@ -782,7 +779,7 @@ impl Shell {
 
         cx.subscribe(
             &self.report_problem,
-            |shell, _, event: &ReportProblemEvent, cx| match event {
+            |_, _, event: &ReportProblemEvent, cx| match event {
                 ReportProblemEvent::CopyRequested { report } => {
                     cx.write_to_clipboard(ClipboardItem::new_string(report.clone()));
                 }
@@ -791,9 +788,7 @@ impl Shell {
                         cx.open_url(url);
                     }
                 }
-                ReportProblemEvent::Close => {
-                    shell.sync_overlay_active(cx);
-                }
+                ReportProblemEvent::Close => {}
             },
         )
         .detach();
@@ -816,13 +811,11 @@ impl Shell {
                     cx.notify();
                 });
                 shell.change(cx, |s| s.help_open = true);
-                shell.sync_overlay_active(cx);
             }
             if report_open {
                 shell
                     .report_problem
                     .update(cx, |dialog, cx| dialog.open(cx));
-                shell.sync_overlay_active(cx);
             }
             if reset_widths {
                 shell.change(cx, |s| {

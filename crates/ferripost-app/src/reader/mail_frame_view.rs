@@ -14,17 +14,17 @@ use crate::icons::{IconKind, icon_with_stroke};
 use crate::type_scale::TypeScale as _;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use ferripost_core::i18n::StringKey;
 use ferripost_security::InlineImage;
 use gpui::prelude::*;
 use gpui::{App, ClickEvent, SharedString, Window, div, px, rgb};
 
-use crate::reader::webview_bridge::{
-    LinkClickDecision, MailFrameConfig, PreparedMailFrame, prepare_mail_frame,
-};
-use crate::reader::{LinkHandler, ReaderEnv};
+use crate::reader::ReaderEnv;
+#[cfg(target_os = "macos")]
+use crate::reader::native_surface::NativeSurface;
+use crate::reader::webview_bridge::{MailFrameConfig, PreparedMailFrame, prepare_mail_frame};
 use crate::theme::Palette;
 
 /// The "Always allow from {sender}" callback.
@@ -69,11 +69,7 @@ pub struct MailFrameView {
     show_remote: bool,
     allow_sender: bool,
     show_quote: bool,
-    on_link: Option<LinkHandler>,
     on_allow_sender: Option<AllowSenderHandler>,
-    /// Classified link clicks forwarded by the native web view delegate,
-    /// drained each render and emitted through `on_link`.
-    pending_links: Arc<Mutex<Vec<LinkClickDecision>>>,
 }
 
 impl MailFrameView {
@@ -86,30 +82,15 @@ impl MailFrameView {
             show_remote: false,
             allow_sender: false,
             show_quote: false,
-            on_link: None,
             on_allow_sender: None,
-            pending_links: Arc::new(Mutex::new(Vec::new())),
         };
         view.reprepare();
         view
     }
 
-    pub fn on_link(
-        mut self,
-        f: impl Fn(&LinkClickDecision, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_link = Some(Rc::new(f));
-        self
-    }
-
     pub fn on_allow_sender(mut self, f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
         self.on_allow_sender = Some(Rc::new(f));
         self
-    }
-
-    /// Sets the link handler after construction (for parent event wiring).
-    pub fn set_on_link(&mut self, f: impl Fn(&LinkClickDecision, &mut Window, &mut App) + 'static) {
-        self.on_link = Some(Rc::new(f));
     }
 
     /// Sets the allow-sender handler after construction (for parent event
@@ -154,24 +135,6 @@ impl MailFrameView {
         self.show_quote
     }
 
-    pub fn native_layer_visible(&self) -> bool {
-        self.frame
-            .as_ref()
-            .is_some_and(PreparedMailFrame::native_layer_visible)
-    }
-
-    /// GPUI overlays call this so the native layer never punches through.
-    pub fn set_overlay_active(&mut self, active: bool, cx: &mut Context<Self>) {
-        self.input.config.overlay_active = active;
-        if let Some(frame) = &mut self.frame {
-            frame.overlay_active = active;
-        }
-        if let Some(frame) = &mut self.quoted_frame {
-            frame.overlay_active = active;
-        }
-        cx.notify();
-    }
-
     pub fn toggle_quote(&mut self, cx: &mut Context<Self>) {
         self.show_quote = !self.show_quote;
         cx.notify();
@@ -192,18 +155,6 @@ impl MailFrameView {
         }
         self.reprepare();
         cx.notify();
-    }
-
-    /// Routes a link decision to the app (open externally / confirm).
-    pub fn emit_link_decision(
-        &self,
-        decision: &LinkClickDecision,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        if let Some(callback) = &self.on_link {
-            callback(decision, window, cx);
-        }
     }
 
     fn reprepare(&mut self) {
@@ -308,13 +259,11 @@ impl MailFrameView {
             .debug_selector(move || selector.into())
             .w_full()
             .max_w(px(680.))
-            .min_h(px(120.))
             .bg(rgb(0xffffff))
             .text_color(rgb(0x202020));
         #[cfg(target_os = "macos")]
         if let Some(frame) = frame {
             let strip = self.input.config.strip_tracking;
-            let pending_links = self.pending_links.clone();
             // Each message and each remote-content approval gets a separate
             // lifetime. Never reuse a permissive host for a blocked document.
             let state = window.with_id((selector, cx.entity_id()), |window| {
@@ -325,100 +274,27 @@ impl MailFrameView {
                         "blocked"
                     },
                     cx,
-                    |_, cx| NativeSurface::start(frame.clone(), strip, pending_links, cx),
+                    |window, cx| NativeSurface::start(frame.clone(), strip, window, cx),
                 )
             });
-            if !matches!(state.read(cx), NativeSurface::Failed) {
+            if !state.read(cx).failed() {
+                let height = state.read(cx).height();
                 return surface.child(
                     gpui::canvas(
                         |_, _, _| (),
                         move |bounds, (), window, cx| {
                             let visible = bounds.intersect(&window.content_mask().bounds);
-                            state.update(cx, |surface, cx| surface.paint(visible, window, cx));
+                            state.update(cx, |surface, cx| {
+                                surface.paint(bounds, visible, window, cx)
+                            });
                         },
                     )
                     .w_full()
-                    .h(px(320.)),
+                    .h(height),
                 );
             }
         }
         surface.child(ferripost_mail::mime::html_to_text(html))
-    }
-}
-
-#[cfg(target_os = "macos")]
-enum NativeSurface {
-    Preparing,
-    Ready(crate::reader::NativeMailHost, PreparedMailFrame),
-    Failed,
-}
-
-#[cfg(target_os = "macos")]
-impl NativeSurface {
-    fn start(
-        frame: PreparedMailFrame,
-        strip: bool,
-        pending_links: Arc<Mutex<Vec<LinkClickDecision>>>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        cx.spawn(async move |surface, cx| {
-            let mut host = crate::reader::NativeMailHost::new(frame.remote_allowed, strip);
-            // Route in-webview link clicks through the link policy instead of
-            // silently dropping them; the view drains the queue each render.
-            host.install_navigation_callback(pending_links);
-            let result = host.prepare_native().await;
-            let _ = surface.update(cx, |surface, cx| {
-                *surface = if result.is_ok() {
-                    Self::Ready(host, frame)
-                } else {
-                    Self::Failed
-                };
-                cx.notify();
-            });
-        })
-        .detach();
-        Self::Preparing
-    }
-
-    fn paint(
-        &mut self,
-        bounds: gpui::Bounds<gpui::Pixels>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        use crate::reader::HtmlMailHost;
-        let Self::Ready(host, frame) = self else {
-            return;
-        };
-        if bounds.is_empty() {
-            host.set_overlay_active(true);
-            return;
-        }
-        let mount = if host.bridge.is_mounted() {
-            Ok(())
-        } else {
-            host.bridge
-                .mount_in_window(window)
-                .and_then(|_| host.load_frame(frame))
-        };
-        let points = |value: gpui::Pixels| f64::from(f32::from(value));
-        // GPUI measures from the top left. AppKit's GPUIView is unflipped.
-        if mount
-            .and_then(|_| {
-                host.bridge.set_frame(
-                    points(bounds.left()),
-                    points(window.viewport_size().height - bounds.bottom()),
-                    points(bounds.size.width),
-                    points(bounds.size.height),
-                )
-            })
-            .is_err()
-        {
-            *self = Self::Failed;
-            cx.notify();
-        } else {
-            host.set_overlay_active(false);
-        }
     }
 }
 
@@ -440,21 +316,7 @@ fn banner_link(
 
 impl Render for MailFrameView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Route link clicks the native web view delegate forwarded through
-        // the `on_link` callback (open safe URLs externally / confirm
-        // suspicious ones) instead of silently dropping them. The native
-        // callback cannot hold `&mut App`, so it only classifies and queues;
-        // render is the one place with both `&mut Window` and `&mut App`.
-        let drained: Vec<LinkClickDecision> = self
-            .pending_links
-            .lock()
-            .map(|mut queue| queue.drain(..).collect())
-            .unwrap_or_default();
-        for decision in &drained {
-            self.emit_link_decision(decision, window, cx);
-        }
         let p = self.env.palette();
-        let overlay_active = self.input.config.overlay_active;
         let banner = self.remote_banner_visible();
         let has_quote = self.quoted_frame.is_some();
         let show_quote = self.show_quote && has_quote;
@@ -464,13 +326,11 @@ impl Render for MailFrameView {
             .flex_col()
             .gap_2()
             .when(banner, |el| el.child(self.remote_banner(p, cx)))
-            .when(!overlay_active, |el| {
-                el.child(self.host_bounds(false, window, cx))
-            })
+            .child(self.host_bounds(false, window, cx))
             .when(has_quote, |el| {
                 el.child(div().flex().child(self.quote_toggle(p, cx)))
             })
-            .when(show_quote && !overlay_active, |el| {
+            .when(show_quote, |el| {
                 el.child(self.host_bounds(true, window, cx))
             })
     }
@@ -503,7 +363,6 @@ mod tests {
         view.read_with(cx, |view, _| {
             assert!(view.remote_banner_visible());
             assert!(view.always_allow_visible());
-            assert!(view.native_layer_visible());
             assert!(view.quoted_frame().is_some());
             assert!(!view.show_quote());
         });
@@ -563,31 +422,6 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("remote-images-banner").is_some());
         assert!(cx.debug_bounds("always-allow-sender").is_none());
-    }
-
-    #[gpui::test]
-    fn mail_frame_view_hides_native_layer_under_overlay(cx: &mut TestAppContext) {
-        let input = MailFrameInput {
-            html: "<p>Hi</p>".to_owned(),
-            config: MailFrameConfig {
-                overlay_active: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let (view, cx) = cx.add_window_view(|_, cx| MailFrameView::new(env(), input, cx));
-        cx.run_until_parked();
-        view.read_with(cx, |view, _| assert!(!view.native_layer_visible()));
-        // The host bounds were never rendered, so no stale debug bounds exist.
-        assert!(cx.debug_bounds("mail-webview-host").is_none());
-
-        // Lifting the overlay shows the layer again without re-sanitizing.
-        cx.update(|_, app| {
-            view.update(app, |view, cx| view.set_overlay_active(false, cx));
-        });
-        cx.run_until_parked();
-        view.read_with(cx, |view, _| assert!(view.native_layer_visible()));
-        assert!(cx.debug_bounds("mail-webview-host").is_some());
     }
 
     #[gpui::test]

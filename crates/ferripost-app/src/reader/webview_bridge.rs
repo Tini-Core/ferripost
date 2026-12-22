@@ -33,12 +33,15 @@
 
 use std::collections::HashMap;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use ferripost_core::AppError;
 use ferripost_core::{LinkRisk, link_host_mismatch, link_risks, strip_tracking_params};
-use ferripost_security::{InlineImage, MailHtmlSanitizer, SanitizeOptions, build_mail_srcdoc};
+use ferripost_security::{
+    InlineImage, MailHtmlSanitizer, SanitizeOptions, build_mail_srcdoc, link_texts,
+};
 use serde_json::{Value, json};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use url::Url;
 
 /// What the app should do with a clicked mail link.
@@ -59,6 +62,11 @@ pub enum LinkClickDecision {
     /// Disallowed or unparsable scheme — refuse silently, never open.
     Refuse,
 }
+
+/// A click on a link in a mail, sent to the shell.
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = ferripost, no_json)]
+pub struct MailLinkClicked(pub LinkClickDecision);
 
 /// The URL schemes a mail link may use (`http`, `https`, `mailto`). Anything
 /// else — `javascript:`, `file:`, `data:`, `blob:`, empty or malformed — is
@@ -111,6 +119,18 @@ pub fn evaluate_link_click(
         href.to_owned()
     };
     LinkClickDecision::OpenExternal(url)
+}
+
+/// Classifies a click on `url` in a mail. If several links lead there, the
+/// most deceptive text counts.
+fn evaluate_native_click(srcdoc: &str, url: &str, strip_tracking: bool) -> LinkClickDecision {
+    let target = Url::parse(url).ok();
+    let text = link_texts(srcdoc, |href| {
+        target.is_some() && Url::parse(href).ok() == target
+    })
+    .into_iter()
+    .find(|text| link_host_mismatch(text, url).is_some());
+    evaluate_link_click(text.as_deref().unwrap_or(url), url, strip_tracking)
 }
 
 /// The policy a native host answers a navigation request with.
@@ -188,8 +208,6 @@ pub struct MailFrameConfig {
     pub text_scale: f32,
     /// Strip tracking parameters from opened links.
     pub strip_tracking: bool,
-    /// A GPUI overlay is on top: hide the native web view layer.
-    pub overlay_active: bool,
 }
 
 impl Default for MailFrameConfig {
@@ -198,7 +216,6 @@ impl Default for MailFrameConfig {
             remote_allowed: false,
             text_scale: 1.0,
             strip_tracking: true,
-            overlay_active: false,
         }
     }
 }
@@ -208,11 +225,10 @@ impl Default for MailFrameConfig {
 /// appear in diagnostics (ARCHITECTURE.md).
 #[derive(Clone)]
 pub struct PreparedMailFrame {
-    pub srcdoc: String,
+    pub srcdoc: Arc<str>,
     pub blocked_remote_images: usize,
     pub stripped_tracking_pixels: usize,
     pub remote_allowed: bool,
-    pub overlay_active: bool,
 }
 
 impl std::fmt::Debug for PreparedMailFrame {
@@ -222,15 +238,7 @@ impl std::fmt::Debug for PreparedMailFrame {
             .field("blocked_remote_images", &self.blocked_remote_images)
             .field("stripped_tracking_pixels", &self.stripped_tracking_pixels)
             .field("remote_allowed", &self.remote_allowed)
-            .field("overlay_active", &self.overlay_active)
             .finish()
-    }
-}
-
-impl PreparedMailFrame {
-    /// The native layer must be hidden while a GPUI overlay is on top.
-    pub fn native_layer_visible(&self) -> bool {
-        !self.overlay_active
     }
 }
 
@@ -248,11 +256,10 @@ pub fn prepare_mail_frame(
     let sanitized = MailHtmlSanitizer::new().sanitize_with_options(html, &options)?;
     let srcdoc = build_mail_srcdoc(&sanitized.html, config.remote_allowed, config.text_scale);
     Ok(PreparedMailFrame {
-        srcdoc,
+        srcdoc: srcdoc.into(),
         blocked_remote_images: sanitized.blocked_remote_images,
         stripped_tracking_pixels: sanitized.stripped_tracking_pixels,
         remote_allowed: config.remote_allowed,
-        overlay_active: config.overlay_active,
     })
 }
 
@@ -344,8 +351,7 @@ impl HtmlMailHost for HeadlessMailHost {
             // Fail closed: no frame loads without the network-layer rules.
             return Err(AppError::PolicyDenied);
         }
-        self.mounted_srcdoc = frame.srcdoc.clone();
-        self.overlay_active = frame.overlay_active;
+        self.mounted_srcdoc = frame.srcdoc.to_string();
         Ok(())
     }
 
@@ -411,26 +417,19 @@ impl NativeMailHost {
         }
     }
 
-    /// Routes cancelled in-webview navigations through the same
-    /// classification as [`HtmlMailHost::handle_navigation_request`] instead
-    /// of silently dropping them. The native delegate only hands over the
-    /// target URL and a kind, so the anchor text equals the URL (a host
-    /// mismatch is impossible; target risks — punycode, userinfo, bare IP —
-    /// still apply). The native callback is `Send + Sync` and cannot hold
-    /// `&mut App`, so classified decisions are pushed into `queue`; the
-    /// owning view drains it and emits through its `on_link` callback.
-    pub fn install_navigation_callback(&mut self, queue: Arc<Mutex<Vec<LinkClickDecision>>>) {
+    /// The clicks on links in `srcdoc`, classified like everywhere else. The
+    /// web view never follows a link itself. It only tells the target, so the
+    /// text of the link is looked up in the mail.
+    pub fn link_clicks(&mut self, srcdoc: Arc<str>) -> UnboundedReceiver<LinkClickDecision> {
+        let (send, receive) = unbounded_channel();
         let strip_tracking = self.strip_tracking;
         self.bridge
             .set_navigation_callback(Some(Arc::new(move |url: &str, kind: &str| {
-                if kind != "link" {
-                    return;
-                }
-                let decision = evaluate_link_click(url, url, strip_tracking);
-                if let Ok(mut queue) = queue.lock() {
-                    queue.push(decision);
+                if kind == "link" {
+                    let _ = send.send(evaluate_native_click(&srcdoc, url, strip_tracking));
                 }
             })));
+        receive
     }
 }
 
@@ -461,9 +460,7 @@ impl HtmlMailHost for NativeMailHost {
             // Fail closed: no frame loads without the network-layer rules.
             return Err(AppError::PolicyDenied);
         }
-        self.bridge.load_html(&frame.srcdoc)?;
-        self.bridge.set_overlay_active(frame.overlay_active);
-        Ok(())
+        self.bridge.load_html(&frame.srcdoc)
     }
 
     fn handle_navigation_request(&mut self, anchor_text: &str, href: &str) -> NavigationDecision {
@@ -551,7 +548,6 @@ mod tests {
         assert!(frame.srcdoc.contains("max-width:680px"));
         assert!(frame.srcdoc.contains("default-src 'none'"));
         assert!(!frame.srcdoc.contains("https://tracker.example/pixel.png"));
-        assert!(frame.native_layer_visible());
     }
 
     #[test]
@@ -731,20 +727,28 @@ mod tests {
     }
 
     #[test]
+    fn a_native_click_knows_the_text_of_its_link() {
+        let mail = r#"<a href="https://evil.example/a?x=1&amp;y=2">https://<b>bank.example</b></a>
+            <a href="https://evil.example/b">https://evil.example/b</a>
+            <a href="https://BANK.example">Our site</a>"#;
+        assert!(matches!(
+            evaluate_native_click(mail, "https://evil.example/a?x=1&y=2", true),
+            LinkClickDecision::ConfirmSuspicious { display_host, .. }
+                if display_host == "bank.example"
+        ));
+        for harmless in ["https://evil.example/b", "https://bank.example/"] {
+            assert_eq!(
+                evaluate_native_click(mail, harmless, true),
+                LinkClickDecision::OpenExternal(harmless.to_owned())
+            );
+        }
+    }
+
+    #[test]
     fn overlay_active_hides_the_native_layer() {
         let mut host = HeadlessMailHost::new(false, true);
         assert!(!host.is_overlay_active());
         host.set_overlay_active(true);
-        assert!(host.is_overlay_active());
-        let config = MailFrameConfig {
-            overlay_active: true,
-            ..Default::default()
-        };
-        let frame = prepare_mail_frame("<p>hi</p>", &HashMap::new(), &config).expect("prepares");
-        assert!(!frame.native_layer_visible());
-        host.install_content_rules().expect("rules install");
-        host.load_frame(&frame)
-            .expect("frame loads with rules active");
         assert!(host.is_overlay_active());
     }
 }

@@ -12,11 +12,11 @@ mod analyzers;
 mod data;
 mod domains;
 
-pub use analyzers::extract_links;
 use analyzers::{
     analyze_attachments, analyze_auth, analyze_forms_and_pressure, analyze_links,
     analyze_script_tricks, analyze_sender, analyze_spam_patterns,
 };
+pub use analyzers::{extract_links, link_texts};
 
 use crate::ThreatLevel;
 

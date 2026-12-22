@@ -7,9 +7,10 @@ use gpui::{KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
 
 use crate::Quit;
 use crate::keyboard::{
-    ArchiveMail, DeleteMail, Dictate, EscapeCascade, ForwardMail, GoCalendar, GoFerris, GoInbox,
-    GoTasks, GoWaiting, NewCompose, OpenHelp, OpenPalette, OpenSettings, ReplyAllMail, ReplyMail,
-    TextSizeDown, TextSizeReset, TextSizeUp, ToggleFerrisBar, UndoAction,
+    ArchiveMail, CopyText, CutText, DeleteMail, Dictate, EscapeCascade, ForwardMail, GoCalendar,
+    GoFerris, GoInbox, GoTasks, GoWaiting, NewCompose, OpenHelp, OpenPalette, OpenSettings,
+    PasteText, ReplyAllMail, ReplyMail, SelectAllText, TextSizeDown, TextSizeReset, TextSizeUp,
+    ToggleFerrisBar, UndoAction,
 };
 use crate::shell::{NextTheme, ToggleMode, ToggleSidebar};
 
@@ -45,6 +46,10 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-5", GoFerris, None),
         KeyBinding::new("cmd-/", OpenHelp, None),
         KeyBinding::new("escape", EscapeCascade, None),
+        KeyBinding::new("cmd-x", CutText, None),
+        KeyBinding::new("cmd-c", CopyText, None),
+        KeyBinding::new("cmd-v", PasteText, None),
+        KeyBinding::new("cmd-a", SelectAllText, None),
         KeyBinding::new("cmd-=", TextSizeUp, None),
         KeyBinding::new("cmd--", TextSizeDown, None),
         KeyBinding::new("cmd-0", TextSizeReset, None),
@@ -82,6 +87,11 @@ pub fn app_menus() -> Vec<Menu> {
             name: "Edit".into(),
             items: vec![
                 MenuItem::os_action("Undo", UndoAction, OsAction::Undo),
+                MenuItem::separator(),
+                MenuItem::os_action("Cut", CutText, OsAction::Cut),
+                MenuItem::os_action("Copy", CopyText, OsAction::Copy),
+                MenuItem::os_action("Paste", PasteText, OsAction::Paste),
+                MenuItem::os_action("Select All", SelectAllText, OsAction::SelectAll),
                 MenuItem::separator(),
                 MenuItem::action("Text Size Up", TextSizeUp),
                 MenuItem::action("Text Size Down", TextSizeDown),

@@ -290,7 +290,6 @@ impl Shell {
             AddedFrom::Dialog => self.add_account.update(cx, |d, cx| d.mark_connected(cx)),
         }
         self.load_mailbox(cx);
-        self.sync_overlay_active(cx);
     }
 
     pub(super) fn account_failed(
@@ -515,7 +514,6 @@ impl Shell {
             }
             AddAccountEvent::Close => {
                 shell.oauth_task = None;
-                shell.sync_overlay_active(cx);
             }
             AddAccountEvent::StartOAuth {
                 kind,

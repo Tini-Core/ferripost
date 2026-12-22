@@ -85,7 +85,6 @@ impl Shell {
         if let Some(key) = selected {
             self.open_thread(key, cx);
         }
-        self.sync_overlay_active(cx);
         cx.notify();
     }
 }

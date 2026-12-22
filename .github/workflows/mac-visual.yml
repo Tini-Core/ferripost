@@ -1,0 +1,35 @@
+# Temporary: screenshots of the review scenes on a real Mac.
+name: Mac visual check
+on:
+  push:
+    branches: [claude/project-thread-1bcc14]
+permissions:
+  contents: read
+concurrency:
+  group: mac-visual
+  cancel-in-progress: true
+jobs:
+  shots:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.94.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> crates/target"
+          shared-key: visual
+      - run: cargo test --locked -p ferripost-macos --test webview_main_thread
+        continue-on-error: true
+      - run: cargo build --locked -p ferripost-app --example visual-review
+      - run: brew install cliclick
+      - name: Screenshots
+        run: |
+          mkdir shots
+          app=$(find . -path '*debug/examples/visual-review' -type f | head -1)
+          bash .github/mac-visual.sh "$app" shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: shots
