@@ -6,7 +6,8 @@
 
 use crate::type_scale::TypeScale as _;
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, SharedString, Window, div, prelude::*, px, rgb,
+    AnyElement, Context, FontWeight, IntoElement, SharedString, Window, div, prelude::*, px,
+    relative, rgb,
 };
 
 use ferripost_core::Language;
@@ -18,9 +19,8 @@ use crate::views::DraftBlock;
 
 use super::events::{ModelState, SettingsAction};
 use super::rows::{
-    NoteTone, StatusTone, block_help, block_label, block_row, link_text, note_line,
-    org_locked_badge, page_head, section_header, segment, segmented_track, setting_row,
-    status_line, sub_row, switch_track,
+    NoteTone, StatusTone, block_row, link_text, note_line, org_locked_badge, page_head,
+    section_header, segment, segmented_track, setting_row, status_line, sub_row, switch_track,
 };
 use super::task_models::{ModelTask, task_model_row};
 use super::text_field::Edit;
@@ -678,21 +678,32 @@ fn search_model_block(
             }))
         })
         .child(label);
+    let heading = |key, color| {
+        div()
+            .flex_none()
+            .fs_base()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(color))
+            .child(t(lang, key))
+    };
     div()
         .flex()
         .flex_col()
-        .child(block_label(p, t(lang, StringKey::OnDemandHead)).text_color(rgb(p.accent)))
-        .child(div().mt(px(6.)).child(block_help(
-            p,
-            t(
-                lang,
-                if local_only {
-                    StringKey::OnDemandNoteLocal
-                } else {
-                    StringKey::OnDemandNote
-                },
-            ),
-        )))
+        .child(heading(StringKey::OnDemandHead, p.accent))
+        .child(
+            div()
+                .mt(px(6.))
+                .line_height(relative(1.5))
+                .text_color(rgb(p.text2))
+                .child(t(
+                    lang,
+                    if local_only {
+                        StringKey::OnDemandNoteLocal
+                    } else {
+                        StringKey::OnDemandNote
+                    },
+                )),
+        )
         .child(
             div()
                 .mt(px(10.))
@@ -700,7 +711,7 @@ fn search_model_block(
                 .flex_wrap()
                 .items_center()
                 .gap(px(10.))
-                .child(block_label(p, t(lang, StringKey::EmbedHead)).text_color(rgb(p.text2)))
+                .child(heading(StringKey::EmbedHead, p.text2))
                 .child(div().fs_xs().text_color(rgb(p.text2)).child(line))
                 .when(missing, |el| el.child(button)),
         )

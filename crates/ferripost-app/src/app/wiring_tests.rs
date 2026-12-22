@@ -59,7 +59,7 @@ pub(super) fn test_services(dir: &TempDir) -> Result<TestServices, AppError> {
         event_bus(),
         vault,
         lock.clone(),
-        &dirs.root().join("models"),
+        dirs.root(),
     )?);
     Ok((services, lock, db))
 }

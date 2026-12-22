@@ -25,7 +25,7 @@ use crate::views::onboarding_wizard::{
 };
 
 #[gpui::test]
-fn search_jump_scrolls_to_lower_row_offset(cx: &mut TestAppContext) {
+fn a_search_result_brings_its_row_into_view(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         let mut v = SettingsView::new(cx);
         v.state.expert = true;
@@ -34,28 +34,28 @@ fn search_jump_scrolls_to_lower_row_offset(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(px(1200.), px(640.)));
     cx.run_until_parked();
 
-    let expert_entry = SETTINGS_INDEX
-        .iter()
-        .find(|e| e.id == "expert")
-        .expect("expert entry in SETTINGS_INDEX");
-    view.update(cx, |v, cx| {
-        v.open_entry(expert_entry, cx);
-    });
-    cx.run_until_parked();
-
-    let (page, focused, offset_y) = view.read_with(cx, |v, _| {
-        (
-            v.page,
-            v.state.focused_setting.clone(),
-            f32::from(v.scroll.offset().y),
-        )
-    });
-    assert_eq!(page, SettingsPageId::General);
-    assert_eq!(focused, "expert");
-    assert!(
-        offset_y < 0.0,
-        "jumping to a lower row should scroll the viewport, got offset_y={offset_y}"
-    );
+    // One row near the end of each long page.
+    for id in ["expert", "searchModel"] {
+        let entry = SETTINGS_INDEX
+            .iter()
+            .find(|entry| entry.id == id)
+            .expect("known setting");
+        view.update(cx, |v, cx| v.open_entry(entry, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.page, entry.page);
+            assert_eq!(v.state.focused_setting, id);
+        });
+        let row = match id {
+            "expert" => "setting-expert",
+            _ => "setting-searchModel",
+        };
+        let row = cx.debug_bounds(row).expect("the row is painted");
+        assert!(
+            row.top() >= px(0.) && row.bottom() <= px(640.),
+            "{id} is outside of the window: {row:?}"
+        );
+    }
 }
 
 #[gpui::test]

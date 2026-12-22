@@ -149,7 +149,6 @@ pub struct SettingsState {
     pub pgp_key_lookup: u8,
     /// AI policy for encrypted mail: 0 = off, 1 = local only, 2 = all.
     pub pgp_ai_policy: u8,
-    pub diagnostics_enabled: bool,
     pub report_open: bool,
     pub help_open: bool,
     pub error_count: usize,
@@ -226,7 +225,6 @@ impl SettingsState {
             pgp_post_quantum: true,
             pgp_key_lookup: 2,
             pgp_ai_policy: 1,
-            diagnostics_enabled: false,
             report_open: false,
             help_open: false,
             error_count: 0,

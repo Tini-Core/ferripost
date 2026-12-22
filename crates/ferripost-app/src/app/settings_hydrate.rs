@@ -7,7 +7,8 @@ use ferripost_ai::providers::ProfilePreset;
 use ferripost_core::i18n::StringKey;
 use ferripost_core::{
     AiConnectionInput, CalendarConnectionInput, MailConnectionInput, NetworkConnectionsInput,
-    ORG_CONFIG, Updates, build_network_connections, parse_meeting_rooms, parse_signature_config,
+    NetworkTask, ORG_CONFIG, Updates, build_network_connections, parse_meeting_rooms,
+    parse_signature_config,
 };
 use ferripost_dav::calendar::repo as cal_repo;
 use ferripost_dav::contacts as card_repo;
@@ -50,7 +51,6 @@ impl Shell {
             guest_updates,
             jitsi_server,
             meeting_rooms,
-            diag_enabled,
         ) = db
             .read(|conn| {
                 let mut sigs = std::collections::HashMap::new();
@@ -192,8 +192,6 @@ impl Shell {
                 let meeting_rooms = repos::get_setting(conn, "meetings.rooms")?
                     .and_then(|raw| parse_meeting_rooms(Some(&raw)))
                     .unwrap_or_default();
-                let diag_enabled = repos::get_setting(conn, "diagnostics.enabled")?
-                    .is_some_and(|v| v == "1" || v == "true");
 
                 Ok((
                     sigs,
@@ -206,7 +204,6 @@ impl Shell {
                     guest_updates,
                     jitsi_server,
                     meeting_rooms,
-                    diag_enabled,
                 ))
             })
             .unwrap_or_default();
@@ -290,7 +287,7 @@ impl Shell {
             .collect();
 
         // NetworkConnections + DiagnosticsSnapshot
-        let mut diag_snap = diagnostics::collect_snapshot(&db, diag_enabled);
+        let mut diag_snap = diagnostics::collect_snapshot(&db);
         let st = self.settings.read(cx);
         let net_input = NetworkConnectionsInput {
             local_only: st.state.local_only,
@@ -331,16 +328,16 @@ impl Shell {
                 .map(|p| {
                     let mut tasks = Vec::new();
                     if task_models.triage_profile == p.id {
-                        tasks.push("sort".into());
+                        tasks.push(NetworkTask::Sort);
                     }
                     if task_models.draft_profile == p.id {
-                        tasks.push("write".into());
+                        tasks.push(NetworkTask::Write);
                     }
                     if task_models.decision_profile == p.id {
-                        tasks.push("decision".into());
+                        tasks.push(NetworkTask::Decide);
                     }
                     if task_models.stt_profile == p.id {
-                        tasks.push("dictation".into());
+                        tasks.push(NetworkTask::Dictate);
                     }
                     AiConnectionInput {
                         label: p.name.clone(),
@@ -373,6 +370,7 @@ impl Shell {
         };
 
         let ferris_block = self.resolve_drafting().err();
+        let error_count = self.report_problem.read(cx).log_len();
 
         self.settings.update(cx, |v, cx| {
             v.state.ferris_block = ferris_block;
@@ -388,13 +386,13 @@ impl Shell {
             v.peer_pgp_keys = peer_pgp_keys;
             v.smime_certs = smime_certs;
             v.diagnostics = diag_snap;
+            v.state.error_count = error_count;
             v.state.guest_updates = guest_updates;
             // Not over something that is being typed.
             if !v.timers.contains_key("calls") && !v.rooms_error {
                 v.state.jitsi_server = jitsi_server;
                 v.state.meeting_rooms = meeting_rooms;
             }
-            v.state.diagnostics_enabled = diag_enabled;
             v.state.app_lock_biometrics = biometrics;
             v.state.app_lock_has_password = has_pw;
             v.state.ferris_mode = derived_ferris_mode;

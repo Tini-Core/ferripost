@@ -335,7 +335,7 @@ fn boot_foundation(
         events,
         vault,
         lock,
-        &dirs.root().join("models"),
+        dirs.root(),
     )?))
 }
 

@@ -67,6 +67,31 @@ struct ProcessLifetime {
 
 impl Global for ProcessLifetime {}
 
+/// Remembers crashes for "Report a problem". Nothing is sent.
+fn record_panics(services: &Arc<app::services::LiveAppServices>) {
+    let services = Arc::clone(services);
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        let place = panic.location().map(ToString::to_string);
+        // The frames of the libraries say little and would fill the report.
+        let stack: Vec<String> = std::backtrace::Backtrace::force_capture()
+            .to_string()
+            .lines()
+            .filter(|line| line.contains("ferripost") && !line.contains("record_panics"))
+            .map(str::to_owned)
+            .collect();
+        services.record_error(ferripost_core::ErrorRecordInput {
+            source: ferripost_core::ErrorSource::Process,
+            r#where: place.as_deref().unwrap_or("panic"),
+            name: "Panic",
+            message: panic.payload_as_str().unwrap_or_default(),
+            stack: Some(&stack.join("\n")),
+            component_stack: None,
+        });
+        before(panic);
+    }));
+}
+
 fn main() {
     // Post-quantum hybrid TLS process-wide, before ANY network/service init.
     ferripost_mail::loopback_tls::install_hybrid_tls_provider();
@@ -81,6 +106,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    record_panics(&runtime.services);
     runtime.scheduler.arm();
     let services = runtime.services.clone();
     let scheduler = runtime.scheduler.clone();

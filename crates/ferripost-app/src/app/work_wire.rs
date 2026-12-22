@@ -779,16 +779,29 @@ impl Shell {
 
         cx.subscribe(
             &self.report_problem,
-            |_, _, event: &ReportProblemEvent, cx| match event {
+            |shell, dialog, event: &ReportProblemEvent, cx| match event {
                 ReportProblemEvent::CopyRequested { report } => {
                     cx.write_to_clipboard(ClipboardItem::new_string(report.clone()));
+                    dialog.update(cx, |dialog, cx| {
+                        dialog.set_status(StringKey::ReportCopied, cx);
+                    });
                 }
                 ReportProblemEvent::OpenRequested { url } => {
                     if url.starts_with("https://") {
                         cx.open_url(url);
+                        dialog.update(cx, |dialog, cx| {
+                            dialog.set_status(StringKey::ReportOpened, cx);
+                        });
                     }
                 }
-                ReportProblemEvent::Close => {}
+                // The log may be empty now.
+                ReportProblemEvent::Close => {
+                    let count = dialog.read(cx).log_len();
+                    shell.settings.update(cx, |settings, cx| {
+                        settings.state.error_count = count;
+                        cx.notify();
+                    });
+                }
             },
         )
         .detach();

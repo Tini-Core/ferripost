@@ -7,7 +7,7 @@
 //! `cx.listener(...)`, so the whole module stays unit-testable without GPUI.
 
 use crate::type_scale::TypeScale as _;
-use gpui::{AnyElement, Div, IntoElement, div, prelude::*, px, relative, rgb};
+use gpui::{AnyElement, Div, IntoElement, canvas, div, prelude::*, px, relative, rgb};
 
 use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, t};
@@ -138,6 +138,16 @@ pub fn row_text(
         }))
 }
 
+/// Asks the page to scroll to the row around it.
+fn show_here() -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.request_autoscroll(bounds),
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
 /// One uniform settings row: text left, control right, hairline bottom border.
 /// `id` becomes the debug selector `setting-<id>` so tests and the focus
 /// flash can find the row; `focused` paints the deep-link highlight.
@@ -156,13 +166,14 @@ pub fn setting_row(
     let selector = format!("setting-{id}");
     let mut row = div()
         .debug_selector(move || selector.clone())
+        .relative()
         .flex()
         .flex_col()
         .w_full()
         .py(px(ROW_PY))
         .border_b_1()
         .border_color(rgb(p.border))
-        .when(focused, |el| el.bg(rgb(p.accent_subtle)));
+        .when(focused, |el| el.bg(rgb(p.accent_subtle)).child(show_here()));
     let mut main = div()
         .flex()
         .items_center()
@@ -205,6 +216,7 @@ pub fn block_row(p: &'static Palette, id: &str, focused: bool, content: AnyEleme
     let selector = format!("setting-{id}");
     div()
         .debug_selector(move || selector.clone())
+        .relative()
         .flex()
         .flex_col()
         .w_full()
@@ -213,7 +225,7 @@ pub fn block_row(p: &'static Palette, id: &str, focused: bool, content: AnyEleme
         .border_color(rgb(p.border))
         .fs_md()
         .line_height(relative(1.45))
-        .when(focused, |el| el.bg(rgb(p.accent_subtle)))
+        .when(focused, |el| el.bg(rgb(p.accent_subtle)).child(show_here()))
         .child(content)
 }
 

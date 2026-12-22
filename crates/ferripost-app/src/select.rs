@@ -178,7 +178,7 @@ impl RenderOnce for Select {
             .map(|el| {
                 if self.plain {
                     return el
-                        .max_w(px(280.))
+                        .max_w(px(340.))
                         .px(px(8.))
                         .py(px(5.))
                         .fs_md()
@@ -217,7 +217,7 @@ impl RenderOnce for Select {
             })
             .map(|el| {
                 if self.plain {
-                    el.child(div().min_w_0().child(one_line(label)))
+                    el.child(div().flex().min_w_0().child(one_line(label)))
                 } else {
                     el.child(div().flex_1().min_w_0().child(one_line(label)))
                 }

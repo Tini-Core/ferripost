@@ -26,6 +26,7 @@ unicode-script = "=0.5.9"
 regex = "=1.13.2"
 
 [dev-dependencies]
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "time", "test-util"] }
 
 [build-dependencies]

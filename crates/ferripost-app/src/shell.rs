@@ -359,6 +359,7 @@ impl Shell {
         services: Arc<LiveAppServices>,
         scheduler: Arc<StartupBackgroundScheduler>,
     ) -> Self {
+        let error_log = services.error_log.clone();
         let mode = match cx.window_appearance() {
             WindowAppearance::Dark | WindowAppearance::VibrantDark => Mode::Dark,
             _ => Mode::Light,
@@ -599,7 +600,7 @@ impl Shell {
             report_problem: cx.new(|cx| {
                 ReportProblemDialog::from_org_config(
                     env,
-                    ferripost_core::ErrorLog::new(env!("CARGO_PKG_VERSION"), 32),
+                    error_log,
                     ferripost_core::ErrorReportEnv {
                         app_version: env!("CARGO_PKG_VERSION").to_owned(),
                         platform: std::env::consts::OS.to_owned(),
@@ -717,6 +718,9 @@ impl Shell {
         }
         if self.view(cx) != view {
             self.cancel_dictation(cx);
+            if view == ShellView::Settings {
+                self.hydrate_settings_panels(cx);
+            }
         }
         self.focused_once = false;
         self.change(cx, |state| state.view = view);

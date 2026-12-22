@@ -12,8 +12,8 @@
 //! work off the polling thread inside `ferripost_search` itself.
 
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::background::search_index::SearchIndex;
 use ferripost_ai::apple_fm::AppleFmSidecar;
@@ -21,8 +21,9 @@ use ferripost_ai::providers::registry::ProfileRegistry;
 use ferripost_ai::queue::AiQueue;
 use ferripost_core::{
     AccountId, AccountsService, AiService, AppError, AppEvent, AppServices, CalendarService,
-    EventBus, FolderId, Language, MailService, MessageId, SearchService, SecurityService,
-    ServiceFuture, SettingsKey, SettingsValue, SystemService,
+    ErrorLog, ErrorRecordInput, EventBus, FolderId, Language, MailService, MessageId,
+    SearchService, SecurityService, ServiceFuture, SettingsKey, SettingsValue, SharedErrorLog,
+    SystemService,
 };
 use ferripost_db::repos;
 use ferripost_db::{DbHandle, vault::SecretVault};
@@ -217,6 +218,7 @@ pub struct LiveAppServices {
     cert_store: Arc<SqliteCertStore>,
     search: Arc<HybridSearchEngine>,
     pub(crate) search_index: Arc<SearchIndex>,
+    pub(crate) error_log: SharedErrorLog,
     mime: RichMimeParser,
     threading: JwzThreadingEngine,
     mail: DbMailService,
@@ -238,7 +240,7 @@ pub struct LiveAppServices {
     /// The shared Tokio runtime for spawning reqwest-based AI chat streams
     /// (P1-6 — GPUI's foreground executor has no Tokio reactor). `None` in
     /// headless/test boots; set via [`Self::set_tokio`] after construction.
-    tokio: std::sync::Mutex<Option<tokio::runtime::Handle>>,
+    tokio: Mutex<Option<tokio::runtime::Handle>>,
 }
 
 impl LiveAppServices {
@@ -247,14 +249,14 @@ impl LiveAppServices {
         events: Arc<EventBus>,
         vault: Arc<dyn SecretVault>,
         lock: Arc<AppLockManager>,
-        models: &Path,
+        root: &Path,
     ) -> Result<Self, AppError> {
         Self::with_platform(
             db,
             events,
             vault,
             lock,
-            models,
+            root,
             Arc::new(MacOsNotificationSink::new()),
             Arc::new(MacOsFilePicker::new()),
         )
@@ -268,7 +270,7 @@ impl LiveAppServices {
         events: Arc<EventBus>,
         vault: Arc<dyn SecretVault>,
         lock: Arc<AppLockManager>,
-        models: &Path,
+        root: &Path,
         notification_sink: Arc<dyn NotificationSink>,
         file_picker: Arc<dyn FilePicker>,
     ) -> Result<Self, AppError> {
@@ -291,7 +293,7 @@ impl LiveAppServices {
             Arc::clone(&ai_registry),
             apple.clone(),
         ));
-        let search_index = Arc::new(SearchIndex::new(models));
+        let search_index = Arc::new(SearchIndex::new(&root.join("models")));
         let question_model: Arc<dyn QueryEmbedder> = Arc::clone(search_index.model()) as _;
         Ok(Self {
             ai_registry,
@@ -322,6 +324,10 @@ impl LiveAppServices {
                 Some(question_model),
             )),
             search_index,
+            error_log: Arc::new(Mutex::new(ErrorLog::open(
+                root.join("errors.json"),
+                env!("CARGO_PKG_VERSION"),
+            ))),
             db,
             events,
             vault,
@@ -333,8 +339,16 @@ impl LiveAppServices {
             mail_sessions: super::intake::MailSessions::default(),
             mail_sync: Default::default(),
             key_discovery: super::encryption::KeyDiscovery::default(),
-            tokio: std::sync::Mutex::new(None),
+            tokio: Mutex::new(None),
         })
+    }
+
+    /// Remembers an error for "Report a problem".
+    pub fn record_error(&self, input: ErrorRecordInput) {
+        self.error_log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .record(input, chrono::Local::now().timestamp_millis());
     }
 
     /// The one shared database handle (SQLCipher, WAL, all migrations).

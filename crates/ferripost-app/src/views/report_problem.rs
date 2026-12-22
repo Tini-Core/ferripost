@@ -3,12 +3,14 @@
 //! what they were doing, and only then copies it or opens the issue form.
 //! Nothing leaves the device without that click.
 //!
-//! The dialog owns the [`ErrorLog`] snapshot and emits events; the host
+//! The dialog reads the shared error log and emits events; the host
 //! writes the clipboard and opens URLs.
+
+use std::sync::{MutexGuard, PoisonError};
 
 use ferripost_core::i18n::{self, StringKey};
 use ferripost_core::{
-    ErrorLog, ErrorReportEnv, OrgConfig, ReportTarget, Updates, error_report_title,
+    ErrorLog, ErrorReportEnv, OrgConfig, ReportTarget, SharedErrorLog, Updates, error_report_title,
     format_error_report, report_open_url,
 };
 use gpui::{
@@ -66,7 +68,7 @@ pub struct ReportProblemDialog {
     /// The description field's own key target (typing, backspace, paste).
     description_input: FocusHandle,
     open: bool,
-    log: ErrorLog,
+    log: SharedErrorLog,
     env_info: ErrorReportEnv,
     target: ReportTarget,
     description: String,
@@ -76,7 +78,7 @@ pub struct ReportProblemDialog {
 impl ReportProblemDialog {
     pub fn new(
         env: ComposerEnv,
-        log: ErrorLog,
+        log: SharedErrorLog,
         env_info: ErrorReportEnv,
         target: ReportTarget,
         cx: &mut Context<Self>,
@@ -98,7 +100,7 @@ impl ReportProblemDialog {
     /// Builds the dialog with the target derived from the org config.
     pub fn from_org_config(
         env: ComposerEnv,
-        log: ErrorLog,
+        log: SharedErrorLog,
         env_info: ErrorReportEnv,
         config: &OrgConfig,
         cx: &mut Context<Self>,
@@ -119,7 +121,10 @@ impl ReportProblemDialog {
         &self.target
     }
     pub fn log_len(&self) -> usize {
-        self.log.len()
+        self.log().len()
+    }
+    fn log(&self) -> MutexGuard<'_, ErrorLog> {
+        self.log.lock().unwrap_or_else(PoisonError::into_inner)
     }
     pub fn status(&self) -> Option<&str> {
         self.status.as_deref()
@@ -144,11 +149,11 @@ impl ReportProblemDialog {
 
     /// The scrubbed report markdown (recomputed from the log + description).
     pub fn report(&self) -> String {
-        format_error_report(&self.log.list(), &self.env_info, &self.description)
+        format_error_report(&self.log().list(), &self.env_info, &self.description)
     }
 
     pub fn title(&self) -> String {
-        error_report_title(&self.log.list())
+        error_report_title(&self.log().list())
     }
 
     /// Copy button: emit the report for the clipboard.
@@ -178,7 +183,7 @@ impl ReportProblemDialog {
 
     /// Clear log action: empties the log and confirms.
     pub fn clear_log(&mut self, cx: &mut Context<Self>) {
-        self.log.clear();
+        self.log().clear();
         self.status = Some(self.env.t(StringKey::ReportCleared).to_owned());
         cx.notify();
     }
@@ -227,7 +232,7 @@ impl ReportProblemDialog {
         let preview = i18n::fmt(
             self.env.language,
             StringKey::ReportPreview,
-            &[("n", &self.log.len().to_string())],
+            &[("n", &self.log_len().to_string())],
         );
         card("report-problem-card", 640., look)
             .max_h_full()
@@ -331,7 +336,7 @@ impl ReportProblemDialog {
             Some(_) => ButtonKind::Outline,
             None => ButtonKind::Primary,
         };
-        let has_entries = !self.log.is_empty();
+        let has_entries = !self.log().is_empty();
         div()
             .debug_selector(|| "report-problem-actions".into())
             .flex()
@@ -395,6 +400,10 @@ mod tests {
         }
     }
 
+    fn shared(log: ErrorLog) -> SharedErrorLog {
+        std::sync::Arc::new(std::sync::Mutex::new(log))
+    }
+
     fn log_with_error() -> ErrorLog {
         let mut log = ErrorLog::new("1.2.3", 200);
         log.record(
@@ -452,7 +461,13 @@ mod tests {
     fn description_field_is_editable(cx: &mut TestAppContext) {
         let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
         let (view, cx) = cx.add_window_view(|_, cx| {
-            ReportProblemDialog::new(env, log_with_error(), env_info(), ReportTarget::None, cx)
+            ReportProblemDialog::new(
+                env,
+                shared(log_with_error()),
+                env_info(),
+                ReportTarget::None,
+                cx,
+            )
         });
         cx.run_until_parked();
         view.update(cx, |d, cx| d.open(cx));
@@ -478,7 +493,13 @@ mod tests {
     fn scrim_click_closes_the_dialog(cx: &mut TestAppContext) {
         let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
         let (view, cx) = cx.add_window_view(|_, cx| {
-            ReportProblemDialog::new(env, log_with_error(), env_info(), ReportTarget::None, cx)
+            ReportProblemDialog::new(
+                env,
+                shared(log_with_error()),
+                env_info(),
+                ReportTarget::None,
+                cx,
+            )
         });
         let (events, _subscription) = collect(&view, cx);
         cx.run_until_parked();
@@ -500,7 +521,7 @@ mod tests {
                 url: "https://github.com/example/ferripost/issues/new".to_owned(),
             };
             let (view, cx) = cx.add_window_view(|_, cx| {
-                ReportProblemDialog::new(env, log_with_error(), env_info(), target, cx)
+                ReportProblemDialog::new(env, shared(log_with_error()), env_info(), target, cx)
             });
             let (events, _subscription) = collect(&view, cx);
             cx.run_until_parked();

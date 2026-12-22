@@ -1,7 +1,6 @@
 //! Settings › Privacy & security and Settings › Help.
 
-use crate::type_scale::TypeScale as _;
-use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, rgb};
+use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*};
 
 use ferripost_core::i18n::{StringKey, fmt, t};
 
@@ -330,26 +329,7 @@ pub fn render_privacy(
                 p,
                 "connections",
                 s.focused_setting == "connections",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .fs_sm()
-                            .text_color(rgb(p.text2))
-                            .child(t(lang, StringKey::TechNetTitle)),
-                    )
-                    .child(
-                        div()
-                            .fs_sm()
-                            .text_color(rgb(p.text3))
-                            .child(t(lang, StringKey::TechNetCap)),
-                    )
-                    .child(super::network_diag::render_network_connections_table(
-                        view, p,
-                    ))
-                    .into_any_element(),
+                super::network_diag::render_network_connections_table(view, p).into_any_element(),
             )
             .into_any_element(),
         );

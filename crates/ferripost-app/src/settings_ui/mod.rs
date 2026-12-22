@@ -45,9 +45,12 @@ pub use state::{
 };
 
 use crate::type_scale::TypeScale as _;
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, Context, FocusHandle, IntoElement, Render, ScrollHandle, SharedString, Window,
-    actions, div, prelude::*, px, rgb,
+    actions, canvas, div, prelude::*, px, rgb,
 };
 
 use ferripost_core::i18n::{StringKey, t};
@@ -144,6 +147,8 @@ pub struct SettingsView {
     /// Which text field receives keystrokes.
     pub settings_focus: SettingsFocus,
     scroll: ScrollHandle,
+    /// The next frame brings the highlighted row into view.
+    scroll_to_row: Rc<Cell<bool>>,
     /// The pending flash-clear timer of the last search jump.
     flash_task: Option<gpui::Task<()>>,
 }
@@ -244,6 +249,7 @@ impl SettingsView {
             api_key_focus: cx.focus_handle(),
             settings_focus: SettingsFocus::Search,
             scroll: ScrollHandle::new(),
+            scroll_to_row: Rc::default(),
             flash_task: None,
         }
     }
@@ -274,8 +280,7 @@ impl SettingsView {
 
     /// Jump to a search result: switch page, enable expert mode if the row
     /// needs it, clear the query, and set the focus flash (`open`). The
-    /// highlight fades after [`FOCUS_FLASH_MS`] and the content scrolls back
-    /// to the top so the jumped-to page starts at its first row.
+    /// highlight fades after [`FOCUS_FLASH_MS`]. The row moves to the middle.
     pub fn open_entry(&mut self, entry: &'static search::SettingEntry, cx: &mut Context<Self>) {
         if entry.expert && !self.state.expert {
             self.state.expert = true;
@@ -284,13 +289,7 @@ impl SettingsView {
         self.page = entry.page;
         self.state.focused_setting = entry.id.to_owned();
         self.search.clear();
-        let row_index = search::SETTINGS_INDEX
-            .iter()
-            .filter(|e| e.page == entry.page && (!e.expert || self.state.expert))
-            .position(|e| e.id == entry.id)
-            .unwrap_or(0);
-        let y_offset = (row_index as f32) * 68.0;
-        self.scroll.set_offset(gpui::point(px(0.), px(-y_offset)));
+        self.scroll_to_row.set(true);
         self.flash_task = Some(cx.spawn(async move |view, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(FOCUS_FLASH_MS))
@@ -302,6 +301,29 @@ impl SettingsView {
             });
         }));
         cx.notify();
+    }
+
+    /// Comes after the rows, so it knows where the highlighted one is.
+    fn follow_row(&self) -> impl IntoElement {
+        let scroll = self.scroll.clone();
+        let pending = Rc::clone(&self.scroll_to_row);
+        canvas(
+            move |_, window, cx| {
+                let Some(row) = window.take_autoscroll() else {
+                    return;
+                };
+                if !pending.take() {
+                    return;
+                }
+                let offset = scroll.offset().y - (row.center().y - scroll.bounds().center().y);
+                let offset = offset.clamp(-scroll.max_offset().height, px(0.));
+                window.defer(cx, move |window, _| {
+                    scroll.set_offset(gpui::point(px(0.), offset));
+                    window.refresh();
+                });
+            },
+            |_, (), _, _| {},
+        )
     }
 
     /// j/k page navigation: step through the 7 pages, clamped at the ends.
@@ -371,6 +393,7 @@ impl SettingsView {
         self.clear_sensitive_fields();
         self.page = page;
         self.search.clear();
+        self.scroll.set_offset(gpui::Point::default());
         self.state.focused_setting.clear();
         cx.notify();
     }
@@ -660,6 +683,7 @@ impl Render for SettingsView {
                     .px(px(PAD_X))
                     .pb(px(PAD_BOTTOM))
                     .child(inner)
+                    .child(self.follow_row())
                     // Covers the line below the last row.
                     .child(
                         div()

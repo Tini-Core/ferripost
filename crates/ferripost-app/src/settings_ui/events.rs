@@ -145,14 +145,8 @@ pub enum SettingsAction {
     },
     Keys(KeyAction),
     // Help / Diagnostics
-    DiagnosticsSetEnabled {
-        enabled: bool,
-    },
     DiagnosticsRunBenchmark,
-    DiagnosticsExport {
-        with_benchmark: bool,
-    },
-    DiagnosticsClear,
+    DiagnosticsExport,
 }
 
 /// What the user does with keys and certificates. The strings are fingerprints.
@@ -364,23 +358,19 @@ pub struct SmimeCertView {
     pub valid_until: NaiveDate,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct BenchmarkRowView {
-    pub name: String,
+    pub name: StringKey,
     pub elapsed_ms: f64,
     pub full_scan: bool,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct DiagnosticsSnapshot {
-    pub enabled: bool,
-    pub rss_mb: u64,
     pub message_count: u64,
     pub calendar_event_count: u64,
     pub db_size_kb: u64,
-    pub sample_count: u64,
     pub benchmark_running: bool,
     pub benchmarks: Vec<BenchmarkRowView>,
-    pub status_note: Option<String>,
     pub network: Vec<NetworkConnection>,
 }

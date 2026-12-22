@@ -222,11 +222,23 @@ impl Shell {
         }));
     }
 
+    #[track_caller]
     pub(crate) fn read_failed(&mut self, cx: &mut Context<Self>) {
+        let place = std::panic::Location::caller();
+        self.services
+            .record_error(ferripost_core::ErrorRecordInput {
+                source: ferripost_core::ErrorSource::Main,
+                r#where: &format!("{}:{}", place.file(), place.line()),
+                name: "Error",
+                message: "An operation failed",
+                stack: None,
+                component_stack: None,
+            });
         self.toast_key(StringKey::SyncFailed, cx);
     }
 
     /// The reason the user can act on, otherwise the general notice.
+    #[track_caller]
     pub(crate) fn show_error(&mut self, error: &AppError, cx: &mut Context<Self>) {
         match error {
             AppError::User(reason) => {
