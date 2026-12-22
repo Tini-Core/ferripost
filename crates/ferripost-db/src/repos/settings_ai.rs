@@ -330,19 +330,40 @@ pub fn claim_next_ai_job(db: &Connection, now: i64) -> Result<Option<AiJobRecord
     }))
 }
 
-/// Mark an AI job as done (delete it — the annotation is the result).
-pub fn complete_ai_job(db: &Connection, id: i64) -> Result<()> {
-    db.execute("DELETE FROM ai_jobs WHERE id = ?1", params![id])?;
-    Ok(())
+/// How a claimed job ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiJobResult<'a> {
+    /// Finished, or skipped for the given reason. The row stays so that the
+    /// message is not picked up again.
+    Done(Option<&'a str>),
+    /// Not the job's fault: try again at the given time.
+    Later { at: i64, error: Option<&'a str> },
+    /// The job failed. Without a retry time it is given up.
+    Failed {
+        retry_at: Option<i64>,
+        error: &'a str,
+    },
 }
 
-/// Mark an AI job as failed with backoff for the next attempt.
-pub fn fail_ai_job(db: &Connection, id: i64, error: &str, next_attempt_at: i64) -> Result<()> {
+/// Record how a claimed job ended.
+pub fn finish_ai_job(db: &Connection, id: i64, result: AiJobResult<'_>) -> Result<()> {
+    let (status, failed, next_attempt_at, error) = match result {
+        AiJobResult::Done(note) => ("done", false, None, note),
+        AiJobResult::Later { at, error } => ("pending", false, Some(at), error),
+        AiJobResult::Failed {
+            retry_at: Some(at),
+            error,
+        } => ("pending", true, Some(at), Some(error)),
+        AiJobResult::Failed {
+            retry_at: None,
+            error,
+        } => ("error", true, None, Some(error)),
+    };
     db.execute(
-        "UPDATE ai_jobs SET status = 'pending', attempts = attempts + 1,
-           last_error = ?1, next_attempt_at = ?2
-         WHERE id = ?3",
-        params![error, next_attempt_at, id],
+        "UPDATE ai_jobs SET status = ?1, attempts = attempts + ?2, next_attempt_at = ?3,
+                last_error = ?4
+         WHERE id = ?5",
+        params![status, failed, next_attempt_at, error, id],
     )?;
     Ok(())
 }

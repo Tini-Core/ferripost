@@ -62,6 +62,15 @@ impl Shell {
                         shell.load_waiting(cx);
                         shell.load_tasks(cx);
                     }
+                    AppEvent::AnnotationsChanged => {
+                        shell.load_mailbox(cx);
+                        shell.load_waiting(cx);
+                        shell.load_tasks(cx);
+                    }
+                    AppEvent::OpenThread(key) => {
+                        cx.activate(true);
+                        shell.jump_to_thread(&key, cx);
+                    }
                     AppEvent::SettingsChanged(_) => shell.reload_settings(cx),
                     AppEvent::UpdateAvailable(version) => {
                         shell.show_update_banner(&version, cx);

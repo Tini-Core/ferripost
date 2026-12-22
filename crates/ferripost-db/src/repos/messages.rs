@@ -329,23 +329,112 @@ fn recipients_for_search(to_json: Option<&str>, cc_json: Option<&str>) -> String
         .join(" ")
 }
 
-/// Minimal HTML-to-text for search indexing and prompts (strips tags,
-/// collapses whitespace). Not a sanitizer — rendering sanitizes separately.
+/// HTML beyond this many bytes adds nothing to search or prompts.
+const MAX_HTML_TO_TEXT: usize = 2 * 1024 * 1024;
+
+/// Minimal HTML-to-text for search indexing and prompts: drops tags, comments
+/// and the contents of `head`, `style` and `script`, decodes the common
+/// entities and collapses whitespace. Not a sanitizer: rendering sanitizes
+/// separately.
 pub fn html_to_text(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
-    let mut in_tag = false;
-    for c in html.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
-                out.push(' ');
-            }
-            _ if !in_tag => out.push(c),
-            _ => {}
+    let mut rest = ferripost_core::truncate_utf8(html, MAX_HTML_TO_TEXT);
+    let mut out = String::with_capacity(rest.len() / 2);
+    while let Some(start) = rest.find('<') {
+        push_decoded(&mut out, &rest[..start]);
+        let tag = &rest[start + 1..];
+        let is_tag =
+            tag.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'));
+        if !is_tag {
+            out.push('<');
+            rest = tag;
+            continue;
+        }
+        out.push(' ');
+        let end_marker = if tag.starts_with("!--") { "-->" } else { ">" };
+        let Some(end) = tag.find(end_marker) else {
+            return collapse_whitespace(&out);
+        };
+        rest = &tag[end + end_marker.len()..];
+        let name = tag
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .next()
+            .unwrap_or("");
+        if let Some(hidden) = ["head", "style", "script"]
+            .into_iter()
+            .find(|hidden| name.eq_ignore_ascii_case(hidden))
+        {
+            // Without a closing tag nothing after it is visible text either.
+            rest = find_closing_tag(rest, hidden).map_or("", |at| &rest[at..]);
         }
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    push_decoded(&mut out, rest);
+    collapse_whitespace(&out)
+}
+
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn find_closing_tag(html: &str, name: &str) -> Option<usize> {
+    html.match_indices("</").map(|(at, _)| at).find(|at| {
+        html.as_bytes()
+            .get(at + 2..at + 2 + name.len())
+            .is_some_and(|found| found.eq_ignore_ascii_case(name.as_bytes()))
+    })
+}
+
+/// Appends `text` with its entities decoded. Unknown entities become a space.
+fn push_decoded(out: &mut String, text: &str) {
+    let mut rest = text;
+    while let Some(start) = rest.find('&') {
+        out.push_str(&rest[..start]);
+        let entity = &rest[start + 1..];
+        let length = entity
+            .bytes()
+            .take(12)
+            .position(|b| !b.is_ascii_alphanumeric() && b != b'#');
+        let Some(length) = length.filter(|&at| at > 0 && entity.as_bytes()[at] == b';') else {
+            out.push('&');
+            rest = entity;
+            continue;
+        };
+        out.push(decode_entity(&entity[..length]).unwrap_or(' '));
+        rest = &entity[length + 1..];
+    }
+    out.push_str(rest);
+}
+
+fn decode_entity(name: &str) -> Option<char> {
+    if let Some(number) = name.strip_prefix('#') {
+        let code = match number.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+            None => number.parse().ok()?,
+        };
+        return char::from_u32(code).filter(|c| !c.is_control());
+    }
+    Some(match name {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "auml" => 'ä',
+        "ouml" => 'ö',
+        "uuml" => 'ü',
+        "Auml" => 'Ä',
+        "Ouml" => 'Ö',
+        "Uuml" => 'Ü',
+        "szlig" => 'ß',
+        "euro" => '€',
+        "ndash" => '–',
+        "mdash" => '—',
+        "hellip" => '…',
+        "bdquo" => '„',
+        "ldquo" => '“',
+        "rdquo" => '”',
+        "rsquo" => '’',
+        _ => return None,
+    })
 }
 
 fn now_ms() -> i64 {

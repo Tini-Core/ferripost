@@ -23,11 +23,8 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use super::super::accounts::password_label;
-use super::super::services::{LiveAppServices, NotificationKind};
-use super::{
-    IMAP_SYNC_INTERVAL, SUPERVISE_MIN_BACKOFF, hide_content_setting, is_oauth, supervise,
-    vault_string,
-};
+use super::super::services::LiveAppServices;
+use super::{IMAP_SYNC_INTERVAL, SUPERVISE_MIN_BACKOFF, is_oauth, supervise, vault_string};
 
 /// How many recent messages per inbox folder get a body backfill per cycle
 /// (P1-3, bounded so background work never starves foreground reads).
@@ -301,30 +298,21 @@ async fn backfill_recent_bodies(
     Ok(())
 }
 
-/// One full sync pass over every configured account. Returns whether any
-/// account synced new mail (detected via max(id) delta, P2 #19).
+/// One full sync pass over every configured account. The AI queue announces
+/// new mail once it knows how important it is.
 async fn sync_all_accounts(
     services: &Arc<LiveAppServices>,
     factory: &ImapSessionFactory,
     probe_cache: &Arc<tokio::sync::Mutex<HashMap<i64, ImapTlsMode>>>,
     cancel: &CancellationToken,
-) -> Result<bool, AppError> {
+) -> Result<(), AppError> {
     let accounts = services
         .account_records()
         .map_err(|_| AppError::Unavailable)?;
     if accounts.is_empty() {
-        return Ok(false);
+        return Ok(());
     }
     let scheduler = Arc::new(PriorityScheduler::new(cancel.clone()));
-
-    let max_id_before = services
-        .db()
-        .read(|conn| {
-            conn.query_row("SELECT coalesce(max(id), 0) FROM messages", [], |row| {
-                row.get::<_, i64>(0)
-            })
-        })
-        .unwrap_or(0);
 
     let mut passes = stream::iter(&accounts)
         .map(|account| {
@@ -352,17 +340,7 @@ async fn sync_all_accounts(
         return Err(AppError::Unavailable);
     }
 
-    // P2 #19: detect new mail via max(id) delta, not COUNT(*) (expunges
-    // offsetting inserts no longer hide new mail).
-    let max_id_after = services
-        .db()
-        .read(|conn| {
-            conn.query_row("SELECT coalesce(max(id), 0) FROM messages", [], |row| {
-                row.get::<_, i64>(0)
-            })
-        })
-        .unwrap_or(0);
-    Ok(max_id_after > max_id_before)
+    Ok(())
 }
 
 /// The Network stage's IMAP loop: sync on startup, on account/folder/message
@@ -378,17 +356,6 @@ pub(crate) async fn run_network_loop(services: Arc<LiveAppServices>, cancel: Can
             return;
         }
         let result = sync_all_accounts(&services, &factory, &probe_cache, &cancel).await;
-        if let Ok(true) = result {
-            // New mail: a generic alert through the lock gate. An unavailable
-            // sink (unbundled dev run) is ignored, never fatal.
-            let _ = services.deliver_notification(
-                "ferripost-new-mail",
-                NotificationKind::Mail,
-                hide_content_setting(&services),
-                "Ferripost",
-                "New mail",
-            );
-        }
         if let Err(error) = result {
             if !supervise(&cancel, &mut backoff, "network", Err(error)).await {
                 return;

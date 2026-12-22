@@ -33,6 +33,7 @@ getrandom = "0.2"
 regex = "=1.13.2"
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 futures-util = "=0.3.34"
+jiff = { version = "=0.2.35", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 tokio = { workspace = true, features = [
   "macros",
   "rt",

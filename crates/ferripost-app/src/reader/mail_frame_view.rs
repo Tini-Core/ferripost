@@ -295,6 +295,8 @@ impl MailFrameView {
             .child(format!("↳ {label}"))
     }
 
+    // Only the native mail view on macOS uses the window and the frame.
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
     fn host_bounds(
         &self,
         quoted: bool,

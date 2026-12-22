@@ -31,7 +31,7 @@ pub enum DetailsLoadState {
 }
 
 /// The technical details behind a message header.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MessageDetails {
     pub from: Vec<Recipient>,
     /// The `Sender:` header when it differs from `From:`.

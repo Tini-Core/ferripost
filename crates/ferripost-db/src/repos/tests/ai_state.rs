@@ -144,14 +144,11 @@ fn ai_job_queue_lifecycle() {
             .is_none()
     );
 
-    complete_ai_job(&db, job.id).expect("complete");
-
-    enqueue_ai_job(&db, mid, AiJobKind::Triage).expect("enqueue 2");
-    let job = claim_next_ai_job(&db, now())
-        .expect("claim 2")
-        .expect("job 2");
-    fail_ai_job(&db, job.id, "provider error", now() + 60_000).expect("fail");
-
+    let later = |at| AiJobResult::Failed {
+        retry_at: Some(at),
+        error: "provider error",
+    };
+    finish_ai_job(&db, job.id, later(now() + 60_000)).expect("fail");
     assert!(
         claim_next_ai_job(&db, now())
             .expect("claim too early")
@@ -161,6 +158,14 @@ fn ai_job_queue_lifecycle() {
         .expect("claim after backoff")
         .expect("job after backoff");
     assert_eq!(job.attempts, 1);
+
+    // A finished job stays, so discovery does not add it again.
+    finish_ai_job(&db, job.id, AiJobResult::Done(None)).expect("complete");
+    assert_eq!(
+        enqueue_ai_job(&db, mid, AiJobKind::Triage).expect("enqueue 2"),
+        job.id
+    );
+    assert!(claim_next_ai_job(&db, i64::MAX).expect("claim").is_none());
 }
 
 #[test]

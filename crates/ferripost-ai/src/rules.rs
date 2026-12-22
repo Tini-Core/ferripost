@@ -14,6 +14,10 @@ use ferripost_core::{AppError, MessageId};
 use ferripost_db::DbHandle;
 use ferripost_db::repos::drafts_outbox::OpKind;
 use ferripost_db::repos::rules_followups;
+use tokio_util::sync::CancellationToken;
+
+use crate::tasks::ResolvedTask;
+use crate::triage::{JsonPrompt, OutputLanguage, complete_json};
 use ferripost_db::repos::tasks::NewTask;
 use rusqlite::{Connection, params};
 use serde::Deserialize;
@@ -33,6 +37,9 @@ pub const CATEGORIES: [&str; 7] = [
     "other",
 ];
 
+/// AI conditions checked for one mail.
+pub const MAX_AI_CONDITIONS: usize = 16;
+
 /// Match criteria of a rule (ref: `ruleJsonSchema.match`).
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,8 +50,8 @@ pub struct RuleMatch {
     pub from_domain: Vec<String>,
     #[serde(default)]
     pub subject_contains: Vec<String>,
-    #[serde(default)]
-    pub list_unsubscribe: bool,
+    /// Only with (or without) an unsubscribe header.
+    pub list_unsubscribe: Option<bool>,
     #[serde(default)]
     pub category: Vec<String>,
     pub min_priority: Option<i64>,
@@ -94,7 +101,7 @@ impl RuleDefinition {
         let has_match = !parsed.match_.from_contains.is_empty()
             || !parsed.match_.from_domain.is_empty()
             || !parsed.match_.subject_contains.is_empty()
-            || parsed.match_.list_unsubscribe
+            || parsed.match_.list_unsubscribe.is_some()
             || !parsed.match_.category.is_empty()
             || parsed.match_.min_priority.is_some()
             || parsed.match_.max_priority.is_some()
@@ -132,7 +139,7 @@ impl RuleDefinition {
         !self.match_.from_contains.is_empty()
             || !self.match_.from_domain.is_empty()
             || !self.match_.subject_contains.is_empty()
-            || self.match_.list_unsubscribe
+            || self.match_.list_unsubscribe.is_some()
     }
 }
 
@@ -164,7 +171,7 @@ fn sq(error: ferripost_db::DbError) -> rusqlite::Error {
 pub fn load_facts(conn: &Connection, message_id: i64) -> rusqlite::Result<MessageFacts> {
     conn.query_row(
         "SELECT m.from_addr, m.from_name, m.subject, m.list_unsubscribe,
-                a.category, a.priority,
+                coalesce(a.user_override_category, a.category) AS category, a.priority,
                 m.account_id, m.folder_id, m.uid
            FROM messages m
            LEFT JOIN ai_annotations a ON a.message_id = m.id
@@ -228,7 +235,9 @@ pub fn matches(rule: &RuleDefinition, facts: &MessageFacts, ai_condition_met: bo
     {
         return false;
     }
-    if m.list_unsubscribe && !facts.list_unsubscribe {
+    if m.list_unsubscribe
+        .is_some_and(|wanted| wanted != facts.list_unsubscribe)
+    {
         return false;
     }
     if !m.category.is_empty()
@@ -284,9 +293,13 @@ impl RulesEngine {
                         continue;
                     }
                     if matches(&rule, &facts, false) {
-                        execute_actions(tx, message.0.get(), &facts, &rule.actions)?;
+                        execute_actions(tx, message.0.get(), &facts, record.id, &rule.actions)?;
                         rules_followups::record_rule_hit(tx, record.id).map_err(sq)?;
                         applied += 1;
+                        if rule.actions.archive {
+                            // The mail leaves the inbox; later rules do not apply.
+                            break;
+                        }
                     }
                 }
                 Ok(applied)
@@ -325,9 +338,13 @@ impl RulesEngine {
                         continue;
                     }
                     if matches(&rule, &facts, ai_met) {
-                        execute_actions(tx, message.0.get(), &facts, &rule.actions)?;
+                        execute_actions(tx, message.0.get(), &facts, record.id, &rule.actions)?;
                         rules_followups::record_rule_hit(tx, record.id).map_err(sq)?;
                         applied += 1;
+                        if rule.actions.archive {
+                            // The mail leaves the inbox; later rules do not apply.
+                            break;
+                        }
                     }
                 }
                 Ok(applied)
@@ -335,7 +352,7 @@ impl RulesEngine {
             .map_err(|_| AppError::Unavailable)
     }
 
-    /// Build at most 64 questions, one for each enabled AI rule whose deterministic
+    /// Build at most [`MAX_AI_CONDITIONS`] questions, one for each enabled AI rule whose deterministic
     /// criteria match.
     pub fn ai_condition_questions(
         &self,
@@ -361,7 +378,7 @@ impl RulesEngine {
                         continue;
                     }
                     questions.push((record.id, condition));
-                    if questions.len() >= 64 {
+                    if questions.len() >= MAX_AI_CONDITIONS {
                         break;
                     }
                 }
@@ -390,71 +407,90 @@ pub struct DraftedRule {
     pub rule_json: String,
 }
 
-/// Drafts a structured [`RuleDefinition`] from a natural-language user
-/// instruction using `client`.
-pub async fn draft_rule(
-    client: &dyn crate::triage::ChatComplete,
-    model: &str,
-    instruction: &str,
-    locality: crate::providers::TargetLocality,
-    cancel: &tokio_util::sync::CancellationToken,
-) -> Result<DraftedRule, AppError> {
-    let trimmed = instruction.trim();
-    if trimmed.is_empty() {
-        return Err(AppError::InvalidInput);
+fn draft_prompt(language: OutputLanguage, ai_conditions: bool) -> String {
+    let language = language.name();
+    let mut prompt = format!(
+        r#"You translate a natural-language email rule into a deterministic JSON rule.
+Reply ONLY with JSON, exactly in this form (only include the fields you need):
+{{
+  "name": "short rule name in {language}",
+  "description": "one sentence in {language} describing what the rule does",
+  "rule": {{
+    "match": {{
+      "fromContains": ["substring of the sender address/name (lowercase)"],
+      "fromDomain": ["example.com"],
+      "subjectContains": ["substring of the subject (lowercase)"],
+      "listUnsubscribe": true,
+      "category": ["newsletter"],
+      "minPriority": 1, "maxPriority": 5
+    }},
+    "actions": {{ "archive": true, "markRead": true, "flag": true, "setCategory": "newsletter", "createTask": true }}
+  }}
+}}
+Allowed categories: {categories}.
+Use category/priority ONLY if the rule really refers to the AI classification —
+sender/subject rules are more robust. Do not invent criteria the user did not mention."#,
+        categories = CATEGORIES.join(", ")
+    );
+    if ai_conditions {
+        prompt.push_str(
+            r#"
+Additional optional match field "aiCondition": a yes/no question (max. 200 characters) about the
+content of the email, in the language the user wrote the rule in, e.g. "Is this an invoice?". ONLY
+use it if the user names a content criterion that cannot be derived from sender, subject or category."#,
+        );
     }
-    let system = "You convert a user's plain-language email rule into strict JSON. \
-Return ONLY one JSON object with keys: \
-{\"name\": string, \"description\": string, \"match\": {\"from\": string?, \"fromDomain\": string?, \"subject\": string?, \"hasAttachment\": bool?, \"aiCondition\": string?}, \"actions\": {\"setCategory\": \"important\"|\"reply\"|\"fyi\"|\"newsletter\"|\"spam\"?, \"archive\": bool?, \"flag\": bool?, \"markRead\": bool?, \"createTask\": bool?}}. \
-Use aiCondition only when sender/subject matching cannot express the condition.";
-    let mut req = crate::providers::LlmRequest::single(model, system, trimmed);
-    req.max_tokens = Some(400);
-    req.temperature = Some(0.1);
-    req.json = true;
-    let ctx = crate::providers::DispatchContext::plain(locality);
-    let resp = client.complete(&req, ctx, cancel).await?;
-    let raw = strip_json_fence(&resp.text);
-    let val: serde_json::Value = serde_json::from_str(raw).map_err(|_| AppError::Unavailable)?;
-    let name = val
-        .get("name")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Mail rule")
-        .chars()
-        .take(80)
-        .collect();
-    let description = val
-        .get("description")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .unwrap_or(trimmed)
-        .chars()
-        .take(240)
-        .collect();
-    let def_val = serde_json::json!({
-        "match": val.get("match").cloned().unwrap_or_else(|| serde_json::json!({})),
-        "actions": val.get("actions").cloned().unwrap_or_else(|| serde_json::json!({})),
-    });
-    let rule_json = serde_json::to_string_pretty(&def_val).unwrap_or_else(|_| def_val.to_string());
-    let definition = RuleDefinition::parse(&rule_json).ok_or(AppError::Unavailable)?;
+    prompt
+}
+
+fn parse_draft(value: &serde_json::Value) -> Result<DraftedRule, &'static str> {
+    let text = |key: &str, max: usize| -> String {
+        let text = value[key].as_str().unwrap_or_default().trim();
+        text.chars().take(max).collect()
+    };
+    let rule_json = serde_json::to_string_pretty(&value["rule"]).map_err(|_| "no rule")?;
+    let definition =
+        RuleDefinition::parse(&rule_json).ok_or("rule needs valid match and actions fields")?;
+    let name = text("name", 80);
+    if name.is_empty() {
+        return Err("name missing");
+    }
     Ok(DraftedRule {
         name,
-        description,
+        description: text("description", 300),
         definition,
         rule_json,
     })
 }
 
-fn strip_json_fence(raw: &str) -> &str {
-    let t = raw.trim();
-    if let Some(rest) = t.strip_prefix("```json") {
-        rest.trim().strip_suffix("```").unwrap_or(rest).trim()
-    } else if let Some(rest) = t.strip_prefix("```") {
-        rest.trim().strip_suffix("```").unwrap_or(rest).trim()
-    } else {
-        t
+/// Turns a plain-language instruction into a rule for review. `ai_conditions`
+/// says whether a decision model exists that could answer questions about the
+/// content.
+pub async fn draft_rule(
+    db: &DbHandle,
+    text: &ResolvedTask,
+    instruction: &str,
+    ai_conditions: bool,
+    cancel: &CancellationToken,
+) -> Result<DraftedRule, AppError> {
+    let instruction: String = instruction.trim().chars().take(1500).collect();
+    if instruction.is_empty() {
+        return Err(AppError::InvalidInput);
     }
+    let language = db.read_err::<_, AppError>(|conn| {
+        let today = crate::budget::today_key(chrono::Local::now());
+        crate::budget::check_budget(conn, &text.profile, &today)?;
+        Ok(OutputLanguage::from_settings(conn)?)
+    })?;
+    let prompt = JsonPrompt {
+        system: &draft_prompt(language, ai_conditions),
+        user: &instruction,
+        class: ferripost_core::ProtectedMailClass::Plain,
+        max_tokens: 500,
+    };
+    complete_json(db, text, prompt, parse_draft, cancel)
+        .await
+        .map(|(rule, _)| rule)
 }
 
 /// Executes a rule's actions on one message (inside the caller's transaction).
@@ -469,6 +505,7 @@ fn execute_actions(
     tx: &rusqlite::Transaction<'_>,
     message_id: i64,
     facts: &MessageFacts,
+    rule_id: i64,
     actions: &RuleActions,
 ) -> rusqlite::Result<()> {
     if let Some(category) = &actions.set_category {
@@ -492,15 +529,15 @@ fn execute_actions(
     if actions.create_task {
         let title = facts
             .subject
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "Follow up".to_owned());
+            .as_deref()
+            .filter(|subject| !subject.trim().is_empty())
+            .unwrap_or("(ohne Betreff)");
         let task = NewTask {
             source_kind: "mail".to_owned(),
             source_id: Some(message_id),
-            account_id: None,
-            title: title.chars().take(200).collect(),
-            notes: None,
+            account_id: Some(facts.account_id),
+            title: format!("Regel: {}", title.chars().take(160).collect::<String>()),
+            notes: Some(format!("Automatisch durch Regel #{rule_id}")),
             due_date: None,
             created_at: now_millis(),
         };

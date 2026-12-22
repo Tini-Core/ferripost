@@ -267,3 +267,25 @@ fn apply_flag_updates_returns_changed_threads() {
     assert!(changed2.is_empty());
     tx.commit().expect("commit");
 }
+
+#[test]
+fn html_to_text_keeps_only_visible_text() {
+    for (html, expected) in [
+        ("<p>Hallo <b>Welt</b></p>", "Hallo Welt"),
+        (
+            "<html><head><title>x</title><style>p{color:red}</style></head><body>Text</body>",
+            "Text",
+        ),
+        ("a<script>var a = '<b>';</script>b", "a b"),
+        ("a<!-- <b>hidden</b> -->b", "a b"),
+        (
+            "Gr&uuml;&szlig;e &amp; mehr&nbsp;5&#8364; &unknown; &",
+            "Grüße & mehr 5€ &",
+        ),
+        ("1 < 2 und 3 > 2", "1 < 2 und 3 > 2"),
+        ("<style>never closed", ""),
+        ("Ende <a href=", "Ende"),
+    ] {
+        assert_eq!(html_to_text(html), expected, "{html}");
+    }
+}

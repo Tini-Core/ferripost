@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::events::FreeBusySlot;
 use crate::providers::{LlmRequest, message_protection_class};
+use crate::tasks::ResolvedTask;
 use crate::triage::models::ChatComplete;
 use crate::triage::pgp_ai_policy;
 use crate::untrusted::{
@@ -292,6 +293,13 @@ impl DraftEngine {
             ai_policy: AiPolicyGate::new(AiPolicy::Local),
             target_locality: TargetLocality::Remote,
         }
+    }
+
+    /// The engine for the writing model from the settings.
+    pub fn for_task(task: &ResolvedTask, policy: AiPolicyGate) -> Self {
+        Self::new(Arc::clone(&task.client), &task.model)
+            .with_ai_policy(policy)
+            .with_target_locality(task.context(ProtectedMailClass::Plain).locality)
     }
 
     pub fn with_ai_policy(mut self, gate: AiPolicyGate) -> Self {

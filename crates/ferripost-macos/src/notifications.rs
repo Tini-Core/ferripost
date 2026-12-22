@@ -28,13 +28,19 @@ use std::sync::Mutex;
 use ferripost_core::AppError;
 
 /// One native notification to deliver.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct NativeNotification {
     /// Stable identifier; delivering the same id twice replaces the first.
     pub id: String,
     pub title: String,
+    pub subtitle: Option<String>,
     pub body: String,
+    /// Play the default sound. Without it the notification is silent.
+    pub sound: bool,
 }
+
+/// Receives the id of a notification that the user clicked, on any thread.
+pub type ClickHandler = Box<dyn Fn(&str) + Send + Sync>;
 
 /// A destination for native notifications.
 pub trait NotificationSink: Send + Sync {
@@ -45,6 +51,10 @@ pub trait NotificationSink: Send + Sync {
         Ok(())
     }
     fn deliver(&self, notification: &NativeNotification) -> Result<(), AppError>;
+    /// The number on the Dock icon; zero removes it.
+    fn set_badge(&self, _count: u32) {}
+    /// Called for every click from now on. Only the first handler counts.
+    fn on_click(&self, _handler: ClickHandler) {}
 }
 
 /// In-memory test double: records every delivered notification in order.
@@ -131,6 +141,18 @@ impl NotificationSink for MacOsNotificationSink {
         }
         imp::deliver(notification)
     }
+
+    fn set_badge(&self, count: u32) {
+        if self.is_available() {
+            imp::set_badge(count);
+        }
+    }
+
+    fn on_click(&self, handler: ClickHandler) {
+        if self.is_available() {
+            imp::on_click(handler);
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -147,11 +169,11 @@ mod imp {
     use objc2_foundation::{NSBundle, NSError, NSObject, NSString};
     use objc2_user_notifications::{
         UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
-        UNNotificationPresentationOptions, UNNotificationRequest, UNUserNotificationCenter,
-        UNUserNotificationCenterDelegate,
+        UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
+        UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
     };
 
-    use super::NativeNotification;
+    use super::{ClickHandler, NativeNotification};
 
     /// Upper bound for the authorization response.
     const AUTH_TIMEOUT: Duration = Duration::from_secs(15);
@@ -199,6 +221,21 @@ mod imp {
                     | UNNotificationPresentationOptions::Sound;
                 completion_handler.call((options,));
             }
+
+            #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+            #[allow(non_snake_case)]
+            fn userNotificationCenter_didReceiveNotificationResponse_withCompletionHandler(
+                &self,
+                _center: &UNUserNotificationCenter,
+                response: &UNNotificationResponse,
+                completion_handler: &DynBlock<dyn Fn()>,
+            ) {
+                if let Some(handler) = CLICK_HANDLER.get() {
+                    let id = response.notification().request().identifier();
+                    handler(&id.to_string());
+                }
+                completion_handler.call(());
+            }
         }
     );
 
@@ -210,6 +247,21 @@ mod imp {
             // override `init`.
             unsafe { msg_send![Self::alloc(), init] }
         }
+    }
+
+    static CLICK_HANDLER: OnceLock<ClickHandler> = OnceLock::new();
+
+    /// Installed at start, so a click that launches the app arrives too.
+    pub(super) fn on_click(handler: ClickHandler) {
+        if CLICK_HANDLER.set(handler).is_ok() {
+            ensure_delegate_installed();
+        }
+    }
+
+    pub(super) fn set_badge(count: u32) {
+        let count = isize::try_from(count).unwrap_or(isize::MAX);
+        UNUserNotificationCenter::currentNotificationCenter()
+            .setBadgeCount_withCompletionHandler(count, None);
     }
 
     /// The process-wide retained presentation delegate. The center's
@@ -276,6 +328,12 @@ mod imp {
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(&notification.title));
         content.setBody(&NSString::from_str(&notification.body));
+        if let Some(subtitle) = &notification.subtitle {
+            content.setSubtitle(&NSString::from_str(subtitle));
+        }
+        if notification.sound {
+            content.setSound(Some(&UNNotificationSound::defaultSound()));
+        }
 
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
             &NSString::from_str(&notification.id),
@@ -314,7 +372,7 @@ mod imp {
 mod imp {
     use ferripost_core::AppError;
 
-    use super::NativeNotification;
+    use super::{ClickHandler, NativeNotification};
 
     pub(super) fn is_available() -> bool {
         false
@@ -327,6 +385,10 @@ mod imp {
     pub(super) fn deliver(_notification: &NativeNotification) -> Result<(), AppError> {
         Err(AppError::Unavailable)
     }
+
+    pub(super) fn set_badge(_count: u32) {}
+
+    pub(super) fn on_click(_handler: ClickHandler) {}
 }
 
 #[cfg(test)]
@@ -337,6 +399,8 @@ mod tests {
         NativeNotification {
             id: id.to_string(),
             title: "Ferripost".to_string(),
+            sound: true,
+            subtitle: None,
             body: "New mail arrived".to_string(),
         }
     }

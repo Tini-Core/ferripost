@@ -6,15 +6,12 @@
 //! - `WaitingSheetEvent::Ferris` compose assist (`DraftEngine::draft_nudge` streaming,
 //!   undo snapshot, `cache_nudge_draft`, live `pgp_ai_policy`)
 
-use std::sync::Arc;
 use std::time::SystemTime;
 
 use ferripost_ai::drafts::{DraftEngine, DraftInput, ThreadMessage};
-use ferripost_ai::providers::registry::{AiProfileLike, is_loopback_url, profile_secret_key};
-use ferripost_ai::providers::{ApiStyle, message_protection_class};
-use ferripost_ai::triage::ChatComplete;
-use ferripost_core::i18n::{StringKey, t};
-use ferripost_core::{AppError, ProtectedMailClass, TargetLocality};
+use ferripost_ai::providers::message_protection_class;
+use ferripost_core::i18n::StringKey;
+use ferripost_core::{AppError, ProtectedMailClass};
 use ferripost_db::{DbError, repos};
 use ferripost_mail::imap::{ImapSession, WireImapSession};
 use ferripost_mail::mime::RichMimeParser;
@@ -602,64 +599,7 @@ impl Shell {
         let prev_text = self.waiting_sheet.read(cx).draft_text(cx);
         self.waiting_ferris_undo = Some((message_id, prev_text.clone()));
 
-        let settings = self.settings.read(cx);
-        let local_only = settings.state.local_only;
-        let registry = settings.registry.clone();
-        let vault = self.services.vault().clone();
-        let draft_prof_id = settings.task_models.draft_profile.clone();
-        let draft_model = settings.task_models.draft_model.clone();
-
-        let resolved = registry.as_ref().and_then(|reg| {
-            let profiles = reg.list_profiles().ok()?;
-            let mut candidates: Vec<_> = profiles
-                .iter()
-                .filter(|p| p.id == draft_prof_id)
-                .cloned()
-                .collect();
-            for p in profiles {
-                if !candidates.iter().any(|c| c.id == p.id) {
-                    candidates.push(p);
-                }
-            }
-            for profile in candidates {
-                if local_only && !(profile.is_local && is_loopback_url(&profile.base_url)) {
-                    continue;
-                }
-                if !profile.is_local {
-                    let secret_key = profile_secret_key(&AiProfileLike::from(&profile));
-                    if vault.get(&secret_key).ok().flatten().is_none() {
-                        continue;
-                    }
-                }
-                let model = if profile.id == draft_prof_id && !draft_model.is_empty() {
-                    draft_model.clone()
-                } else {
-                    profile.name.clone()
-                };
-                let client: Result<Arc<dyn ChatComplete>, _> = match profile.api_style {
-                    ApiStyle::Chat => reg
-                        .chat_client(&profile.id, &model)
-                        .map(|c| Arc::new(c) as Arc<dyn ChatComplete>),
-                    ApiStyle::Responses => reg
-                        .responses_client(&profile.id, &model)
-                        .map(|c| Arc::new(c) as Arc<dyn ChatComplete>),
-                };
-                if let Ok(client) = client {
-                    let locality = if profile.is_local {
-                        TargetLocality::Local
-                    } else {
-                        TargetLocality::Remote
-                    };
-                    return Some((client, model, locality, reg.ai_policy_gate()));
-                }
-            }
-            None
-        });
-
-        let Some((client, model, locality, policy_gate)) = resolved else {
-            let now_ms = chrono::Local::now().timestamp_millis();
-            let msg = t(self.state.read(cx).language, StringKey::SetFerrisBlocked).to_owned();
-            self.push_info_toast(msg, now_ms, cx);
+        let Some(task) = self.drafting_model(cx) else {
             return;
         };
 
@@ -713,10 +653,9 @@ impl Shell {
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let cancel = CancellationToken::new();
         let cancel_guard = cancel.clone().drop_guard();
+        let policy_gate = self.services.ai_registry().ai_policy_gate();
         let work = runtime.spawn(async move {
-            let engine = DraftEngine::new(client, &model)
-                .with_ai_policy(policy_gate)
-                .with_target_locality(locality);
+            let engine = DraftEngine::for_task(&task, policy_gate);
             let mut on_delta = |chunk: &str| {
                 let _ = tx.send(chunk.to_owned());
             };

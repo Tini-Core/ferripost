@@ -1,97 +1,123 @@
-//! The AI stage loop: bounded extractive-summary housekeeping that respects
-//! `privacy.localOnly` and `pgp.aiPolicy`, scheduled through the two-lane
-//! resource gate so background work never jumps in front of the user.
-//! Review 4 fixes: the extractive summary runs OUTSIDE the global write
-//! transaction (P2 #19) and the loop is supervised (P1-14).
+//! The AI stage: works through the job queue, announces important mail and
+//! looks for sent mail that still waits for an answer.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use ferripost_core::{AppError, Lane, TwoLanePriorityGate};
+use ferripost_ai::queue::{CONCURRENCY, JobReport};
+use ferripost_core::{AppError, AppEvent, MessageId};
+use ferripost_db::repos;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::super::services::LiveAppServices;
-use super::{
-    AI_BATCH_LIMIT, AI_HOUSEKEEPING_INTERVAL, SUPERVISE_MIN_BACKOFF, setting_flag, supervise,
-};
+use super::{AI_POLL_INTERVAL, FOLLOWUP_SCAN_INTERVAL, SUPERVISE_MIN_BACKOFF, notify, supervise};
 
-/// One housekeeping pass: summarizes up to [`AI_BATCH_LIMIT`] unsummarized
-/// messages. The extractive summary is computed OUTSIDE the write
-/// transaction (P2 #19) — only the final `UPDATE` runs inside `db.write`.
-async fn ai_housekeeping_pass(
-    services: &Arc<LiveAppServices>,
-    gate: &Arc<TwoLanePriorityGate>,
-    cancel: &CancellationToken,
-) -> Result<(), AppError> {
-    let local_only = setting_flag(services, "privacy.localOnly");
-    let policy = services
-        .db()
-        .read(|conn| Ok(ferripost_ai::triage::pgp_ai_policy(conn)))
-        .unwrap_or(ferripost_core::AiPolicy::Off);
-    if local_only || policy == ferripost_core::AiPolicy::Off {
-        return Ok(());
-    }
-    let ids = services
-        .db()
-        .read(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT id FROM messages WHERE ai_summary IS NULL ORDER BY date DESC LIMIT ?1",
-            )?;
-            let rows = stmt.query_map([AI_BATCH_LIMIT], |row| row.get::<_, i64>(0))?;
-            rows.collect::<Result<Vec<_>, _>>()
-        })
-        .map_err(|_| AppError::Unavailable)?;
-    for id in ids {
-        if cancel.is_cancelled() {
-            return Err(AppError::Cancelled);
-        }
-        let Ok(_permit) = gate.acquire_lane(Lane::Background, cancel).await else {
-            break;
-        };
-        // P2 #19: load input and compute the summary OUTSIDE db.write.
-        let summary = services
-            .db()
-            .read(|conn| {
-                let input = ferripost_ai::triage::load_input(conn, id)
-                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
-                Ok(ferripost_ai::triage::extractive_summary(
-                    input.subject.as_deref(),
-                    Some(&input.body),
-                ))
-            })
-            .map_err(|_| AppError::Unavailable)?;
-        // Only the final UPDATE runs inside the write transaction.
-        services
-            .db()
-            .write(|tx| {
-                tx.execute(
-                    "UPDATE messages SET ai_summary = ?1 WHERE id = ?2",
-                    rusqlite::params![summary, id],
-                )?;
-                Ok(())
-            })
-            .map_err(|_| AppError::Unavailable)?;
-    }
-    Ok(())
+/// Syncing and showing mail come first after the start.
+const FIRST_FOLLOWUP_SCAN: Duration = Duration::from_secs(20);
+
+fn now_ms() -> i64 {
+    chrono::Local::now().timestamp_millis()
 }
 
-/// The AI stage loop. Supervised (P1-14): a transient error backs off and
-/// re-enters.
-pub(crate) async fn run_ai_loop(services: Arc<LiveAppServices>, cancel: CancellationToken) {
-    let gate = Arc::new(TwoLanePriorityGate::new(
-        ferripost_ai::resource_gate::LOCAL_LLM_POLICY,
-    ));
-    let mut backoff = SUPERVISE_MIN_BACKOFF;
+fn ai_enabled(services: &LiveAppServices) -> bool {
+    services
+        .db()
+        .read_err(|conn| repos::get_setting(conn, "ai.enabled"))
+        .is_ok_and(|value| value.as_deref() != Some("0"))
+}
+
+/// Shows and announces what a finished job changed.
+fn publish(services: &LiveAppServices, report: JobReport) {
+    if !report.annotated {
+        return;
+    }
+    if report.announce {
+        notify::announce_mail(services, report.message_id, now_ms());
+    }
+    notify::update_badge(services);
+    services.events().publish(AppEvent::AnnotationsChanged);
+    if report.moved
+        && let Ok(id) = MessageId::try_from(report.message_id)
+    {
+        // Wakes the sync, which carries out the move on the server.
+        services.events().publish(AppEvent::MessageChanged(id));
+    }
+}
+
+/// Adds jobs for new mail and works until none is due.
+pub(crate) async fn drain_queue(
+    services: &LiveAppServices,
+    cancel: &CancellationToken,
+) -> Result<(), AppError> {
+    let queue = services.ai_queue();
     loop {
-        if cancel.is_cancelled() {
-            return;
+        queue.discover(now_ms())?;
+        let workers = (0..CONCURRENCY).map(|_| async {
+            let mut worked = false;
+            while let Some(report) = queue.run_next(now_ms(), cancel).await? {
+                worked = true;
+                publish(services, report);
+            }
+            Ok::<_, AppError>(worked)
+        });
+        let worked = futures_util::future::try_join_all(workers).await?;
+        // Sorted mail can now be searched for appointments.
+        if cancel.is_cancelled() || !worked.contains(&true) {
+            return Ok(());
         }
-        let result = ai_housekeeping_pass(&services, &gate, &cancel).await;
-        if !supervise(&cancel, &mut backoff, "ai", result).await {
-            return;
+    }
+}
+
+/// The AI stage loop. A transient error backs off and re-enters.
+pub(crate) async fn run_ai_loop(services: Arc<LiveAppServices>, cancel: CancellationToken) {
+    let mut events = services.events().subscribe();
+    let mut backoff = SUPERVISE_MIN_BACKOFF;
+    let mut next_scan = Instant::now() + FIRST_FOLLOWUP_SCAN;
+    if let Err(error) = services.ai_queue().recover() {
+        eprintln!("ferripost ai: queue recovery failed: {error}");
+    }
+    notify::update_badge(&services);
+    while !cancel.is_cancelled() {
+        if ai_enabled(&services) {
+            let mut result = drain_queue(&services, &cancel).await;
+            if result.is_ok() && Instant::now() >= next_scan {
+                next_scan = Instant::now() + FOLLOWUP_SCAN_INTERVAL;
+                result = match services.ai_queue().scan_followups(now_ms(), &cancel).await {
+                    Ok(changed) => {
+                        if changed {
+                            services.events().publish(AppEvent::AnnotationsChanged);
+                        }
+                        Ok(())
+                    }
+                    // The next scan tries again; the queue has its own pause.
+                    Err(AppError::Unavailable) => Ok(()),
+                    Err(error) => Err(error),
+                };
+            }
+            if !supervise(&cancel, &mut backoff, "ai", result).await {
+                return;
+            }
         }
-        tokio::select! {
-            _ = cancel.cancelled() => return,
-            _ = tokio::time::sleep(AI_HOUSEKEEPING_INTERVAL) => {}
+        let poll = tokio::time::sleep(AI_POLL_INTERVAL);
+        tokio::pin!(poll);
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = &mut poll => break,
+                event = events.recv() => match event {
+                    // New bodies arrive with a folder; a mail read elsewhere
+                    // changes the badge.
+                    Ok(AppEvent::FolderChanged(_)) => {
+                        notify::update_badge(&services);
+                        break;
+                    }
+                    Ok(AppEvent::MessageChanged(_)) => notify::update_badge(&services),
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return,
+                },
+            }
         }
     }
 }

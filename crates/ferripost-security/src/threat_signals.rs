@@ -244,6 +244,16 @@ pub struct ThreatAssessment {
 }
 
 impl ThreatAssessment {
+    /// A decision model has not judged both questions yet.
+    pub fn needs_model_check(&self) -> bool {
+        self.phishing.model_score.is_none() || self.spam.model_score.is_none()
+    }
+
+    /// Spam or phishing at the highest level, backed by the model.
+    pub fn confirmed_by_model(&self) -> bool {
+        self.phishing.confirmed_by_model() || self.spam.confirmed_by_model()
+    }
+
     /// Combines local signals with a stored model verdict
     /// (`(model, phishing, spam)`).
     pub fn new(

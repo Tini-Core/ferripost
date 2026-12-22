@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ferripost_core::{
-    AccountId, AppError, AppServices, EventBus, FolderId, MessageId, SecurityService, SettingsKey,
-    SettingsValue,
+    AccountId, AppError, AppServices, EventBus, FolderId, Language, MessageId, SecurityService,
+    SettingsKey, SettingsValue,
 };
 use ferripost_db::DbHandle;
 use ferripost_db::repos;
@@ -30,8 +30,7 @@ use zeroize::Zeroizing;
 use crate::app::menus::key_bindings;
 use crate::app::runtime::{AppDataDirs, DB_KEY_LABEL, app_lock_manager};
 use crate::app::services::{
-    LiveAppServices, NotificationKind, gate_calendar_reminder, gate_notification,
-    load_or_create_db_key,
+    LiveAppServices, NotificationKind, gate_notification, load_or_create_db_key,
 };
 use crate::app::startup::{
     BackgroundStage, BackgroundStageId, SchedulerSnapshot, StartupBackgroundScheduler,
@@ -338,36 +337,62 @@ fn notification_gate_masks_mail_and_calendar_while_locked() -> Result<(), AppErr
     let (_services, lock, _db) = test_services(&dir)?;
 
     // Unlocked: content passes through for both kinds.
-    let mail = gate_notification(&lock, false, NotificationKind::Mail, "Subject", "Body");
+    let mail = gate_notification(
+        &lock,
+        Language::En,
+        false,
+        NotificationKind::Mail,
+        "Subject",
+        "Body",
+    );
     assert!(!mail.masked);
     assert_eq!(mail.title, "Subject");
-    let notice = ferripost_dav::calendar::ReminderNotice {
-        object_id: 1,
-        recurrence_id: None,
-        title: "Dentist".to_owned(),
-        body: "Tomorrow 10:00".to_owned(),
-        start_utc: 0,
-        all_day: false,
-        join_url: None,
-    };
-    let calendar = gate_calendar_reminder(&lock, false, &notice);
+    let calendar = gate_notification(
+        &lock,
+        Language::En,
+        false,
+        NotificationKind::Calendar,
+        "Dentist",
+        "Tomorrow 10:00",
+    );
     assert!(!calendar.masked);
     assert_eq!(calendar.title, "Dentist");
 
     // Locked mail and calendar reminders both use the placeholder.
     enable_lock(&lock)?;
     assert!(lock.is_locked());
-    let mail = gate_notification(&lock, false, NotificationKind::Mail, "Subject", "Body");
+    let mail = gate_notification(
+        &lock,
+        Language::En,
+        false,
+        NotificationKind::Mail,
+        "Subject",
+        "Body",
+    );
     assert!(mail.masked);
     assert_eq!(mail.title, "Ferripost");
-    let calendar = gate_calendar_reminder(&lock, false, &notice);
+    let calendar = gate_notification(
+        &lock,
+        Language::En,
+        false,
+        NotificationKind::Calendar,
+        "Dentist",
+        "Tomorrow 10:00",
+    );
     assert!(calendar.masked, "calendar reminders are masked too");
     assert_eq!(calendar.title, "Ferripost");
 
     // The hide-content setting masks even while unlocked.
     lock.unlock_with_password(Zeroizing::new("synthetic-password".to_owned()))?;
     assert!(!lock.is_locked());
-    let hidden = gate_notification(&lock, true, NotificationKind::Mail, "Subject", "Body");
+    let hidden = gate_notification(
+        &lock,
+        Language::En,
+        true,
+        NotificationKind::Mail,
+        "Subject",
+        "Body",
+    );
     assert!(hidden.masked);
     Ok(())
 }

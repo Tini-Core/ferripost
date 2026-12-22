@@ -17,8 +17,10 @@ pub mod embeddings;
 pub mod events;
 pub mod followups;
 pub mod providers;
+pub mod queue;
 pub mod resource_gate;
 pub mod rules;
+pub mod tasks;
 pub mod triage;
 pub mod untrusted;
 
@@ -35,9 +37,6 @@ pub trait EmbeddingService: Send + Sync {
 }
 pub trait AppleFmClient: AiProvider {
     fn available(&self) -> ServiceFuture<'_, bool>;
-}
-pub trait TriageService: Send + Sync {
-    fn classify(&self, message: MessageId) -> ServiceFuture<'_, ()>;
 }
 pub trait DraftService: Send + Sync {
     fn draft(&self, thread: ThreadKey, instructions: String) -> ServiceFuture<'_, DraftId>;

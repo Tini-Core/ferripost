@@ -7,7 +7,7 @@ use ferripost_db::repos::{self, CredentialType};
 use ferripost_security::{LockChanges, Reauth};
 use gpui::Context;
 use rusqlite::OptionalExtension;
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::Arc;
 use zeroize::Zeroizing;
 
 const THEMES: [(&str, Theme); 5] = [
@@ -262,13 +262,9 @@ impl Shell {
                     state.pgp_ai_policy = 0;
                     state.pgp_key_lookup = 0;
                 }
-                view.registry = Some(Arc::new(
-                    ferripost_ai::providers::registry::ProfileRegistry::new(
-                        services.db().clone(),
-                        services.vault().clone(),
-                        Arc::new(AtomicBool::new(state.local_only)),
-                    ),
-                ));
+                let registry = services.ai_registry();
+                registry.set_local_only(state.local_only);
+                view.registry = Some(Arc::clone(registry));
             }
             for preset in ORG_CONFIG.encryption.presets() {
                 if ORG_CONFIG.encryption.manages(preset.key())

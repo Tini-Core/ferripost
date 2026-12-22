@@ -43,7 +43,7 @@ impl gpui::EventEmitter<MessageBoxEvent> for MessageBox {}
 
 /// An invitation summary slot above the body (the interactive cards land in
 /// a later wave).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct InvitationSummary {
     pub title: String,
     pub when: String,
@@ -51,7 +51,7 @@ pub struct InvitationSummary {
 }
 
 /// An event-suggestion summary slot above the body.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct EventSuggestionSummary {
     pub title: String,
     pub when: String,
@@ -61,7 +61,7 @@ pub struct EventSuggestionSummary {
 ///
 /// The defaults are the safe ones: remote images blocked, tracking parameters
 /// stripped, text scale 1.0.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct MessageData {
     pub id: i64,
     pub from_name: Option<String>,

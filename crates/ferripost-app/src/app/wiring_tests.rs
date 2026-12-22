@@ -1046,3 +1046,36 @@ fn ferris_cancel_ask_drops_task(cx: &mut TestAppContext) {
         assert!(shell.ferris_task.is_none(), "ferris_task dropped");
     });
 }
+
+/// Every sync reloads the open thread. A reply that is being written must
+/// survive that, whether or not the thread itself changed.
+#[gpui::test]
+fn a_background_refresh_keeps_the_open_reply(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (services, _lock, db) = test_services(&dir).expect("services");
+    seed_mail(&db).expect("seed");
+    let (shell, cx) = test_shell(cx, services);
+    cx.run_until_parked();
+    shell.update(cx, |shell, cx| {
+        shell.open_inline_reply_for_thread("thread-1", crate::composer::ReplyMode::Reply, cx);
+    });
+    let (sheet, card) = shell.read_with(cx, |shell, cx| {
+        let sheet = shell.email_sheet.clone();
+        let card = sheet.read(cx).reply_card().expect("open reply");
+        (sheet, card)
+    });
+    let refresh = |cx: &mut gpui::VisualTestContext| {
+        shell.update(cx, |shell, cx| shell.load_mailbox(cx));
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, cx| {
+            let reply = shell.email_sheet.read(cx).reply_card();
+            assert_eq!(reply, Some(card.clone()));
+            assert_eq!(shell.inline_reply_thread.as_deref(), Some("thread-1"));
+            shell.email_sheet.clone()
+        })
+    };
+    assert_eq!(refresh(cx), sheet, "nothing changed, nothing is rebuilt");
+    db.write(|tx| tx.execute("UPDATE messages SET subject = 'New subject'", []))
+        .expect("change");
+    assert_ne!(refresh(cx), sheet);
+}

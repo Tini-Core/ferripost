@@ -12,6 +12,7 @@ use crate::shell::Shell;
 use ferripost_core::i18n::{StringKey, t};
 use ferripost_core::{AppEvent, MessageId};
 use ferripost_db::repos;
+use ferripost_security::ThreatLevel;
 use gpui::{AppContext, Context};
 use rusqlite::{OptionalExtension, params};
 use std::collections::HashSet;
@@ -27,6 +28,23 @@ fn recipient(value: repos::Recipient) -> Recipient {
         address: value.address,
     }
 }
+/// Everything the look of an open thread depends on.
+type ReaderLook = (
+    crate::theme::Theme,
+    crate::theme::Mode,
+    ferripost_core::Language,
+    Mbox,
+);
+
+/// The thread in the reader with the data that it was built from.
+#[derive(PartialEq)]
+pub(crate) struct ShownThread {
+    key: String,
+    subject: String,
+    messages: Vec<MessageData>,
+    look: ReaderLook,
+}
+
 impl Shell {
     pub(crate) fn connect_mailbox(&mut self, cx: &mut Context<Self>) {
         cx.subscribe(&self.inbox_list, |shell, _, event, cx| match event {
@@ -309,7 +327,7 @@ impl Shell {
                 let strip_tracking = shell.settings.read(cx).state.strip_tracking;
                 let overlay_active = shell.overlay_active(cx);
                 let text_scale = shell.state.read(cx).text_scale;
-                let messages = rows
+                let messages: Vec<MessageData> = rows
                     .into_iter()
                     .map(|(row, attachments, header_row, meta, threat, in_inbox)| {
                         let to: Vec<Recipient> = row.to.into_iter().map(recipient).collect();
@@ -364,7 +382,29 @@ impl Shell {
                         }
                     })
                     .collect();
-                shell.display_thread(subject, messages, cx);
+                shell.check_open_threats(&messages);
+                // Every sync reloads the open thread. Its reply card moves
+                // along, and nothing is rebuilt while nothing changed.
+                let refreshed = shell
+                    .shown_thread
+                    .as_ref()
+                    .is_some_and(|shown| shown.key == key);
+                let shown = ShownThread {
+                    key: key.clone(),
+                    subject: subject.clone(),
+                    messages: messages.clone(),
+                    look: shell.reader_look(cx),
+                };
+                if shell.shown_thread.as_ref() != Some(&shown) {
+                    let reply = refreshed
+                        .then(|| shell.email_sheet.read(cx).reply_card())
+                        .flatten();
+                    shell.display_thread(subject, messages, cx);
+                    shell
+                        .email_sheet
+                        .update(cx, |sheet, cx| sheet.set_reply_card(reply, cx));
+                    shell.shown_thread = Some(shown);
+                }
                 let suggested = suggestion.map(|s| SuggestedTask {
                     label: s.label,
                     due: s.due,
@@ -373,7 +413,9 @@ impl Shell {
                 shell
                     .email_sheet
                     .update(cx, |sheet, cx| sheet.set_suggested_task(suggested, cx));
-                if has_saved_draft {
+                if refreshed {
+                    // An open reply stays as the user left it.
+                } else if has_saved_draft {
                     shell.open_inline_reply_for_thread(&key, crate::composer::ReplyMode::Reply, cx);
                 } else {
                     shell.inline_reply_thread = None;
@@ -646,12 +688,56 @@ impl Shell {
         }
     }
 
+    fn reader_look(&self, cx: &gpui::App) -> ReaderLook {
+        let state = self.state.read(cx);
+        let mailbox = self.inbox_list.read(cx).mbox;
+        (state.theme, state.mode, state.language, mailbox)
+    }
+
+    /// When the local rules find an open mail suspicious, the decision model
+    /// gives a second opinion, once per mail.
+    fn check_open_threats(&mut self, messages: &[MessageData]) {
+        let open: Vec<i64> = messages
+            .iter()
+            .filter(|message| {
+                message.threat.as_ref().is_some_and(|threat| {
+                    threat.needs_model_check()
+                        && (threat.phishing.level != ThreatLevel::Clear
+                            || threat.spam.level != ThreatLevel::Clear)
+                })
+            })
+            .map(|message| message.id)
+            .filter(|id| self.threat_checks.insert(*id))
+            .collect();
+        let Some(runtime) = self.services.tokio().filter(|_| !open.is_empty()) else {
+            return;
+        };
+        let services = Arc::clone(&self.services);
+        runtime.spawn(async move {
+            let cancel = tokio_util::sync::CancellationToken::new();
+            let mut changed = false;
+            for id in open {
+                let now = chrono::Local::now().timestamp_millis();
+                // Without an answer the verdict of the rules stands.
+                changed |= services
+                    .ai_queue()
+                    .check_threats(id, now, &cancel)
+                    .await
+                    .unwrap_or(false);
+            }
+            if changed {
+                services.events().publish(AppEvent::AnnotationsChanged);
+            }
+        });
+    }
+
     fn display_thread(
         &mut self,
         subject: String,
         messages: Vec<MessageData>,
         cx: &mut Context<Self>,
     ) {
+        self.shown_thread = None;
         let state = self.state.read(cx);
         let env = ReaderEnv::new(state.theme, state.mode, state.language);
         let mbox = match self.inbox_list.read(cx).mbox {

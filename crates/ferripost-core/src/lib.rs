@@ -39,6 +39,11 @@ pub enum AppEvent {
     AccountChanged(AccountId),
     FolderChanged(FolderId),
     MessageChanged(MessageId),
+    /// Background AI stored a new annotation, suggestion or waiting mail.
+    /// Nothing changed on the server, so this never triggers a sync.
+    AnnotationsChanged,
+    /// The user clicked the notification of this thread.
+    OpenThread(String),
     CalendarChanged(CalendarId),
     /// A sync may also create or remove entire calendar collections.
     CalendarsRefreshed,

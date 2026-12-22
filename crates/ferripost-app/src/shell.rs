@@ -268,6 +268,10 @@ pub struct Shell {
     /// Subscription to the current `EmailSheet` entity.
     pub(crate) email_sheet_subscription: Option<gpui::Subscription>,
     /// Active inline reply card metadata (`EmailSheet` reply slot).
+    /// What the reader shows, so a background refresh leaves it alone.
+    pub(crate) shown_thread: Option<crate::app::mailbox::ShownThread>,
+    /// Messages the decision model was already asked about.
+    pub(crate) threat_checks: std::collections::HashSet<i64>,
     pub(crate) inline_reply_thread: Option<String>,
     pub(crate) inline_reply_account: Option<i64>,
     pub(crate) inline_reply_subscription: Option<gpui::Subscription>,
@@ -426,6 +430,8 @@ impl Shell {
             observed_editor: None,
             active_folder_id: None,
             email_sheet_subscription: None,
+            shown_thread: None,
+            threat_checks: std::collections::HashSet::new(),
             inline_reply_thread: None,
             inline_reply_account: None,
             inline_reply_subscription: None,

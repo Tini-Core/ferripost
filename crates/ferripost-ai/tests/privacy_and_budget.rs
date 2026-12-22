@@ -22,8 +22,8 @@ use ferripost_ai::providers::{
     LlmRequest, LlmResult, LocalOnlyGate, ProfilePreset, ProtectedMailClass, ProviderError,
     ResponsesProvider, TargetLocality,
 };
-use ferripost_ai::triage::models::{ChatComplete, ClassicJsonModel};
-use ferripost_ai::triage::{PGP_AI_POLICY_KEY, TriageServiceImpl};
+use ferripost_ai::tasks::ResolvedTask;
+use ferripost_ai::triage::{ChatComplete, PGP_AI_POLICY_KEY, TriageEngine, run_triage};
 use ferripost_core::{AccountId, AppError, MessageId, ServiceFuture, ThreadKey};
 use ferripost_db::DbHandle;
 use ferripost_db::repos::settings_ai;
@@ -32,6 +32,19 @@ use rusqlite::params;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
+
+/// A provider outside this computer.
+fn remote_profile() -> AiProfile {
+    AiProfile {
+        id: "p_remote".into(),
+        name: "Remote".into(),
+        base_url: "https://api.example.invalid/v1".into(),
+        api_style: ApiStyle::Chat,
+        is_local: false,
+        preset: ProfilePreset::Custom,
+        managed: false,
+    }
+}
 
 /// Recording chat backend that counts every invocation and fails closed if any
 /// disallowed protected mail ever reaches it.
@@ -253,9 +266,15 @@ async fn p0_1_chat_drafts_triage_embeddings_never_dispatch_protected_mail_to_rem
 
             // 3. Triage (remote model): MUST deny and make 0 calls to backend.
             let triage_backend = Arc::new(RecordingChat::new());
-            let triage_model = Arc::new(ClassicJsonModel::new(triage_backend.clone(), "m"));
-            let triage_service = TriageServiceImpl::new(Arc::clone(&db), triage_model, false);
-            let res = triage_service.classify_message(message_id, &cancel).await;
+            let engine = TriageEngine::Models {
+                decision: None,
+                text: Some(ResolvedTask {
+                    profile: remote_profile(),
+                    model: "m".to_owned(),
+                    client: triage_backend.clone(),
+                }),
+            };
+            let res = run_triage(&db, &engine, message_id.0.get(), &cancel).await;
             assert!(
                 matches!(res, Err(AppError::PolicyDenied)),
                 "triage must deny policy={policy} encrypted={encrypted} sig={signature:?}"
@@ -301,17 +320,8 @@ async fn p0_1_off_policy_blocks_local_embeddings_and_provider_dispatch_too() {
 
     // Direct provider dispatch enforces AiPolicyGate inside secure_endpoint
     // even if a caller passes TargetLocality::Local for a remote HTTPS host.
-    let remote_profile = AiProfile {
-        id: "p_remote".into(),
-        name: "Remote".into(),
-        base_url: "https://api.example.invalid/v1".into(),
-        api_style: ApiStyle::Chat,
-        is_local: false,
-        preset: ProfilePreset::Custom,
-        managed: false,
-    };
     let chat = ChatCompletionsProvider::new(
-        remote_profile.clone(),
+        remote_profile().clone(),
         None,
         LocalOnlyGate::new(Arc::new(AtomicBool::new(false))),
     )
@@ -325,7 +335,7 @@ async fn p0_1_off_policy_blocks_local_embeddings_and_provider_dispatch_too() {
     assert!(matches!(res, Err(ProviderError::PolicyDenied(_))));
 
     let responses = ResponsesProvider::new(
-        remote_profile,
+        remote_profile(),
         None,
         LocalOnlyGate::new(Arc::new(AtomicBool::new(false))),
     )

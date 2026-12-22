@@ -879,35 +879,16 @@ impl Shell {
             });
             return;
         };
-        let (prof_id, model) = {
-            let tm = &self.settings.read(cx).task_models;
-            if !tm.draft_profile.is_empty() && !tm.draft_model.is_empty() {
-                (tm.draft_profile.clone(), tm.draft_model.clone())
-            } else {
-                (tm.triage_profile.clone(), tm.triage_model.clone())
-            }
-        };
         let settings = self.settings.clone();
         let work = rt.spawn(async move {
-            let prof = reg.get_profile(&prof_id).ok()??;
-            let key = reg.api_key_for(&prof.id).ok()?;
-            let locality = if prof.is_local {
-                ferripost_ai::providers::TargetLocality::Local
-            } else {
-                ferripost_ai::providers::TargetLocality::Remote
-            };
-            let client = ChatCompletionsProvider::new(prof, key, reg.local_only_gate())
-                .ok()?
-                .with_ai_policy(reg.ai_policy_gate());
-            ferripost_ai::rules::draft_rule(
-                &client,
-                &model,
-                &prompt,
-                locality,
-                &CancellationToken::new(),
-            )
-            .await
-            .ok()
+            use ferripost_ai::tasks::{AiTask, resolve_decision, resolve_task};
+            let lane = ferripost_core::Lane::Foreground;
+            let text = resolve_task(&reg, AiTask::Draft, lane).ok()?.ok()?;
+            let ai_conditions = resolve_decision(&reg, lane).ok()?.is_some();
+            let cancel = CancellationToken::new();
+            ferripost_ai::rules::draft_rule(reg.db(), &text, &prompt, ai_conditions, &cancel)
+                .await
+                .ok()
         });
         cx.spawn(async move |_, cx| {
             let res = work.await.ok().flatten();

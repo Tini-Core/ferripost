@@ -115,7 +115,7 @@ pub enum SignatureState {
 }
 
 /// OpenPGP / S/MIME state of a message (ref: `MessageSecurityInfo`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EncryptionInfo {
     pub format: CryptoFormat,
     pub encrypted: bool,

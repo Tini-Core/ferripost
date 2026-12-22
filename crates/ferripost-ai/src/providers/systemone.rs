@@ -321,6 +321,12 @@ impl SystemOneClient {
         self
     }
 
+    /// Uses this gate, shared with the other clients of the same server.
+    pub fn with_gate(mut self, gate: Option<Arc<TwoLaneResourceGate>>) -> Self {
+        self.gate = gate;
+        self
+    }
+
     /// Attaches a live [`AiPolicyGate`] evaluated before every request.
     pub fn with_ai_policy(mut self, ai_policy: AiPolicyGate) -> Self {
         self.ai_policy = ai_policy;
@@ -627,6 +633,12 @@ fn parse_answer(raw: &Value) -> Option<Answer> {
         }
         _ => None,
     }
+}
+
+/// The model is missing or cannot decide this at all: a setup problem that a
+/// retry does not solve. The caller then works without the decision model.
+pub fn is_decision_config_error(error: &ProviderError) -> bool {
+    matches!(error.status(), Some(400 | 404))
 }
 
 /// Response helpers (ref: `noulOf`/`scoreOf`/`choiceOf`).

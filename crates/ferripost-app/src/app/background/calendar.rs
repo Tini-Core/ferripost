@@ -9,8 +9,9 @@ use std::sync::Arc;
 use ferripost_core::AppError;
 use tokio_util::sync::CancellationToken;
 
-use super::super::services::LiveAppServices;
-use super::{REMINDER_TICK_INTERVAL, SUPERVISE_MIN_BACKOFF, hide_content_setting, supervise};
+use super::super::services::{LiveAppServices, NotificationKind};
+use super::{REMINDER_TICK_INTERVAL, SUPERVISE_MIN_BACKOFF, notify, supervise};
+use ferripost_macos::notifications::NativeNotification;
 
 /// Syncs all configured CalDAV accounts: push pending ops, then pull
 /// changes (P1-16). Accounts without stored credentials are skipped
@@ -129,10 +130,16 @@ pub(crate) async fn run_calendar_loop(services: Arc<LiveAppServices>, cancel: Ca
         if let Ok(notices) = tick_result {
             for notice in &notices {
                 // Ignore an unavailable sink (unbundled dev run).
-                let _ = services.deliver_calendar_reminder(
-                    &format!("ferripost-reminder-{}", notice.object_id),
-                    hide_content_setting(&services),
-                    notice,
+                let _ = services.deliver_notification(
+                    NotificationKind::Calendar,
+                    notify::hides_content(&services),
+                    NativeNotification {
+                        id: format!("ferripost-reminder-{}", notice.object_id),
+                        title: notice.title.clone(),
+                        body: notice.body.clone(),
+                        sound: true,
+                        ..NativeNotification::default()
+                    },
                 );
             }
         }

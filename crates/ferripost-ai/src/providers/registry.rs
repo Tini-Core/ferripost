@@ -160,6 +160,11 @@ impl ProfileRegistry {
             .map_err(Self::map_err)
     }
 
+    /// The database that holds the profiles and task settings.
+    pub fn db(&self) -> &Arc<DbHandle> {
+        &self.db
+    }
+
     pub fn local_only(&self) -> bool {
         self.local_only.load(Ordering::SeqCst)
     }

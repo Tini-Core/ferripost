@@ -58,8 +58,16 @@ pub enum Language {
     De,
     En,
 }
+impl Language {
+    pub fn pick<T>(self, de: T, en: T) -> T {
+        match self {
+            Self::De => de,
+            Self::En => en,
+        }
+    }
+}
 
-#[derive(Debug, Error)]
+#[derive(Debug, Error, PartialEq, Eq)]
 #[error("{en}")]
 pub struct UserFacingError {
     pub de: String,
@@ -74,7 +82,7 @@ impl UserFacingError {
     }
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, Error, PartialEq, Eq)]
 pub enum AppError {
     #[error(transparent)]
     User(#[from] UserFacingError),

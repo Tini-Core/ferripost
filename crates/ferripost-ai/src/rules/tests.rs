@@ -359,3 +359,22 @@ fn rules_service_trait_runs_ingest() {
         })
         .expect("assert");
 }
+
+#[test]
+fn drafted_rules_use_the_keys_that_the_engine_reads() {
+    let prompt = draft_prompt(OutputLanguage::English, true);
+    let start = prompt.find('{').expect("example");
+    let example: serde_json::Value =
+        serde_json::from_str(crate::triage::extract_json_slice(&prompt[start..]).expect("json"))
+            .expect("valid example");
+    let draft = parse_draft(&example).expect("rule");
+    let found = &draft.definition.match_;
+    assert_eq!(found.from_domain, ["example.com"]);
+    assert_eq!(found.list_unsubscribe, Some(true));
+    assert_eq!(found.max_priority, Some(5));
+    assert!(draft.definition.actions.create_task);
+
+    let mut unknown = example;
+    unknown["rule"]["actions"]["setCategory"] = "important".into();
+    assert!(parse_draft(&unknown).is_err());
+}
