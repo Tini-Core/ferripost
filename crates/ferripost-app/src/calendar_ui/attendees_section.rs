@@ -134,7 +134,7 @@ pub fn render_attendees_section(
         .children(invitation.map(|link| {
             render_inline_rsvp(editor, link.invitation_id, link.partstat.as_deref(), cx)
         }))
-        .children(render_availability_strip(editor, env, cx))
+        .children(render_availability_strip(editor, editor.look(), cx))
 }
 
 fn guest_row(

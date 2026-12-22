@@ -322,10 +322,10 @@ fn busy_times(conn: &Connection, start: i64, end: i64) -> Vec<(i64, i64)> {
     let input = itip::SelfBusyInput {
         range_start: start,
         range_end: end,
-        calendar_ids: None,
         exclude_object_id: None,
     };
-    itip::self_busy(conn, &input, &mine, chrono::Utc::now().timestamp_millis())
+    itip::self_busy(conn, &input, &mine)
+        .unwrap_or_default()
         .into_iter()
         .map(|busy| (busy.start_utc, busy.end_utc))
         .collect()

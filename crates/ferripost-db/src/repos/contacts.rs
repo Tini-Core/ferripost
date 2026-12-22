@@ -95,37 +95,74 @@ fn escape_like(query: &str) -> String {
     out
 }
 
-/// Suggest contacts for the recipient field. Matches address or display
-/// name with SQL `LIKE` wildcards escaped. Own account addresses never
-/// appear. Ranked by sent-first, then weight, then recency.
+/// People for the recipient field, found by name or address: first those the
+/// user has mailed with, then the address books. The user's own addresses never
+/// appear.
 pub fn suggest_contacts(
     db: &Connection,
     query: &str,
     limit: usize,
 ) -> Result<Vec<ContactSuggestion>> {
-    let escaped = escape_like(&query.to_lowercase());
-    let like = format!("%{escaped}%");
-    let mut stmt = db.prepare(
-        "SELECT cs.addr AS addr, max(cs.display_name) AS name,
-                sum(cs.sent_count * 3 + cs.received_count) AS weight,
-                max(coalesce(cs.last_interaction, 0)) AS latest
-         FROM contact_stats cs
-         JOIN accounts own_account ON own_account.id = cs.account_id
-         WHERE cs.addr <> lower(own_account.email)
-           AND (cs.addr LIKE ?1 ESCAPE '\\' OR lower(coalesce(cs.display_name, '')) LIKE ?1 ESCAPE '\\')
-         GROUP BY cs.addr
-         ORDER BY (sum(cs.sent_count) > 0) DESC, weight DESC, latest DESC
-         LIMIT ?2",
-    )?;
-    let rows = stmt
-        .query_map(params![like, limit as i64], |r| {
-            Ok(ContactSuggestion {
-                addr: r.get(0)?,
-                name: r.get(1)?,
-            })
-        })?
+    let escaped = escape_like(&query.trim().to_lowercase());
+    let suggestion = |row: &rusqlite::Row<'_>| {
+        Ok(ContactSuggestion {
+            addr: row.get(0)?,
+            name: row.get(1)?,
+        })
+    };
+    let mut found = db
+        .prepare(
+            "SELECT cs.addr,
+                    coalesce(max(cs.display_name),
+                             (SELECT c.full_name FROM dav_contact_emails e
+                              JOIN dav_contacts c ON c.id = e.contact_id
+                              WHERE e.email = cs.addr AND c.full_name NOT IN ('', e.email)
+                              ORDER BY c.updated_at DESC LIMIT 1))
+             FROM contact_stats cs
+             JOIN accounts own_account ON own_account.id = cs.account_id
+             WHERE cs.addr <> lower(own_account.email)
+               AND (cs.addr LIKE ?1 ESCAPE '\\'
+                    OR lower(coalesce(cs.display_name, '')) LIKE ?1 ESCAPE '\\')
+             GROUP BY cs.addr
+             ORDER BY (sum(cs.sent_count) > 0) DESC,
+                      sum(cs.sent_count * 3 + cs.received_count) DESC,
+                      max(coalesce(cs.last_interaction, 0)) DESC
+             LIMIT ?2",
+        )?
+        .query_map(params![format!("%{escaped}%"), limit as i64], suggestion)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
+    if escaped.is_empty() || found.len() >= limit {
+        return Ok(found);
+    }
+    let known: Vec<&str> = found.iter().map(|contact| contact.addr.as_str()).collect();
+    let from_books = db
+        .prepare(
+            "SELECT e.email, nullif(nullif(c.full_name, ''), e.email)
+             FROM dav_contact_emails e
+             JOIN dav_contacts c ON c.id = e.contact_id
+             JOIN addressbooks b ON b.id = c.addressbook_id
+             WHERE b.enabled = 1
+               AND (e.email LIKE ?1 ESCAPE '\\' OR c.search_text LIKE ?1 ESCAPE '\\')
+               AND e.email NOT IN (SELECT value FROM json_each(?3))
+               AND e.email NOT IN (SELECT lower(email) FROM accounts)
+             GROUP BY e.email
+             ORDER BY (e.email LIKE ?2 ESCAPE '\\' OR c.search_text LIKE ?2 ESCAPE '\\'
+                       OR c.search_text LIKE '% ' || ?2 ESCAPE '\\') DESC,
+                      max(e.pref) DESC, c.full_name COLLATE NOCASE, e.email
+             LIMIT ?4",
+        )?
+        .query_map(
+            params![
+                format!("%{escaped}%"),
+                format!("{escaped}%"),
+                serde_json::json!(known).to_string(),
+                (limit - found.len()) as i64
+            ],
+            suggestion,
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    found.extend(from_books);
+    Ok(found)
 }
 
 /// True when the address is a known contact (has any interaction).

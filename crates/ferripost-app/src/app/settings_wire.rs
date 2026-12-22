@@ -566,7 +566,7 @@ impl Shell {
                                 shell.push_info_toast(text, now, cx);
                                 None
                             }
-                            Ok(Err(problem)) => Some(problem),
+                            Ok(Err(error)) => Some(super::caldav::describe_dav_error(lang, &error)),
                             Err(_) => Some(t(lang, StringKey::SyncFailed).to_owned()),
                         };
                         shell.settings.update(cx, |view, cx| {
@@ -624,21 +624,21 @@ impl Shell {
             SettingsAction::SetCardDavSync {
                 account_id,
                 enabled,
-            } => {
-                let _ = self.services.db().write(|tx| {
-                    card_repo::set_contacts_sync(tx, account_id, enabled)
-                        .map_err(|_| rusqlite::Error::InvalidQuery)
-                });
-            }
+            } => self.set_contacts_sync(account_id, enabled, cx),
 
             SettingsAction::SetAddressBookEnabled {
                 addressbook_id,
                 enabled,
             } => {
-                let _ = self.services.db().write(|tx| {
+                let saved = self.services.db().write(|tx| {
                     card_repo::set_addressbook_enabled(tx, addressbook_id, enabled)
                         .map_err(|_| rusqlite::Error::InvalidQuery)
                 });
+                match saved {
+                    Ok(()) => self.services.calendar_sync.request(),
+                    Err(_) => self.read_failed(cx),
+                }
+                self.hydrate_settings_panels(cx);
             }
 
             SettingsAction::SetTasksSyncCalendar { calendar_id } => {

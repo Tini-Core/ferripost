@@ -1,13 +1,13 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::{Mode, Theme};
 use chrono::{Local, NaiveDate, TimeZone};
 use ferripost_core::{Language, MeetingRoom};
 use ferripost_dav::itip::{
-    DeliveryChannel, DeliveryState, EventInvitationLink, EventSchedulingInfo, GuestDelivery,
+    self, DeliveryChannel, DeliveryState, EventInvitationLink, EventSchedulingInfo, GuestDelivery,
 };
-use gpui::TestAppContext;
+use gpui::{Task, TestAppContext};
 
 use super::*;
 use crate::reader::ReaderEnv;
@@ -38,6 +38,22 @@ fn base_form() -> EventForm {
         rec_custom: None,
         alarm: AlarmChoice::Minutes(15),
         transparency: Transparency::Opaque,
+    }
+}
+
+fn own_scheduling_info() -> EventSchedulingInfo {
+    EventSchedulingInfo {
+        account_id: 1,
+        server_sends: false,
+        server_host: None,
+        own_address: Some("me@example.invalid".into()),
+        my_addresses: ["me@example.invalid".to_owned()].into(),
+        organizer_is_me: true,
+        send_waiting: false,
+        delivery: Vec::new(),
+        answers: Vec::new(),
+        proposals: Vec::new(),
+        invitation: None,
     }
 }
 
@@ -155,13 +171,6 @@ fn organizer_tools_send_preview_role_toggle_tally_and_prompts(cx: &mut TestAppCo
     view.update(cx, |ed, cx| {
         ed.set_scheduling_info(
             Some(EventSchedulingInfo {
-                account_id: 1,
-                server_sends: false,
-                server_host: None,
-                own_address: Some("me@example.invalid".into()),
-                my_addresses: ["me@example.invalid".to_owned()].into(),
-                organizer_is_me: true,
-                send_waiting: false,
                 delivery: vec![GuestDelivery {
                     uid: "u1".into(),
                     recipient: "bob@example.invalid".into(),
@@ -174,9 +183,7 @@ fn organizer_tools_send_preview_role_toggle_tally_and_prompts(cx: &mut TestAppCo
                     updated_at: 1000,
                     reminded_at: None,
                 }],
-                answers: Vec::new(),
-                proposals: Vec::new(),
-                invitation: None,
+                ..own_scheduling_info()
             }),
             cx,
         );
@@ -187,16 +194,7 @@ fn organizer_tools_send_preview_role_toggle_tally_and_prompts(cx: &mut TestAppCo
             }],
             cx,
         );
-        ed.set_availability(
-            vec![PersonAvailability {
-                email: "me@example.invalid".into(),
-                label: "me".into(),
-                is_self: true,
-                status: AvailabilityStatus::Ok,
-                busy: Vec::new(),
-            }],
-            cx,
-        );
+        ed.set_busy_loader(Rc::new(|_, _| Task::ready(Ok(BusyTimes::default()))), cx);
     });
     cx.run_until_parked();
 
@@ -279,4 +277,72 @@ fn inline_rsvp_shows_for_foreign_invitation_event(cx: &mut TestAppContext) {
     cx.simulate_click(yes.center(), gpui::Modifiers::default());
     cx.run_until_parked();
     assert_eq!(clicked.get(), Some(RsvpPartstat::Accepted));
+}
+
+#[gpui::test]
+fn the_strip_asks_again_for_new_guests_and_finds_a_time_for_all(cx: &mut TestAppContext) {
+    let guest = |email: &str| CalendarAttendee::new(email.to_owned(), None);
+    let guests = vec![guest("Me@example.invalid"), guest("Alice@example.invalid")];
+    let mut form = base_form();
+    form.start_time = "09:00".into();
+    form.end_time = "09:30".into();
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        EventEditor::new(
+            test_env(),
+            form,
+            base_calendars(),
+            guests,
+            None,
+            false,
+            false,
+            true,
+            cx,
+        )
+    });
+    let asked: Rc<RefCell<Vec<BusyQuery>>> = Rc::default();
+    let log = asked.clone();
+    view.update(cx, |editor, cx| {
+        editor.set_scheduling_info(Some(own_scheduling_info()), cx);
+        editor.set_busy_loader(
+            Rc::new(move |query, _| {
+                log.borrow_mut().push(query.clone());
+                // Alice is never free in the first two days; nobody knows about Bob.
+                let alice = itip::BusyInterval {
+                    start_utc: query.start_utc,
+                    end_utc: query.start_utc + 48 * 3_600_000,
+                    busy_type: itip::BusyType::Busy,
+                };
+                Task::ready(Ok(BusyTimes {
+                    own: Vec::new(),
+                    guests: [("alice@example.invalid".to_owned(), vec![alice])].into(),
+                }))
+            }),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(asked.borrow().len(), 1);
+    assert_eq!(asked.borrow()[0].guests, ["alice@example.invalid"]);
+    assert!(cx.debug_bounds("fb-alice@example.invalid").is_some());
+    assert!(cx.debug_bounds("fb-me@example.invalid").is_none());
+
+    view.update(cx, |editor, cx| {
+        editor.attendees.push(guest("bob@example.invalid"));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(asked.borrow().len(), 2);
+
+    let button = cx.debug_bounds("fb-next-slot").expect("button");
+    cx.simulate_click(button.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    let form = view.read_with(cx, |editor, _| editor.form().clone());
+    let today = chrono::Local::now().date_naive();
+    assert!(form.start_date >= today + chrono::Duration::days(2));
+    assert_eq!(
+        (form.start_time.as_str(), form.end_time.as_str()),
+        ("08:00", "08:30")
+    );
+    // Bob could not be considered.
+    assert!(cx.debug_bounds("fb-note").is_some());
 }

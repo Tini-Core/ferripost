@@ -479,12 +479,7 @@ pub enum ContactsError {
     Json(#[from] serde_json::Error),
 }
 
-/// Upsert a parsed contact into `dav_contacts` + `dav_contact_emails`.
-///
-/// Atomicity (P1 #25): the contact upsert (`RETURNING id`) and the normalized
-/// email index delete/rebuild happen in ONE SQLite transaction — a failure
-/// midway through the email replacement rolls back the whole write, never
-/// leaving stale or missing suggestions.
+/// Stores a contact and the index of its addresses. Belongs into a transaction.
 pub fn upsert_contact(
     db: &Connection,
     addressbook_id: i64,
@@ -499,8 +494,8 @@ pub fn upsert_contact(
     let phones_json = serde_json::to_string(&card.phones)?;
     let search_text = format!(
         "{} {} {}",
-        card.full_name.to_ascii_lowercase(),
-        card.org.as_deref().unwrap_or("").to_ascii_lowercase(),
+        card.full_name.to_lowercase(),
+        card.org.as_deref().unwrap_or("").to_lowercase(),
         card.emails
             .iter()
             .map(|e| e.value.as_str())
@@ -508,8 +503,7 @@ pub fn upsert_contact(
             .join(" ")
     );
     let stripped = raw_vcard.map(strip_binary_properties);
-    let tx = db.unchecked_transaction()?;
-    let id: i64 = tx.query_row(
+    let id: i64 = db.query_row(
         "INSERT INTO dav_contacts (addressbook_id, href, etag, uid, full_name, given_name, family_name, org, emails, phones, search_text, raw_vcard, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(addressbook_id, href) DO UPDATE SET
@@ -536,21 +530,14 @@ pub fn upsert_contact(
         ],
         |r| r.get(0),
     )?;
-    // Refresh the normalized email index — same transaction.
-    tx.execute("DELETE FROM dav_contact_emails WHERE contact_id = ?1", [id])?;
+    db.execute("DELETE FROM dav_contact_emails WHERE contact_id = ?1", [id])?;
     for email in &card.emails {
-        tx.execute(
+        db.execute(
             "INSERT OR IGNORE INTO dav_contact_emails (contact_id, email, pref) VALUES (?1, ?2, ?3)",
             params![id, email.value, email.pref as i64],
         )?;
     }
-    tx.commit()?;
     Ok(id)
-}
-
-pub fn delete_contact(db: &Connection, id: i64) -> Result<(), ContactsError> {
-    db.execute("DELETE FROM dav_contacts WHERE id = ?1", [id])?;
-    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -596,20 +583,6 @@ pub fn get_contacts_account(
         .optional()?)
 }
 
-pub fn set_contacts_sync(
-    db: &Connection,
-    account_id: i64,
-    enabled: bool,
-) -> Result<(), ContactsError> {
-    db.execute(
-        "INSERT INTO contacts_accounts (account_id, enabled)
-         VALUES (?1, ?2)
-         ON CONFLICT(account_id) DO UPDATE SET enabled = excluded.enabled, error = NULL",
-        params![account_id, enabled as i64],
-    )?;
-    Ok(())
-}
-
 pub fn list_addressbooks(
     db: &Connection,
     account_id: i64,
@@ -637,60 +610,24 @@ pub fn list_addressbooks(
     Ok(rows)
 }
 
+/// Switches one address book on or off. Off, its contacts are forgotten; on
+/// again, the next sync fetches them all.
 pub fn set_addressbook_enabled(
     db: &Connection,
     addressbook_id: i64,
     enabled: bool,
 ) -> Result<(), ContactsError> {
     db.execute(
-        "UPDATE addressbooks SET enabled = ?1 WHERE id = ?2",
-        params![enabled as i64, addressbook_id],
+        "UPDATE addressbooks SET enabled = ?1, ctag = NULL, sync_token = NULL WHERE id = ?2",
+        params![enabled, addressbook_id],
     )?;
+    if !enabled {
+        db.execute(
+            "DELETE FROM dav_contacts WHERE addressbook_id = ?1",
+            [addressbook_id],
+        )?;
+    }
     Ok(())
-}
-
-pub fn count_contacts(db: &Connection, addressbook_id: i64) -> Result<i64, ContactsError> {
-    Ok(db.query_row(
-        "SELECT COUNT(*) FROM dav_contacts WHERE addressbook_id = ?1",
-        [addressbook_id],
-        |r| r.get(0),
-    )?)
-}
-
-/// Escape SQL LIKE wildcards in a user-supplied prefix.
-pub fn escape_like(prefix: &str) -> String {
-    prefix
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
-}
-
-/// Autocomplete: contacts whose name or email starts with `prefix`.
-/// SQL `LIKE` wildcards in the prefix are escaped. Only contacts from
-/// address books that are themselves enabled (`addressbooks.enabled = 1`,
-/// migration 030) and whose account is enabled contribute suggestions.
-pub fn suggest_contacts(
-    db: &Connection,
-    account_id: i64,
-    prefix: &str,
-    limit: usize,
-) -> Result<Vec<String>, ContactsError> {
-    let escaped = escape_like(&prefix.to_ascii_lowercase());
-    let pattern = format!("{escaped}%");
-    let mut stmt = db.prepare(
-        "SELECT DISTINCT e.email FROM dav_contact_emails e
-         JOIN dav_contacts c ON c.id = e.contact_id
-         JOIN addressbooks b ON b.id = c.addressbook_id
-         JOIN contacts_accounts ca ON ca.account_id = b.account_id
-         WHERE b.account_id = ?1 AND ca.enabled = 1 AND b.enabled = 1
-           AND (c.search_text LIKE ?2 ESCAPE '\\' OR e.email LIKE ?2 ESCAPE '\\')
-         ORDER BY e.pref DESC, e.email
-         LIMIT ?3",
-    )?;
-    let rows: Vec<String> = stmt
-        .query_map(params![account_id, pattern, limit as i64], |r| r.get(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
 }
 
 #[cfg(test)]
@@ -759,12 +696,5 @@ mod tests {
             "x".repeat(MAX_CARD_BYTES)
         );
         assert!(parse_vcard(&big).is_none());
-    }
-
-    #[test]
-    fn like_escaping() {
-        assert_eq!(escape_like("100%"), "100\\%");
-        assert_eq!(escape_like("a_b"), "a\\_b");
-        assert_eq!(escape_like("a\\b"), "a\\\\b");
     }
 }

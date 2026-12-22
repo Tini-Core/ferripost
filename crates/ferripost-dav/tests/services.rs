@@ -14,10 +14,10 @@
 use std::sync::Arc;
 
 use ferripost_core::CalendarService;
+use ferripost_dav::DbCalendarService;
 use ferripost_dav::calendar::repo;
 use ferripost_dav::contacts::{ParsedVCard, VCardValue};
 use ferripost_dav::itip::Partstat;
-use ferripost_dav::{ContactsService, DbCalendarService, DbContactsService};
 use ferripost_db::DbHandle;
 use ferripost_test_harness::TestDb;
 use rusqlite::params;
@@ -547,59 +547,6 @@ fn p1_25_contact_upsert_is_atomic_with_email_index() {
     );
 }
 
-#[test]
-fn p1_25_disabled_addressbook_excluded_from_suggest() {
-    let db = TestDb::open_in_memory().expect("db");
-    let account_id = seed_cal_account(&db, "cal");
-    db.conn
-        .execute(
-            "INSERT INTO contacts_accounts (account_id, enabled) VALUES (?1, 1)",
-            [account_id],
-        )
-        .expect("contacts account");
-
-    let enabled_book =
-        seed_addressbook(&db, account_id, "https://cal.example.invalid/ab-on/", true);
-    let disabled_book = seed_addressbook(
-        &db,
-        account_id,
-        "https://cal.example.invalid/ab-off/",
-        false,
-    );
-
-    ferripost_dav::contacts::upsert_contact(
-        &db.conn,
-        enabled_book,
-        "/ab-on/alice.vcf",
-        None,
-        &sample_card("Alice", "alice@example.invalid"),
-        None,
-        1000,
-    )
-    .expect("upsert enabled");
-    ferripost_dav::contacts::upsert_contact(
-        &db.conn,
-        disabled_book,
-        "/ab-off/secret.vcf",
-        None,
-        &sample_card("Secret", "secret@example.invalid"),
-        None,
-        1000,
-    )
-    .expect("upsert disabled");
-
-    let suggestions =
-        ferripost_dav::contacts::suggest_contacts(&db.conn, account_id, "", 20).expect("suggest");
-    assert!(
-        suggestions.contains(&"alice@example.invalid".to_owned()),
-        "enabled book contributes suggestions"
-    );
-    assert!(
-        !suggestions.contains(&"secret@example.invalid".to_owned()),
-        "disabled address book must NOT contribute suggestions (P1 #25)"
-    );
-}
-
 // ---------------------------------------------------------------------------
 // P1 #12: concrete service structs through the public trait surfaces
 // ---------------------------------------------------------------------------
@@ -630,42 +577,5 @@ async fn p1_12_calendar_service_events_through_public_trait() {
     assert!(
         !events.is_empty(),
         "CalendarService.events returns event ids"
-    );
-}
-
-#[tokio::test]
-async fn p1_12_contacts_service_suggest_through_public_trait() {
-    let db = TestDb::open_in_memory().expect("db");
-    let account_id = seed_cal_account(&db, "cal");
-    db.conn
-        .execute(
-            "INSERT INTO contacts_accounts (account_id, enabled) VALUES (?1, 1)",
-            [account_id],
-        )
-        .expect("contacts account");
-    let book_id = seed_addressbook(&db, account_id, "https://cal.example.invalid/ab/", true);
-    ferripost_dav::contacts::upsert_contact(
-        &db.conn,
-        book_id,
-        "/ab/bob.vcf",
-        None,
-        &sample_card("Bob", "bob@example.invalid"),
-        None,
-        1000,
-    )
-    .expect("upsert");
-
-    let handle = Arc::new(DbHandle::from_connection(db.conn));
-    let service = DbContactsService::new(Arc::clone(&handle));
-    let account = ferripost_core::AccountId::try_from(account_id).expect("account id");
-    let suggestions = service
-        .suggest(account, "bob".to_owned())
-        .await
-        .expect("suggest via trait");
-    assert!(
-        suggestions
-            .iter()
-            .any(|e| e.as_str() == "bob@example.invalid"),
-        "ContactsService.suggest returns the contact email"
     );
 }

@@ -1,12 +1,10 @@
-//! RFC 6764 service discovery: known providers, `/.well-known/{caldav,carddav}`,
-//! Nextcloud/Baïkal fallbacks, SRV/TXT lookups restricted to the own domain.
-
-use std::collections::HashMap;
+//! Helpers that calendars and address books share: collection addresses, ETags
+//! and fetching many resources in batches.
 
 use url::Url;
 
 use super::client::DavHttpClient;
-use super::url::{is_related_host, normalize_collection_href, parse_server_input};
+use super::url::normalize_collection_href;
 use super::xml::{DavResponse, XmlNode, ns};
 
 pub const XML_HEAD: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>";
@@ -15,34 +13,6 @@ pub const PROPFIND_ETAG: &str = concat!(
     "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
     "<d:propfind xmlns:d=\"DAV:\"><d:prop><d:getetag/></d:prop></d:propfind>"
 );
-
-#[derive(Debug, Clone)]
-pub struct SrvRecord {
-    pub name: String,
-    pub port: u16,
-    pub priority: u16,
-    pub weight: u16,
-}
-
-/// DNS resolver abstraction (SRV/TXT). The production implementation uses the
-/// system resolver; tests inject a fake.
-pub trait DnsResolver: Send + Sync {
-    fn resolve_srv(&self, name: &str) -> Vec<SrvRecord>;
-    fn resolve_txt(&self, name: &str) -> Vec<Vec<String>>;
-}
-
-/// No-op resolver: no SRV/TXT records (used when DNS is unavailable or in
-/// tests that do not exercise discovery-by-DNS).
-pub struct NoDns;
-
-impl DnsResolver for NoDns {
-    fn resolve_srv(&self, _name: &str) -> Vec<SrvRecord> {
-        Vec::new()
-    }
-    fn resolve_txt(&self, _name: &str) -> Vec<Vec<String>> {
-        Vec::new()
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct EtagEntry {
@@ -113,184 +83,6 @@ pub fn looks_like_bare_domain(v: &str) -> bool {
         && t.rsplit('.')
             .next()
             .is_some_and(|tld| tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic()))
-}
-
-/// Known CalDAV providers whose servers cannot be guessed via SRV/well-known.
-pub fn known_caldav_providers() -> HashMap<&'static str, &'static str> {
-    HashMap::from([
-        ("mailbox.org", "https://dav.mailbox.org/"),
-        ("fastmail.com", "https://caldav.fastmail.com/dav/"),
-        ("fastmail.fm", "https://caldav.fastmail.com/dav/"),
-        ("posteo.de", "https://posteo.de:8443/"),
-        ("posteo.net", "https://posteo.de:8443/"),
-        ("icloud.com", "https://caldav.icloud.com/"),
-        ("me.com", "https://caldav.icloud.com/"),
-        ("mac.com", "https://caldav.icloud.com/"),
-    ])
-}
-
-/// Known CardDAV providers.
-pub fn known_carddav_providers() -> HashMap<&'static str, &'static str> {
-    HashMap::from([
-        ("mailbox.org", "https://dav.mailbox.org/"),
-        ("fastmail.com", "https://carddav.fastmail.com/dav/"),
-        ("fastmail.fm", "https://carddav.fastmail.com/dav/"),
-        ("posteo.de", "https://posteo.de:8843/"),
-        ("posteo.net", "https://posteo.de:8843/"),
-        ("icloud.com", "https://contacts.icloud.com/"),
-        ("me.com", "https://contacts.icloud.com/"),
-        ("mac.com", "https://contacts.icloud.com/"),
-    ])
-}
-
-/// Derive candidate URLs from a mail domain (RFC 6764 + provider table).
-///
-/// RFC 6764 §8: unsigned DNS must not silently redirect credentials to a
-/// foreign host — SRV targets are only used within the own domain.
-pub fn candidate_urls_for_domain(
-    domain: &str,
-    resolver: &dyn DnsResolver,
-    service: &str,
-    providers: &HashMap<&str, &str>,
-) -> Vec<String> {
-    let lower = domain.to_ascii_lowercase();
-    let mut out: Vec<String> = Vec::new();
-    if let Some(known) = providers.get(lower.as_str()) {
-        out.push((*known).to_owned());
-    }
-    out.push(format!("https://{lower}/.well-known/{service}"));
-    let srv_name = format!("_{service}s._tcp.{lower}");
-    let mut srv_records = resolver.resolve_srv(&srv_name);
-    srv_records.sort_by(|a, b| a.priority.cmp(&b.priority).then(b.weight.cmp(&a.weight)));
-    if let Some(srv) = srv_records.first() {
-        let srv_host = srv.name.trim_end_matches('.').to_ascii_lowercase();
-        if srv_host == lower || srv_host.ends_with(&format!(".{lower}")) {
-            let port = if srv.port != 0 && srv.port != 443 {
-                format!(":{}", srv.port)
-            } else {
-                String::new()
-            };
-            let mut path = format!("/.well-known/{service}");
-            for rec in resolver.resolve_txt(&srv_name) {
-                let joined = rec.join("");
-                if let Some(rest) = joined.strip_prefix("path=")
-                    && rest.starts_with('/')
-                {
-                    path = rest.to_owned();
-                }
-            }
-            out.push(format!("https://{srv_host}{port}{path}"));
-        }
-    }
-    out.push(format!("https://{lower}/"));
-    out.sort();
-    out.dedup();
-    out
-}
-
-/// Build the ordered list of discovery candidate URLs for a user input
-/// (URL, domain, or mail address).
-pub fn build_discovery_candidates(
-    input: &str,
-    service: &str,
-    providers: &HashMap<&str, &str>,
-    resolver: &dyn DnsResolver,
-    hints: &[String],
-) -> Vec<String> {
-    let trimmed = input.trim();
-    let mut candidates: Vec<String> = Vec::new();
-    if looks_like_email(trimmed) {
-        if let Some((_, domain)) = trimmed.split_once('@') {
-            candidates.extend(candidate_urls_for_domain(
-                domain, resolver, service, providers,
-            ));
-        }
-    } else if looks_like_bare_domain(trimmed) {
-        candidates.extend(candidate_urls_for_domain(
-            trimmed, resolver, service, providers,
-        ));
-    } else if let Ok(url) = parse_server_input(trimmed) {
-        let path = url.path().trim_end_matches('/');
-        if !path.is_empty() {
-            candidates.push(url.to_string());
-        }
-        let origin = format!("{}://{}", url.scheme(), url.host_str().unwrap_or(""));
-        let origin = match url.port() {
-            Some(p) => format!("{origin}:{p}"),
-            None => origin,
-        };
-        candidates.push(format!("{origin}/.well-known/{service}"));
-        // Nextcloud/ownCloud/Baïkal without a working well-known
-        candidates.push(format!("{origin}/remote.php/dav/"));
-        candidates.push(format!("{origin}/dav.php/"));
-        candidates.push(format!("{origin}/"));
-    }
-    let valid_hints: Vec<String> = hints
-        .iter()
-        .filter(|h| parse_server_input(h).is_ok())
-        .cloned()
-        .collect();
-    let mut all: Vec<String> = valid_hints;
-    all.extend(candidates);
-    all.sort();
-    all.dedup();
-    all
-}
-
-pub struct DiscoveryStart {
-    pub base: String,
-    pub self_response: DavResponse,
-    pub principal_url: Option<String>,
-}
-
-const IGNORED_DISCOVERY_STATUSES: [u16; 7] = [404, 405, 403, 400, 501, 502, 503];
-
-/// Probe a candidate URL: PROPFIND Depth 0 for current-user-principal /
-/// home-set. Returns `None` for ignorable statuses.
-pub async fn probe_discovery_start(
-    client: &DavHttpClient,
-    start_url: &str,
-    propfind_body: &str,
-) -> Result<Option<DiscoveryStart>, super::client::DavError> {
-    let first = match client.propfind(start_url, propfind_body, "0").await {
-        Ok(ms) => ms,
-        Err(e) => {
-            if let super::client::DavError::Http { status, .. } = &e
-                && IGNORED_DISCOVERY_STATUSES.contains(status)
-            {
-                return Ok(None);
-            }
-            return Err(e);
-        }
-    };
-    let base = first.base_url.clone();
-    let Some(self_response) = first.responses.into_iter().next() else {
-        return Ok(None);
-    };
-    let anchor = Url::parse(&base).ok();
-    let trusted = |url: Option<String>| -> Option<String> {
-        let url = url?;
-        let anchor = anchor.as_ref()?;
-        let candidate = Url::parse(&url).ok()?;
-        if is_related_host(anchor, &candidate) {
-            collection_url(&url)
-        } else {
-            None
-        }
-    };
-    let mut principal_url =
-        trusted(self_response.ok_prop_url(ns::DAV, "current-user-principal", &base));
-    if principal_url.is_none() {
-        let rt = self_response.ok_prop(ns::DAV, "resourcetype");
-        if rt.is_some_and(|rt| rt.child_names().any(|n| n == "principal")) {
-            principal_url = trusted(Some(self_response.url.clone()));
-        }
-    }
-    Ok(Some(DiscoveryStart {
-        base,
-        self_response,
-        principal_url,
-    }))
 }
 
 /// Extract ETag entries from multistatus responses (PROPFIND/REPORT fallback).

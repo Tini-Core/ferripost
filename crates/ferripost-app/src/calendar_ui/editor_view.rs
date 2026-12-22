@@ -36,7 +36,7 @@ const FREQUENCIES: [RecurrenceFreq; 5] = [
 ];
 
 impl EventEditor {
-    fn look(&self) -> Look {
+    pub(super) fn look(&self) -> Look {
         Look::new(self.env.theme, self.env.palette())
     }
 

@@ -1,15 +1,14 @@
 //! Organizer tools & invitation orchestration for `Shell`:
-//! - Loads `InviteSettings`, `EventSchedulingInfo`, and local free/busy into `EventEditor`
-//! - Merges mail-history + CardDAV contact suggestions for attendee autocomplete
+//! - Loads `InviteSettings` and `EventSchedulingInfo` into `EventEditor`
+//! - Suggests guests
 //! - Handles `SaveEventRequest` (with attendees, roles, `notify_attendees`, guest message)
 //! - Handles `DeleteEventRequest` (with `EditScope` and optional cancellation mail)
 //! - Handles Remind guests, Send again, Send as information (`METHOD:PUBLISH`),
 //!   and the thread of a guest's proposal.
 
-use std::collections::HashSet;
 use std::time::Duration;
 
-use chrono::{Local, TimeZone};
+use chrono::Local;
 use ferripost_core::i18n::{StringKey, fmt};
 use ferripost_core::{
     AppError, AppEvent, CalendarId, ORG_CONFIG, https_address, parse_meeting_rooms,
@@ -24,11 +23,12 @@ use gpui::Context;
 use rusqlite::Connection;
 
 use crate::calendar_ui::{
-    self as cal, AvailabilityStatus, BusyInterval, CalendarEditScope, ContactSuggestion,
-    DeleteEventRequest, InviteSettings, PersonAvailability, SaveEventRequest,
+    self as cal, CalendarEditScope, ContactSuggestion, DeleteEventRequest, InviteSettings,
+    SaveEventRequest,
 };
 use crate::shell::{Shell, ShellView};
 
+use super::busy_times::busy_loader;
 use super::calendar::{edit_patch, existing_attendees, form_patch, new_uid};
 use super::services::dav_sq;
 
@@ -57,10 +57,10 @@ impl Shell {
         settings
     }
 
-    /// Populates `InviteSettings`, `EventSchedulingInfo`, and `AvailabilityStrip`
-    /// onto the currently open `EventEditor` (if any).
+    /// Tells the open editor about the meeting settings, the account behind the
+    /// calendar and how to look up free times.
     pub(super) fn hydrate_open_editor(
-        &self,
+        &mut self,
         calendar_id: i64,
         object_id: Option<i64>,
         cx: &mut Context<Self>,
@@ -76,23 +76,22 @@ impl Shell {
         let Some(editor) = self.calendar_sheet.read(cx).editor().cloned() else {
             return;
         };
-        let form = editor.read(cx).form().clone();
-        let attendees = editor.read(cx).attendees().to_vec();
-        let availability = self.compute_editor_availability(
-            &form,
-            &attendees,
-            info.as_ref().and_then(|i| i.own_address.as_deref()),
-            object_id,
-        );
         editor.update(cx, |ed, cx| {
             ed.set_invite_settings(settings, cx);
             ed.set_scheduling_info(info, cx);
-            ed.set_availability(availability, cx);
+            ed.set_busy_loader(busy_loader(&self.services, object_id), cx);
         });
+        // Another calendar can belong to another account.
+        self.edited_calendar = Some(cx.observe(&editor, move |shell, editor, cx| {
+            let chosen = editor.read(cx).form().calendar_id;
+            if let Some(chosen) = chosen.filter(|chosen| *chosen != calendar_id) {
+                shell.hydrate_open_editor(chosen, object_id, cx);
+            }
+        }));
     }
 
     /// Shows what a mail to the guests changed in the open editor.
-    fn reload_scheduling_info(&self, cx: &mut Context<Self>) {
+    fn reload_scheduling_info(&mut self, cx: &mut Context<Self>) {
         if let Some(cal::EditorTarget::Existing { object_id, .. }) =
             &self.calendar_state.editor_state
             && let Some(editor) = self.calendar_sheet.read(cx).editor()
@@ -102,125 +101,29 @@ impl Shell {
         }
     }
 
-    fn compute_editor_availability(
-        &self,
-        form: &cal::EventForm,
-        attendees: &[cal::CalendarAttendee],
-        own_address: Option<&str>,
-        exclude_object_id: Option<i64>,
-    ) -> Vec<PersonAvailability> {
-        if form.all_day || attendees.is_empty() {
-            return Vec::new();
-        }
-        let start_day = form.start_date;
-        let win_start = Local
-            .from_local_datetime(&start_day.and_hms_opt(0, 0, 0).unwrap_or_default())
-            .earliest()
-            .map_or(0, |dt| dt.timestamp_millis());
-        let win_end = win_start + 14 * 86_400_000;
-
-        let my_set: HashSet<String> = self
-            .accounts
-            .iter()
-            .map(|a| a.email.to_ascii_lowercase())
-            .chain(own_address.map(str::to_ascii_lowercase))
-            .collect();
-        let now_ms = Local::now().timestamp_millis();
-        let input = itip::SelfBusyInput {
-            range_start: win_start,
-            range_end: win_end,
-            calendar_ids: None,
-            exclude_object_id,
-        };
-        let self_busy = self
-            .services
-            .db()
-            .read(|conn| Ok(itip::self_busy(conn, &input, &my_set, now_ms)))
-            .unwrap_or_default();
-
-        let mut rows = vec![PersonAvailability {
-            email: own_address.unwrap_or("").to_owned(),
-            label: own_address.unwrap_or("you").to_owned(),
-            is_self: true,
-            status: AvailabilityStatus::Ok,
-            busy: self_busy
-                .into_iter()
-                .map(|b| BusyInterval {
-                    start_utc: b.start_utc,
-                    end_utc: b.end_utc,
-                    tentative: b.busy_type == itip::BusyType::BusyTentative,
-                })
-                .collect(),
-        }];
-
-        for att in attendees {
-            if own_address.is_some_and(|o| o.eq_ignore_ascii_case(&att.email)) {
-                continue;
-            }
-            rows.push(PersonAvailability {
-                email: att.email.clone(),
-                label: att.name.clone().unwrap_or_else(|| att.email.clone()),
-                is_self: false,
-                status: AvailabilityStatus::Unavailable,
-                busy: Vec::new(),
-            });
-        }
-        rows
-    }
-
-    /// Merges mail-history contacts and CardDAV contacts for attendee autocomplete.
+    /// Suggests guests for what was typed.
     pub(super) fn query_calendar_contacts(&mut self, query: &str, cx: &mut Context<Self>) {
-        let q = query.trim().to_owned();
-        if q.is_empty() {
-            if let Some(editor) = self.calendar_sheet.read(cx).editor().cloned() {
-                editor.update(cx, |ed, cx| ed.set_contact_suggestions(Vec::new(), cx));
-            }
+        let Some(editor) = self.calendar_sheet.read(cx).editor().cloned() else {
             return;
-        }
-        let cal_account_ids: Vec<i64> = self
-            .services
-            .calendar_accounts()
-            .unwrap_or_default()
+        };
+        let found = if query.trim().is_empty() {
+            Vec::new()
+        } else {
+            self.services
+                .db()
+                .read_err(|conn| repos::suggest_contacts(conn, query, 8))
+                .unwrap_or_default()
+        };
+        let suggestions = found
             .into_iter()
-            .map(|(id, _)| id)
-            .collect();
-
-        let merged = self
-            .services
-            .db()
-            .read(|conn| {
-                let mut seen = HashSet::new();
-                let mut out = Vec::new();
-                if let Ok(mail_hits) = repos::suggest_contacts(conn, &q, 8) {
-                    for hit in mail_hits {
-                        let lower = hit.addr.to_ascii_lowercase();
-                        if seen.insert(lower) {
-                            out.push(ContactSuggestion {
-                                email: hit.addr,
-                                name: hit.name,
-                            });
-                        }
-                    }
-                }
-                for acc_id in &cal_account_ids {
-                    if let Ok(dav_hits) =
-                        ferripost_dav::contacts::suggest_contacts(conn, *acc_id, &q, 8)
-                    {
-                        for email in dav_hits {
-                            let lower = email.to_ascii_lowercase();
-                            if seen.insert(lower) {
-                                out.push(ContactSuggestion { email, name: None });
-                            }
-                        }
-                    }
-                }
-                Ok(out)
+            .map(|contact| ContactSuggestion {
+                email: contact.addr,
+                name: contact.name,
             })
-            .unwrap_or_default();
-
-        if let Some(editor) = self.calendar_sheet.read(cx).editor().cloned() {
-            editor.update(cx, |ed, cx| ed.set_contact_suggestions(merged, cx));
-        }
+            .collect();
+        editor.update(cx, |editor, cx| {
+            editor.set_contact_suggestions(suggestions, cx);
+        });
     }
 
     /// Saves what the event editor holds and plans the mails to the guests.

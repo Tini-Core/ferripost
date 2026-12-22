@@ -294,6 +294,8 @@ pub struct Shell {
     /// Messages the decision model was already asked about.
     pub(crate) threat_checks: std::collections::HashSet<i64>,
     pub(crate) dropped_changes: crate::app::dropped_changes::DroppedChanges,
+    /// Watches which calendar the open event editor has chosen.
+    pub(crate) edited_calendar: Option<gpui::Subscription>,
     pub(crate) inline_reply_thread: Option<String>,
     pub(crate) inline_reply_account: Option<i64>,
     pub(crate) inline_reply_subscription: Option<Vec<gpui::Subscription>>,
@@ -473,6 +475,7 @@ impl Shell {
             pending_removal: None,
             threat_checks: std::collections::HashSet::new(),
             dropped_changes,
+            edited_calendar: None,
             inline_reply_thread: None,
             inline_reply_account: None,
             inline_reply_subscription: None,

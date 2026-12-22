@@ -12,6 +12,7 @@ mod accounts;
 mod ai_health;
 mod ai_setup;
 pub mod background;
+mod busy_times;
 mod caldav;
 mod calendar;
 mod calendar_instances;

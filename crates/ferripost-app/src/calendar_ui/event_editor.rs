@@ -11,9 +11,7 @@ use ferripost_dav::itip::EventSchedulingInfo;
 use gpui::{App, Context, Window};
 
 use crate::calendar_ui::address_input::{AddressInput, AddressTarget, ContactSuggestion};
-use crate::calendar_ui::availability_strip::{
-    PersonAvailability, find_common_free_slot, form_utc_range,
-};
+use crate::calendar_ui::availability_strip::Availability;
 use crate::calendar_ui::editor_fields::{AttendeeHandler, EditorHandler};
 use crate::calendar_ui::editor_prompts::EditorPrompt;
 use crate::calendar_ui::send_preview::{SendPreview, notify_option, will_send};
@@ -96,8 +94,7 @@ pub struct EventEditor {
     pub(super) open_guests: HashSet<String>,
     pub(super) copied_guest: Option<String>,
     pub(super) scheduling_info: Option<EventSchedulingInfo>,
-    pub(super) availability: Vec<PersonAvailability>,
-    pub(super) no_free_slot: bool,
+    pub(super) availability: Availability,
     pub(super) silent: bool,
     pub(super) rsvp_busy: bool,
     pub(super) prompt: Option<EditorPrompt>,
@@ -141,6 +138,7 @@ impl EventEditor {
         organizer_is_me: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe_self(Self::refresh_availability).detach();
         let baseline_form = form.clone();
         let baseline_attendees = attendees.clone();
         Self {
@@ -164,8 +162,7 @@ impl EventEditor {
             open_guests: HashSet::new(),
             copied_guest: None,
             scheduling_info: None,
-            availability: Vec::new(),
-            no_free_slot: false,
+            availability: Availability::default(),
             silent: false,
             rsvp_busy: false,
             prompt: None,
@@ -292,12 +289,6 @@ impl EventEditor {
         cx.notify();
     }
 
-    pub fn set_availability(&mut self, people: Vec<PersonAvailability>, cx: &mut Context<Self>) {
-        self.availability = people;
-        self.no_free_slot = false;
-        cx.notify();
-    }
-
     pub fn set_rsvp_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
         self.rsvp_busy = busy;
         cx.notify();
@@ -360,14 +351,6 @@ impl EventEditor {
 
     pub fn scheduling_info(&self) -> Option<&EventSchedulingInfo> {
         self.scheduling_info.as_ref()
-    }
-
-    pub fn availability(&self) -> &[PersonAvailability] {
-        &self.availability
-    }
-
-    pub fn no_free_slot_found(&self) -> bool {
-        self.no_free_slot
     }
 
     // --- VideoCallField helpers ------------------------------------------------
@@ -493,23 +476,6 @@ impl EventEditor {
             cx.notify();
             cb(invitation_id, partstat, window, cx);
         }
-    }
-
-    pub fn jump_to_next_free_slot(&mut self, cx: &mut Context<Self>) {
-        let Some((s, e)) = form_utc_range(&self.form) else {
-            return;
-        };
-        let dur = (e - s).max(15 * 60 * 1000);
-        if let Some((date, time)) =
-            find_common_free_slot(&self.availability, self.form.start_date, s + 60_000, dur)
-        {
-            self.form = super::with_start(&self.form, date, &time);
-            self.fields.clear_drafts();
-            self.no_free_slot = false;
-        } else {
-            self.no_free_slot = true;
-        }
-        cx.notify();
     }
 
     // --- Prompts & Save/Delete orchestration ----------------------------------

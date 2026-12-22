@@ -34,6 +34,7 @@ mod editor_prompts;
 mod editor_view;
 mod event_editor;
 mod format;
+mod free_slots;
 mod grid;
 mod guest_tracking;
 pub mod invitation;

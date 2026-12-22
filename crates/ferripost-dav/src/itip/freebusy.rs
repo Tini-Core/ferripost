@@ -1,7 +1,9 @@
 //! Free/busy: local `self_busy()` (excluding cancelled/transparent/declined)
 //! and RFC 6638 VFREEBUSY builder/parser.
 
-use std::collections::HashSet;
+use crate::calendar::Zone;
+use crate::dav::{DavError, DavHttpClient, DavRequestInit};
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::Connection;
 
@@ -10,7 +12,8 @@ use crate::calendar::tz::format_utc_ics;
 
 use super::{ItipMethod, find_my_attendee, new_calendar};
 
-pub const MAX_RANGE_MS: i64 = 62 * 24 * 3600 * 1000;
+const DAY_MS: i64 = 24 * 3600 * 1000;
+pub const MAX_RANGE_MS: i64 = 62 * DAY_MS;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BusyInterval {
@@ -195,7 +198,6 @@ pub fn build_freebusy_reply(
 pub struct SelfBusyInput {
     pub range_start: i64,
     pub range_end: i64,
-    pub calendar_ids: Option<Vec<i64>>,
     /// This event does not count as busy (editor: the event itself).
     pub exclude_object_id: Option<i64>,
 }
@@ -213,78 +215,46 @@ type BusyRow = (
     String,
 );
 
-/// Busy times from all (or the given) calendars: excluding cancelled events,
+/// Busy times from all calendars: excluding cancelled events,
 /// TRANSPARENT (free) ones and those the user declined; TENTATIVE (status or
 /// PARTSTAT) counts as BUSY-TENTATIVE.
 pub fn self_busy(
     db: &Connection,
     input: &SelfBusyInput,
     my_addresses: &HashSet<String>,
-    now_ms: i64,
-) -> Vec<BusyInterval> {
+) -> rusqlite::Result<Vec<BusyInterval>> {
     if input.range_end <= input.range_start {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let range_end = input.range_end.min(input.range_start + MAX_RANGE_MS * 3);
-    let calendar_ids: Vec<i64> = match &input.calendar_ids {
-        Some(ids) => ids.clone(),
-        None => {
-            let mut stmt = match db.prepare(
-                "SELECT id FROM calendars WHERE (',' || components || ',') LIKE '%,VEVENT,%'",
-            ) {
-                Ok(s) => s,
-                Err(_) => return Vec::new(),
-            };
-            let ids: Vec<i64> = stmt
-                .query_map([], |r| r.get(0))
-                .map(|rows| rows.filter_map(|r| r.ok()).collect())
-                .unwrap_or_default();
-            ids
-        }
-    };
-    if calendar_ids.is_empty() {
-        return Vec::new();
-    }
-    // Load instances in range
-    let placeholders: String = calendar_ids
-        .iter()
-        .map(|_| "?")
-        .collect::<Vec<_>>()
-        .join(",");
-    let sql = format!(
-        "SELECT i.object_id, i.recurrence_id, i.start_utc, i.end_utc, i.all_day, i.start_day, i.end_day, i.status, o.ics
-         FROM cal_instances i JOIN cal_objects o ON o.id = i.object_id
-         WHERE i.calendar_id IN ({placeholders})
-           AND i.end_utc > ? AND i.start_utc < ?"
-    );
-    let mut stmt = match db.prepare(&sql) {
-        Ok(s) => s,
-        Err(_) => return Vec::new(),
-    };
-    let mut params: Vec<rusqlite::types::Value> = calendar_ids
-        .iter()
-        .map(|id| rusqlite::types::Value::Integer(*id))
-        .collect();
-    params.push(rusqlite::types::Value::Integer(input.range_start));
-    params.push(rusqlite::types::Value::Integer(range_end));
-    let rows: Vec<BusyRow> =
-        match stmt.query_map(rusqlite::params_from_iter(params.iter()), |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get::<_, i64>(4)? != 0,
-                row.get(5)?,
-                row.get(6)?,
-                row.get(7)?,
-                row.get(8)?,
-            ))
-        }) {
-            Ok(mapped) => mapped.filter_map(|r| r.ok()).collect(),
-            Err(_) => return Vec::new(),
-        };
-    let _ = now_ms;
+    let rows: Vec<BusyRow> = db
+        .prepare(
+            "SELECT i.object_id, i.recurrence_id, i.start_utc, i.end_utc, i.all_day, i.start_day,
+                    i.end_day, i.status, o.ics
+             FROM cal_instances i
+             JOIN cal_objects o ON o.id = i.object_id
+             JOIN calendars c ON c.id = i.calendar_id
+             WHERE (',' || c.components || ',') LIKE '%,VEVENT,%'
+               AND i.end_utc > ?1 AND i.start_utc < ?2",
+        )?
+        .query_map(
+            // All-day events are stored in UTC and shift with the zone.
+            rusqlite::params![input.range_start - DAY_MS, range_end + DAY_MS],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                ))
+            },
+        )?
+        .collect::<rusqlite::Result<_>>()?;
     let mut out = Vec::new();
     // Cache parsed objects
     let mut cache: std::collections::HashMap<i64, Option<Component>> =
@@ -311,19 +281,15 @@ pub fn self_busy(
             tentative = tentative || tent;
         }
         let (start, end) = if all_day {
-            // All-day: local midnight instead of UTC midnight (approximated as UTC here;
-            // callers needing zone-correct all-day busy times convert beforehand).
-            let s = start_day
-                .as_deref()
-                .and_then(crate::calendar::tz::parse_wall_iso)
-                .map(|w| w.as_utc_ms())
-                .unwrap_or(start_utc);
-            let e = end_day
-                .as_deref()
-                .and_then(crate::calendar::tz::parse_wall_iso)
-                .map(|w| w.as_utc_ms())
-                .unwrap_or(end_utc);
-            (s, e)
+            // A day starts at the user's midnight.
+            let midnight = |day: Option<String>| {
+                let wall = crate::calendar::tz::parse_wall_iso(&day?)?;
+                Some(Zone::system().wall_to_utc_ms(wall))
+            };
+            (
+                midnight(start_day).unwrap_or(start_utc),
+                midnight(end_day).unwrap_or(end_utc),
+            )
         } else {
             (start_utc, end_utc)
         };
@@ -337,7 +303,7 @@ pub fn self_busy(
             },
         });
     }
-    merge_busy(out)
+    Ok(merge_busy(out))
 }
 
 fn occurrence_flags(
@@ -358,6 +324,35 @@ fn occurrence_flags(
     let declined = me.is_some_and(|m| m.partstat == "DECLINED");
     let tentative = me.is_some_and(|m| m.partstat == "TENTATIVE");
     (transp, declined, tentative)
+}
+
+/// Asks the calendar server when these people are busy (RFC 6638 §5). People it
+/// knows nothing about are missing in the answer.
+pub async fn ask_free_busy(
+    client: &DavHttpClient,
+    outbox: &str,
+    request: &FreeBusyRequestOptions,
+) -> Result<HashMap<String, Vec<BusyInterval>>, DavError> {
+    let mailto = |email: &String| format!("mailto:{email}");
+    let recipients: Vec<String> = request.attendees.iter().map(mailto).collect();
+    let init = DavRequestInit {
+        headers: vec![
+            (
+                "Content-Type".to_owned(),
+                "text/calendar; charset=utf-8".to_owned(),
+            ),
+            ("Originator".to_owned(), mailto(&request.organizer)),
+            ("Recipient".to_owned(), recipients.join(", ")),
+        ],
+        body: Some(build_freebusy_request(request).into_bytes()),
+        depth: None,
+    };
+    let answer = client.request("POST", outbox, &init).await?;
+    Ok(parse_schedule_response(&answer.text())
+        .into_iter()
+        .filter(|person| person.ok)
+        .map(|person| (person.email, person.busy))
+        .collect())
 }
 
 /// Parse a schedule-response (RFC 6638 §10.1) from the scheduling outbox.
