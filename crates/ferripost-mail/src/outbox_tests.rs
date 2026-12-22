@@ -316,6 +316,7 @@ fn outbox_attachment_debug_redacted() {
             b"TOP-SECRET-CONTENT",
         ),
     };
+    assert_eq!(att.bytes().as_deref(), Some(&b"TOP-SECRET-CONTENT"[..]));
     let debug = format!("{att:?}");
     assert!(!debug.contains("TOP-SECRET"), "content leaked: {debug}");
     assert!(!debug.contains("VFBP"), "base64 leaked: {debug}");
