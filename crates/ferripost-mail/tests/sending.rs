@@ -145,7 +145,7 @@ async fn serve(
 struct TestCourier(SmtpConfig);
 
 impl TestCourier {
-    fn new(port: u16) -> Arc<dyn Courier> {
+    fn to_port(port: u16) -> Arc<dyn Courier> {
         let host = "127.0.0.1".to_owned();
         let verifier = PinningLoopbackVerifier::new(
             AccountId::try_from(ACCOUNT).expect("id"),
@@ -246,7 +246,7 @@ async fn a_server_that_fails_at_any_step_never_causes_a_second_mail() {
         let id = enqueue(&db, &worker);
         let running = tokio::spawn({
             let (worker, db) = (Arc::clone(&worker), Arc::clone(&db));
-            let courier = TestCourier::new(server.port);
+            let courier = TestCourier::to_port(server.port);
             async move { worker.run(db, courier).await }
         });
         let settled = async {
@@ -294,7 +294,7 @@ async fn victim() {
     })
     .expect("resumed");
     let worker = Arc::new(EventDrivenOutboxWorker::new());
-    let courier = TestCourier::new(port.parse().expect("port"));
+    let courier = TestCourier::to_port(port.parse().expect("port"));
     tokio::spawn({
         let (worker, db) = (Arc::clone(&worker), Arc::clone(&db));
         async move { worker.run(db, courier).await }
