@@ -337,16 +337,16 @@ fn compose_draft_persists_full_recipients_subject_and_account_in_settings(cx: &m
     shell.update(cx, |s, cx| s.save_compose_draft(cx));
     cx.run_until_parked();
 
-    // Persisted JSON in settings["compose.draft"] has all fields.
     let loaded = db
-        .read_err(crate::app::compose_assist::PersistedComposeDraft::load)
+        .read_err(|c| crate::app::draft_store::load(c, "new"))
         .expect("load compose draft")
-        .expect("persisted compose draft");
+        .expect("persisted compose draft")
+        .draft;
     assert_eq!(loaded.account_id, Some(acc_id));
     assert_eq!(loaded.to, vec!["bob@example.com"]);
     assert_eq!(loaded.cc, vec!["carol@example.com"]);
     assert_eq!(loaded.subject, "Quarterly sync");
-    assert_eq!(loaded.body, "Draft body line");
+    assert_eq!(loaded.text_body, "Draft body line");
 }
 
 #[gpui::test]

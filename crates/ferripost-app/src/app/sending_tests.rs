@@ -8,7 +8,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use super::bare_subject;
 use crate::app::background::outbox::book_outcome;
-use crate::app::compose_assist::PersistedComposeDraft;
+use crate::app::draft_store;
 use crate::app::wiring_tests::{seed_mail, test_services, test_shell};
 use crate::composer::{OutgoingAttachment, ReplyMode, RestoredDraft, RichDocument};
 use crate::lists::{EchoState, Mbox};
@@ -139,12 +139,11 @@ fn a_failed_reply_shows_its_thread_and_opens_again(cx: &mut TestAppContext) {
     let failed = SendOutcome::Failed("550 no".to_owned());
     db.write_err(|tx| book_outcome(tx, &row, &payload, &failed, 1))
         .expect("booked");
-    assert_eq!(draft_text(&db).as_deref(), Some("A synthetic reply"));
-
     shell.update(cx, |shell, cx| {
         shell.mail_finished(row.id, MailOutcome::Failed, false, cx);
     });
     cx.run_until_parked();
+    assert_eq!(draft_text(&db).as_deref(), Some("A synthetic reply"));
     assert!(lists_thread(&shell, cx));
     shell.update(cx, |shell, cx| {
         let toast = shell.toasts.current.clone().expect("the failure is shown");
@@ -239,21 +238,18 @@ fn the_books_know_the_copy_the_guests_and_the_draft() {
             ("guest@example.invalid".to_owned(), "sent", None),
         ]
     );
-    assert!(
-        db.read_err(PersistedComposeDraft::load)
-            .expect("read")
-            .is_none()
-    );
+    assert!(db.read_err(repos::list_drafts).expect("read").is_empty());
 
     let failed = SendOutcome::Failed("no".to_owned());
     db.write_err(|tx| book_outcome(tx, &row, &payload, &failed, 3))
         .expect("booked");
     let draft = db
-        .read_err(PersistedComposeDraft::load)
+        .read_err(|c| draft_store::load(c, &draft_store::unsent_key(&row)))
         .expect("read")
-        .expect("the draft is back");
+        .expect("the draft is back")
+        .draft;
     assert_eq!(
-        (draft.subject.as_str(), draft.body.as_str()),
+        (draft.subject.as_str(), draft.text_body.as_str()),
         ("Plan", "typed")
     );
 }

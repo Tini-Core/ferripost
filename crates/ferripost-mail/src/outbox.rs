@@ -118,6 +118,9 @@ pub struct DraftCopy {
     pub thread_key: Option<String>,
     pub text: String,
     pub html: String,
+    /// A reminder about a mail without an answer. Its thread stays where it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow_up: bool,
 }
 
 /// The calendar part of an invitation mail (RFC 6047).

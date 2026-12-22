@@ -5,8 +5,10 @@
 //! quick-action/chip widgets. The list view itself lives in `inbox_list.rs`.
 
 use crate::corners::Corners as _;
+use crate::lists::inbox_list::InboxActionEvent;
 use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
+use crate::ui_kit::{Button, ButtonKind};
 use gpui::{AnyElement, App, Entity, IntoElement, SharedString, div, prelude::*, px, rgb};
 
 use ferripost_core::i18n::{StringKey, fmt, format_row_time, t};
@@ -16,7 +18,6 @@ use crate::chrome::sidebar::tooltip_for;
 use crate::icons::{IconKind, icon_with_stroke};
 use crate::lists::inbox_list::{InboxList, RowAction};
 use crate::lists::{account_badge, priority_tick, selection_bar};
-use crate::theme::Palette;
 use crate::ui_kit::Look;
 
 /// The row density (`data-density`).
@@ -70,7 +71,7 @@ pub enum EchoState {
 /// A freshly sent mail shown immediately until the server copy arrives.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SentEcho {
-    pub outbox_id: u64,
+    pub outbox_id: i64,
     pub account_label: String,
     pub account_color: u32,
     pub to_name: String,
@@ -88,7 +89,13 @@ pub struct MailboxCounts {
 
 impl InboxList {
     /// A mail that was just sent, until the server's copy arrives.
-    pub(crate) fn render_echo(&self, echo: &SentEcho, palette: &Palette) -> AnyElement {
+    pub(crate) fn render_echo(
+        &self,
+        echo: &SentEcho,
+        look: Look,
+        entity: &Entity<Self>,
+    ) -> AnyElement {
+        let palette = look.palette;
         let status = match echo.state {
             EchoState::Sending => StringKey::EchoSending,
             EchoState::Failed => StringKey::EchoSendFailed,
@@ -151,6 +158,27 @@ impl InboxList {
                         .fs_sm()
                         .text_color(rgb(palette.text3))
                         .child(one_line(echo.subject.clone())),
+                )
+            })
+            .when(echo.state == EchoState::Unknown, |el| {
+                let outbox_id = echo.outbox_id;
+                let button = |id: &'static str, label, arrived| {
+                    let entity = entity.clone();
+                    Button::new(look, ButtonKind::Quiet, id, t(self.lang, label)).on_click(
+                        move |_, cx| {
+                            entity.update(cx, |_, cx| {
+                                cx.emit(InboxActionEvent::Settle { outbox_id, arrived });
+                            });
+                        },
+                    )
+                };
+                el.child(
+                    div()
+                        .id(("echo-settle", outbox_id.unsigned_abs()))
+                        .flex()
+                        .gap(px(6.))
+                        .child(button("echo-arrived", StringKey::EchoArrived, true))
+                        .child(button("echo-draft", StringKey::ToastOpenDraft, false)),
                 )
             })
             .into_any_element()

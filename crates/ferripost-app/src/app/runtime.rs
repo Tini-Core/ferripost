@@ -320,6 +320,14 @@ fn boot_foundation(
     dirs.ensure()?;
     let key = load_or_create_db_key(vault.as_ref(), DB_KEY_LABEL, dirs.database())?;
     let db = Arc::new(DbHandle::open(dirs.database(), key).map_err(|_| AppError::Unavailable)?);
+    // Mail from an earlier run waits until its countdown is on the screen.
+    // Without this a mail could go out that nobody sees, so it must work.
+    let now = chrono::Local::now().timestamp_millis();
+    db.write_err(|tx| {
+        ferripost_db::repos::hold_waiting_outbox(tx)?;
+        ferripost_db::repos::expire_discarded_drafts(tx, now)
+    })
+    .map_err(|_| AppError::Unavailable)?;
     let events = Arc::new(EventBus::new(
         NonZeroUsize::new(64).ok_or(AppError::InvalidInput)?,
     ));

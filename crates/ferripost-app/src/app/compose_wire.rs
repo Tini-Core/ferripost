@@ -6,18 +6,20 @@ use ferripost_core::i18n::{StringKey, t};
 use ferripost_db::repos;
 use gpui::Context;
 
-use super::compose_assist::PersistedComposeDraft;
+use super::draft_store;
 use super::ferris_writes::Desk;
 use super::sending::SendDesk;
 use crate::chrome::{Toast, ToastAction, ToastCommand, ToastKind};
 use crate::composer::{
     AddRejection, AttachProblem, ComposeSheetEvent, ComposerPhase, NEW_MESSAGE_SLOT, OfferedFiles,
-    RestoredDraft, read_offered,
+    RecipientField, RestoredDraft, read_offered,
 };
 use crate::shell::{Shell, ShellView};
 
 /// How long a mail that made room for another one is offered back.
 const BRING_BACK_MS: i64 = 10_000;
+/// The warning that a draft can't be stored. It is shown once.
+const UNSAVED_TOAST: u64 = 3;
 
 impl Shell {
     pub(crate) fn connect_compose(&mut self, cx: &mut Context<Self>) {
@@ -41,14 +43,16 @@ impl Shell {
             ComposeSheetEvent::Send(draft) => {
                 shell.send_draft(SendDesk::Sheet(sheet), (**draft).clone(), cx)
             }
-            ComposeSheetEvent::Discard => {
-                shell.delete_saved_draft(NEW_MESSAGE_SLOT, cx);
-                shell.set_view(ShellView::Inbox, cx);
-            }
+            ComposeSheetEvent::Discard => shell.discard_draft(NEW_MESSAGE_SLOT, cx),
             ComposeSheetEvent::Ferris(event) => shell.handle_ferris_bar(Desk::NewMail, event, cx),
             ComposeSheetEvent::DictateRequested => shell.dictate_mail(cx),
         })
         .detach();
+        for field in [RecipientField::To, RecipientField::Cc, RecipientField::Bcc] {
+            let field = self.compose_sheet.read(cx).recipient_input(field);
+            cx.observe(&field, |shell, _, cx| shell.schedule_draft_save(cx))
+                .detach();
+        }
         self.connect_new_mail_recipients(cx);
     }
 
@@ -56,27 +60,29 @@ impl Shell {
         if self.overlay_active(cx) {
             return;
         }
-        if self.compose_sheet.read(cx).phase() == ComposerPhase::Idle {
-            self.resume_compose(cx);
-        } else {
-            // Resume the current unsent message without losing files or recipients.
-            self.set_view(ShellView::Compose, cx);
-        }
+        self.resume_compose(cx);
     }
 
-    /// Brings back the mail the user was writing, or opens an empty one.
+    /// Shows the mail the user is writing, or opens an empty one.
     fn resume_compose(&mut self, cx: &mut Context<Self>) {
-        let Ok(stored) = self.services.db().read_err(PersistedComposeDraft::load) else {
+        let sheet = self.compose_sheet.read(cx);
+        if sheet.phase() == ComposerPhase::Sending || !sheet.snapshot(cx).is_empty() {
+            self.set_view(ShellView::Compose, cx);
+            return;
+        }
+        let stored = self
+            .services
+            .db()
+            .read_err(|conn| draft_store::load(conn, NEW_MESSAGE_SLOT));
+        let Ok(stored) = stored else {
             self.read_failed(cx);
             return;
         };
-        let draft = stored
-            .map(PersistedComposeDraft::restored)
-            .or_else(|| self.compose_aside.take());
-        if draft.is_some() {
+        if stored.is_some() {
             self.toast_key(StringKey::ComposeDraftRestored, cx);
         }
-        self.show_compose(&draft.unwrap_or_default(), cx);
+        let draft = stored.map(|stored| stored.draft).unwrap_or_default();
+        self.show_compose(&draft, cx);
     }
 
     fn show_compose(&mut self, draft: &RestoredDraft, cx: &mut Context<Self>) {
@@ -90,46 +96,239 @@ impl Shell {
     /// Opens a draft as new mail. An unsent mail makes room and can be
     /// brought back.
     pub(crate) fn open_compose(&mut self, draft: &RestoredDraft, cx: &mut Context<Self>) {
-        let sheet = self.compose_sheet.read(cx);
-        let unsent = if sheet.phase() == ComposerPhase::Idle {
-            let stored = self.services.db().read_err(PersistedComposeDraft::load);
-            let Ok(stored) = stored else {
-                self.read_failed(cx);
-                return;
-            };
-            stored.map(PersistedComposeDraft::restored)
-        } else {
-            Some(sheet.snapshot(cx))
-        };
-        let displaced = unsent.filter(|unsent| {
-            // A mail that failed may still be stored as the draft.
-            let same = unsent.to == draft.to
-                && unsent.subject == draft.subject
-                && unsent.text_body == draft.text_body;
-            !unsent.is_empty() && !same
-        });
-        if let Some(displaced) = displaced {
-            self.compose_aside = Some(displaced);
-            let now = chrono::Local::now().timestamp_millis();
-            let lang = self.state.read(cx).language;
-            self.toast_seq += 1;
-            let text = t(lang, StringKey::ComposeDraftSetAside);
-            let mut toast = Toast::info(self.toast_seq, text, now);
-            toast.kind = ToastKind::Action;
-            toast.expires_at_ms = Some(now + BRING_BACK_MS);
-            toast.action = Some(ToastAction {
-                label: t(lang, StringKey::ComposeDraftBringBack).to_owned(),
-                kbd: None,
-                command: ToastCommand::BringBackDraft,
-            });
-            self.toasts.push(toast, now);
+        if self.make_room(cx) {
+            self.show_compose(draft, cx);
+            self.save_compose_draft(cx);
         }
-        self.show_compose(draft, cx);
+    }
+
+    /// Sets the mail in the compose view aside. Returns `false` when it has to
+    /// stay there.
+    fn make_room(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.compose_sheet.read(cx).phase() == ComposerPhase::Sending {
+            self.toast_key(StringKey::ComposeStillPreparing, cx);
+            return false;
+        }
+        if !self.save_compose_draft(cx) {
+            return false;
+        }
+        let aside = self
+            .services
+            .db()
+            .write_err(|tx| repos::set_draft_aside(tx, NEW_MESSAGE_SLOT));
+        let Ok(aside) = aside else {
+            self.draft_not_saved(cx);
+            return false;
+        };
+        if aside.is_some() {
+            self.draft_aside = aside;
+            self.offer_draft(
+                StringKey::ComposeDraftSetAside,
+                StringKey::ComposeDraftBringBack,
+                ToastCommand::BringBackDraft,
+                cx,
+            );
+        }
+        true
+    }
+
+    /// Says what happened to a draft and offers the way back.
+    fn offer_draft(
+        &mut self,
+        text: StringKey,
+        label: StringKey,
+        command: ToastCommand,
+        cx: &mut Context<Self>,
+    ) {
+        let now = chrono::Local::now().timestamp_millis();
+        let lang = self.state.read(cx).language;
+        self.toast_seq += 1;
+        let mut toast = Toast::info(self.toast_seq, t(lang, text), now);
+        toast.kind = ToastKind::Action;
+        toast.expires_at_ms = Some(now + BRING_BACK_MS);
+        toast.action = Some(ToastAction {
+            label: t(lang, label).to_owned(),
+            kbd: None,
+            command,
+        });
+        self.toasts.push(toast, now);
+        cx.notify();
     }
 
     pub(crate) fn bring_back_draft(&mut self, cx: &mut Context<Self>) {
-        if let Some(draft) = self.compose_aside.take() {
-            self.show_compose(&draft, cx);
+        if let Some(key) = self.draft_aside.take() {
+            self.open_draft(&key, cx);
+        }
+    }
+
+    /// Opens a stored draft where it belongs: in its thread, or as new mail.
+    pub(crate) fn open_draft(&mut self, key: &str, cx: &mut Context<Self>) {
+        if key == NEW_MESSAGE_SLOT {
+            self.resume_compose(cx);
+            return;
+        }
+        if !repos::is_new_mail_key(key) && self.has_thread(key) {
+            self.show_reply(key, cx);
+            return;
+        }
+        let stored = self
+            .services
+            .db()
+            .read_err(|conn| draft_store::load(conn, key));
+        let stored = match stored {
+            Ok(Some(stored)) => stored,
+            Ok(None) => return,
+            Err(_) => {
+                self.read_failed(cx);
+                return;
+            }
+        };
+        if let Some(thread) = &stored.answers
+            && self.take_home(key, thread, cx)
+        {
+            self.show_reply(thread, cx);
+            return;
+        }
+        if !self.make_room(cx) {
+            return;
+        }
+        let taken = self
+            .services
+            .db()
+            .write_err(|tx| repos::take_draft_up(tx, key, NEW_MESSAGE_SLOT));
+        if matches!(taken, Ok(true)) {
+            self.show_compose(&stored.draft, cx);
+        } else {
+            self.read_failed(cx);
+        }
+    }
+
+    fn has_thread(&self, key: &str) -> bool {
+        let found = self.services.db().read(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE thread_key = ?1)",
+                [key],
+                |row| row.get(0),
+            )
+        });
+        found.unwrap_or(false)
+    }
+
+    /// Moves a reply that waits among the new mails back to its thread.
+    /// Returns `false` when the thread is gone or has another draft.
+    pub(crate) fn take_home(&mut self, key: &str, thread: &str, cx: &mut Context<Self>) -> bool {
+        if !self.has_thread(thread) {
+            return false;
+        }
+        if self.inline_reply_thread.as_deref() == Some(thread) {
+            let card = self.email_sheet.read(cx).reply_card();
+            let sending = card.is_some_and(|card| card.read(cx).phase() == ComposerPhase::Sending);
+            if sending || !self.save_inline_reply_draft(cx) {
+                return false;
+            }
+        }
+        let moved = self.services.db().write_err(|tx| {
+            if repos::get_draft(tx, thread)?.is_some() {
+                return Ok(false);
+            }
+            repos::take_draft_up(tx, key, thread)
+        });
+        moved.unwrap_or(false)
+    }
+
+    /// Shows a thread with its stored reply open.
+    pub(crate) fn show_reply(&mut self, thread: &str, cx: &mut Context<Self>) {
+        self.reopen_reply = Some(thread.to_owned());
+        self.inbox_list
+            .update(cx, |list, _| list.mbox = crate::lists::Mbox::Inbox);
+        self.jump_to_thread(thread, cx);
+        self.load_mailbox(cx);
+    }
+
+    /// Discards a draft. It can be brought back for
+    /// [`repos::DISCARDED_RETENTION_MS`].
+    pub(crate) fn discard_draft(&mut self, key: &str, cx: &mut Context<Self>) {
+        // What was typed last counts too.
+        let in_sheet =
+            key == NEW_MESSAGE_SLOT && self.compose_sheet.read(cx).phase() != ComposerPhase::Idle;
+        let in_card = self.inline_reply_thread.as_deref() == Some(key);
+        let saved = if in_sheet {
+            let draft = self.compose_sheet.read(cx).snapshot(cx);
+            self.store_draft(key, (!draft.is_empty()).then_some(&draft), cx)
+        } else if in_card {
+            self.save_inline_reply_draft(cx)
+        } else {
+            true
+        };
+        if !saved {
+            return;
+        }
+        let now = chrono::Local::now().timestamp_millis();
+        let discarded = self
+            .services
+            .db()
+            .write_err(|tx| repos::discard_draft(tx, key, now));
+        let Ok(discarded) = discarded else {
+            self.read_failed(cx);
+            return;
+        };
+        if in_sheet {
+            self.compose_sheet
+                .update(cx, |sheet, cx| sheet.clear_fields(cx));
+            if self.view(cx) == ShellView::Compose {
+                self.set_view(ShellView::Inbox, cx);
+            }
+        }
+        if in_card {
+            if let Some(card) = self.email_sheet.read(cx).reply_card() {
+                card.update(cx, |card, cx| {
+                    card.forget_note(cx);
+                    card.set_idle(cx);
+                });
+            }
+            self.close_inline_reply(false, cx);
+        }
+        if discarded.is_some() {
+            self.discarded_at_ms = now;
+            self.offer_draft(
+                StringKey::ToastDraftDeleted,
+                StringKey::ToastUndo,
+                ToastCommand::UndoDiscard,
+                cx,
+            );
+        }
+        self.refresh_rail(cx);
+    }
+
+    /// The undo key: brings a draft back that was discarded a moment ago.
+    pub(crate) fn undo_discard(&mut self, cx: &mut Context<Self>) -> bool {
+        let now = chrono::Local::now().timestamp_millis();
+        now - self.discarded_at_ms < BRING_BACK_MS && self.bring_back_discarded(cx)
+    }
+
+    /// Brings back the draft that was discarded last. Returns whether there
+    /// was one.
+    pub(crate) fn bring_back_discarded(&mut self, cx: &mut Context<Self>) -> bool {
+        if !(self.save_compose_draft(cx) && self.save_inline_reply_draft(cx)) {
+            return false;
+        }
+        let back = self
+            .services
+            .db()
+            .write_err(|tx| match repos::last_discarded_draft(tx)? {
+                Some(key) => repos::bring_draft_back(tx, &key),
+                None => Ok(None),
+            });
+        match back {
+            Ok(Some(key)) => {
+                self.open_draft(&key, cx);
+                true
+            }
+            Ok(None) => false,
+            Err(_) => {
+                self.read_failed(cx);
+                false
+            }
         }
     }
 
@@ -215,81 +414,54 @@ impl Shell {
         self.open_compose(&draft, cx);
     }
 
-    /// Stores the new mail with its recipients. Its text also goes to
-    /// `drafts`, which feeds the list of open drafts.
-    pub(crate) fn save_compose_draft(&mut self, cx: &mut Context<Self>) {
+    /// Stores what is in the compose view. Returns `false` when that failed, so
+    /// that nothing takes its place.
+    pub(crate) fn save_compose_draft(&mut self, cx: &mut Context<Self>) -> bool {
         let sheet = self.compose_sheet.read(cx);
         if matches!(sheet.phase(), ComposerPhase::Sending | ComposerPhase::Idle) {
-            return;
+            return true;
         }
         let draft = sheet.snapshot(cx);
+        self.store_draft(NEW_MESSAGE_SLOT, (!draft.is_empty()).then_some(&draft), cx)
+    }
+
+    /// Stores a draft, or deletes the stored one when nothing is left of it.
+    pub(crate) fn store_draft(
+        &mut self,
+        key: &str,
+        draft: Option<&RestoredDraft>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let now = chrono::Local::now().timestamp_millis();
-        let saved = self.services.db().write_err(|tx| {
-            PersistedComposeDraft::of(&draft).save(tx)?;
-            if draft.text_body.is_empty() {
-                repos::delete_draft(tx, NEW_MESSAGE_SLOT).map(|_| ())
-            } else {
-                let (text, html) = (&draft.text_body, &draft.html_body);
-                repos::upsert_draft(tx, NEW_MESSAGE_SLOT, text, html, now)
-            }
+        let saved = self.services.db().write_err(|tx| match draft {
+            Some(draft) => draft_store::save(tx, key, draft, None, now),
+            None => repos::delete_draft(tx, key).map(|_| ()),
         });
         if saved.is_err() {
-            self.read_failed(cx);
+            self.draft_not_saved(cx);
+            return false;
         }
+        if self.draft_unsaved {
+            self.draft_unsaved = false;
+            self.toasts.dismiss(UNSAVED_TOAST, now);
+        }
+        true
     }
 
-    /// Saves the active draft for a thread (autosave).
-    pub(crate) fn save_active_draft(
-        &mut self,
-        thread_key: &str,
-        text: &str,
-        html: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let key = thread_key.to_owned();
-        let text = text.to_owned();
-        let html = html.to_owned();
-        let now_ms = chrono::Local::now().timestamp_millis();
-        let db = self.services.db().clone();
-        let result = db.write(|tx| {
-            repos::upsert_draft(tx, &key, &text, &html, now_ms)
-                .map_err(ferripost_db::DbError::into_rusqlite)
-        });
-        if result.is_err() {
-            self.read_failed(cx);
+    /// Warns until the draft can be stored again. Its text is still in the
+    /// window.
+    fn draft_not_saved(&mut self, cx: &mut Context<Self>) {
+        if self.draft_unsaved {
+            return;
         }
-    }
-
-    /// Loads the saved draft for a thread, if any.
-    ///
-    /// Called when opening a thread with a saved draft (wired in Wave 5D)
-    /// and exercised by the wiring tests.
-    pub(crate) fn load_saved_draft(
-        &self,
-        thread_key: &str,
-    ) -> Result<Option<repos::DraftRecord>, AppError> {
-        self.services
-            .db()
-            .read(|conn| {
-                repos::get_draft(conn, thread_key).map_err(ferripost_db::DbError::into_rusqlite)
-            })
-            .map_err(|_| AppError::Unavailable)
-    }
-
-    /// Deletes the saved draft for a thread.
-    ///
-    /// Called when a draft is discarded (wired in Wave 5D) and exercised by
-    /// the wiring tests.
-    pub(crate) fn delete_saved_draft(&mut self, key: &str, cx: &mut Context<Self>) {
-        let deleted = self.services.db().write_err(|tx| {
-            if key == NEW_MESSAGE_SLOT {
-                PersistedComposeDraft::clear(tx)?;
-            }
-            repos::delete_draft(tx, key)
-        });
-        if deleted.is_err() {
-            self.read_failed(cx);
-        }
+        self.draft_unsaved = true;
+        let now = chrono::Local::now().timestamp_millis();
+        let text = t(self.state.read(cx).language, StringKey::ToastDraftNotSaved);
+        let mut toast = Toast::info(UNSAVED_TOAST, text, now);
+        toast.kind = ToastKind::Error;
+        toast.dismiss = true;
+        self.toasts.push(toast, now);
+        cx.notify();
     }
 
     /// Picks attachments through the bounded platform picker into the
@@ -400,11 +572,9 @@ impl Shell {
     }
 }
 
-/// Tells the files of one mail apart.
+/// Tells the files of one mail apart, also after a restart.
 fn next_attachment_key() -> String {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    format!("added-{number}")
+    format!("added-{}", uuid::Uuid::new_v4())
 }
 
 pub(crate) fn signature_config_to_composer(

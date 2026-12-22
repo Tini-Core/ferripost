@@ -2,7 +2,6 @@
 //! the view file stays well under the crate's 800-line limit).
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use ferripost_core::Language;
@@ -13,6 +12,7 @@ use super::attachments::{AddRejection, OutgoingAttachment};
 use super::compose_sheet::{ComposeSheet, ComposeSheetEvent, RecipientField, ToggleBcc, ToggleCc};
 use super::from_picker::AccountSummary;
 use super::outgoing::SendBlocker;
+use super::send_guard::CONFIRM_DELAY;
 use super::send_state::{ComposerPhase, RestoredDraft};
 use crate::theme::{Mode, Theme};
 
@@ -25,12 +25,12 @@ fn accounts() -> Vec<AccountSummary> {
 }
 
 fn file(key: &str, size: u64) -> OutgoingAttachment {
-    OutgoingAttachment::file(
+    OutgoingAttachment::forward(
         key.to_owned(),
         format!("{key}.pdf"),
         "application/pdf".to_owned(),
         size,
-        PathBuf::from(format!("/tmp/{key}.pdf")),
+        1,
     )
 }
 
@@ -104,6 +104,7 @@ fn sheet_renders_and_guards_send_in_both_themes(cx: &mut TestAppContext) {
             cx.debug_bounds("encryption-toggle").is_some(),
             "a mail with a recipient says how it is protected"
         );
+        cx.executor().advance_clock(CONFIRM_DELAY);
         view.update(cx, |sheet, cx| sheet.send(cx));
         cx.run_until_parked();
         {

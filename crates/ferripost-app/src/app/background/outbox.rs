@@ -17,7 +17,7 @@ use ferripost_security::mail_security::OutgoingRecipients;
 use rusqlite::Connection;
 use tokio_util::sync::CancellationToken;
 
-use super::super::sending::put_draft_back;
+use super::super::draft_store;
 use super::super::services::LiveAppServices;
 use super::network::build_smtp_config;
 use super::{SUPERVISE_MIN_BACKOFF, supervise};
@@ -209,7 +209,18 @@ impl Courier for AccountCourier {
         book_outcome(tx, row, payload, outcome, now_ms()).map_err(DbError::into_rusqlite)
     }
 
+    fn overdue(&self) {
+        self.services.events().publish(AppEvent::MailOverdue);
+    }
+
     fn finished(&self, outbox_id: i64, payload: &OutboxPayload, outcome: &SendOutcome) {
+        let refused = match outcome {
+            SendOutcome::Sent(result) => {
+                let refused = result.rejected.iter();
+                refused.map(|refused| refused.address.clone()).collect()
+            }
+            _ => Vec::new(),
+        };
         let outcome = match outcome {
             SendOutcome::Sent(_) => MailOutcome::Sent,
             SendOutcome::Unknown(_) => MailOutcome::Unknown,
@@ -220,6 +231,7 @@ impl Courier for AccountCourier {
             outbox_id,
             outcome,
             invitation: payload.calendar.is_some(),
+            refused,
         });
         // Files the copy and fetches the server's one.
         if outcome == MailOutcome::Sent {
@@ -246,7 +258,7 @@ pub(crate) fn book_outcome(
         }
         SendOutcome::Unknown(_) => DeliveryState::Unknown,
         SendOutcome::Failed(_) => {
-            put_draft_back(tx, row.account_id, payload, now)?;
+            draft_store::put_back(tx, row, payload, now)?;
             DeliveryState::Failed
         }
     };

@@ -19,12 +19,12 @@ fn data() -> FerrisRailData {
             RailDraft {
                 name: "Anna".to_owned(),
                 excerpt: "thanks for the proposal".to_owned(),
-                live: true,
+                reply: false,
             },
             RailDraft {
                 name: "Ben".to_owned(),
                 excerpt: "see you Tuesday".to_owned(),
-                live: false,
+                reply: true,
             },
         ],
         open_tasks: vec![

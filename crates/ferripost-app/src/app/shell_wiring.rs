@@ -42,6 +42,7 @@ impl Shell {
                             shell.reload_calendars(cx);
                             shell.reload_settings(cx);
                             shell.check_outgoing(cx);
+                            shell.resume_overdue_mails(cx);
                         });
                         continue;
                     }
@@ -87,7 +88,12 @@ impl Shell {
                         outbox_id,
                         outcome,
                         invitation,
-                    } => shell.mail_finished(outbox_id, outcome, invitation, cx),
+                        refused,
+                    } => {
+                        shell.mail_finished(outbox_id, outcome, invitation, cx);
+                        shell.report_refused(&refused, cx);
+                    }
+                    AppEvent::MailOverdue => shell.resume_overdue_mails(cx),
                     AppEvent::OpenEvent {
                         object_id,
                         recurrence_id,

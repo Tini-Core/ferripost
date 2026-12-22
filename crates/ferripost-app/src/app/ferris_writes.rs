@@ -202,8 +202,8 @@ impl Shell {
         self.draft_save = None;
         // Half a text is no draft. The finished one comes back here.
         if self.ferris_writing.is_none() {
-            self.save_compose_draft(cx);
-            self.save_inline_reply_draft(cx);
+            let _ = self.save_compose_draft(cx);
+            let _ = self.save_inline_reply_draft(cx);
             self.keep_follow_up_draft(cx);
         }
     }

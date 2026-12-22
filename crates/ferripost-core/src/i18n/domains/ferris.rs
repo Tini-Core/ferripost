@@ -86,6 +86,7 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::CmdChooseModels, "Choose models", "Modelle wählen"),
     (StringKey::CmdShortcuts, "Show keyboard shortcuts", "Tastenkürzel anzeigen"),
     (StringKey::CmdReplayOnboarding, "Replay onboarding", "Einführung wiederholen"),
+    (StringKey::CmdBringDraftBack, "Bring back the last discarded draft", "Zuletzt verworfenen Entwurf zurückholen"),
     (StringKey::CmdCompose, "New email", "Neue E-Mail"),
     (StringKey::CmdFerrisSearch, "Search & ask Ferris", "Suchen & Ferris fragen"),
     (StringKey::CmdLanguage, "Sprache: Deutsch", "Language: English"),

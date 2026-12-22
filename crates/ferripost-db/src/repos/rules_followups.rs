@@ -274,6 +274,15 @@ pub fn mark_followup_nudged(db: &Connection, message_id: i64, at: i64) -> Result
     Ok(())
 }
 
+/// The reminder about this message did not go out after all.
+pub fn forget_nudge(db: &Connection, message_id: i64) -> Result<()> {
+    db.execute(
+        "UPDATE followups SET nudged_at = NULL WHERE message_id = ?1",
+        params![message_id],
+    )?;
+    Ok(())
+}
+
 /// Delete a followup.
 pub fn delete_followup(db: &Connection, message_id: i64) -> Result<bool> {
     let changed = db.execute(

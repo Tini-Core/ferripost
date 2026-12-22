@@ -944,6 +944,9 @@ fn live_shell_keyboard_and_data_in_both_themes(cx: &mut TestAppContext) {
                 .update(cx, |field, cx| {
                     field.add_chip("recipient@example.invalid", cx)
                 });
+            sheet
+                .editor()
+                .update(cx, |editor, cx| editor.insert_text("Hello", cx));
             sheet.send(cx);
         });
         cx.run_until_parked();
@@ -1140,6 +1143,9 @@ fn undo_send_countdown_lives_in_the_toast_host(cx: &mut TestAppContext) {
             .update(cx, |field, cx| {
                 field.add_chip("recipient@example.invalid", cx)
             });
+        sheet
+            .editor()
+            .update(cx, |editor, cx| editor.insert_text("Hello", cx));
         sheet.send(cx);
     });
     cx.run_until_parked();

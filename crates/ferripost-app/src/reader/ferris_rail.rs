@@ -82,7 +82,8 @@ impl FerrisStatus {
 pub struct RailDraft {
     pub name: String,
     pub excerpt: String,
-    pub live: bool,
+    /// An answer, not a new mail.
+    pub reply: bool,
 }
 
 /// One open task in the rail.
@@ -126,6 +127,8 @@ pub struct FerrisRail {
     on_toggle: Option<WindowHandler>,
     on_review_draft: Option<RailIndexHandler>,
     on_delete_draft: Option<RailIndexHandler>,
+    /// The list of drafts is unfolded.
+    all_drafts: bool,
     on_complete_task: Option<RailTaskHandler>,
     on_nudge: Option<RailIndexHandler>,
     on_open_tasks: Option<WindowHandler>,
@@ -141,6 +144,7 @@ impl FerrisRail {
             on_toggle: None,
             on_review_draft: None,
             on_delete_draft: None,
+            all_drafts: false,
             on_complete_task: None,
             on_nudge: None,
             on_open_tasks: None,
@@ -325,6 +329,11 @@ impl FerrisRail {
         let env = &self.env;
         let review = self.on_review_draft.clone();
         let delete = self.on_delete_draft.clone();
+        let title = if draft.reply {
+            StringKey::RailReplyTo
+        } else {
+            StringKey::RailNewMailTo
+        };
         div()
             .mt(px(if index > 0 { 10. } else { 8. }))
             .when(index > 0, |el| {
@@ -343,9 +352,7 @@ impl FerrisRail {
                             .flex_1()
                             .min_w_0()
                             .text_color(rgb(p.text))
-                            .child(one_line(
-                                env.fmt(StringKey::RailReplyTo, &[("name", &draft.name)]),
-                            )),
+                            .child(one_line(env.fmt(title, &[("name", &draft.name)]))),
                     )
                     .child(
                         div()
@@ -367,15 +374,17 @@ impl FerrisRail {
                             .child("×"),
                     ),
             )
-            .child(
-                div()
-                    .mt(px(3.))
-                    .fs_xs()
-                    .line_tight()
-                    .italic()
-                    .text_color(rgb(p.text2))
-                    .child(format!("“{}”", draft.excerpt)),
-            )
+            .when(!draft.excerpt.is_empty(), |el| {
+                el.child(
+                    div()
+                        .mt(px(3.))
+                        .fs_xs()
+                        .line_tight()
+                        .italic()
+                        .text_color(rgb(p.text2))
+                        .child(format!("“{}”", draft.excerpt)),
+                )
+            })
             .child(
                 div().mt(px(8.)).flex().child(
                     rail_button(
@@ -521,22 +530,42 @@ fn small_note(text: impl Into<SharedString>, p: &Palette) -> Div {
 }
 
 impl Render for FerrisRail {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.env.palette();
         let env = &self.env;
         let data = &self.data;
         let more_drafts = data.drafts.len().saturating_sub(RAIL_DRAFT_LIMIT);
+        let shown_drafts = if self.all_drafts {
+            usize::MAX
+        } else {
+            RAIL_DRAFT_LIMIT
+        };
         let count = |key, n: usize| env.fmt(key, &[("n", &n.to_string())]);
 
         // The rail shows only what needs the user: sections without content
         // stay away.
         let drafts = (!data.drafts.is_empty()).then(|| {
-            let rows = data.drafts.iter().take(RAIL_DRAFT_LIMIT).enumerate();
+            let rows = data.drafts.iter().take(shown_drafts).enumerate();
             rail_card("rail-drafts", true, p)
                 .child(rail_head(env.t(StringKey::RailDrafts), None, p))
                 .children(rows.map(|(index, draft)| self.draft_row(index, draft, p)))
                 .when(more_drafts > 0, |el| {
-                    el.child(small_note(count(StringKey::RailDraftMore, more_drafts), p))
+                    let label = if self.all_drafts {
+                        env.t(StringKey::RailDraftLess).to_owned()
+                    } else {
+                        count(StringKey::RailDraftMore, more_drafts)
+                    };
+                    el.child(
+                        small_note(label, p)
+                            .id("rail-more-drafts")
+                            .debug_selector(|| "rail-more-drafts".into())
+                            .cursor_pointer()
+                            .hover(|el| el.text_color(rgb(p.text)))
+                            .on_click(cx.listener(|rail, _, _, cx| {
+                                rail.all_drafts = !rail.all_drafts;
+                                cx.notify();
+                            })),
+                    )
                 })
         });
         let tasks_link = self.on_open_tasks.clone().map(|open| {

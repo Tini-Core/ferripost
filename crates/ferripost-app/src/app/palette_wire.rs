@@ -130,6 +130,7 @@ impl Shell {
         );
         commands.extend([
             fixed("compose", StringKey::CmdCompose, None, "⌘N"),
+            fixed("draft-back", StringKey::CmdBringDraftBack, None, ""),
             fixed("go-inbox", StringKey::CmdGoInbox, None, "⌘1"),
             command(
                 "go-waiting",
@@ -228,6 +229,11 @@ impl Shell {
                 }
             }
             "compose" => self.new_compose(cx),
+            "draft-back" => {
+                if !self.bring_back_discarded(cx) {
+                    self.toast_key(StringKey::ToastNothingUndo, cx);
+                }
+            }
             "go-inbox" => self.set_view(ShellView::Inbox, cx),
             "go-waiting" => self.set_view(ShellView::Waiting, cx),
             "go-tasks" => self.set_view(ShellView::Tasks, cx),

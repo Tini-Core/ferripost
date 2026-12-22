@@ -68,7 +68,12 @@ pub enum AppEvent {
         outcome: MailOutcome,
         /// A calendar message, not a mail the user wrote.
         invitation: bool,
+        /// Recipients that the server refused although the mail went out.
+        refused: Vec<String>,
     },
+    /// Mails wait that missed their time. They go out only once the user has
+    /// seen them.
+    MailOverdue,
     /// The search model was fetched or failed, or the index has grown.
     SearchIndexChanged,
     /// A newer release is available; carries the latest version string.

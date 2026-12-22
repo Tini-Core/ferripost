@@ -87,8 +87,6 @@ const BOOL: ValueRule = ValueRule::Bool;
 
 /// Bound for free-text model IDs (ai.*Model), in UTF-16 code units.
 const MAX_MODEL_ID_UNITS: usize = 512;
-/// Compose draft JSON limit in UTF-16 code units.
-const MAX_COMPOSE_DRAFT_UNITS: usize = 100_000;
 /// Bound for per-account signatures (sig.<id>) in UTF-16 code units. Allows
 /// image signatures (data URIs up to ~85,000 chars).
 const MAX_SIGNATURE_UNITS: usize = 100_000;
@@ -165,12 +163,6 @@ pub static SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor::writable("tasks.autoCreate", BOOL),
     SettingDescriptor::writable("ai.draftUseCalendar", BOOL),
     SettingDescriptor::writable("ai.localThinking", ValueRule::Enum(&["off", "writing"])),
-    SettingDescriptor::writable(
-        "compose.draft",
-        ValueRule::Text {
-            max_utf16_units: MAX_COMPOSE_DRAFT_UNITS,
-        },
-    ),
     SettingDescriptor::writable("notifications.hideContent", BOOL),
     SettingDescriptor::writable("security.autoJunk", BOOL),
     SettingDescriptor::writable("calendar.guestUpdates", ValueRule::Enum(&["ask", "auto"])),
@@ -568,22 +560,6 @@ mod tests {
         // Exactly 100,000 UTF-16 units is accepted.
         let exact_sig = "x".repeat(100_000);
         assert!(validate_value("sig.1", &exact_sig).is_ok());
-
-        // A multibyte (umlaut/CJK) compose draft of >50k chars must be accepted.
-        // Each CJK char is 1 UTF-16 unit but 3 UTF-8 bytes; each umlaut is 1 unit, 2 bytes.
-        let cjk_draft = "こんにちは世界".repeat(10_000); // 70,000 chars = 70,000 UTF-16 units
-        assert!(
-            validate_value("compose.draft", &cjk_draft).is_ok(),
-            "70k-char CJK compose draft rejected (was measured in UTF-8 bytes before)"
-        );
-        let umlaut_draft = "Grüße".repeat(20_000); // 100,000 chars = 100,000 UTF-16 units
-        assert!(
-            validate_value("compose.draft", &umlaut_draft).is_ok(),
-            "100k-char umlaut compose draft rejected"
-        );
-        // Over 100,000 UTF-16 units is rejected.
-        let too_long_draft = "あ".repeat(100_001);
-        assert!(validate_value("compose.draft", &too_long_draft).is_err());
 
         // AI style instructions: 20,000 UTF-16 units max.
         let style_ok = "Stil".repeat(5_000); // 20,000 chars = 20,000 UTF-16 units
