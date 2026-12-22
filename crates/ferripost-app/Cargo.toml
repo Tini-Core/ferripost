@@ -37,7 +37,7 @@ serde_json.workspace = true
 uuid = { version = "=1.29.3", features = ["v4"] }
 html5ever = "0.38"
 markup5ever = "0.38"
-markup5ever_rcdom = "0.38"
+markup5ever_rcdom = "0.40"
 icu_normalizer = "=2.4.0"
 lyon = "=1.0.19"
 zeroize.workspace = true

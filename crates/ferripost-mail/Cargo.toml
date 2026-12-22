@@ -18,7 +18,7 @@ base64 = "0.22"
 html5ever = "0.38"
 imap-proto = "0.17.0"
 mail-parser = "=0.11.1"
-markup5ever_rcdom = "0.38"
+markup5ever_rcdom = "0.40"
 rand = "0.8"
 reqwest = { version = "=0.12.24", default-features = false, features = ["rustls-tls"] }
 rusqlite.workspace = true
