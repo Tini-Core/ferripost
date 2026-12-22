@@ -43,6 +43,14 @@ enum Fault {
 /// How often each Message-ID arrived completely.
 type Arrived = Arc<Mutex<BTreeMap<String, usize>>>;
 
+/// How the connection is encrypted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Tls {
+    FromTheStart,
+    /// The answers to EHLO and STARTTLS before the encryption begins.
+    Upgrade(&'static str, &'static str),
+}
+
 /// A server that takes mail on this machine only. It counts a mail as arrived
 /// as soon as it has read the closing dot, even if it then fails.
 struct Server {
@@ -51,7 +59,7 @@ struct Server {
 }
 
 impl Server {
-    async fn start(fault: Option<(Step, Fault)>, slow: bool) -> Self {
+    async fn start(fault: Option<(Step, Fault)>, slow: bool, tls: Tls) -> Self {
         ferripost_core::ensure_hybrid_tls_provider().expect("provider");
         let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).expect("cert");
         let chain = vec![cert.cert.der().clone()];
@@ -73,7 +81,7 @@ impl Server {
                 let (acceptor, seen) = (acceptor.clone(), Arc::clone(&seen));
                 tokio::spawn(async move {
                     // The client may be killed at any moment.
-                    let _ = serve(tcp, acceptor, fault, slow, seen).await;
+                    let _ = serve(tcp, acceptor, fault, slow, tls, seen).await;
                 });
             }
         });
@@ -90,11 +98,29 @@ async fn serve(
     acceptor: tokio_rustls::TlsAcceptor,
     fault: Option<(Step, Fault)>,
     slow: bool,
+    tls: Tls,
     arrived: Arrived,
 ) -> std::io::Result<()> {
+    let mut tcp = tcp;
+    if let Tls::Upgrade(ehlo, starttls) = tls {
+        tcp.write_all(b"220 plain\r\n").await?;
+        for (command, answer) in [("EHLO", ehlo), ("STARTTLS", starttls)] {
+            let mut line = String::new();
+            if BufReader::new(&mut tcp).read_line(&mut line).await? == 0 {
+                return Ok(());
+            }
+            assert!(line.starts_with(command), "in plain text: {line}");
+            tcp.write_all(answer.as_bytes()).await?;
+        }
+    }
     let mut stream = BufReader::new(acceptor.accept(tcp).await?);
     let mut step = Step::Greeting;
     let mut line = String::new();
+    if tls != Tls::FromTheStart {
+        // No second greeting: the client goes on with EHLO.
+        stream.read_line(&mut line).await?;
+        step = Step::Ehlo;
+    }
     loop {
         let answer = match fault {
             Some((at, Fault::HangUp)) if at == step => return Ok(()),
@@ -146,6 +172,10 @@ struct TestCourier(SmtpConfig);
 
 impl TestCourier {
     fn to_port(port: u16) -> Arc<dyn Courier> {
+        Self::with(port, true)
+    }
+
+    fn with(port: u16, implicit_tls: bool) -> Arc<dyn Courier> {
         let host = "127.0.0.1".to_owned();
         let verifier = PinningLoopbackVerifier::new(
             AccountId::try_from(ACCOUNT).expect("id"),
@@ -156,7 +186,7 @@ impl TestCourier {
         Arc::new(Self(SmtpConfig {
             host,
             port,
-            implicit_tls: true,
+            implicit_tls,
             username: None,
             credential: None,
             xoauth2: false,
@@ -239,37 +269,65 @@ async fn a_server_that_fails_at_any_step_never_causes_a_second_mail() {
     cases.push((Some((Step::Done, Fault::Reply(550))), Error, 1));
 
     for (fault, state, arrivals) in cases {
-        let dir = tempfile::tempdir().expect("dir");
-        let db = seed(&dir.path().join("mail.sqlite"));
-        let server = Server::start(fault, false).await;
-        let worker = Arc::new(EventDrivenOutboxWorker::new());
-        let id = enqueue(&db, &worker);
-        let running = tokio::spawn({
-            let (worker, db) = (Arc::clone(&worker), Arc::clone(&db));
-            let courier = TestCourier::to_port(server.port);
-            async move { worker.run(db, courier).await }
-        });
-        let settled = async {
-            loop {
-                let now = row(&db, id);
-                if now.attempts > 0 && now.state != OutboxState::Sending {
-                    return now;
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        };
-        let settled = tokio::time::timeout(Duration::from_secs(10), settled)
-            .await
-            .unwrap_or_else(|_| panic!("still open: {fault:?}"));
-        worker.cancellation_token().cancel();
-        running.await.expect("joined").expect("stopped");
-        assert_eq!(settled.state, state, "{fault:?}");
-        assert_eq!(
-            server.arrivals().values().sum::<usize>(),
-            arrivals,
-            "{fault:?}"
-        );
+        let server = Server::start(fault, false, Tls::FromTheStart).await;
+        let settled = send_one(&server, true).await;
+        assert_eq!(settled, state, "{fault:?}");
+        let arrived = server.arrivals().values().sum::<usize>();
+        assert_eq!(arrived, arrivals, "{fault:?}");
     }
+}
+
+/// Port 587: the connection starts in plain text. Nothing but the request to
+/// encrypt it may go out before that has worked.
+#[tokio::test]
+async fn a_mail_never_goes_out_without_encryption() {
+    use OutboxState::{Error, Pending, Sent};
+    const OFFER: &str = "250-plain\r\n250 STARTTLS\r\n";
+    let upgraded = Tls::Upgrade(OFFER, "220 go\r\n");
+    let mut cases = vec![
+        (None, upgraded, Sent, 1),
+        // Someone on the way could have taken the offer out.
+        (None, Tls::Upgrade("250 plain\r\n", ""), Error, 0),
+        (None, Tls::Upgrade("550 no\r\n", ""), Error, 0),
+        (None, Tls::Upgrade("451 later\r\n", ""), Pending, 0),
+        (None, Tls::Upgrade(OFFER, "454 not now\r\n"), Pending, 0),
+        (None, Tls::Upgrade(OFFER, "550 no\r\n"), Error, 0),
+    ];
+    for step in [Step::Ehlo, Step::From, Step::Data] {
+        cases.push((Some((step, Fault::Reply(550))), upgraded, Error, 0));
+    }
+    for (fault, tls, state, arrivals) in cases {
+        let server = Server::start(fault, false, tls).await;
+        assert_eq!(send_one(&server, false).await, state, "{fault:?} {tls:?}");
+        let arrived = server.arrivals().values().sum::<usize>();
+        assert_eq!(arrived, arrivals, "{fault:?} {tls:?}");
+    }
+}
+
+/// Sends one mail through the outbox. Returns its state after one attempt.
+async fn send_one(server: &Server, implicit_tls: bool) -> OutboxState {
+    let dir = tempfile::tempdir().expect("dir");
+    let db = seed(&dir.path().join("mail.sqlite"));
+    let worker = Arc::new(EventDrivenOutboxWorker::new());
+    let id = enqueue(&db, &worker);
+    let running = tokio::spawn({
+        let (worker, db) = (Arc::clone(&worker), Arc::clone(&db));
+        let courier = TestCourier::with(server.port, implicit_tls);
+        async move { worker.run(db, courier).await }
+    });
+    let settled = async {
+        loop {
+            let now = row(&db, id);
+            if now.attempts > 0 && now.state != OutboxState::Sending {
+                return now.state;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let settled = tokio::time::timeout(Duration::from_secs(10), settled).await;
+    worker.cancellation_token().cancel();
+    running.await.expect("joined").expect("stopped");
+    settled.expect("the attempt ends")
 }
 
 const DATABASE: &str = "FERRIPOST_TEST_CRASH_DATABASE";
@@ -326,7 +384,7 @@ async fn killing_the_process_loses_nothing_and_sends_nothing_twice() {
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().canonicalize().expect("path").join("mail.sqlite");
     drop(seed(&path));
-    let server = Server::start(None, true).await;
+    let server = Server::start(None, true, Tls::FromTheStart).await;
     let (mut last_draft, mut mails) = (0, Vec::new());
     for round in 0..20_u64 {
         let mut child = Command::new(std::env::current_exe().expect("this test"))

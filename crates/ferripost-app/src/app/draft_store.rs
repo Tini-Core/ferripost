@@ -252,6 +252,8 @@ mod tests {
             assert!(stored.draft == draft());
             assert_eq!(stored.answers.as_deref(), Some("thread-1"));
             assert!(stored.addressed);
+            let record = repos::get_draft(tx, "new")?.expect("draft");
+            assert_eq!(answers(&record).as_deref(), Some("thread-1"));
 
             let mut other = draft();
             other.attachments.pop();
@@ -259,6 +261,8 @@ mod tests {
             save(tx, "new", &other, None, 3)?;
             assert_eq!(changed_at(tx), 3);
             assert!(load(tx, "new")?.expect("stored").draft == other);
+            let record = repos::get_draft(tx, "new")?.expect("draft");
+            assert_eq!(answers(&record), None);
             Ok::<_, DbError>(())
         })
         .expect("stored");
@@ -274,6 +278,45 @@ mod tests {
             assert_eq!(stored.draft.text_body, "text");
             assert_eq!(stored.draft.subject, "Plan");
             assert!(!stored.addressed);
+            Ok::<_, DbError>(())
+        })
+        .expect("stored");
+    }
+
+    #[test]
+    fn two_mails_that_did_not_go_out_become_two_drafts() {
+        let db = ferripost_db::DbHandle::open_in_memory().expect("db");
+        let row = |id: i64, message_id: Option<&str>| OutboxRecord {
+            id,
+            account_id: 1,
+            payload_json: String::new(),
+            send_at: 0,
+            state: repos::OutboxState::Error,
+            last_error: None,
+            created_at: 5,
+            message_id: message_id.map(str::to_owned),
+            attempts: 1,
+        };
+        db.write_err(|tx| {
+            let rows = [
+                row(1, Some("<a@x>")),
+                row(2, Some("<b@x>")),
+                row(3, None),
+                row(4, None),
+            ];
+            for row in &rows {
+                let payload = serde_json::from_value(serde_json::json!({
+                    "to": ["to@example.invalid"], "subject": "s", "textBody": row.id.to_string(),
+                }))?;
+                let key = put_back(tx, row, &payload, 1)?.expect("a draft");
+                assert_eq!(put_back(tx, row, &payload, 2)?, Some(key), "not twice");
+            }
+            let mut texts: Vec<_> = repos::list_drafts(tx)?
+                .into_iter()
+                .map(|d| d.text)
+                .collect();
+            texts.sort();
+            assert_eq!(texts, ["1", "2", "3", "4"]);
             Ok::<_, DbError>(())
         })
         .expect("stored");

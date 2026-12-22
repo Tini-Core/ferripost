@@ -127,6 +127,10 @@ impl Courier for TestCourier {
         Ok(())
     }
 
+    fn overdue(&self) {
+        self.told.lock().expect("told").push("overdue".to_owned());
+    }
+
     fn finished(&self, id: i64, _payload: &OutboxPayload, outcome: &SendOutcome) {
         let outcome = match outcome {
             SendOutcome::Sent(_) => "sent",
@@ -265,6 +269,49 @@ async fn an_interrupted_mail_is_settled_before_anything_is_sent() {
     );
 }
 
+/// Gmail and Outlook keep the copy themselves. A second one would show twice.
+#[test]
+fn only_a_plain_imap_server_gets_a_copy_for_sent() {
+    for (provider, copies) in [("imap", 1), ("gmail", 0)] {
+        let (db, account) = seed_db(465);
+        db.write(|tx| tx.execute("UPDATE accounts SET provider = ?1", [provider]))
+            .expect("provider");
+        db.write_err(|tx| file_sent_copy(tx, account, b"Subject: s\r\n\r\ntext"))
+            .expect("filed");
+        let ops = db
+            .read_err(|conn| outbox_repo::list_ready_ops(conn, account, i64::MAX))
+            .expect("ops");
+        assert_eq!(ops.len(), copies, "{provider}");
+    }
+}
+
+/// A mail that missed its time is reported and stays until the user saw it.
+#[tokio::test]
+async fn an_overdue_mail_is_reported_and_not_sent() {
+    let (db, account) = seed_db(465);
+    let worker = Arc::new(EventDrivenOutboxWorker::new());
+    let late = enqueue(&db, &worker, account, 0);
+    db.write_err(|tx| outbox_repo::hold_waiting_outbox(tx))
+        .expect("held");
+    let courier = TestCourier::new(Ok(()));
+    let running = tokio::spawn({
+        let (worker, db, courier) = (worker.clone(), db.clone(), courier.clone());
+        async move { worker.run(db, courier).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while courier.told.lock().expect("told").is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("told in time");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(*courier.told.lock().expect("told"), ["overdue"]);
+    assert_eq!(row(&db, late).state, outbox_repo::OutboxState::Pending);
+    worker.cancellation_token().cancel();
+    running.await.expect("join").expect("run");
+}
+
 #[tokio::test]
 async fn the_worker_wakes_up_for_new_mail() {
     let (db, account) = seed_db(465);
@@ -285,6 +332,7 @@ async fn the_worker_wakes_up_for_new_mail() {
     .await
     .expect("sent in time");
     assert_eq!(row(&db, id).state, outbox_repo::OutboxState::Sent);
+    assert_eq!(*courier.told.lock().expect("told"), [format!("{id} sent")]);
     worker.cancellation_token().cancel();
     running.await.expect("join").expect("run");
 }
@@ -316,6 +364,7 @@ fn outbox_attachment_debug_redacted() {
             b"TOP-SECRET-CONTENT",
         ),
     };
+    assert_eq!(att.bytes().as_deref(), Some(&b"TOP-SECRET-CONTENT"[..]));
     let debug = format!("{att:?}");
     assert!(!debug.contains("TOP-SECRET"), "content leaked: {debug}");
     assert!(!debug.contains("VFBP"), "base64 leaked: {debug}");

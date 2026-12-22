@@ -72,6 +72,14 @@ fn a_draft_keeps_its_files_wherever_it_goes() {
             .is_new_mail()
     );
 
+    assert!(take_draft_up(&db, &aside, NEW_MAIL_KEY).expect("up"));
+    assert_eq!(stored(NEW_MAIL_KEY), ["b", "c"]);
+    assert!(!take_draft_up(&db, &aside, NEW_MAIL_KEY).expect("gone"));
+    let aside = set_draft_aside(&db, NEW_MAIL_KEY)
+        .expect("aside")
+        .expect("key");
+    assert_eq!(discard_draft(&db, NEW_MAIL_KEY, 10).expect("empty"), None);
+
     // Another mail takes the place while the first one is thrown away.
     let trash = discard_draft(&db, &aside, 10)
         .expect("discard")
@@ -108,6 +116,28 @@ fn a_draft_keeps_its_files_wherever_it_goes() {
         .query_row("SELECT count(*) FROM draft_files", [], |row| row.get(0))
         .expect("count");
     assert_eq!(left, 0);
+}
+
+#[test]
+fn a_draft_keeps_its_recipients_and_its_label() {
+    let db = open_in_memory().expect("open db");
+    upsert_draft(&db, NEW_MAIL_KEY, "text", "", 1).expect("save");
+    upsert_draft(&db, "thread-a", "answer", "", 1).expect("save");
+    set_draft_mail(&db, NEW_MAIL_KEY, "{\"to\":1}", Some(("Anna", "Plan"))).expect("mail");
+    set_draft_mail(&db, "thread-a", "{\"to\":2}", None).expect("mail");
+    let get = |key| get_draft(&db, key).expect("get").expect("exists");
+    // Saving the text again leaves them alone.
+    upsert_draft(&db, NEW_MAIL_KEY, "more text", "", 2).expect("save");
+    let new = get(NEW_MAIL_KEY);
+    assert_eq!(new.mail_json.as_deref(), Some("{\"to\":1}"));
+    assert_eq!(new.display_name.as_deref(), Some("Anna"));
+    assert_eq!(new.subject.as_deref(), Some("Plan"));
+    assert!(new.is_new_mail());
+    let answer = get("thread-a");
+    assert_eq!(answer.mail_json.as_deref(), Some("{\"to\":2}"));
+    assert_eq!(answer.display_name, None);
+    assert!(!answer.is_new_mail());
+    assert_eq!(DISCARDED_RETENTION_MS, 2_592_000_000, "30 days");
 }
 
 // ---------------------------------------------------------------------------
@@ -214,6 +244,49 @@ fn the_copy_of_a_sent_mail_is_never_given_up() {
         list_ready_ops(&db, acc, now() + year).expect("ready").len(),
         1
     );
+}
+
+/// After a crash only the copy in the Sent folder tells whether a mail is out.
+#[test]
+fn a_mail_of_open_fate_is_looked_up_in_the_sent_folder() {
+    let db = open_in_memory().expect("open db");
+    let account = make_account(&db, "alice@example.com", "Personal");
+    let sent = make_folder(&db, account, "Sent", Some("\\Sent"));
+    let inbox = make_folder(&db, account, "INBOX", Some("\\Inbox"));
+    let states = [
+        "sending", "unknown", "sending", "unknown", "pending", "sent",
+    ];
+    for (number, state) in states.iter().enumerate() {
+        let id = enqueue_outbox(&db, account, "{}", 1, &format!("<m{number}@x>")).expect("queue");
+        db.execute(
+            "UPDATE outbox SET state = ?1 WHERE id = ?2",
+            params![state, id],
+        )
+        .expect("state");
+    }
+    // The first two arrived in Sent, the third only came back as a mail.
+    for (uid, folder, id) in [(1, sent, "<m0@x>"), (2, sent, "m1@x"), (3, inbox, "<m2@x>")] {
+        db.execute(
+            "INSERT INTO messages(account_id,folder_id,uid,thread_key,date,message_id)
+             VALUES(?1,?2,?3,'t',1,?4)",
+            params![account, folder, uid, id],
+        )
+        .expect("message");
+    }
+    let mut open: Vec<_> = interrupted_outbox(&db)
+        .expect("open")
+        .into_iter()
+        .map(|(row, in_sent)| (row.message_id.expect("id"), in_sent))
+        .collect();
+    open.sort();
+    let id = |number: usize| format!("<m{number}@x>");
+    assert_eq!(open, [(id(0), true), (id(1), true), (id(2), false)]);
+    let unknown = unknown_outbox(&db).expect("unknown");
+    let ids: Vec<_> = unknown
+        .into_iter()
+        .filter_map(|row| row.message_id)
+        .collect();
+    assert_eq!(ids, [id(3), id(1)]);
 }
 
 #[test]

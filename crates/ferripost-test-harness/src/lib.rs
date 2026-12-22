@@ -76,7 +76,7 @@ mod tests {
         assert_eq!(
             db.conn
                 .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?,
-            60
+            ferripost_db::LATEST_VERSION
         );
         let account = db.seed_account("synthetic")?;
         let folder = db.seed_folder(account, "INBOX")?;

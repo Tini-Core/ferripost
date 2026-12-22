@@ -170,6 +170,8 @@ fn damage_deep_in_the_file_is_found_and_newer_drafts_survive() {
 
     let (db, restored) = open(&path);
     assert_eq!(restored, None, "opening doesn't notice it");
+    let age = db.safety_copy_time().expect("a copy").elapsed();
+    assert!(age.is_ok_and(|age| age.as_secs() < 60));
     let error = db.save_safety_copy().expect_err("the check notices it");
     assert!(error.is_damage(), "{error}");
     drop(db);
@@ -238,6 +240,9 @@ fn a_removed_account_leaves_no_copy_behind() {
         .expect("deleted");
     db.renew_safety_copies().expect("renewed");
     assert!(!previous(&path).exists());
+    db.renew_safety_copies().expect("nothing older to delete");
+    std::fs::remove_file(latest(&path)).expect("removed");
+    db.renew_safety_copies().expect("the first copy");
     let copy = DbHandle::open(&latest(&path), key()).expect("copy");
     let accounts =
         db.read(|c| c.query_row("SELECT count(*) FROM accounts", [], |r| r.get::<_, i64>(0)));
@@ -296,4 +301,24 @@ fn a_full_disk_loses_nothing_that_was_saved() {
     assert_eq!(restored, None, "a full disk is no damage");
     assert_eq!(draft(&db), Some(long(saved)));
     db.save_safety_copy().expect("sound");
+}
+
+/// An older app must not put its older copy over the storage of a newer one.
+#[test]
+fn a_newer_database_is_no_damage() {
+    let (_dir, path, db) = seeded();
+    db.save_safety_copy().expect("saved");
+    write_draft(&db, "after the copy");
+    let set = |version: u32| {
+        let file = cipher::open(&path, &key(), OpenFlags::SQLITE_OPEN_READ_WRITE).expect("file");
+        file.pragma_update(None, "user_version", version)
+            .expect("version");
+    };
+    drop(db);
+    set(migrate::LATEST_VERSION + 1);
+    let opened = DbHandle::open_or_restore(&path, key());
+    assert!(matches!(opened, Err(DbError::DatabaseTooNew { .. })));
+    assert_eq!(damaged_files(&path), 0);
+    set(migrate::LATEST_VERSION);
+    assert_eq!(draft(&open(&path).0).as_deref(), Some("after the copy"));
 }

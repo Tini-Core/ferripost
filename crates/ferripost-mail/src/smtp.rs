@@ -351,16 +351,11 @@ where
             ));
         }
         let trimmed = line.trim_end();
-        if trimmed.len() < 3 {
-            return Err(SendFailure::from_response(
-                None,
-                phase,
-                "malformed SMTP response",
-            ));
-        }
-        let line_code: u16 = trimmed[..3]
-            .parse()
-            .map_err(|_| SendFailure::from_response(None, phase, "non-numeric SMTP status code"))?;
+        // `get`, because the server decides where a character ends.
+        let line_code: u16 = trimmed
+            .get(..3)
+            .and_then(|code| code.parse().ok())
+            .ok_or_else(|| SendFailure::from_response(None, phase, "malformed SMTP response"))?;
         if code == 0 {
             code = line_code;
         } else if line_code != code {
@@ -378,7 +373,7 @@ where
                 "SMTP response exceeded line cap",
             ));
         }
-        if (trimmed.len() >= 4 && &trimmed[3..4] == " ") || trimmed.len() == 3 {
+        if matches!(trimmed.as_bytes().get(3), None | Some(b' ')) {
             break;
         }
     }
