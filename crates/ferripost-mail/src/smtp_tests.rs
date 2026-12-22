@@ -161,3 +161,43 @@ async fn wire_transport_rejects_bare_cr_before_connect() {
     assert_eq!(err.kind, SendFailureKind::Permanent);
     assert_eq!(err.phase, DeliveryPhase::PreData);
 }
+
+#[tokio::test]
+async fn answers_of_the_server_are_read_strictly() {
+    let read = async |answer: &str| {
+        let mut reader = BufReader::new(answer.as_bytes());
+        let cancel = CancellationToken::new();
+        let phase = DeliveryPhase::PostData;
+        let answer = read_smtp_response(&mut reader, &cancel, phase, SMTP_IO_TIMEOUT).await;
+        answer
+            .map(|(code, lines)| (code, lines.len()))
+            .map_err(|failure| failure.kind)
+    };
+    assert_eq!(read("250 ok\r\n").await, Ok((250, 1)));
+    assert_eq!(read("250\r\n").await, Ok((250, 1)));
+    assert_eq!(read("250-a\r\n250-b\r\n250 c\r\n").await, Ok((250, 3)));
+    let long = |length: usize| format!("250 {}\r\n", "x".repeat(length - 6));
+    assert_eq!(read(&long(8_192)).await, Ok((250, 1)));
+    let lines = |count: usize| "250-x\r\n".repeat(count - 1) + "250 x\r\n";
+    assert_eq!(read(&lines(64)).await, Ok((250, 64)));
+    // Nothing of this tells whether the server has the mail.
+    let (too_long, too_many) = (long(8_193), lines(65));
+    for answer in [
+        "",
+        "ok\r\n",
+        "abc ok\r\n",
+        "250-a\r\n",
+        "250-a\r\n550 b\r\n",
+        "25\u{e9} ok\r\n",
+        "2\u{1f980} ok\r\n",
+        too_long.as_str(),
+        too_many.as_str(),
+    ] {
+        assert_eq!(
+            read(answer).await,
+            Err(SendFailureKind::Unknown),
+            "{answer}"
+        );
+    }
+    assert_eq!(read("250\u{e9} ok\r\n250 ok\r\n").await, Ok((250, 2)));
+}
