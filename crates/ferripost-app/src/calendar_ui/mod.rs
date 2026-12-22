@@ -19,6 +19,7 @@
 //! mode, language, clock) so they render deterministically in headless
 //! `#[gpui::test]` tests across every theme and mode.
 
+mod address_input;
 mod attendees_section;
 mod availability_strip;
 mod blocks;
@@ -26,8 +27,10 @@ mod calendar_sheet;
 mod card_text;
 mod dates;
 mod declined_list;
+mod delete_dialog;
 mod editor_fields;
 mod editor_form;
+mod editor_guests;
 mod editor_prompts;
 mod editor_view;
 mod event_editor;
@@ -55,6 +58,7 @@ mod organizer_tests;
 #[cfg(test)]
 mod tests;
 
+pub use address_input::*;
 pub use attendees_section::*;
 pub use availability_strip::*;
 pub use blocks::*;

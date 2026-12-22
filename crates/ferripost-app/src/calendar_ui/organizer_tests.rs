@@ -23,7 +23,6 @@ fn test_env() -> ReaderEnv {
 
 fn base_form() -> EventForm {
     EventForm {
-        guests: String::new(),
         summary: "Sync".into(),
         location: "Room A".into(),
         description: "Line one\nLine two".into(),
@@ -149,7 +148,7 @@ fn organizer_tools_send_preview_role_toggle_tally_and_prompts(cx: &mut TestAppCo
         .on_save_request(move |req, _, _| {
             saved_clone.set(req.notify_attendees);
         })
-        .on_remind_attendee(|_, _, _| {})
+        .on_remind_guests(|_, _, _, _| {})
         .on_publish_event(|_, _, _, _| {})
     });
 
@@ -157,11 +156,10 @@ fn organizer_tools_send_preview_role_toggle_tally_and_prompts(cx: &mut TestAppCo
         ed.set_scheduling_info(
             Some(EventSchedulingInfo {
                 account_id: 1,
-                auto_schedule: false,
                 server_sends: false,
                 server_host: None,
                 own_address: Some("me@example.invalid".into()),
-                my_addresses: vec!["me@example.invalid".into()],
+                my_addresses: ["me@example.invalid".to_owned()].into(),
                 organizer_is_me: true,
                 send_waiting: false,
                 delivery: vec![GuestDelivery {
@@ -210,7 +208,7 @@ fn organizer_tools_send_preview_role_toggle_tally_and_prompts(cx: &mut TestAppCo
 
     // Toggle role REQ -> OPT.
     view.update(cx, |ed, cx| {
-        ed.toggle_attendee_role("bob@example.invalid", cx)
+        ed.set_guest_role("bob@example.invalid", "OPT-PARTICIPANT", cx)
     });
     cx.run_until_parked();
     assert_eq!(
@@ -258,11 +256,10 @@ fn inline_rsvp_shows_for_foreign_invitation_event(cx: &mut TestAppContext) {
         ed.set_scheduling_info(
             Some(EventSchedulingInfo {
                 account_id: 1,
-                auto_schedule: false,
                 server_sends: false,
                 server_host: None,
                 own_address: Some("me@example.invalid".into()),
-                my_addresses: vec!["me@example.invalid".into()],
+                my_addresses: ["me@example.invalid".to_owned()].into(),
                 organizer_is_me: false,
                 send_waiting: false,
                 delivery: Vec::new(),
@@ -271,7 +268,6 @@ fn inline_rsvp_shows_for_foreign_invitation_event(cx: &mut TestAppContext) {
                 invitation: Some(EventInvitationLink {
                     invitation_id: 9,
                     partstat: Some("TENTATIVE".into()),
-                    organizer: Some("boss@example.invalid".into()),
                 }),
             }),
             cx,

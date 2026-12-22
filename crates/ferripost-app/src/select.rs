@@ -24,6 +24,7 @@ pub struct Select {
     plain: bool,
     square: bool,
     outlined: bool,
+    small: bool,
     on_toggle: Option<Toggle>,
     on_pick: Option<Pick>,
 }
@@ -40,6 +41,7 @@ impl Select {
             plain: false,
             square: false,
             outlined: false,
+            small: false,
             on_toggle: None,
             on_pick: None,
         }
@@ -75,6 +77,12 @@ impl Select {
     /// A stronger line and larger text, as in dialogs.
     pub fn outlined(mut self) -> Self {
         self.outlined = true;
+        self
+    }
+
+    /// As wide as its text, inside a line of text.
+    pub fn small(mut self) -> Self {
+        self.small = true;
         self
     }
 
@@ -187,6 +195,13 @@ impl RenderOnce for Select {
                     .border_color(rgb(if self.open { p.border_strong } else { p.border }))
                     .bg(rgb(if self.enabled { p.content } else { p.pane }))
                     .fs_xs()
+                    .when(self.small, |el| {
+                        el.w_auto()
+                            .px(px(4.))
+                            .py(px(2.))
+                            .gap(px(2.))
+                            .font_weight(FontWeight::MEDIUM)
+                    })
                     .when(self.outlined, |el| {
                         el.fs_sm().border_color(rgb(p.border_strong))
                     })

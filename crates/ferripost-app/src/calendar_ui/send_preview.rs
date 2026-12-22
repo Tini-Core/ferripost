@@ -1,224 +1,244 @@
-//! Pure send-preview classifier and `SendPreviewLine` renderer for `EventEditor`
+//! What saving an event with guests will send, and to whom, before anything
+//! is sent. The scheduling code of `ferripost-dav` decides the same way when
+//! it queues the mails, so the line above the buttons and the outcome agree.
 
-use crate::type_scale::TypeScale as _;
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use ferripost_core::i18n::StringKey;
 use gpui::prelude::*;
-use gpui::{Context, Div, FontWeight, div, rgb};
+use gpui::{Context, Div, div, px, rgb};
 
-use crate::calendar_ui::event_editor::EventEditor;
-use crate::calendar_ui::types::{CalendarAttendee, EventForm};
+use super::editor_fields::link_button;
+use super::event_editor::EventEditor;
+use super::types::{CalendarAttendee, EventForm};
+use crate::icons::{IconKind, icon_with_stroke};
 use crate::reader::ReaderEnv;
+use crate::type_scale::TypeScale as _;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// A change guests can see that does not move the event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetailField {
     Title,
-    Location,
     Notes,
-    VideoCall,
+    Place,
+    Link,
 }
+
+/// Lower-case addresses.
+type Guests = Vec<String>;
+
+/// Names by lower-case address, for guests who have one.
+pub type GuestNames = HashMap<String, String>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SendPreview {
+    /// No guests, or not the organizer: nothing to say.
     None,
     Invite {
-        count: usize,
+        to: Guests,
     },
     Reschedule {
-        kept: usize,
-        added: usize,
-        removed: usize,
+        to: Guests,
+        added: Guests,
+        removed: Guests,
     },
     Details {
-        kept: usize,
-        added: usize,
-        removed: usize,
+        to: Guests,
         fields: Vec<DetailField>,
+        added: Guests,
+        removed: Guests,
     },
+    /// The question on save decides.
     Ask {
-        kept: usize,
-        added: usize,
-        removed: usize,
+        to: Guests,
         fields: Vec<DetailField>,
     },
     GuestsOnly {
-        added: usize,
-        removed: usize,
+        added: Guests,
+        removed: Guests,
+        others: usize,
     },
+    /// The calendar server sends the invitations.
     Server {
-        count: usize,
-        host: Option<String>,
+        to: Guests,
     },
     Silent,
-    Unchanged,
+    Unchanged {
+        private_changed: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveAction {
     Save,
-    SaveAndSend,
-    SaveAndUpdate,
-    SaveSilent,
+    Send,
+    SendUpdate,
+    Silent,
 }
 
-#[derive(Debug, Clone)]
-pub struct FormDiff {
+/// What an edit changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EventDiff {
     pub schedule_changed: bool,
     pub detail_fields: Vec<DetailField>,
-    pub added: usize,
-    pub removed: usize,
-    pub kept: usize,
-    pub total_guests: usize,
-    pub unsaved: bool,
+    /// Something only the user sees changed: reminder, show as.
+    pub private_changed: bool,
+    /// Guests, their names or roles.
+    pub guests_changed: bool,
 }
 
-/// Guests excluding the organizer's own addresses.
-pub fn guests_besides_organizer<'a>(
-    attendees: &'a [CalendarAttendee],
-    my_addresses: &[String],
-) -> Vec<&'a CalendarAttendee> {
-    let mine: HashSet<String> = my_addresses
-        .iter()
-        .map(|s| s.trim().to_ascii_lowercase())
-        .collect();
+impl EventDiff {
+    pub fn any(&self) -> bool {
+        self.schedule_changed
+            || !self.detail_fields.is_empty()
+            || self.private_changed
+            || self.guests_changed
+    }
+}
+
+pub fn event_diff(
+    before: (&EventForm, &[CalendarAttendee]),
+    after: (&EventForm, &[CalendarAttendee]),
+) -> EventDiff {
+    let schedule = |form: &EventForm| {
+        (
+            form.all_day,
+            form.start_date,
+            form.end_date,
+            // Times of an all-day event mean nothing.
+            (!form.all_day).then(|| {
+                (
+                    form.start_time.clone(),
+                    form.end_time.clone(),
+                    form.tzid.clone(),
+                )
+            }),
+            form.rec.clone(),
+            form.rec_custom.clone(),
+        )
+    };
+    let guest = |guest: &CalendarAttendee| {
+        (
+            guest.email.to_lowercase(),
+            guest.name.clone(),
+            guest.role.clone(),
+        )
+    };
+    let (old, new) = (before.0, after.0);
+    let details = [
+        (DetailField::Title, &old.summary, &new.summary),
+        (DetailField::Notes, &old.description, &new.description),
+        (DetailField::Place, &old.location, &new.location),
+        (DetailField::Link, &old.conference, &new.conference),
+    ];
+    EventDiff {
+        schedule_changed: schedule(old) != schedule(new),
+        detail_fields: details
+            .into_iter()
+            .filter(|(_, old, new)| old.trim() != new.trim())
+            .map(|(field, ..)| field)
+            .collect(),
+        private_changed: old.alarm != new.alarm || old.transparency != new.transparency,
+        guests_changed: !before.1.iter().map(guest).eq(after.1.iter().map(guest)),
+    }
+}
+
+/// Addresses that get the mails: every guest except the organizer. The
+/// user's other own addresses count as guests.
+pub fn guests_besides_organizer(
+    attendees: &[CalendarAttendee],
+    organizer: Option<&str>,
+) -> Vec<String> {
     attendees
         .iter()
-        .filter(|a| !mine.contains(&a.email.trim().to_ascii_lowercase()))
+        .map(|guest| guest.email.trim().to_lowercase())
+        .filter(|email| organizer.is_none_or(|organizer| !organizer.eq_ignore_ascii_case(email)))
         .collect()
 }
 
-pub fn compute_form_diff(
-    baseline_form: &EventForm,
-    current_form: &EventForm,
-    baseline_attendees: &[CalendarAttendee],
-    current_attendees: &[CalendarAttendee],
-    my_addresses: &[String],
-) -> FormDiff {
-    let schedule_changed = baseline_form.all_day != current_form.all_day
-        || baseline_form.start_date != current_form.start_date
-        || baseline_form.end_date != current_form.end_date
-        || baseline_form.start_time != current_form.start_time
-        || baseline_form.end_time != current_form.end_time
-        || baseline_form.tzid != current_form.tzid
-        || baseline_form.rec != current_form.rec
-        || baseline_form.rec_custom != current_form.rec_custom;
-
-    let mut detail_fields = Vec::new();
-    if baseline_form.summary.trim() != current_form.summary.trim() {
-        detail_fields.push(DetailField::Title);
-    }
-    if baseline_form.location.trim() != current_form.location.trim() {
-        detail_fields.push(DetailField::Location);
-    }
-    if baseline_form.description.trim() != current_form.description.trim() {
-        detail_fields.push(DetailField::Notes);
-    }
-    if baseline_form.conference.trim() != current_form.conference.trim() {
-        detail_fields.push(DetailField::VideoCall);
-    }
-
-    let prev_emails: HashSet<String> = guests_besides_organizer(baseline_attendees, my_addresses)
-        .into_iter()
-        .map(|a| a.email.trim().to_ascii_lowercase())
-        .collect();
-    let cur_emails: HashSet<String> = guests_besides_organizer(current_attendees, my_addresses)
-        .into_iter()
-        .map(|a| a.email.trim().to_ascii_lowercase())
-        .collect();
-
-    let added = cur_emails.difference(&prev_emails).count();
-    let removed = prev_emails.difference(&cur_emails).count();
-    let kept = cur_emails.intersection(&prev_emails).count();
-    let roles_changed = baseline_attendees.len() != current_attendees.len()
-        || baseline_attendees.iter().any(|b| {
-            current_attendees
-                .iter()
-                .find(|c| c.email.eq_ignore_ascii_case(&b.email))
-                .is_none_or(|c| c.role != b.role)
-        });
-    let meta_changed = baseline_form.alarm != current_form.alarm
-        || baseline_form.transparency != current_form.transparency;
-
-    let unsaved = schedule_changed
-        || !detail_fields.is_empty()
-        || added > 0
-        || removed > 0
-        || roles_changed
-        || meta_changed;
-
-    FormDiff {
-        schedule_changed,
-        detail_fields,
-        added,
-        removed,
-        kept,
-        total_guests: cur_emails.len(),
-        unsaved,
-    }
+pub struct SendPreviewInput<'a> {
+    pub existing: bool,
+    pub organizer_is_me: bool,
+    pub server_sends: bool,
+    /// Setting `calendar.guestUpdates` is "auto".
+    pub auto_updates: bool,
+    /// "Save without notifying" is chosen for this save.
+    pub silent: bool,
+    /// Without the organizer.
+    pub guests_before: Vec<String>,
+    pub guests: Vec<String>,
+    pub diff: &'a EventDiff,
 }
 
-pub fn classify_send_preview(
-    existing: bool,
-    organizer_is_me: bool,
-    server_sends: bool,
-    server_host: Option<&str>,
-    guest_updates_mode: &str,
-    silent: bool,
-    diff: &FormDiff,
-) -> SendPreview {
-    if !organizer_is_me {
+pub fn send_preview(input: SendPreviewInput<'_>) -> SendPreview {
+    let SendPreviewInput {
+        guests_before,
+        guests,
+        diff,
+        ..
+    } = input;
+    let (kept, added): (Guests, Guests) = guests
+        .iter()
+        .cloned()
+        .partition(|guest| guests_before.contains(guest));
+    let removed: Guests = guests_before
+        .into_iter()
+        .filter(|guest| !guests.contains(guest))
+        .collect();
+    if !input.organizer_is_me || (guests.is_empty() && removed.is_empty()) {
         return SendPreview::None;
     }
-    if diff.total_guests == 0 && diff.removed == 0 {
-        return SendPreview::None;
-    }
-    if server_sends {
-        return SendPreview::Server {
-            count: diff.total_guests.max(diff.removed),
-            host: server_host.map(str::to_owned),
+    if !input.existing {
+        return if input.server_sends {
+            SendPreview::Server { to: guests }
+        } else if input.silent {
+            SendPreview::Silent
+        } else {
+            SendPreview::Invite { to: guests }
         };
     }
-    if silent {
+    let details = !diff.detail_fields.is_empty();
+    if !diff.schedule_changed && !details && added.is_empty() && removed.is_empty() {
+        return SendPreview::Unchanged {
+            private_changed: diff.private_changed,
+        };
+    }
+    if input.server_sends {
+        return SendPreview::Server {
+            to: guests.into_iter().chain(removed).collect(),
+        };
+    }
+    if input.silent {
         return SendPreview::Silent;
     }
-    if !existing {
-        return SendPreview::Invite {
-            count: diff.total_guests,
-        };
-    }
-    if diff.schedule_changed {
+    if !kept.is_empty() && diff.schedule_changed {
         return SendPreview::Reschedule {
-            kept: diff.kept,
-            added: diff.added,
-            removed: diff.removed,
+            to: kept,
+            added,
+            removed,
         };
     }
-    if !diff.detail_fields.is_empty() {
-        if diff.kept > 0 && guest_updates_mode == "ask" {
-            return SendPreview::Ask {
-                kept: diff.kept,
-                added: diff.added,
-                removed: diff.removed,
-                fields: diff.detail_fields.clone(),
-            };
-        }
-        return SendPreview::Details {
-            kept: diff.kept,
-            added: diff.added,
-            removed: diff.removed,
-            fields: diff.detail_fields.clone(),
+    if !kept.is_empty() && details {
+        let fields = diff.detail_fields.clone();
+        return if input.auto_updates {
+            SendPreview::Details {
+                to: kept,
+                fields,
+                added,
+                removed,
+            }
+        } else {
+            SendPreview::Ask { to: kept, fields }
         };
     }
-    if diff.added > 0 || diff.removed > 0 {
-        return SendPreview::GuestsOnly {
-            added: diff.added,
-            removed: diff.removed,
-        };
+    SendPreview::GuestsOnly {
+        added,
+        removed,
+        others: kept.len(),
     }
-    SendPreview::Unchanged
 }
 
+/// Whether this save puts a mail in front of guests.
 pub fn will_send(preview: &SendPreview) -> bool {
     matches!(
         preview,
@@ -226,138 +246,171 @@ pub fn will_send(preview: &SendPreview) -> bool {
             | SendPreview::Reschedule { .. }
             | SendPreview::Details { .. }
             | SendPreview::GuestsOnly { .. }
+            | SendPreview::Ask { .. }
     )
 }
 
-pub fn save_action(preview: &SendPreview, existing: bool) -> SaveAction {
+pub fn save_action(preview: &SendPreview) -> SaveAction {
     match preview {
-        SendPreview::Silent => SaveAction::SaveSilent,
-        SendPreview::Invite { .. } => SaveAction::SaveAndSend,
-        SendPreview::Reschedule { .. }
-        | SendPreview::Details { .. }
-        | SendPreview::GuestsOnly { .. } => {
-            if existing {
-                SaveAction::SaveAndUpdate
-            } else {
-                SaveAction::SaveAndSend
-            }
-        }
+        SendPreview::Invite { .. } | SendPreview::GuestsOnly { .. } => SaveAction::Send,
+        SendPreview::Reschedule { .. } | SendPreview::Details { .. } => SaveAction::SendUpdate,
+        SendPreview::Silent => SaveAction::Silent,
         SendPreview::None
         | SendPreview::Ask { .. }
         | SendPreview::Server { .. }
-        | SendPreview::Unchanged => SaveAction::Save,
+        | SendPreview::Unchanged { .. } => SaveAction::Save,
+    }
+}
+
+/// `notify_attendees` for the save. `answer` is what the user chose when
+/// asked; without it only added and removed guests hear of the change.
+pub fn notify_option(preview: &SendPreview, answer: Option<bool>) -> Option<bool> {
+    match preview {
+        SendPreview::Silent => Some(false),
+        SendPreview::Ask { .. } => answer,
+        SendPreview::Details { .. } => Some(true),
+        _ => None,
     }
 }
 
 pub fn save_button_label(env: &ReaderEnv, action: SaveAction) -> &'static str {
-    match action {
-        SaveAction::Save => env.t(StringKey::CvSave),
-        SaveAction::SaveAndSend => env.t(StringKey::IvSaveSend),
-        SaveAction::SaveAndUpdate => env.t(StringKey::IvSaveSendUpdate),
-        SaveAction::SaveSilent => env.t(StringKey::IvSaveSilent),
+    env.t(match action {
+        SaveAction::Save => StringKey::CvSave,
+        SaveAction::Send => StringKey::IvSaveSend,
+        SaveAction::SendUpdate => StringKey::IvSaveSendUpdate,
+        SaveAction::Silent => StringKey::IvSaveSilent,
+    })
+}
+
+/// One or two guests by name ("Ana Ruiz and Bob"), a count from three on.
+pub fn guest_words(env: &ReaderEnv, emails: &[String], names: &GuestNames) -> String {
+    let name = |email: &String| names.get(email).unwrap_or(email).clone();
+    match emails {
+        [one] => name(one),
+        [a, b] => env.fmt(StringKey::IvAnd, &[("a", &name(a)), ("b", &name(b))]),
+        more => env.fmt(StringKey::IvGuestsN, &[("n", &more.len().to_string())]),
     }
 }
 
-pub fn guest_words(env: &ReaderEnv, count: usize) -> String {
-    if count == 1 {
-        "1".to_owned()
-    } else {
-        env.fmt(StringKey::IvGuestsN, &[("n", &count.to_string())])
-    }
-}
-
+/// "new title, new place"; with `definite` "the title and the place". At most
+/// three, then "and more".
 pub fn field_words(env: &ReaderEnv, fields: &[DetailField], definite: bool) -> String {
-    let names: Vec<&str> = fields
+    let words: Vec<&str> = fields
         .iter()
-        .map(|f| match (f, definite) {
-            (DetailField::Title, false) => env.t(StringKey::IvFieldTitle),
-            (DetailField::Location, false) => env.t(StringKey::IvFieldPlace),
-            (DetailField::Notes, false) => env.t(StringKey::IvFieldNotes),
-            (DetailField::VideoCall, false) => env.t(StringKey::IvFieldLink),
-            (DetailField::Title, true) => env.t(StringKey::IvFieldTitleThe),
-            (DetailField::Location, true) => env.t(StringKey::IvFieldPlaceThe),
-            (DetailField::Notes, true) => env.t(StringKey::IvFieldNotesThe),
-            (DetailField::VideoCall, true) => env.t(StringKey::IvFieldLinkThe),
+        .take(3)
+        .map(|field| {
+            env.t(match (field, definite) {
+                (DetailField::Title, false) => StringKey::IvFieldTitle,
+                (DetailField::Notes, false) => StringKey::IvFieldNotes,
+                (DetailField::Place, false) => StringKey::IvFieldPlace,
+                (DetailField::Link, false) => StringKey::IvFieldLink,
+                (DetailField::Title, true) => StringKey::IvFieldTitleThe,
+                (DetailField::Notes, true) => StringKey::IvFieldNotesThe,
+                (DetailField::Place, true) => StringKey::IvFieldPlaceThe,
+                (DetailField::Link, true) => StringKey::IvFieldLinkThe,
+            })
         })
         .collect();
-    names.join(", ")
+    if fields.len() > 3 {
+        return env.fmt(StringKey::IvFieldsMore, &[("list", &words.join(", "))]);
+    }
+    match words.split_last() {
+        Some((last, first)) if definite && !first.is_empty() => {
+            env.fmt(StringKey::IvAnd, &[("a", &first.join(", ")), ("b", last)])
+        }
+        _ => words.join(", "),
+    }
 }
 
+/// The line above the buttons; `None` when there is nothing to say.
 pub fn preview_text(
     env: &ReaderEnv,
     preview: &SendPreview,
+    names: &GuestNames,
     existing: bool,
-    own_address: Option<&str>,
-) -> Option<String> {
-    match preview {
-        SendPreview::None => None,
-        SendPreview::Invite { count } => {
-            let who = guest_words(env, *count);
-            let addr = own_address.unwrap_or("…");
-            Some(env.fmt(StringKey::IvPrevInvite, &[("who", &who), ("addr", addr)]))
-        }
-        SendPreview::Reschedule {
-            kept,
-            added,
-            removed,
-        } => {
-            let who = guest_words(env, kept + added);
-            let mut base = env.fmt(StringKey::IvPrevReschedule, &[("who", &who)]);
-            if *removed > 0 {
-                let rem = guest_words(env, *removed);
-                base.push_str(&format!(
-                    " {}",
-                    env.fmt(StringKey::IvPrevRemoved, &[("who", &rem)])
-                ));
-            }
-            Some(base)
-        }
+    from: Option<&str>,
+    server_host: &str,
+) -> Option<(IconKind, String)> {
+    let who = |emails: &[String]| guest_words(env, emails, names);
+    let guest_changes =
+        |added: &[String], removed: &[String]| match (added.is_empty(), removed.is_empty()) {
+            (true, true) => None,
+            (false, true) => Some(env.fmt(StringKey::IvPrevAdded, &[("who", &who(added))])),
+            (true, false) => Some(env.fmt(StringKey::IvPrevRemoved, &[("who", &who(removed))])),
+            (false, false) => Some(env.fmt(
+                StringKey::IvPrevAddedRemoved,
+                &[("added", &who(added)), ("removed", &who(removed))],
+            )),
+        };
+    let join = |parts: [Option<String>; 2]| {
+        let parts: Vec<String> = parts.into_iter().flatten().collect();
+        parts.join(" ")
+    };
+    Some(match preview {
+        SendPreview::None
+        | SendPreview::Unchanged {
+            private_changed: false,
+        } => return None,
+        SendPreview::Invite { to } => (
+            IconKind::Mail,
+            env.fmt(
+                StringKey::IvPrevInvite,
+                &[("who", &who(to)), ("addr", from.unwrap_or("?"))],
+            ),
+        ),
+        SendPreview::Reschedule { to, added, removed } => (
+            IconKind::Mail,
+            join([
+                Some(env.fmt(StringKey::IvPrevReschedule, &[("who", &who(to))])),
+                guest_changes(added, removed),
+            ]),
+        ),
         SendPreview::Details {
-            kept,
+            to,
+            fields,
             added,
             removed,
-            fields,
-        } => {
-            let who = guest_words(env, kept + added);
-            let f = field_words(env, fields, false);
-            let mut base = env.fmt(StringKey::IvPrevDetails, &[("who", &who), ("fields", &f)]);
-            if *removed > 0 {
-                let rem = guest_words(env, *removed);
-                base.push_str(&format!(
-                    " {}",
-                    env.fmt(StringKey::IvPrevRemoved, &[("who", &rem)])
-                ));
-            }
-            Some(base)
-        }
-        SendPreview::Ask { kept, .. } => {
-            let who = guest_words(env, *kept);
-            Some(env.fmt(StringKey::IvPrevAsk, &[("who", &who)]))
-        }
-        SendPreview::GuestsOnly { added, removed } => {
-            if *added > 0 && *removed > 0 {
-                let a = guest_words(env, *added);
-                let r = guest_words(env, *removed);
+        } => (
+            IconKind::Mail,
+            join([
                 Some(env.fmt(
-                    StringKey::IvPrevAddedRemoved,
-                    &[("added", &a), ("removed", &r)],
-                ))
-            } else if *added > 0 {
-                let a = guest_words(env, *added);
-                Some(env.fmt(StringKey::IvPrevAdded, &[("who", &a)]))
-            } else {
-                let r = guest_words(env, *removed);
-                Some(env.fmt(StringKey::IvPrevRemoved, &[("who", &r)]))
-            }
-        }
-        SendPreview::Server { count, host } => {
-            let who = guest_words(env, *count);
-            Some(env.fmt(
+                    StringKey::IvPrevDetails,
+                    &[
+                        ("who", &who(to)),
+                        ("fields", &field_words(env, fields, false)),
+                    ],
+                )),
+                guest_changes(added, removed),
+            ]),
+        ),
+        SendPreview::Ask { to, .. } => (
+            IconKind::Info,
+            env.fmt(StringKey::IvPrevAsk, &[("who", &who(to))]),
+        ),
+        SendPreview::GuestsOnly {
+            added,
+            removed,
+            others,
+        } => (
+            IconKind::Mail,
+            join([
+                guest_changes(added, removed),
+                match others {
+                    0 => None,
+                    1 => Some(env.t(StringKey::IvPrevOther1).to_owned()),
+                    n => Some(env.fmt(StringKey::IvPrevOthers, &[("n", &n.to_string())])),
+                },
+            ]),
+        ),
+        SendPreview::Server { to } => (
+            IconKind::Server,
+            env.fmt(
                 StringKey::IvPrevServer,
-                &[("host", host.as_deref().unwrap_or("")), ("who", &who)],
-            ))
-        }
-        SendPreview::Silent => Some(
+                &[("host", server_host), ("who", &who(to))],
+            ),
+        ),
+        SendPreview::Silent => (
+            IconKind::Info,
             env.t(if existing {
                 StringKey::IvPrevSilent
             } else {
@@ -365,11 +418,13 @@ pub fn preview_text(
             })
             .to_owned(),
         ),
-        SendPreview::Unchanged => Some(env.t(StringKey::IvPrevPrivate).to_owned()),
-    }
+        SendPreview::Unchanged {
+            private_changed: true,
+        } => (IconKind::Info, env.t(StringKey::IvPrevPrivate).to_owned()),
+    })
 }
 
-/// Renders the `SendPreviewLine` + optional silent toggle + optional encryption notice.
+/// Who will be told what, with the way to tell nobody.
 pub fn render_send_preview_line(
     editor: &EventEditor,
     preview: &SendPreview,
@@ -377,66 +432,90 @@ pub fn render_send_preview_line(
 ) -> Option<Div> {
     let env = &editor.env;
     let p = env.palette();
-    let text = preview_text(env, preview, editor.is_existing(), editor.own_address())?;
-    let sending = will_send(preview);
+    let host = editor
+        .scheduling_info()
+        .and_then(|info| info.server_host.as_deref());
+    let (icon, text) = preview_text(
+        env,
+        preview,
+        &editor.guest_names(),
+        editor.is_existing(),
+        editor.organizer_address(),
+        host.unwrap_or_default(),
+    )?;
     let silent = editor.is_silent();
-    let can_toggle_silent = sending || silent;
-    let show_enc = sending && !silent && editor.video_call().settings.require_encryption;
-
+    let can_silence = will_send(preview) && !matches!(preview, SendPreview::Ask { .. });
+    let icon_color = if icon == IconKind::Mail {
+        p.text
+    } else {
+        p.text2
+    };
+    let toggle = (silent || can_silence).then(|| {
+        let label = if silent {
+            StringKey::IvNotifyAfterAll
+        } else {
+            StringKey::IvSaveSilent
+        };
+        link_button("editor-toggle-silent", env.t(label), p)
+            .on_click(cx.listener(|editor, _, _, cx| editor.toggle_silent(cx)))
+    });
     Some(
         div()
             .debug_selector(|| "send-preview-line".into())
-            .mt_3()
-            .px_2p5()
-            .py_2()
-            .rounded_md()
-            .bg(rgb(p.raised))
-            .border_1()
-            .border_color(rgb(p.border))
             .flex()
-            .flex_col()
-            .gap_1()
+            .items_start()
+            .gap(px(7.))
+            .mb(px(9.))
+            .fs_sm()
+            .line_height(gpui::relative(1.45))
+            .text_color(rgb(p.text2))
+            .child(
+                div()
+                    .mt(px(3.))
+                    .child(icon_with_stroke(icon, 14., 2.1, rgb(icon_color))),
+            )
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .fs_xs()
-                            .text_color(rgb(if sending { p.text } else { p.text2 }))
-                            .child(text),
-                    )
-                    .when(can_toggle_silent, |el| {
-                        el.child(
-                            div()
-                                .id("editor-toggle-silent")
-                                .debug_selector(|| "editor-toggle-silent".into())
-                                .cursor_pointer()
-                                .fs_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(p.accent))
-                                .on_click(cx.listener(|ed, _, _, cx| {
-                                    ed.toggle_silent(cx);
-                                }))
-                                .child(if silent {
-                                    env.t(StringKey::IvNotifyAfterAll)
-                                } else {
-                                    env.t(StringKey::IvSaveSilent)
-                                }),
-                        )
-                    }),
-            )
-            .when(show_enc, |el| {
-                el.child(
-                    div()
-                        .debug_selector(|| "send-preview-encryption".into())
-                        .fs_xs()
-                        .text_color(rgb(p.text3))
-                        .child(env.t(StringKey::IvEncNotice)),
-                )
-            }),
+                    .flex_wrap()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_x(px(4.))
+                    .child(div().min_w_0().child(text))
+                    .children(toggle),
+            ),
     )
+}
+
+/// Invitations leave unencrypted although the organization requires
+/// encryption.
+pub fn render_encryption_notice(env: &ReaderEnv) -> Div {
+    let p = env.palette();
+    div()
+        .debug_selector(|| "send-preview-encryption".into())
+        .flex()
+        .items_start()
+        .gap(px(7.))
+        .mb(px(9.))
+        .px(px(10.))
+        .py(px(8.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(rgb(p.border))
+        .bg(rgb(p.pane))
+        .fs_xs()
+        .line_height(gpui::relative(1.5))
+        .text_color(rgb(p.text2))
+        .child(div().mt(px(2.)).child(icon_with_stroke(
+            IconKind::LockOpen,
+            14.,
+            2.1,
+            rgb(p.accent),
+        )))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(env.t(StringKey::IvEncNotice)),
+        )
 }

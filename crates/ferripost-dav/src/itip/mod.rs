@@ -10,20 +10,38 @@
 pub mod answers;
 pub mod declined;
 pub mod delivery;
+pub mod events;
 pub mod freebusy;
+pub mod guest_mail;
+pub mod identity;
 pub mod intake;
 pub mod invitations;
+pub mod invite_mail;
+pub mod invite_mail_model;
+pub mod mailer;
+pub mod meeting;
 pub mod organizer;
 pub mod organizer_tools;
+pub mod proposals;
+pub mod scheduling;
 
 pub use answers::*;
 pub use declined::*;
 pub use delivery::*;
+pub use events::*;
 pub use freebusy::*;
+pub use guest_mail::*;
+pub use identity::*;
 pub use intake::*;
 pub use invitations::*;
+pub use invite_mail::*;
+pub use invite_mail_model::*;
+pub use mailer::*;
+pub use meeting::*;
 pub use organizer::*;
 pub use organizer_tools::*;
+pub use proposals::*;
+pub use scheduling::*;
 
 use crate::calendar::ics::{
     Component, Property, mailto_address, parse_calendar, read_attendees, read_time,
@@ -191,6 +209,18 @@ fn str_capped(comp: &Component, name: &str, max: usize) -> Option<String> {
     }
 }
 
+/// Like [`str_capped`] for TEXT properties: the text as the user reads it.
+fn text_capped(comp: &Component, name: &str, max: usize) -> Option<String> {
+    let text = comp.prop_text(name)?.replace('\0', "");
+    let text: String = text.trim().chars().take(max).collect();
+    (!text.is_empty()).then_some(text)
+}
+
+/// The occurrence an exception stands for; `None` for the series itself.
+fn component_recurrence_id(comp: &Component) -> Option<String> {
+    read_time(comp.prop("RECURRENCE-ID"), None).map(|time| recurrence_id_of(&time))
+}
+
 /// Pick the component matching a recurrence-id, else the master.
 pub fn pick_component<'a>(
     root: &'a Component,
@@ -243,10 +273,7 @@ pub fn parse_itip(text: &str, method_hint: Option<&str>) -> Option<ItipMessage> 
         .prop("DTSTAMP")
         .and_then(|p| read_time(Some(p), None))
         .map(|t| t.utc_ms);
-    let rid = comp
-        .prop("RECURRENCE-ID")
-        .and_then(|p| read_time(Some(p), None))
-        .map(|t| recurrence_id_of(&t));
+    let rid = component_recurrence_id(comp);
     let attendees = read_attendees(comp);
     let attendees = if attendees.len() > MAX_ATTENDEES {
         attendees[..MAX_ATTENDEES].to_vec()
@@ -259,9 +286,9 @@ pub fn parse_itip(text: &str, method_hint: Option<&str>) -> Option<ItipMessage> 
         sequence,
         dtstamp,
         organizer,
-        summary: str_capped(comp, "SUMMARY", MAX_SUMMARY),
-        location: str_capped(comp, "LOCATION", MAX_LOCATION),
-        description: str_capped(comp, "DESCRIPTION", MAX_DESCRIPTION),
+        summary: text_capped(comp, "SUMMARY", MAX_SUMMARY),
+        location: text_capped(comp, "LOCATION", MAX_LOCATION),
+        description: text_capped(comp, "DESCRIPTION", MAX_DESCRIPTION),
         start_utc: times.as_ref().map(|t| t.start.utc_ms),
         end_utc: times.as_ref().map(|t| t.end_utc),
         all_day: times.as_ref().is_some_and(|t| t.start.all_day),

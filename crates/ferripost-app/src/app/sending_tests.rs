@@ -200,15 +200,7 @@ fn the_books_know_the_copy_the_guests_and_the_draft() {
             tx.execute("UPDATE accounts SET provider = 'imap'", [])?;
             let json = serde_json::to_string(&payload)?;
             let id = repos::enqueue_outbox(tx, account, &json, 0, "<a@example.invalid>")?;
-            ferripost_dav::itip::record_queued_mail(
-                tx,
-                "uid",
-                &payload.to,
-                "REQUEST",
-                Some(id),
-                false,
-                1,
-            )?;
+            ferripost_dav::itip::record_queued_mail(tx, "uid", &payload.to, "REQUEST", id, 1)?;
             Ok::<_, ferripost_db::DbError>(repos::get_outbox(tx, id)?.expect("row"))
         })
         .expect("queued");
@@ -270,4 +262,60 @@ fn the_books_know_the_copy_the_guests_and_the_draft() {
 fn subjects_match_without_their_prefixes() {
     assert_eq!(bare_subject(" Re: AW: Fwd: Plan "), "plan");
     assert_eq!(bare_subject("Reise"), "reise");
+}
+
+/// A new meeting waits for the upload; then its invitation goes to the outbox
+/// with the calendar part.
+#[gpui::test]
+fn invitation_mail_follows_the_upload(cx: &mut TestAppContext) {
+    use crate::app::calendar_organizer::InvitationOutbox;
+    use crate::calendar_ui::{CalendarAttendee, SaveEventRequest};
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (services, _lock, db) = test_services(&dir).expect("services");
+    let (mail_account, _, _) = seed_mail(&db).expect("seed");
+    let calendar_id = crate::app::wiring_tests::seed_calendar(&db).expect("calendar");
+    db.write(|tx| {
+        tx.execute(
+            "UPDATE cal_accounts SET mail_account_id = ?1",
+            [mail_account],
+        )
+    })
+    .expect("link");
+    let (shell, cx) = test_shell(cx, services.clone());
+    cx.run_until_parked();
+
+    let mut request = SaveEventRequest::new(crate::app::wiring_tests::sample_event(calendar_id));
+    request.attendees = vec![CalendarAttendee {
+        email: "guest@example.invalid".into(),
+        name: None,
+        role: "REQ-PARTICIPANT".into(),
+        partstat: "NEEDS-ACTION".into(),
+        rsvp: true,
+    }];
+    request.notify_attendees = Some(true);
+    shell.update(cx, |shell, cx| {
+        shell.save_calendar_event_request(&request, None, cx);
+    });
+    cx.run_until_parked();
+
+    let flush = || {
+        let outbox = InvitationOutbox(&services.outbox);
+        db.write_err(|tx| ferripost_dav::itip::flush_itip_queue(tx, 42, &outbox, 1_000))
+            .expect("flush")
+    };
+    assert_eq!(flush(), 0, "nothing leaves before the upload");
+    db.write(|tx| tx.execute("DELETE FROM cal_pending_ops", []))
+        .expect("uploaded");
+    assert_eq!(flush(), 1);
+    assert_eq!(flush(), 0, "only once");
+
+    let payload: String = db
+        .read(|conn| conn.query_row("SELECT payload_json FROM outbox", [], |row| row.get(0)))
+        .expect("one mail");
+    let payload: OutboxPayload = serde_json::from_str(&payload).expect("payload");
+    assert_eq!(payload.to, ["guest@example.invalid"]);
+    let calendar = payload.calendar.expect("calendar part");
+    assert_eq!(calendar.method, "REQUEST");
+    assert!(calendar.content.contains("guest@example.invalid"));
 }

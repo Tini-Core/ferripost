@@ -6,6 +6,7 @@ use crate::calendar_ui::{self as cal, CalendarAction, CalendarInstance, Calendar
 use crate::shell::Shell;
 use chrono::{Local, NaiveDate};
 use ferripost_core::AppError;
+use ferripost_core::i18n::StringKey;
 use ferripost_dav::calendar::{self as dav, EditScope};
 use gpui::{App, Context};
 use rusqlite::params;
@@ -119,12 +120,12 @@ pub(super) fn existing_form(
         cal::ParsedRrule::Spec(spec) => (spec, None),
         cal::ParsedRrule::Custom(rule) => (cal::NO_RECURRENCE, Some(rule)),
     };
+    let text = dav::edit::read_place_notes_call(event);
     Some(cal::EventForm {
-        guests: String::new(),
         summary: event.prop_text("SUMMARY").unwrap_or_default(),
-        location: event.prop_text("LOCATION").unwrap_or_default(),
-        description: event.prop_text("DESCRIPTION").unwrap_or_default(),
-        conference: event.prop_value("CONFERENCE").unwrap_or_default().into(),
+        location: text.location.unwrap_or_default(),
+        description: text.description.unwrap_or_default(),
+        conference: text.call.unwrap_or_default(),
         all_day: start.all_day,
         start_date: start.wall.to_date_string().parse().ok()?,
         end_date: if start.all_day {
@@ -206,10 +207,10 @@ pub(super) fn edit_patch(
 /// its stored ICS, so the editor shows the current guests and knows whether
 /// the user organizes the event. Returns the attendees and the organizer's
 /// email (if any).
-fn existing_attendees(
+pub(super) fn existing_attendees(
     object: &dav::CalObjectRow,
     rid: Option<&str>,
-) -> (Vec<cal::CalendarAttendee>, Option<String>) {
+) -> (Vec<cal::CalendarAttendee>, Option<cal::ContactSuggestion>) {
     use ferripost_dav::calendar::parse_calendar;
     let Ok(root) = parse_calendar(&object.ics) else {
         return (Vec::new(), None);
@@ -237,9 +238,15 @@ fn existing_attendees(
             rsvp: a.rsvp,
         })
         .collect();
-    let organizer = event
-        .prop_value("ORGANIZER")
-        .and_then(ferripost_dav::calendar::mailto_address);
+    let organizer = event.prop("ORGANIZER").and_then(|prop| {
+        Some(cal::ContactSuggestion {
+            email: dav::mailto_address(&prop.value)?,
+            name: prop
+                .param("CN")
+                .map(str::to_owned)
+                .filter(|name| !name.is_empty()),
+        })
+    });
     (attendees, organizer)
 }
 
@@ -459,14 +466,23 @@ impl Shell {
                     shell.save_calendar_event_request(req, *id, cx)
                 }
                 cal::EditorEvent::DeleteRequest(id, req) => {
-                    shell.delete_calendar_event_request(*id, *req, cx)
+                    shell.delete_calendar_event_request(*id, req.clone(), cx)
+                }
+                cal::EditorEvent::DeleteTarget(scope) => shell.delete_target(*scope, cx),
+                cal::EditorEvent::ToggleDeleteNotify => {
+                    if let Some(target) = &mut shell.calendar_state.delete_target {
+                        target.notify = !target.notify;
+                    }
+                    shell.sync_calendar_state(cx);
+                }
+                cal::EditorEvent::CancelDelete => {
+                    shell.calendar_state.delete_target = None;
+                    shell.sync_calendar_state(cx);
                 }
                 cal::EditorEvent::RemindGuests(id, emails, msg) => {
-                    shell.remind_or_resend_guests(*id, emails, msg.as_deref(), true, cx)
+                    shell.remind_guests(*id, emails, msg.as_deref(), cx)
                 }
-                cal::EditorEvent::ResendGuest(id, email) => {
-                    shell.remind_or_resend_guests(*id, std::slice::from_ref(email), None, false, cx)
-                }
+                cal::EditorEvent::ResendGuest(id, email) => shell.resend_invitation(*id, email, cx),
                 cal::EditorEvent::PublishEvent(id, recipients, msg) => {
                     shell.publish_calendar_event(*id, recipients, msg.as_deref(), cx)
                 }
@@ -621,6 +637,7 @@ impl Shell {
 
     /// Manual refresh from the sidebar footer: reload calendars + events.
     fn refresh_calendars_now(&mut self, cx: &mut Context<Self>) {
+        self.services.calendar_sync.request();
         self.reload_calendars(cx);
         self.load_declined(cx);
     }
@@ -698,6 +715,8 @@ impl Shell {
                 recurrence_id: instance.recurrence_id.clone(),
                 recurring: instance.recurring,
                 summary: instance.summary.clone(),
+                guests: self.guests_to_tell(instance.object_id),
+                notify: true,
             }));
         self.sync_calendar_state(cx);
     }
@@ -721,29 +740,16 @@ impl Shell {
                 .ok_or(rusqlite::Error::InvalidQuery)?;
             let (attendees, organizer) =
                 existing_attendees(&object, instance.recurrence_id.as_deref());
-            // The user organizes the event when its ORGANIZER is one of the
-            // account's own addresses (or the event has no organizer yet).
-            let organizer_is_me = {
-                let calendar =
-                    ferripost_dav::calendar::repo::get_calendar(conn, object.calendar_id)
-                        .map_err(dav_sq)?
-                        .ok_or(rusqlite::Error::InvalidQuery)?;
-                let account =
-                    ferripost_dav::calendar::repo::get_cal_account(conn, calendar.account_id)
-                        .map_err(dav_sq)?
-                        .ok_or(rusqlite::Error::InvalidQuery)?;
-                let mine: Vec<String> =
-                    serde_json::from_str(&account.user_addresses).unwrap_or_default();
-                match &organizer {
-                    None => true,
-                    Some(org) => mine
-                        .iter()
-                        .any(|a| a.trim_start_matches("mailto:").eq_ignore_ascii_case(org)),
-                }
+            // An event without an organizer is the user's own.
+            let organizer_is_me = match &organizer {
+                None => true,
+                Some(organizer) => ferripost_dav::itip::my_addresses(conn)
+                    .map_err(dav_sq)?
+                    .contains(&organizer.email),
             };
-            Ok((form, attendees, organizer_is_me))
+            Ok((form, attendees, organizer, organizer_is_me))
         });
-        let Ok((form, attendees, organizer_is_me)) = result else {
+        let Ok((form, attendees, organizer, organizer_is_me)) = result else {
             self.read_failed(cx);
             return;
         };
@@ -758,7 +764,10 @@ impl Shell {
                 attendees,
                 organizer_is_me,
                 cx,
-            )
+            );
+            if let Some(editor) = sheet.editor() {
+                editor.update(cx, |editor, cx| editor.set_organizer(organizer, cx));
+            }
         });
         if let Some(cid) = cal_id {
             self.hydrate_open_editor(cid, Some(instance.object_id), cx);
@@ -802,7 +811,6 @@ impl Shell {
             day
         };
         Some(cal::EventForm {
-            guests: String::new(),
             summary: String::new(),
             location: String::new(),
             description: String::new(),
@@ -821,27 +829,43 @@ impl Shell {
         })
     }
 
-    /// Open the EventEditor prefilled from an email thread ("Schedule a meeting").
-    pub(crate) fn open_meeting_from_thread(
-        &mut self,
-        summary: String,
-        guests: String,
-        cx: &mut Context<Self>,
-    ) {
-        let today = Local::now().date_naive();
-        let next_hour = cal::wall_minutes(cal::next_full_hour(Local::now().naive_local()));
-        let start = if next_hour >= 24 * 60 {
-            23 * 60
-        } else {
-            next_hour
-        };
-        let Some(mut form) = self.build_event_form(today, start, start + 60, false) else {
+    /// Opens the editor for a meeting with the people of a mail thread.
+    /// Nothing is saved or sent until the user saves.
+    pub(crate) fn open_meeting_from_thread(&mut self, thread_key: &str, cx: &mut Context<Self>) {
+        let draft = self.services.db().read(|conn| {
+            ferripost_dav::itip::meeting_from_thread(conn, thread_key).map_err(dav_sq)
+        });
+        let Ok(draft) = draft else {
+            self.read_failed(cx);
             return;
         };
-        form.summary = summary;
-        form.guests = guests;
+        let Some(draft) = draft else { return };
+        let slot = cal::next_full_hour(Local::now().naive_local());
+        let start = cal::wall_minutes(slot);
+        let Some(mut form) = self.build_event_form(slot.date(), start, start + 60, false) else {
+            self.toast_key(StringKey::CvNoCalendars, cx);
+            return;
+        };
+        form.summary = draft.summary;
+        form.calendar_id = draft.calendar_id.or(form.calendar_id);
+        let calendar_id = form.calendar_id;
+        let guests = draft
+            .guests
+            .into_iter()
+            .map(|guest| cal::CalendarAttendee::new(guest.email, guest.name))
+            .collect();
         self.set_view(crate::shell::ShellView::Calendar, cx);
-        self.calendar_state.open_new(form, 0);
+        self.calendar_state.show_day(slot.date());
+        self.calendar_state.open_new(form.clone(), 0);
+        self.calendar_sheet.update(cx, |sheet, cx| {
+            sheet.edit_with_attendees(form, None, false, guests, true, cx);
+            if let Some(editor) = sheet.editor() {
+                editor.update(cx, |editor, cx| editor.set_from_thread(cx));
+            }
+        });
+        if let Some(id) = calendar_id {
+            self.hydrate_open_editor(id, None, cx);
+        }
         self.sync_calendar_state(cx);
     }
 

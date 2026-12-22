@@ -15,6 +15,7 @@ use crate::dav::sync_collection::{
     CollectOptions, SyncError, collect_collection_changes, is_collection_unchanged,
 };
 use crate::dav::xml::{escape_xml, ns};
+use crate::itip::record_schedule_status;
 
 use super::push;
 use super::repo::{self, CalAccountRow, CalendarRow, RepoError};
@@ -440,7 +441,11 @@ async fn fetch_calendar_sync(
     })
 }
 
-fn apply_calendar_sync(db: &Connection, sync: FetchedCalendarSync) -> Result<bool, SyncFailure> {
+fn apply_calendar_sync(
+    db: &Connection,
+    sync: FetchedCalendarSync,
+    now_ms: i64,
+) -> Result<bool, SyncFailure> {
     let FetchedCalendarSync {
         plan,
         sync_collection_unsupported,
@@ -475,6 +480,7 @@ fn apply_calendar_sync(db: &Connection, sync: FetchedCalendarSync) -> Result<boo
                 pending_op: None,
             },
         )?;
+        record_schedule_status(&tx, &obj.ics, now_ms)?;
         changed = true;
     }
 
@@ -538,12 +544,13 @@ pub async fn sync_calendar(
     cal: &CalendarRow,
     info: &DavCalendarInfo,
     force: bool,
+    now_ms: i64,
 ) -> Result<bool, SyncFailure> {
     let Some(plan) = prepare_calendar_sync(db, cal, info, force)? else {
         return Ok(false);
     };
     let fetched = fetch_calendar_sync(client, plan).await?;
-    apply_calendar_sync(db, fetched)
+    apply_calendar_sync(db, fetched, now_ms)
 }
 
 /// Reconcile the server's calendar list into the DB.
@@ -708,7 +715,7 @@ async fn run_sync(
     let mut failures: Vec<(i64, String)> = Vec::new();
     while let Some((cal_id, fetched)) = fetch_stream.next().await {
         match fetched {
-            Ok(sync_data) => match apply_calendar_sync(db, sync_data) {
+            Ok(sync_data) => match apply_calendar_sync(db, sync_data, now_ms) {
                 Ok(true) => changed_ids.push(cal_id),
                 Ok(false) => {}
                 Err(e) if is_auth_error(&e) => return Err(e),

@@ -5,45 +5,43 @@ use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::proposals::first_attendee;
+use super::scheduling::has_waiting_mail;
+use super::{
+    GuestDelivery, GuestProposal, comment_of, list_delivery, my_addresses, open_proposals,
+    organizer_of, own_address_of,
+};
 use crate::calendar::edit::{DeleteResult, EditScope, delete_from_ics};
-use crate::calendar::ics::{mailto_address, parse_calendar};
-use crate::calendar::repo::{self, CalAccountRow, RepoError};
-use crate::itip::delivery::{GuestDelivery, list_delivery};
-use crate::itip::{client_schedules, organizer_of};
+use crate::calendar::repo::{self, CalAccountRow, CalObjectRow, RepoError};
 
+/// What a guest answered with, from their last answer to the current version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuestAnswer {
     pub email: String,
-    pub partstat: String,
     pub comment: Option<String>,
-    pub received_at: i64,
+    pub received_at: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GuestProposal {
-    pub email: String,
-    pub thread_key: Option<String>,
-    pub message_id: i64,
-    pub received_at: i64,
-}
-
+/// The invitation an event came from, for the answer buttons.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventInvitationLink {
     pub invitation_id: i64,
     pub partstat: Option<String>,
-    pub organizer: Option<String>,
 }
 
-/// Complete scheduling context for opening an event in `EventEditor`.
+/// Who am I for this event, and what is known about its guests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventSchedulingInfo {
     pub account_id: i64,
-    pub auto_schedule: bool,
+    /// The calendar server sends the invitations, not Ferripost.
     pub server_sends: bool,
     pub server_host: Option<String>,
+    /// Address of new events' organizer.
     pub own_address: Option<String>,
-    pub my_addresses: Vec<String>,
+    pub my_addresses: HashSet<String>,
+    /// New event, no organizer, or the organizer is me.
     pub organizer_is_me: bool,
+    /// Invitations wait for the calendar to sync before they go out.
     pub send_waiting: bool,
     pub delivery: Vec<GuestDelivery>,
     pub answers: Vec<GuestAnswer>,
@@ -53,246 +51,103 @@ pub struct EventSchedulingInfo {
 
 /// Whether the CalDAV server sends scheduling messages for `account`.
 pub fn server_sends_invitations(account: &CalAccountRow) -> bool {
-    if !account.auto_schedule {
-        return false;
-    }
-    account.itip_sender.as_deref() != Some("ferripost")
+    account.auto_schedule && account.itip_sender.as_deref() != Some("ferripost")
 }
 
-/// Extracts all known user email addresses from a `CalAccountRow` + mail accounts.
-pub fn collect_my_addresses(
-    account: &CalAccountRow,
-    mail_addresses: &[String],
-) -> (Option<String>, Vec<String>) {
-    let mut list = Vec::new();
-    let mut seen = HashSet::new();
-    if let Ok(parsed) = serde_json::from_str::<Vec<String>>(&account.user_addresses) {
-        for addr in parsed {
-            let clean = addr
-                .trim()
-                .trim_start_matches("mailto:")
-                .to_ascii_lowercase();
-            if clean.contains('@') && seen.insert(clean.clone()) {
-                list.push(clean);
-            }
-        }
-    }
-    if account.username.contains('@') {
-        let lower = account.username.trim().to_ascii_lowercase();
-        if seen.insert(lower.clone()) {
-            list.push(lower);
-        }
-    }
-    for addr in mail_addresses {
-        let lower = addr.trim().to_ascii_lowercase();
-        if lower.contains('@') && seen.insert(lower.clone()) {
-            list.push(lower);
-        }
-    }
-    let own = list.first().cloned();
-    (own, list)
-}
-
-/// Loads scheduling context for a calendar and optional existing object.
+/// Loads the scheduling context for a calendar and optional existing object.
 pub fn load_scheduling_info(
     db: &Connection,
     calendar_id: i64,
     object_id: Option<i64>,
-    mail_addresses: &[String],
 ) -> Result<Option<EventSchedulingInfo>, RepoError> {
-    let Some(cal) = repo::get_calendar(db, calendar_id)? else {
+    let Some(calendar) = repo::get_calendar(db, calendar_id)? else {
         return Ok(None);
     };
-    let Some(account) = repo::get_cal_account(db, cal.account_id)? else {
+    let Some(account) = repo::get_cal_account(db, calendar.account_id)? else {
         return Ok(None);
     };
-    let (own_address, my_addresses) = collect_my_addresses(&account, mail_addresses);
-    let my_set: HashSet<String> = my_addresses.iter().cloned().collect();
-    let server_host = url::Url::parse(&account.server_url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_owned));
-
-    let obj = match object_id {
+    let mut info = EventSchedulingInfo {
+        account_id: account.id,
+        server_sends: server_sends_invitations(&account),
+        server_host: url::Url::parse(&account.server_url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned)),
+        own_address: own_address_of(db, &account)?,
+        my_addresses: my_addresses(db)?,
+        organizer_is_me: true,
+        send_waiting: false,
+        delivery: Vec::new(),
+        answers: Vec::new(),
+        proposals: Vec::new(),
+        invitation: None,
+    };
+    let event = match object_id {
         Some(id) => repo::get_object(db, id)?,
         None => None,
     };
-
-    let (organizer_is_me, server_sends, send_waiting, delivery, answers, proposals, invitation) =
-        if let Some(obj) = obj {
-            let org = organizer_of(&obj.ics);
-            let org_is_me = match &org {
-                None => true,
-                Some(email) => my_set.contains(email),
-            };
-            let s_sends = server_sends_invitations(&account) && !client_schedules(&obj.ics);
-            let waiting: i64 = db.query_row(
-                "SELECT count(*) FROM cal_itip_queue WHERE account_id = ?1 AND uid = ?2",
-                params![account.id, obj.uid],
-                |r| r.get(0),
-            )?;
-            let delivery = list_delivery(db, &obj.uid)?;
-            let answers = list_guest_answers(db, &obj.uid)?;
-            let proposals = list_guest_proposals(db, &obj.uid)?;
-            let invitation = if !org_is_me {
-                find_invitation_link(db, &obj.uid, obj.id)?
-            } else {
-                None
-            };
-            (
-                org_is_me,
-                s_sends,
-                waiting > 0,
-                delivery,
-                answers,
-                proposals,
-                invitation,
+    let Some(event) = event else {
+        return Ok(Some(info));
+    };
+    info.organizer_is_me =
+        organizer_of(&event.ics).is_none_or(|organizer| info.my_addresses.contains(&organizer));
+    if info.organizer_is_me {
+        // Replies we sent as a guest are not part of what the organizer sees.
+        info.delivery = list_delivery(db, &event.uid)?;
+        info.delivery.retain(|row| row.method != "REPLY");
+        info.answers = guest_answers(db, &event)?;
+        info.proposals = open_proposals(db, &event, &info.my_addresses)?;
+        info.send_waiting = has_waiting_mail(db, account.id, &event.uid)?;
+    } else {
+        info.invitation = db
+            .query_row(
+                "SELECT id, coalesce(responded_partstat, my_partstat) FROM invitations
+                 WHERE uid = ?1 AND method = 'REQUEST' ORDER BY created_at DESC, id DESC LIMIT 1",
+                [&event.uid],
+                |row| {
+                    Ok(EventInvitationLink {
+                        invitation_id: row.get(0)?,
+                        partstat: row.get(1)?,
+                    })
+                },
             )
-        } else {
-            (
-                true,
-                server_sends_invitations(&account),
-                false,
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                None,
-            )
-        };
-
-    Ok(Some(EventSchedulingInfo {
-        account_id: account.id,
-        auto_schedule: account.auto_schedule,
-        server_sends,
-        server_host,
-        own_address,
-        my_addresses,
-        organizer_is_me,
-        send_waiting,
-        delivery,
-        answers,
-        proposals,
-        invitation,
-    }))
+            .optional()?;
+    }
+    Ok(Some(info))
 }
 
-fn list_guest_answers(db: &Connection, uid: &str) -> rusqlite::Result<Vec<GuestAnswer>> {
+/// Time and comment of each guest's last applied answer for the event's
+/// current version (an answer to an older time says nothing about the current
+/// one). Answers for single meetings of a series are left out.
+fn guest_answers(db: &Connection, event: &CalObjectRow) -> rusqlite::Result<Vec<GuestAnswer>> {
     let mut stmt = db.prepare(
-        "SELECT i.ics, coalesce(m.date, i.created_at) AS received_at
-         FROM invitations i
-         LEFT JOIN messages m ON m.id = i.message_id
-         WHERE i.uid = ?1 AND i.method = 'REPLY'
-         ORDER BY received_at DESC",
+        "SELECT i.attendees_json, i.ics, m.date FROM invitations i
+         JOIN messages m ON m.id = i.message_id
+         WHERE i.uid = ?1 AND i.method = 'REPLY' AND i.state = 'reply-applied'
+           AND i.recurrence_id IS NULL AND i.sequence >= ?2
+         ORDER BY m.date, i.id",
     )?;
-    let rows = stmt
-        .query_map([uid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for (ics, received_at) in rows {
-        let Ok(root) = parse_calendar(&ics) else {
+    let rows = stmt.query_map(params![event.uid, event.sequence], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get(2)?,
+        ))
+    })?;
+    let mut out: Vec<GuestAnswer> = Vec::new();
+    for row in rows {
+        let (attendees, ics, received_at) = row?;
+        let Some(guest) = first_attendee(&attendees) else {
             continue;
         };
-        for ev in root.children_named("VEVENT") {
-            let comment = ev
-                .prop_value("COMMENT")
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            for prop in ev.props_named("ATTENDEE") {
-                let Some(email) = mailto_address(&prop.value) else {
-                    continue;
-                };
-                if !seen.insert(email.clone()) {
-                    continue;
-                }
-                let partstat = prop
-                    .param("PARTSTAT")
-                    .unwrap_or("NEEDS-ACTION")
-                    .to_ascii_uppercase();
-                out.push(GuestAnswer {
-                    email,
-                    partstat,
-                    comment: comment.clone(),
-                    received_at,
-                });
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn list_guest_proposals(db: &Connection, uid: &str) -> rusqlite::Result<Vec<GuestProposal>> {
-    let mut stmt = db.prepare(
-        "SELECT i.message_id, i.ics, m.thread_key, coalesce(m.date, i.created_at) AS received_at
-         FROM invitations i
-         LEFT JOIN messages m ON m.id = i.message_id
-         WHERE i.uid = ?1 AND i.method = 'COUNTER'
-         ORDER BY received_at DESC",
-    )?;
-    let rows = stmt
-        .query_map([uid], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<String>>(2)?,
-                r.get::<_, i64>(3)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for (message_id, ics, thread_key, received_at) in rows {
-        let Ok(root) = parse_calendar(&ics) else {
-            continue;
+        let answer = GuestAnswer {
+            email: guest.email.to_ascii_lowercase(),
+            comment: comment_of(&ics),
+            received_at,
         };
-        for ev in root.children_named("VEVENT") {
-            for prop in ev.props_named("ATTENDEE") {
-                let Some(email) = mailto_address(&prop.value) else {
-                    continue;
-                };
-                if seen.insert(email.clone()) {
-                    out.push(GuestProposal {
-                        email,
-                        thread_key: thread_key.clone(),
-                        message_id,
-                        received_at,
-                    });
-                }
-            }
-        }
+        out.retain(|known| known.email != answer.email);
+        out.push(answer);
     }
     Ok(out)
-}
-
-fn find_invitation_link(
-    db: &Connection,
-    uid: &str,
-    object_id: i64,
-) -> rusqlite::Result<Option<EventInvitationLink>> {
-    let row = db
-        .query_row(
-            "SELECT id, coalesce(responded_partstat, my_partstat), organizer
-             FROM invitations
-             WHERE (cal_object_id = ?1 OR uid = ?2) AND method = 'REQUEST'
-             ORDER BY sequence DESC, coalesce(dtstamp, 0) DESC, id DESC
-             LIMIT 1",
-            params![object_id, uid],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, Option<String>>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                ))
-            },
-        )
-        .optional()?;
-    Ok(
-        row.map(|(invitation_id, partstat, organizer)| EventInvitationLink {
-            invitation_id,
-            partstat: partstat.map(|s| s.to_ascii_uppercase()),
-            organizer,
-        }),
-    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

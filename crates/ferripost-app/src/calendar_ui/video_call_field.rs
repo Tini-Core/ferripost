@@ -386,7 +386,7 @@ pub fn render_video_call_field(
             .jitsi_server
             .as_deref()
             .and_then(|s| host_of_address(Some(s)));
-        let has_settings_cb = editor.has_open_invite_settings();
+        let has_settings_cb = editor.on_open_invite_settings.is_some();
 
         let mut menu = div()
             .debug_selector(|| "video-call-menu".into())

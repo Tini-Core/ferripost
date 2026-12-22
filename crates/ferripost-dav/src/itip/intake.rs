@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
     ItipMessage, ItipMethod, ReplyApplication, authorize_mutation, find_my_attendee,
-    may_auto_apply_reply, organizer_of, parse_itip, set_attendee_partstat,
+    may_auto_apply_reply, my_addresses, organizer_of, parse_itip, set_attendee_partstat,
 };
 use crate::calendar::repo::{self, CalObjectRow, RepoError};
 
@@ -19,24 +19,6 @@ const MAX_PARTS_PER_MESSAGE: usize = 4;
 pub struct CalendarPart<'a> {
     pub method: Option<&'a str>,
     pub content: &'a str,
-}
-
-/// Every address that means "me": the mail accounts, plus user names and
-/// addresses of the calendar accounts. All lowercase.
-pub fn my_addresses(db: &Connection) -> Result<HashSet<String>, RepoError> {
-    let mut stmt = db.prepare("SELECT email FROM accounts")?;
-    let mail: Vec<String> = stmt
-        .query_map([], |row| row.get(0))?
-        .collect::<Result<_, _>>()?;
-    let mut mine: HashSet<String> = mail
-        .iter()
-        .map(|email| email.trim().to_ascii_lowercase())
-        .filter(|email| email.contains('@'))
-        .collect();
-    for account in repo::list_cal_accounts(db)? {
-        mine.extend(super::collect_my_addresses(&account, &[]).1);
-    }
-    Ok(mine)
 }
 
 /// The event with this UID in any of the user's calendars. Accounts whose

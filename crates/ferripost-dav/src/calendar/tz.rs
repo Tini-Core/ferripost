@@ -152,6 +152,39 @@ impl Zone {
         }
     }
 
+    /// Short name of the zone at `utc_ms` for the reader: European zones by
+    /// their name, all others by their offset ("GMT-5"), which is what
+    /// readers in Germany and Britain are used to.
+    pub fn short_name(&self, lang: ferripost_core::Language, utc_ms: i64) -> String {
+        if self.id == "UTC" {
+            return "UTC".to_owned();
+        }
+        let german = lang == ferripost_core::Language::De;
+        let ts = Timestamp::from_millisecond(utc_ms).unwrap_or(Timestamp::UNIX_EPOCH);
+        let info = self.tz.to_offset_info(ts);
+        let known = match info.abbreviation() {
+            "GMT" => Some("GMT"),
+            "BST" if !german => Some("BST"),
+            "CET" => Some(if german { "MEZ" } else { "CET" }),
+            "CEST" => Some(if german { "MESZ" } else { "CEST" }),
+            "EET" => Some(if german { "OEZ" } else { "EET" }),
+            "EEST" => Some(if german { "OESZ" } else { "EEST" }),
+            "WET" => Some(if german { "WEZ" } else { "WET" }),
+            "WEST" => Some(if german { "WESZ" } else { "WEST" }),
+            _ => None,
+        };
+        if let Some(name) = known {
+            return name.to_owned();
+        }
+        let minutes = info.offset().seconds() / 60;
+        let sign = if minutes < 0 { '-' } else { '+' };
+        match (minutes.abs() / 60, minutes.abs() % 60) {
+            (0, 0) => "GMT".to_owned(),
+            (hours, 0) => format!("GMT{sign}{hours}"),
+            (hours, rest) => format!("GMT{sign}{hours}:{rest:02}"),
+        }
+    }
+
     /// Offset (ms, positive = east of UTC) of the zone at `utc_ms`.
     pub fn offset_at_ms(&self, utc_ms: i64) -> i64 {
         let wall = self.utc_to_wall(utc_ms);

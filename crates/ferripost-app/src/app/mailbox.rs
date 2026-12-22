@@ -3,6 +3,7 @@
 use crate::chrome::command_bar::ThreadState;
 use crate::lists::{InboxList, MailRowData, MailboxCounts, Mbox, inbox_list::InboxEvent};
 use crate::shell::Shell;
+use ferripost_core::AppError;
 use ferripost_core::i18n::{StringKey, due_label, fmt, t};
 use ferripost_db::repos;
 use gpui::Context;
@@ -223,6 +224,17 @@ impl Shell {
 
     pub(crate) fn read_failed(&mut self, cx: &mut Context<Self>) {
         self.toast_key(StringKey::SyncFailed, cx);
+    }
+
+    /// The reason the user can act on, otherwise the general notice.
+    pub(crate) fn show_error(&mut self, error: &AppError, cx: &mut Context<Self>) {
+        match error {
+            AppError::User(reason) => {
+                let text = reason.localized(self.state.read(cx).language).to_owned();
+                self.push_info_toast(text, chrono::Local::now().timestamp_millis(), cx);
+            }
+            _ => self.read_failed(cx),
+        }
     }
 
     /// A short notice at the bottom of the window.

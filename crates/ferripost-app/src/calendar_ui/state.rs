@@ -358,6 +358,8 @@ mod tests {
             recurrence_id: None,
             recurring: false,
             summary: "x".to_owned(),
+            guests: None,
+            notify: true,
         }));
         assert_eq!(st.escape(), Some("delete"));
         // open_existing set selected_key, so one more escape closes the selection.
@@ -381,7 +383,6 @@ mod tests {
         st.open_declined();
         assert!(st.declined_open);
         let form = crate::calendar_ui::types::EventForm {
-            guests: String::new(),
             summary: String::new(),
             location: String::new(),
             description: String::new(),

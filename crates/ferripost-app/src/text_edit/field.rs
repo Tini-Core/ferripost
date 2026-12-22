@@ -27,6 +27,7 @@ pub struct TextField {
     placeholder_color: Option<u32>,
     focus: Option<FocusHandle>,
     multiline: bool,
+    min_height: Option<f32>,
     boxed: bool,
     compact: bool,
     filled: bool,
@@ -46,6 +47,7 @@ impl TextField {
             placeholder_color: None,
             focus: None,
             multiline: false,
+            min_height: None,
             boxed: false,
             compact: false,
             filled: false,
@@ -94,6 +96,12 @@ impl TextField {
     /// Enter starts a new line.
     pub fn multiline(mut self) -> Self {
         self.multiline = true;
+        self
+    }
+
+    /// The least height of a box with several lines.
+    pub fn min_height(mut self, height: f32) -> Self {
+        self.min_height = Some(height);
         self
     }
 
@@ -193,7 +201,12 @@ impl RenderOnce for TextField {
                 _ => p.border,
             }))
             .bg(rgb(if self.filled { p.hover } else { p.raised }))
-            .map(|el| if self.compact { el.fs_xs() } else { el.fs_md() })
+            .when_some(self.min_height, |el, height| el.min_h(px(height)))
+            .map(|el| match (self.compact, self.multiline) {
+                (true, true) => el.fs_sm(),
+                (true, false) => el.fs_xs(),
+                _ => el.fs_md(),
+            })
             .when_some(self.outlined, |el, look| {
                 el.py(px(7.))
                     .rounded(look.control())

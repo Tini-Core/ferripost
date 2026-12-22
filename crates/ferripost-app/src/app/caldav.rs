@@ -1,4 +1,5 @@
 //! Discover the account over the approved DAV origin before persisting anything.
+use super::calendar_organizer::InvitationOutbox;
 use super::services::{LiveAppServices, dav_sq};
 use crate::{
     settings_ui::{CalDavInput, CalDavRequest},
@@ -12,6 +13,24 @@ use ferripost_dav::{
 use gpui::Context;
 use rusqlite::params;
 use zeroize::Zeroizing;
+
+/// Lets calendar changes start a sync at once and keeps two syncs of the
+/// same data from running side by side.
+#[derive(Default)]
+pub(crate) struct CalendarSync {
+    wanted: tokio::sync::Notify,
+    running: tokio::sync::Mutex<()>,
+}
+
+impl CalendarSync {
+    pub(crate) fn request(&self) {
+        self.wanted.notify_one();
+    }
+
+    pub(super) async fn requested(&self) {
+        self.wanted.notified().await;
+    }
+}
 
 const DISCOVER: &str = r#"<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop>
 <d:current-user-principal/><d:resourcetype/><c:calendar-home-set/><c:calendar-user-address-set/>
@@ -129,6 +148,17 @@ fn store(
             SELECT ?8,?2,?3,?4,?1,?5,?6,'idle',?7 WHERE NOT EXISTS (SELECT 1 FROM cal_accounts WHERE home_url=?3 AND username=?1) RETURNING id",
             params![user,info.server,info.home,info.principal,addresses,info.auto_schedule,chrono::Utc::now().timestamp_millis(),name],|r|r.get(0))?;
         let account = repo::get_cal_account(tx,id).map_err(dav_sq)?.ok_or(rusqlite::Error::InvalidQuery)?;
+        // The mail account of the same address sends the invitations.
+        for address in ferripost_dav::itip::calendar_account_addresses(&account) {
+            let linked = tx.execute(
+                "UPDATE cal_accounts SET mail_account_id=(SELECT id FROM accounts WHERE lower(email)=?1)
+                 WHERE id=?2 AND EXISTS (SELECT 1 FROM accounts WHERE lower(email)=?1)",
+                params![address, id],
+            )?;
+            if linked > 0 {
+                break;
+            }
+        }
         sync::apply_calendar_list(tx,&account,&info.calendars).map_err(dav_sq)?;
         let label = password_label(id);
         services.vault().put(&label,Zeroizing::new(input.password.as_bytes().to_vec())).map_err(|_|rusqlite::Error::InvalidQuery)?;
@@ -176,6 +206,7 @@ pub(super) async fn sync_account_now(
     services: &LiveAppServices,
     account_id: i64,
 ) -> Result<(), AppError> {
+    let _running = services.calendar_sync.running.lock().await;
     let account = stored_account(services, account_id)?;
     // Without a password there is nothing to try.
     let Ok(client) = client_for(services, &account) else {
@@ -187,6 +218,16 @@ pub(super) async fn sync_account_now(
         .map_err(|_| AppError::Unavailable)?;
     let now_ms = chrono::Local::now().timestamp_millis();
     let result = sync::sync_account(&conn, &client, &account, false, now_ms).await;
+    // Also after a failure: what was uploaded before it is on the server.
+    let outbox = InvitationOutbox(&services.outbox);
+    let mailed = services
+        .db()
+        .write_err(|tx| ferripost_dav::itip::flush_itip_queue(tx, account_id, &outbox, now_ms));
+    match mailed {
+        Ok(0) => {}
+        Ok(_) => services.outbox.wake(),
+        Err(error) => eprintln!("ferripost: invitation mails are still waiting: {error}"),
+    }
     services.events().publish(AppEvent::CalendarsRefreshed);
     result.map(|_| ()).map_err(|_| AppError::Unavailable)
 }
@@ -353,32 +394,6 @@ impl Shell {
     }
 }
 
-/// Only a server advertising automatic scheduling (and not overridden to
-/// `itip_sender = "ferripost"`) with an explicit calendar user address can
-/// deliver invitations on our behalf.
-pub(super) fn organizer(account: &repo::CalAccountRow) -> Option<String> {
-    if !ferripost_dav::itip::server_sends_invitations(account) {
-        return None;
-    }
-    own_address(account)
-}
-
-/// The account's first valid calendar-user address, regardless of
-/// `auto_schedule`. Used as the event's ORGANIZER when Ferripost itself sends
-/// the iMIP invitations (non-auto-schedule accounts).
-pub(super) fn own_address(account: &repo::CalAccountRow) -> Option<String> {
-    serde_json::from_str::<Vec<String>>(&account.user_addresses)
-        .ok()?
-        .into_iter()
-        .map(|s| s.strip_prefix("mailto:").unwrap_or(&s).to_owned())
-        .find(|email| valid_address(email))
-}
-
-fn valid_address(email: &str) -> bool {
-    ferripost_core::EmailAddress::parse(email).is_ok()
-        && !email.contains(['?', '#', ':', '\\', '%', '"'])
-}
-
 #[cfg(test)]
 mod provisioning {
     use super::*;
@@ -449,7 +464,9 @@ mod provisioning {
                 .expect("read account")
                 .expect("account");
             assert_eq!(
-                organizer(&account).as_deref(),
+                ferripost_dav::itip::own_address_of(conn, &account)
+                    .expect("own address")
+                    .as_deref(),
                 Some("owner@example.invalid")
             );
             assert_eq!(

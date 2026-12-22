@@ -13,7 +13,9 @@
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::dav::client::{DavError, DavHttpClient};
+use crate::itip::record_schedule_status;
 
+use super::ics::parse_calendar;
 use super::repo::{self, CalAccountRow, CalendarRow, PendingOpRow};
 use super::sync::{ICS_CONTENT_TYPE, SyncFailure, object_url};
 
@@ -160,9 +162,13 @@ pub async fn push_op(
     match result {
         Ok((_status, etag)) => {
             let mut final_etag = etag;
+            // Without an ETag the server changed what it stored, for example
+            // to report how it delivered the invitations.
+            let mut stored = None;
             if final_etag.is_none() {
-                if let Ok((_text, etag, _)) = client.get(&url).await {
+                if let Ok((text, etag, _)) = client.get(&url).await {
                     final_etag = etag;
+                    stored = parse_calendar(&text).is_ok().then_some(text);
                 } else {
                     final_etag = super::sync::fetch_etag(client, &url).await;
                 }
@@ -189,10 +195,13 @@ pub async fn push_op(
                         calendar_id: cal.id,
                         href: &op.href,
                         etag: final_etag.as_deref(),
-                        ics: &upload_payload,
+                        ics: stored.as_deref().unwrap_or(&upload_payload),
                         pending_op: None,
                     },
                 )?;
+                if let Some(stored) = &stored {
+                    record_schedule_status(&tx, stored, now_ms)?;
+                }
                 ferripost_db::aux_tables::clear_cal_create_failed(&tx, obj.id)?;
                 repo::delete_pending_op(&tx, op.id)?;
             } else {

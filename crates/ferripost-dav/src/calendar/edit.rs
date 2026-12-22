@@ -7,6 +7,8 @@ use super::ics::{
     recurrence_id_to_utc_ms, serialize_calendar, split_components,
 };
 use super::recurrence::{ExpandOptions, expand_resource};
+use ferripost_core::{with_conference_text, without_conference_text};
+
 use super::tz::{DAY_MS, Wall, format_utc_ics, parse_wall_iso, resolve_zone};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +177,73 @@ pub fn https_address(raw: &str) -> Option<String> {
     }
 }
 
+/// Video call address, place and notes as the user edits them: the address
+/// from CONFERENCE, and place and notes without the copy Ferripost writes
+/// there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlaceNotesCall {
+    pub call: Option<String>,
+    pub location: Option<String>,
+    pub description: Option<String>,
+}
+
+pub fn read_place_notes_call(comp: &Component) -> PlaceNotesCall {
+    let location = comp.prop_text("LOCATION");
+    let description = comp.prop_text("DESCRIPTION");
+    let call = comp
+        .props_named("CONFERENCE")
+        .find_map(|p| https_address(&p.value));
+    let (location, description) = match &call {
+        Some(url) => without_conference_text(location.as_deref(), description.as_deref(), url),
+        None => (location, description),
+    };
+    PlaceNotesCall {
+        call,
+        location,
+        description,
+    }
+}
+
+/// Many calendar programs do not know CONFERENCE, so the address also goes
+/// into place and notes.
+fn write_place_notes_and_call(comp: &mut Component, patch: &EventPatch) -> Result<(), EditError> {
+    if patch.location.is_none() && patch.description.is_none() && patch.conference.is_none() {
+        return Ok(());
+    }
+    let mut now = read_place_notes_call(comp);
+    if let Some(conference) = &patch.conference {
+        let url = conference
+            .as_deref()
+            .map(|url| https_address(url).ok_or(EditError::InsecureConference))
+            .transpose()?;
+        // Only the address Ferripost manages is replaced; other CONFERENCE
+        // lines stay.
+        comp.props.retain(|p| {
+            p.name != "CONFERENCE" || now.call.is_none() || https_address(&p.value) != now.call
+        });
+        if let Some(url) = &url {
+            let mut prop = Property::new("CONFERENCE", url);
+            prop.set_param("VALUE", "URI");
+            prop.set_param("FEATURE", "VIDEO");
+            prop.set_param("LABEL", "Video call");
+            comp.add_prop(prop);
+        }
+        now.call = url;
+    }
+    let location = patch.location.as_deref().or(now.location.as_deref());
+    let description = patch.description.as_deref().or(now.description.as_deref());
+    let (location, description) = match &now.call {
+        Some(url) => with_conference_text(location, description, url),
+        None => (
+            location.unwrap_or_default().to_owned(),
+            description.unwrap_or_default().to_owned(),
+        ),
+    };
+    set_or_remove(comp, "LOCATION", Some(&escape_text(&location)));
+    set_or_remove(comp, "DESCRIPTION", Some(&escape_text(&description)));
+    Ok(())
+}
+
 fn apply_patch(
     comp: &mut Component,
     patch: &EventPatch,
@@ -183,22 +252,7 @@ fn apply_patch(
     if let Some(summary) = &patch.summary {
         comp.set_prop("SUMMARY", &escape_text(summary));
     }
-    if let Some(location) = &patch.location {
-        set_or_remove(comp, "LOCATION", Some(&escape_text(location)));
-    }
-    if let Some(description) = &patch.description {
-        set_or_remove(comp, "DESCRIPTION", Some(&escape_text(description)));
-    }
-    if let Some(conference) = &patch.conference {
-        comp.remove_props("CONFERENCE");
-        if let Some(url) = conference {
-            let safe = https_address(url).ok_or(EditError::InsecureConference)?;
-            let mut prop = Property::new("CONFERENCE", &safe);
-            prop.set_param("FEATURE", "VIDEO");
-            prop.set_param("LABEL", "Video call");
-            comp.add_prop(prop);
-        }
-    }
+    write_place_notes_and_call(comp, patch)?;
     if let Some(time) = &patch.time {
         write_time(comp, time)?;
     }
@@ -338,7 +392,13 @@ pub struct UpdateResult {
     /// New version of the existing resource.
     pub ics: String,
     /// For "this and following": new resource for the split-off series.
-    pub created: Option<(String, String)>,
+    pub created: Option<SplitSeries>,
+}
+
+/// The later part of a split series, an event of its own.
+pub struct SplitSeries {
+    pub uid: String,
+    pub ics: String,
 }
 
 fn find_override<'a>(root: &'a Component, rid: &str) -> Option<&'a Component> {
@@ -561,17 +621,24 @@ pub fn update_ics(
             let orig_rule =
                 super::recurrence::Recur::parse(&orig_rule_str).ok_or(EditError::InvalidRule)?;
 
-            // COUNT: remainder of the series from the split point
+            // COUNT: remainder of the series from the split point. COUNT is
+            // about the rule alone, so deleted, moved and extra meetings
+            // before the split make no difference.
             let remaining = orig_rule.count.map(|count| {
+                let mut rule_only = root.children[master_idx].clone();
+                rule_only.remove_props("EXDATE");
+                rule_only.remove_props("RDATE");
+                let mut calendar = Component::new("VCALENDAR");
+                calendar.children.push(rule_only);
                 let before = expand_resource(
-                    &root,
+                    &calendar,
                     &ExpandOptions {
                         all: true,
                         ..Default::default()
                     },
                 )
                 .iter()
-                .filter(|o| o.start_utc < split_utc && !o.is_override)
+                .filter(|o| o.start_utc < split_utc)
                 .count() as i64;
                 (count - before).max(1)
             });
@@ -624,6 +691,7 @@ pub fn update_ics(
             if shifts {
                 fresh.remove_props("EXDATE");
             }
+            keep_dates(&mut fresh, |utc_ms| utc_ms >= split_utc);
             stamp_now(&mut fresh, now_ms, false);
             new_root.children.push(fresh);
 
@@ -631,6 +699,7 @@ pub fn update_ics(
             {
                 let master = &mut root.children[master_idx];
                 set_until(master, &master_times.start, split_utc)?;
+                keep_dates(master, |utc_ms| utc_ms < split_utc);
                 stamp_now(master, now_ms, true);
             }
             // Remove exceptions at/after the split point from the original
@@ -659,7 +728,10 @@ pub fn update_ics(
 
             Ok(UpdateResult {
                 ics: serialize_calendar(&root),
-                created: Some((serialize_calendar(&new_root), new_uid.to_owned())),
+                created: Some(SplitSeries {
+                    uid: new_uid.to_owned(),
+                    ics: serialize_calendar(&new_root),
+                }),
             })
         }
     }
@@ -676,6 +748,38 @@ fn patch_touches_schedule(patch: &EventPatch, master: &Component) -> bool {
         return true;
     }
     false
+}
+
+/// The component of the series itself.
+fn series_mut(root: &mut Component) -> Result<&mut Component, EditError> {
+    root.children
+        .iter_mut()
+        .find(|c| c.name == "VEVENT" && !c.has_prop("RECURRENCE-ID"))
+        .ok_or(EditError::NoEvent)
+}
+
+/// Keeps the extra (RDATE) and deleted (EXDATE) meetings on one side of a
+/// split.
+fn keep_dates(series: &mut Component, keep: impl Fn(i64) -> bool) {
+    for prop in &mut series.props {
+        if prop.name != "RDATE" && prop.name != "EXDATE" {
+            continue;
+        }
+        let kept: Vec<&str> = prop
+            .value
+            .split(',')
+            .filter(|value| {
+                let mut one = prop.clone();
+                // A period counts by its start.
+                one.value = value.split('/').next().unwrap_or(value).trim().to_owned();
+                super::ics::read_time(Some(&one), None).is_none_or(|time| keep(time.utc_ms))
+            })
+            .collect();
+        prop.value = kept.join(",");
+    }
+    series
+        .props
+        .retain(|p| !p.value.is_empty() || (p.name != "RDATE" && p.name != "EXDATE"));
 }
 
 fn set_until(
@@ -726,11 +830,6 @@ pub fn delete_from_ics(
         return Ok(DeleteResult::Delete);
     }
     let master = master.expect("checked above");
-    let master_idx = root
-        .children
-        .iter()
-        .position(|c| std::ptr::eq(c, master))
-        .unwrap_or(0);
     let master_times = super::ics::event_times(master, None);
     let Some(master_times) = master_times else {
         return Ok(DeleteResult::Delete);
@@ -750,12 +849,6 @@ pub fn delete_from_ics(
             {
                 root.children.remove(idx);
             }
-            // Removing an exception may shift the master to an earlier index.
-            let master_idx = root
-                .children
-                .iter()
-                .position(|c| c.name == "VEVENT" && !c.has_prop("RECURRENCE-ID"))
-                .ok_or(EditError::NoEvent)?;
             // Add EXDATE to master
             let zone = resolve_zone(master_times.start.tzid.as_deref());
             let wall = if master_times.start.all_day {
@@ -769,7 +862,7 @@ pub fn delete_from_ics(
                 wall,
                 master_times.start.tzid.as_deref(),
             );
-            let master = &mut root.children[master_idx];
+            let master = series_mut(&mut root)?;
             master.add_prop(exdate);
             stamp_now(master, now_ms, !as_guest);
             Ok(DeleteResult::Update(serialize_calendar(&root)))
@@ -791,8 +884,9 @@ pub fn delete_from_ics(
                     i += 1;
                 }
             }
-            let master = &mut root.children[master_idx];
+            let master = series_mut(&mut root)?;
             set_until(master, &master_times.start, split_utc)?;
+            keep_dates(master, |utc_ms| utc_ms < split_utc);
             stamp_now(master, now_ms, true);
             Ok(DeleteResult::Update(serialize_calendar(&root)))
         }

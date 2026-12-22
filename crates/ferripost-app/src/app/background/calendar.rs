@@ -112,7 +112,7 @@ pub(crate) async fn run_calendar_loop(services: Arc<LiveAppServices>, cancel: Ca
         tokio::select! {
             _ = cancel.cancelled() => return,
             _ = tokio::time::sleep(REMINDER_TICK_INTERVAL) => {}
-
+            _ = services.calendar_sync.requested() => {}
         }
     }
 }

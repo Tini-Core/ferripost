@@ -96,6 +96,33 @@ fn month_long(lang: Language, month: u32) -> &'static str {
     }
 }
 
+/// "Monday 5 January 2026" / "Montag, 5. Januar 2026".
+pub fn format_full_date(lang: Language, day: NaiveDate) -> String {
+    let weekday = weekday_long(lang, day.weekday());
+    let date = format_long_date(lang, day);
+    match lang {
+        Language::En => format!("{weekday} {date}"),
+        Language::De => format!("{weekday}, {date}"),
+    }
+}
+
+/// "5 January 2026" / "5. Januar 2026".
+pub fn format_long_date(lang: Language, day: NaiveDate) -> String {
+    let month = month_long(lang, day.month());
+    match lang {
+        Language::En => format!("{} {month} {}", day.day(), day.year()),
+        Language::De => format!("{}. {month} {}", day.day(), day.year()),
+    }
+}
+
+/// Name of a weekday, counted from Monday = 0.
+pub fn weekday_name(lang: Language, from_monday: u8) -> &'static str {
+    weekday_long(
+        lang,
+        Weekday::try_from(from_monday % 7).unwrap_or(Weekday::Mon),
+    )
+}
+
 /// `HH:MM` on the 24-hour clock, zero-padded — what both locales produce for
 /// `{ hour: '2-digit', minute: '2-digit' }`.
 fn hhmm<Tz: TimeZone>(d: &DateTime<Tz>) -> String {

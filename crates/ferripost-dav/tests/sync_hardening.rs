@@ -150,6 +150,7 @@ fn seed_account(db: &TestDb, base: &str) -> repo::CalAccountRow {
         user_addresses: "[]".to_owned(),
         auto_schedule: false,
         itip_sender: None,
+        mail_account_id: None,
         state: "ok".to_owned(),
         last_error: None,
         last_sync: None,
@@ -338,7 +339,7 @@ async fn p1_9_dead_create_does_not_poison_sync_completeness_and_survives() {
     let cal_fresh = repo::get_calendar(&db.conn, cal.id)
         .expect("cal")
         .expect("exists");
-    let changed = sync_calendar(&db.conn, &client, &cal_fresh, &info, true)
+    let changed = sync_calendar(&db.conn, &client, &cal_fresh, &info, true, 1_000)
         .await
         .expect("sync_calendar");
     assert!(changed, "remote-gone.ics should be reconciled");
@@ -462,7 +463,7 @@ async fn p1_9_incomplete_multiget_does_not_advance_ctag_on_ctag_only_calendar() 
         order: None,
     };
     let client = loopback_client(&base);
-    let changed = sync_calendar(&db.conn, &client, &cal, &info, false)
+    let changed = sync_calendar(&db.conn, &client, &cal, &info, false, 1_000)
         .await
         .expect("sync");
     assert!(changed, "a.ics was persisted");

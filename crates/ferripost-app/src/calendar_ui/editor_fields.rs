@@ -75,6 +75,27 @@ pub fn field(label: &str, p: &crate::theme::Palette, child: Div) -> Div {
         .child(child)
 }
 
+/// The label over a field, with a hint that it may stay empty.
+pub fn field_label(env: &ReaderEnv, label: StringKey, optional: bool) -> Div {
+    let p = env.palette();
+    div()
+        .flex()
+        .items_baseline()
+        .justify_between()
+        .mb(px(5.))
+        .line_tight()
+        .text_color(rgb(p.text2))
+        .child(
+            div()
+                .fs_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(env.t(label)),
+        )
+        .when(optional, |el| {
+            el.child(div().fs_xs().child(env.t(StringKey::IvOptional)))
+        })
+}
+
 /// A field that cannot be changed.
 pub fn input_div(value: &str, placeholder: &str, p: &crate::theme::Palette) -> Div {
     let shown = if value.is_empty() { placeholder } else { value };
@@ -102,4 +123,80 @@ pub fn tint_card(look: Look) -> Div {
         .border_1()
         .border_color(rgb(p.border))
         .bg(rgb(p.pane))
+}
+
+/// A 4 px chip beside a guest or in a heading.
+pub fn chip(label: &str, look: Look) -> Div {
+    div()
+        .flex_none()
+        .px(px(5.))
+        .py(px(1.))
+        .rounded(look.small())
+        .fs_xs()
+        .line_tight()
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .child(label.to_owned())
+}
+
+/// A link inside a line of text.
+pub fn link_button(
+    id: impl Into<gpui::ElementId>,
+    label: &str,
+    p: &crate::theme::Palette,
+) -> gpui::Stateful<Div> {
+    let id = id.into();
+    let selector = id.to_string();
+    div()
+        .id(id)
+        .debug_selector(move || selector)
+        .flex_none()
+        .cursor_pointer()
+        .text_color(rgb(p.accent))
+        .hover(|el| el.underline())
+        .child(label.to_owned())
+}
+
+/// The framed, square-cornered button of the scope choice and the questions.
+pub fn scope_button(
+    id: &'static str,
+    label: &str,
+    p: &crate::theme::Palette,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .px(px(12.))
+        .py(px(7.))
+        .border_1()
+        .border_color(rgb(p.border))
+        .fs_sm()
+        .line_tight()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(p.text))
+        .cursor_pointer()
+        .hover(|el| el.bg(rgb(p.selected)))
+        .when(!label.is_empty(), |el| el.child(label.to_owned()))
+}
+
+/// The filled red button that deletes.
+pub fn danger_button(id: &'static str, label: &str, look: Look) -> gpui::Stateful<Div> {
+    let p = look.palette;
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .flex_none()
+        .px(px(14.))
+        .py(px(5.))
+        .rounded(look.control())
+        .border_1()
+        .border_color(rgb(p.danger))
+        .bg(rgb(p.danger))
+        .fs_sm()
+        .line_tight()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(p.on_accent))
+        .cursor_pointer()
+        .hover(|el| el.opacity(0.9))
+        .child(label.to_owned())
 }

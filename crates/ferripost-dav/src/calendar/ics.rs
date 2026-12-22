@@ -56,6 +56,12 @@ impl Property {
         let mut out = self.name.clone();
         for (k, v) in &self.params {
             let _ = write!(out, ";{}", k);
+            // A line break in a name would start a new property.
+            let v: std::borrow::Cow<'_, str> = if v.contains(char::is_control) {
+                v.replace(char::is_control, " ").into()
+            } else {
+                v.as_str().into()
+            };
             if v.contains([':', ';', ',']) && !v.starts_with('"') {
                 let _ = write!(out, "=\"{}\"", v.replace('"', "'"));
             } else {
@@ -398,11 +404,17 @@ pub fn unescape_text(value: &str) -> String {
     out
 }
 
-/// Escape a string as an RFC 5545 TEXT value.
+/// Escape a string as an RFC 5545 TEXT value. Every kind of line break
+/// becomes `\n`, so a text can never start a new property.
 pub fn escape_text(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
-    for c in value.chars() {
+    let mut chars = value.chars().peekable();
+    while let Some(c) = chars.next() {
         match c {
+            '\r' => {
+                chars.next_if_eq(&'\n');
+                out.push_str("\\n");
+            }
             '\\' => out.push_str("\\\\"),
             ',' => out.push_str("\\,"),
             ';' => out.push_str("\\;"),

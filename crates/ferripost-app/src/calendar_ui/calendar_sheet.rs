@@ -11,6 +11,7 @@ use ferripost_core::i18n::StringKey;
 use gpui::prelude::*;
 use gpui::{App, Context, Div, FontWeight, Stateful, Window, div, px, rgb};
 
+use super::delete_dialog::render_delete_dialog;
 use crate::calendar_ui::dates::{month_grid, view_days};
 use crate::calendar_ui::format::{period_title, week_label};
 use crate::calendar_ui::grid::{GridData, GridEvent};
@@ -74,6 +75,9 @@ pub struct CalendarSheet {
     pub(super) confirm_empty: bool,
     /// The measured width, which decides where the editor goes.
     width: f32,
+    delete_focus: gpui::FocusHandle,
+    /// The delete question is already on screen.
+    delete_asked: bool,
     /// Moves the line for now.
     _clock: gpui::Task<()>,
     on_mode: Option<ModeHandler>,
@@ -93,6 +97,10 @@ pub(crate) enum EditorEvent {
     Open(Box<super::CalendarInstance>),
     SaveRequest(Box<super::SaveEventRequest>, Option<i64>),
     DeleteRequest(i64, super::DeleteEventRequest),
+    /// The answers of the delete dialog.
+    DeleteTarget(Option<super::CalendarEditScope>),
+    ToggleDeleteNotify,
+    CancelDelete,
     RemindGuests(i64, Vec<String>, Option<String>),
     ResendGuest(i64, String),
     PublishEvent(i64, Vec<String>, Option<String>),
@@ -158,6 +166,8 @@ impl CalendarSheet {
             confirm_empty: false,
             // Until the first measure: beside the grid.
             width: DOCK_MIN_WIDTH,
+            delete_focus: cx.focus_handle(),
+            delete_asked: false,
             _clock: clock,
             on_mode: None,
             on_shift: None,
@@ -357,6 +367,7 @@ impl CalendarSheet {
                 organizer_is_me,
                 cx,
             )
+            .pending(instance.is_some_and(|i| i.pending))
             .on_close(move |_, cx| {
                 let _ = close.update(cx, |_, cx| cx.emit(super::CalendarAction::Escape));
             })
@@ -371,7 +382,7 @@ impl CalendarSheet {
                         delete_req.update(cx, |_, cx| cx.emit(EditorEvent::DeleteRequest(id, req)));
                 }
             })
-            .on_remind_attendee(move |email, _, cx| {
+            .on_resend_invitation(move |email, _, cx| {
                 if let Some(id) = id {
                     let _ = remind_one.update(cx, |_, cx| {
                         cx.emit(EditorEvent::ResendGuest(id, email.to_owned()))
@@ -716,7 +727,7 @@ pub(super) fn nav_button(id: &'static str, glyph: &'static str, look: Look) -> S
 }
 
 impl gpui::Render for CalendarSheet {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.env.palette();
         if self.editor.is_none()
             && let Some(super::EditorTarget::New { form, .. }) = &self.state.editor_state
@@ -724,6 +735,12 @@ impl gpui::Render for CalendarSheet {
             self.edit(*form.clone(), None, false, cx);
         }
         let docked = self.editor_docked();
+        // The keyboard goes to the button once, when the question appears.
+        let asks = self.state.delete_target.is_some();
+        if asks && !std::mem::replace(&mut self.delete_asked, asks) {
+            window.focus(&self.delete_focus);
+        }
+        self.delete_asked = asks;
 
         let main = if self.no_account && self.editor.is_none() && !self.state.declined_open {
             self.no_account(cx)
@@ -776,6 +793,14 @@ impl gpui::Render for CalendarSheet {
                 was_docked != sheet.editor_docked()
             }))
             .child(main)
+            .when_some(self.state.delete_target.as_ref(), |el, target| {
+                el.child(render_delete_dialog(
+                    target,
+                    &self.env,
+                    &self.delete_focus,
+                    cx,
+                ))
+            })
             .when_some(self.editor.clone(), |el, editor| {
                 let slot = div()
                     .debug_selector(move || {

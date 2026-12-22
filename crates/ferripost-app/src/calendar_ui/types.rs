@@ -56,6 +56,19 @@ pub struct CalendarAttendee {
     pub rsvp: bool,
 }
 
+impl CalendarAttendee {
+    /// A newly invited guest.
+    pub fn new(email: String, name: Option<String>) -> Self {
+        Self {
+            email,
+            name,
+            role: "REQ-PARTICIPANT".to_owned(),
+            partstat: "NEEDS-ACTION".to_owned(),
+            rsvp: true,
+        }
+    }
+}
+
 /// One occurrence within a time range (list/grid view).
 #[derive(Clone, Debug, Default)]
 pub struct CalendarInstance {
@@ -102,7 +115,6 @@ impl CalendarInstance {
 /// The editable form of an event (port of `EventForm`).
 #[derive(Clone, Debug)]
 pub struct EventForm {
-    pub guests: String,
     pub summary: String,
     pub location: String,
     pub description: String,
@@ -169,6 +181,10 @@ pub struct DeleteTarget {
     pub recurrence_id: Option<String>,
     pub recurring: bool,
     pub summary: String,
+    /// How many guests a cancellation would tell; `None` when there is nobody
+    /// to tell or the server does it.
+    pub guests: Option<usize>,
+    pub notify: bool,
 }
 
 /// An entry of the Declined list.

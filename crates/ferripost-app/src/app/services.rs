@@ -205,6 +205,7 @@ impl SystemService for DbSystemService {
 pub struct LiveAppServices {
     pub(super) oauth: super::oauth::Clients,
     pub(crate) outbox: ferripost_mail::outbox::EventDrivenOutboxWorker,
+    pub(crate) calendar_sync: super::caldav::CalendarSync,
     db: Arc<DbHandle>,
     events: Arc<EventBus>,
     vault: Arc<dyn SecretVault>,
@@ -290,6 +291,7 @@ impl LiveAppServices {
             apple,
             oauth: super::oauth::Clients::new(&vault),
             outbox: ferripost_mail::outbox::EventDrivenOutboxWorker::new(),
+            calendar_sync: super::caldav::CalendarSync::default(),
             mail: DbMailService {
                 db: Arc::clone(&db),
             },
@@ -480,7 +482,11 @@ impl LiveAppServices {
                     .map_err(dav_sq)?;
                 let rows = ferripost_dav::calendar::repo::list_calendars(conn, account.0)
                     .map_err(dav_sq)?;
-                Ok((rows, origin.as_ref().and_then(super::caldav::organizer)))
+                let organizer = match &origin {
+                    Some(account) => ferripost_dav::itip::own_address_of(conn, account)?,
+                    None => None,
+                };
+                Ok((rows, organizer))
             }))?;
             summaries.extend(rows.into_iter().map(|row| {
                 crate::calendar_ui::CalendarSummary {

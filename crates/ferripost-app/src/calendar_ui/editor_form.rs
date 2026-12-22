@@ -193,7 +193,6 @@ mod tests {
 
     fn form() -> EventForm {
         EventForm {
-            guests: String::new(),
             summary: String::new(),
             location: String::new(),
             description: String::new(),

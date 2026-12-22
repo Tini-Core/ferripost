@@ -37,7 +37,8 @@ fn event_bus() -> Arc<EventBus> {
 
 const DELETE: DeleteEventRequest = DeleteEventRequest {
     scope: None,
-    notify_attendees: false,
+    notify_attendees: Some(false),
+    message: None,
 };
 
 type TestServices = (Arc<LiveAppServices>, Arc<AppLockManager>, Arc<DbHandle>);
@@ -98,7 +99,7 @@ pub(super) fn seed_mail(db: &DbHandle) -> Result<(i64, i64, i64), AppError> {
 }
 
 /// Seeds a calendar account + calendar for the calendar CRUD tests.
-fn seed_calendar(db: &DbHandle) -> Result<i64, AppError> {
+pub(super) fn seed_calendar(db: &DbHandle) -> Result<i64, AppError> {
     db.write(|tx| {
         tx.execute(
             "INSERT INTO cal_accounts(id,name,server_url,home_url,username,created_at)
@@ -822,10 +823,9 @@ fn run_search_empty_query_clears_hits(cx: &mut TestAppContext) {
 // 6. Calendar event CRUD: save creates cal_objects + cal_instances, delete removes
 // ---------------------------------------------------------------------------
 
-fn sample_event(calendar_id: i64) -> EventForm {
+pub(super) fn sample_event(calendar_id: i64) -> EventForm {
     let today = chrono::Local::now().date_naive();
     EventForm {
-        guests: String::new(),
         summary: "Dentist".to_owned(),
         location: "Berlin".to_owned(),
         description: "Consultation".into(),
@@ -962,8 +962,11 @@ fn calendar_event_save_creates_object_and_instances(cx: &mut TestAppContext) {
         .expect("ics");
     let parsed = ferripost_dav::calendar::parse_calendar(&ics).expect("calendar");
     let event = parsed.children_named("VEVENT").next().expect("event");
-    assert_eq!(event.prop_value("LOCATION"), Some("Berlin"));
-    assert_eq!(event.prop_value("DESCRIPTION"), Some("Consultation"));
+    // Programs that do not know CONFERENCE find the address in place and notes.
+    let call = "https://meet.example.invalid/room";
+    assert_eq!(event.prop_text("LOCATION"), Some(format!("Berlin, {call}")));
+    let notes = event.prop_text("DESCRIPTION").expect("notes");
+    assert!(notes.starts_with("Consultation") && notes.contains(call));
     assert_eq!(
         event.prop_value("CONFERENCE"),
         Some("https://meet.example.invalid/room")

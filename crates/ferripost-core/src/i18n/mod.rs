@@ -10,7 +10,8 @@ mod format;
 include!(concat!(env!("OUT_DIR"), "/string_keys.rs"));
 
 pub use format::{
-    DueLabel, DueWhen, due_label, format_masthead_date, format_message_time, format_row_time,
+    DueLabel, DueWhen, due_label, format_full_date, format_long_date, format_masthead_date,
+    format_message_time, format_row_time, weekday_name,
 };
 
 use crate::Language;

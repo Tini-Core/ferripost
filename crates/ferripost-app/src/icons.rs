@@ -311,10 +311,17 @@ pub enum IconKind {
     Command,
     Refresh,
     Funnel,
+    Mail,
+    Server,
+    Info,
+    LockOpen,
+    Bell,
+    Comment,
+    Swap,
 }
 
 impl IconKind {
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 48] = [
         Self::Search,
         Self::Inbox,
         Self::Clock,
@@ -356,6 +363,13 @@ impl IconKind {
         Self::Command,
         Self::Refresh,
         Self::Funnel,
+        Self::Mail,
+        Self::Server,
+        Self::Info,
+        Self::LockOpen,
+        Self::Bell,
+        Self::Comment,
+        Self::Swap,
     ];
 
     /// SVG paths for the shared icon set.
@@ -413,6 +427,17 @@ impl IconKind {
             // Refresh uses a 16×16 viewBox.
             Self::Refresh => "M13.65 8a5.65 5.65 0 1 1-1.66-4M13.99 1.35v2.9h-2.9",
             Self::Funnel => "M2 3h12L9.5 8.1v3.6l-3 1.3V8.1L2 3Z",
+            Self::Mail => "M2.25 4.5h19.5v15H2.25zM2.25 6l9.75 7.5L21.75 6",
+            Self::Server => "M3 3.75h18v6.75H3zM3 13.5h18v6.75H3zM6.75 7.1h.01M6.75 16.9h.01",
+            Self::Info => {
+                "M12 21.45a9.45 9.45 0 1 0 0-18.9 9.45 9.45 0 0 0 0 18.9zM12 10.8v6M12 7.2h.01"
+            }
+            Self::LockOpen => "M4.5 10.5h15V21h-15zM8.25 10.5V7.2a3.75 3.75 0 0 1 7.2-1.5",
+            Self::Bell => {
+                "M6 17.25V10.5a6 6 0 0 1 12 0v6.75l1.8 1.8H4.2zM9.9 21.3a2.25 2.25 0 0 0 4.2 0"
+            }
+            Self::Comment => "M3.75 4.5h16.5v11.25h-9.75L6 19.5v-3.75H3.75z",
+            Self::Swap => "M3.75 8.25h15l-3.75-3.75M20.25 15.75h-15l3.75 3.75",
         }
     }
 

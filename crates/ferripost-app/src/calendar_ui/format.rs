@@ -77,7 +77,7 @@ fn weekday_long(lang: Language, d: NaiveDate) -> &'static str {
     }
 }
 
-fn month_short(lang: Language, month: u32) -> &'static str {
+pub fn month_short(lang: Language, month: u32) -> &'static str {
     let i = (month.saturating_sub(1) % 12) as usize;
     match lang {
         Language::De => DE_MONTH_SHORT[i],

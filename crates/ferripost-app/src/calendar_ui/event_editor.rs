@@ -1,28 +1,22 @@
 //! The event editor. Docks at `>= 900px`.
 //!
-//! Modularized across sibling modules:
-//! - [`video_call_field`] — paste/rooms/Jitsi video-call picker
-//! - [`send_preview`] — `SendPreviewLine` & save-action classification
-//! - [`attendees_section`] — guest list, role toggle, contact autocomplete, inline RSVP
-//! - [`guest_tracking`] — `GuestTally`, delivery tracking, remind/send-again/copy
-//! - [`availability_strip`] — 08–20 free/busy bars & next common free slot
-//! - [`editor_prompts`] — scope choice, `SendUpdatePrompt`, `CancelPrompt`, `RemindPrompt`, `PublishPrompt`
+//! This module holds its state and what saving and deleting do;
+//! [`super::editor_guests`] the guests, [`super::editor_view`] how it looks.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use ferripost_core::i18n::StringKey;
 use ferripost_dav::itip::EventSchedulingInfo;
 use gpui::{App, Context, Window};
 
-use crate::calendar_ui::attendees_section::ContactSuggestion;
+use crate::calendar_ui::address_input::{AddressInput, AddressTarget, ContactSuggestion};
 use crate::calendar_ui::availability_strip::{
     PersonAvailability, find_common_free_slot, form_utc_range,
 };
 use crate::calendar_ui::editor_fields::{AttendeeHandler, EditorHandler};
 use crate::calendar_ui::editor_prompts::EditorPrompt;
-use crate::calendar_ui::send_preview::{
-    SendPreview, classify_send_preview, compute_form_diff, guests_besides_organizer, will_send,
-};
+use crate::calendar_ui::send_preview::{SendPreview, notify_option, will_send};
 use crate::calendar_ui::time_fields::{FormFields, FormView};
 use crate::calendar_ui::types::{
     CalendarAttendee, CalendarEditScope, CalendarSummary, EventForm, RsvpPartstat,
@@ -54,10 +48,12 @@ impl SaveEventRequest {
 }
 
 /// Rich delete payload emitted by `EventEditor`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct DeleteEventRequest {
     pub scope: Option<CalendarEditScope>,
-    pub notify_attendees: bool,
+    pub notify_attendees: Option<bool>,
+    /// A line for the guests, sent with the cancellation.
+    pub message: Option<String>,
 }
 
 pub type SaveRequestHandler = Rc<dyn Fn(&SaveEventRequest, &mut Window, &mut App)>;
@@ -67,6 +63,13 @@ pub type PublishEventHandler = Rc<dyn Fn(&[String], Option<&str>, &mut Window, &
 pub type ContactQueryHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 pub type InlineRsvpHandler = Rc<dyn Fn(i64, RsvpPartstat, &mut Window, &mut App)>;
 pub type ThreadJumpHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+/// Where the keyboard goes with the next frame.
+#[derive(Clone, Copy)]
+pub(super) enum NextFocus {
+    Prompt,
+    Save,
+}
 
 pub struct EventEditor {
     pub(crate) env: ReaderEnv,
@@ -82,10 +85,15 @@ pub struct EventEditor {
     pub(super) calendars: Vec<CalendarSummary>,
     pub(super) attendees: Vec<CalendarAttendee>,
     pub(super) baseline_attendees: Vec<CalendarAttendee>,
-    pub(super) attendee_text: String,
-    pub(super) attendee_focus: gpui::FocusHandle,
-    pub(super) contact_suggestions: Vec<ContactSuggestion>,
-    pub(super) active_suggestion: usize,
+    pub(super) stored_organizer: Option<ContactSuggestion>,
+    /// Guests who come from a mail thread, for an event made from one.
+    pub(super) from_thread: Option<Vec<String>>,
+    pub(super) guest_input: AddressInput,
+    pub(super) information_input: AddressInput,
+    /// The field that asked for suggestions last.
+    pub(super) address_target: AddressTarget,
+    /// Guests whose actions are shown.
+    pub(super) open_guests: HashSet<String>,
     pub(super) copied_guest: Option<String>,
     pub(super) scheduling_info: Option<EventSchedulingInfo>,
     pub(super) availability: Vec<PersonAvailability>,
@@ -93,23 +101,25 @@ pub struct EventEditor {
     pub(super) silent: bool,
     pub(super) rsvp_busy: bool,
     pub(super) prompt: Option<EditorPrompt>,
+    /// The button of the question that Enter presses.
+    pub(super) prompt_focus: gpui::FocusHandle,
+    pub(super) save_focus: gpui::FocusHandle,
+    pub(super) focus_next: Option<NextFocus>,
     pub(super) prompt_msg_text: String,
     pub(super) prompt_msg_focus: gpui::FocusHandle,
-    pub(super) publish_recipients: Vec<String>,
-    pub(super) publish_to_text: String,
-    pub(super) publish_to_focus: gpui::FocusHandle,
+    pub(super) information_recipients: Vec<String>,
     pub(super) existing_calendar_id: Option<i64>,
     pub(super) read_only: bool,
     pub(super) recurring: bool,
+    /// Not on the server yet.
+    pub(super) pending: bool,
     /// How many reminders the stored event has.
     pub(super) alarm_count: usize,
     pub(super) organizer_is_me: bool,
     pub(super) on_close: Option<EditorHandler>,
     pub(super) on_save_request: Option<SaveRequestHandler>,
     pub(super) on_delete_request: Option<DeleteRequestHandler>,
-    pub(super) on_add_attendee: Option<AttendeeHandler>,
-    pub(super) on_remove_attendee: Option<AttendeeHandler>,
-    pub(super) on_remind_attendee: Option<AttendeeHandler>,
+    pub(super) on_resend_invitation: Option<AttendeeHandler>,
     pub(super) on_remind_guests: Option<RemindGuestsHandler>,
     pub(super) on_publish_event: Option<PublishEventHandler>,
     pub(super) on_query_contacts: Option<ContactQueryHandler>,
@@ -146,10 +156,12 @@ impl EventEditor {
             calendars,
             attendees,
             baseline_attendees,
-            attendee_text: String::new(),
-            attendee_focus: cx.focus_handle(),
-            contact_suggestions: Vec::new(),
-            active_suggestion: 0,
+            stored_organizer: None,
+            from_thread: None,
+            guest_input: AddressInput::new(cx),
+            information_input: AddressInput::new(cx),
+            address_target: AddressTarget::Guests,
+            open_guests: HashSet::new(),
             copied_guest: None,
             scheduling_info: None,
             availability: Vec::new(),
@@ -157,22 +169,22 @@ impl EventEditor {
             silent: false,
             rsvp_busy: false,
             prompt: None,
+            prompt_focus: cx.focus_handle(),
+            save_focus: cx.focus_handle(),
+            focus_next: None,
             prompt_msg_text: String::new(),
             prompt_msg_focus: cx.focus_handle(),
-            publish_recipients: Vec::new(),
-            publish_to_text: String::new(),
-            publish_to_focus: cx.focus_handle(),
+            information_recipients: Vec::new(),
             existing_calendar_id,
             read_only,
             recurring,
+            pending: false,
             alarm_count: 1,
             organizer_is_me,
             on_close: None,
             on_save_request: None,
             on_delete_request: None,
-            on_add_attendee: None,
-            on_remove_attendee: None,
-            on_remind_attendee: None,
+            on_resend_invitation: None,
             on_remind_guests: None,
             on_publish_event: None,
             on_query_contacts: None,
@@ -184,6 +196,11 @@ impl EventEditor {
 
     pub fn alarm_count(mut self, count: usize) -> Self {
         self.alarm_count = count;
+        self
+    }
+
+    pub fn pending(mut self, pending: bool) -> Self {
+        self.pending = pending;
         self
     }
 
@@ -208,18 +225,11 @@ impl EventEditor {
         self
     }
 
-    pub fn on_add_attendee(mut self, f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
-        self.on_add_attendee = Some(Rc::new(f));
-        self
-    }
-
-    pub fn on_remove_attendee(mut self, f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
-        self.on_remove_attendee = Some(Rc::new(f));
-        self
-    }
-
-    pub fn on_remind_attendee(mut self, f: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
-        self.on_remind_attendee = Some(Rc::new(f));
+    pub fn on_resend_invitation(
+        mut self,
+        f: impl Fn(&str, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_resend_invitation = Some(Rc::new(f));
         self
     }
 
@@ -288,63 +298,8 @@ impl EventEditor {
         cx.notify();
     }
 
-    pub fn set_contact_suggestions(
-        &mut self,
-        suggestions: Vec<ContactSuggestion>,
-        cx: &mut Context<Self>,
-    ) {
-        let taken: std::collections::HashSet<String> = self
-            .attendees
-            .iter()
-            .map(|a| a.email.to_ascii_lowercase())
-            .collect();
-        self.contact_suggestions = suggestions
-            .into_iter()
-            .filter(|s| !taken.contains(&s.email.to_ascii_lowercase()))
-            .collect();
-        self.active_suggestion = 0;
-        cx.notify();
-    }
-
     pub fn set_rsvp_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
         self.rsvp_busy = busy;
-        cx.notify();
-    }
-
-    pub fn set_scope_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.prompt = open.then_some(EditorPrompt::SaveScope);
-        cx.notify();
-    }
-
-    pub fn set_delete_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        if open {
-            self.prompt = Some(EditorPrompt::DeleteConfirm);
-        } else if matches!(
-            self.prompt,
-            Some(
-                EditorPrompt::DeleteConfirm
-                    | EditorPrompt::DeleteScope
-                    | EditorPrompt::Cancel { .. }
-            )
-        ) {
-            self.prompt = None;
-        }
-        cx.notify();
-    }
-
-    pub fn request_delete(&mut self, cx: &mut Context<Self>) {
-        let other_guests = self.other_guest_count();
-        if self.recurring {
-            self.prompt = Some(EditorPrompt::DeleteScope);
-        } else if other_guests > 0 && self.organizer_is_me {
-            self.prompt = Some(EditorPrompt::Cancel {
-                scope: None,
-                guest_count: other_guests,
-                server_sends: self.server_sends(),
-            });
-        } else {
-            self.prompt = Some(EditorPrompt::DeleteConfirm);
-        }
         cx.notify();
     }
 
@@ -354,8 +309,7 @@ impl EventEditor {
             return true;
         }
         if self.prompt.is_some() {
-            self.prompt = None;
-            cx.notify();
+            self.close_prompt(cx);
             return true;
         }
         if self.video_call.mode != VideoCallMode::Closed {
@@ -414,110 +368,6 @@ impl EventEditor {
 
     pub fn no_free_slot_found(&self) -> bool {
         self.no_free_slot
-    }
-
-    pub fn attendee_text(&self) -> &str {
-        &self.attendee_text
-    }
-
-    pub fn attendee_focus(&self) -> &gpui::FocusHandle {
-        &self.attendee_focus
-    }
-
-    pub fn contact_suggestions(&self) -> &[ContactSuggestion] {
-        &self.contact_suggestions
-    }
-
-    pub fn active_suggestion(&self) -> usize {
-        self.active_suggestion
-    }
-
-    pub fn copied_guest(&self) -> Option<&str> {
-        self.copied_guest.as_deref()
-    }
-
-    pub fn prompt_msg_text(&self) -> &str {
-        &self.prompt_msg_text
-    }
-
-    pub fn prompt_msg_focus(&self) -> &gpui::FocusHandle {
-        &self.prompt_msg_focus
-    }
-
-    pub fn publish_recipients(&self) -> &[String] {
-        &self.publish_recipients
-    }
-
-    pub fn publish_to_text(&self) -> &str {
-        &self.publish_to_text
-    }
-
-    pub fn publish_to_focus(&self) -> &gpui::FocusHandle {
-        &self.publish_to_focus
-    }
-
-    pub fn has_open_invite_settings(&self) -> bool {
-        self.on_open_invite_settings.is_some()
-    }
-
-    pub fn has_resend_handler(&self) -> bool {
-        self.on_remind_attendee.is_some()
-    }
-
-    pub fn own_address(&self) -> Option<&str> {
-        self.scheduling_info
-            .as_ref()
-            .and_then(|i| i.own_address.as_deref())
-            .or_else(|| {
-                self.calendars
-                    .iter()
-                    .find(|c| Some(c.id) == self.form.calendar_id)
-                    .and_then(|c| c.organizer.as_deref())
-            })
-    }
-
-    fn server_sends(&self) -> bool {
-        self.scheduling_info
-            .as_ref()
-            .is_some_and(|i| i.server_sends)
-    }
-
-    fn my_addresses(&self) -> &[String] {
-        self.scheduling_info
-            .as_ref()
-            .map(|i| i.my_addresses.as_slice())
-            .unwrap_or(&[])
-    }
-
-    fn other_guest_count(&self) -> usize {
-        guests_besides_organizer(&self.attendees, self.my_addresses()).len()
-    }
-
-    pub(super) fn current_diff(&self) -> crate::calendar_ui::send_preview::FormDiff {
-        compute_form_diff(
-            &self.baseline_form,
-            &self.form,
-            &self.baseline_attendees,
-            &self.attendees,
-            self.my_addresses(),
-        )
-    }
-
-    pub(super) fn current_preview(&self) -> SendPreview {
-        let diff = self.current_diff();
-        let host = self
-            .scheduling_info
-            .as_ref()
-            .and_then(|i| i.server_host.as_deref());
-        classify_send_preview(
-            self.is_existing(),
-            self.organizer_is_me,
-            self.server_sends(),
-            host,
-            &self.video_call.settings.guest_updates,
-            self.silent,
-            &diff,
-        )
     }
 
     // --- VideoCallField helpers ------------------------------------------------
@@ -628,175 +478,6 @@ impl EventEditor {
         cx.notify();
     }
 
-    pub fn set_copied_guest(&mut self, email: Option<String>, cx: &mut Context<Self>) {
-        self.copied_guest = email;
-        cx.notify();
-    }
-
-    pub fn toggle_attendee_role(&mut self, email: &str, cx: &mut Context<Self>) {
-        if let Some(a) = self
-            .attendees
-            .iter_mut()
-            .find(|a| a.email.eq_ignore_ascii_case(email))
-        {
-            a.role = if a.role.eq_ignore_ascii_case("OPT-PARTICIPANT") {
-                "REQ-PARTICIPANT".to_owned()
-            } else {
-                "OPT-PARTICIPANT".to_owned()
-            };
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn add_attendee_local(&mut self, email: &str) -> bool {
-        self.add_attendee_with_name(email, None)
-    }
-
-    fn add_attendee_with_name(&mut self, email: &str, name: Option<&str>) -> bool {
-        let email = email.trim().to_lowercase();
-        if email.is_empty() || !email.contains('@') {
-            return false;
-        }
-        if self
-            .attendees
-            .iter()
-            .any(|a| a.email.eq_ignore_ascii_case(&email))
-        {
-            return false;
-        }
-        self.attendees.push(CalendarAttendee {
-            email,
-            name: name.map(str::to_owned),
-            role: "REQ-PARTICIPANT".to_owned(),
-            partstat: "NEEDS-ACTION".to_owned(),
-            rsvp: true,
-        });
-        true
-    }
-
-    pub(crate) fn remove_attendee_local(&mut self, email: &str) {
-        self.attendees
-            .retain(|a| !a.email.eq_ignore_ascii_case(email));
-    }
-
-    pub fn remove_attendee_clicked(
-        &mut self,
-        email: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.remove_attendee_local(email);
-        if let Some(cb) = self.on_remove_attendee.clone() {
-            cb(email, window, cx);
-        }
-        cx.notify();
-    }
-
-    pub fn focus_attendee_input(&self, window: &mut Window) {
-        window.focus(&self.attendee_focus);
-    }
-
-    pub fn handle_attendee_input_key(
-        &mut self,
-        event: &gpui::KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match event.keystroke.key.as_str() {
-            "down" if !self.contact_suggestions.is_empty() => {
-                cx.stop_propagation();
-                self.active_suggestion =
-                    (self.active_suggestion + 1) % self.contact_suggestions.len();
-                cx.notify();
-            }
-            "up" if !self.contact_suggestions.is_empty() => {
-                cx.stop_propagation();
-                self.active_suggestion = self
-                    .active_suggestion
-                    .checked_sub(1)
-                    .unwrap_or(self.contact_suggestions.len() - 1);
-                cx.notify();
-            }
-            "escape" if !self.contact_suggestions.is_empty() => {
-                cx.stop_propagation();
-                self.contact_suggestions.clear();
-                cx.notify();
-            }
-            "enter" | "," | ";" => {
-                cx.stop_propagation();
-                if let Some(s) = self
-                    .contact_suggestions
-                    .get(self.active_suggestion)
-                    .cloned()
-                {
-                    self.pick_contact_suggestion(&s.email, s.name.as_deref(), window, cx);
-                } else {
-                    self.commit_attendee_draft(window, cx);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    pub fn set_attendee_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.attendee_text = text.to_owned();
-        let query = text.trim();
-        if query.is_empty() {
-            self.contact_suggestions.clear();
-        } else if let Some(callback) = self.on_query_contacts.clone() {
-            callback(query, window, cx);
-        }
-    }
-
-    pub fn pick_contact_suggestion(
-        &mut self,
-        email: &str,
-        name: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.attendee_text.clear();
-        self.contact_suggestions.clear();
-        if self.add_attendee_with_name(email, name)
-            && let Some(cb) = self.on_add_attendee.clone()
-        {
-            cb(email, window, cx);
-        }
-        cx.notify();
-    }
-
-    pub fn commit_attendee_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = self.attendee_text.trim().to_owned();
-        self.attendee_text.clear();
-        self.contact_suggestions.clear();
-        for token in raw.split([',', ';']) {
-            let email = token.trim().to_lowercase();
-            if self.add_attendee_local(&email)
-                && let Some(cb) = self.on_add_attendee.clone()
-            {
-                cb(&email, window, cx);
-            }
-        }
-        cx.notify();
-    }
-
-    pub fn resend_to_guest(&mut self, email: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(cb) = self.on_remind_attendee.clone() {
-            cb(email, window, cx);
-        }
-    }
-
-    pub fn open_proposal_thread(
-        &mut self,
-        thread_key: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(cb) = self.on_open_proposal_thread.clone() {
-            cb(thread_key, window, cx);
-        }
-    }
-
     pub fn send_inline_rsvp(
         &mut self,
         invitation_id: i64,
@@ -833,211 +514,166 @@ impl EventEditor {
 
     // --- Prompts & Save/Delete orchestration ----------------------------------
 
-    pub fn close_prompt(&mut self, cx: &mut Context<Self>) {
+    fn open_prompt(&mut self, prompt: EditorPrompt, cx: &mut Context<Self>) {
+        self.prompt_msg_text.clear();
+        self.focus_next = Some(NextFocus::Prompt);
+        self.prompt = Some(prompt);
+        cx.notify();
+    }
+
+    /// The keyboard goes back to the button the question came from.
+    pub(super) fn close_prompt(&mut self, cx: &mut Context<Self>) {
+        self.focus_next = Some(NextFocus::Save);
         self.prompt = None;
         cx.notify();
     }
 
-    pub fn open_remind_prompt(&mut self, emails: Vec<String>, cx: &mut Context<Self>) {
-        self.prompt_msg_text.clear();
-        self.prompt = Some(EditorPrompt::Remind { emails });
-        cx.notify();
+    pub(super) fn open_remind_prompt(&mut self, emails: Vec<String>, cx: &mut Context<Self>) {
+        self.open_prompt(EditorPrompt::Remind { emails }, cx);
     }
 
-    pub fn open_publish_prompt(&mut self, cx: &mut Context<Self>) {
-        self.prompt_msg_text.clear();
-        self.publish_to_text.clear();
-        self.publish_recipients.clear();
-        self.prompt = Some(EditorPrompt::Publish);
-        cx.notify();
+    pub(super) fn open_publish_prompt(&mut self, cx: &mut Context<Self>) {
+        self.information_input.clear();
+        self.information_recipients.clear();
+        self.open_prompt(EditorPrompt::Publish, cx);
     }
 
-    pub fn focus_prompt_msg(&self, window: &mut Window) {
-        window.focus(&self.prompt_msg_focus);
-    }
-
-    pub fn set_prompt_msg(&mut self, text: &str) {
-        self.prompt_msg_text = text.to_owned();
-    }
-
-    pub fn focus_publish_to(&self, window: &mut Window) {
-        window.focus(&self.publish_to_focus);
-    }
-
-    pub fn handle_publish_to_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
-        if matches!(event.keystroke.key.as_str(), "enter" | "," | ";") {
-            cx.stop_propagation();
-            self.commit_publish_to_draft();
-            cx.notify();
-        }
-    }
-
-    pub fn set_publish_to(&mut self, text: &str) {
-        self.publish_to_text = text.to_owned();
-    }
-
-    fn commit_publish_to_draft(&mut self) {
-        let raw = self.publish_to_text.trim().to_owned();
-        self.publish_to_text.clear();
-        for token in raw.split([',', ';']) {
-            let email = token.trim().to_lowercase();
-            if email.contains('@')
-                && !self.publish_recipients.iter().any(|r| r == &email)
-                && self.publish_recipients.len() < 50
-            {
-                self.publish_recipients.push(email);
+    /// Moves the keyboard to where the last step wants it.
+    pub(super) fn take_focus(&mut self, window: &mut Window) {
+        match self.focus_next.take() {
+            Some(NextFocus::Save) => window.focus(&self.save_focus),
+            Some(NextFocus::Prompt) if self.prompt == Some(EditorPrompt::Publish) => {
+                self.information_input.focus(window);
             }
+            Some(NextFocus::Prompt) => window.focus(&self.prompt_focus),
+            None => {}
         }
     }
 
-    pub fn remove_publish_recipient(&mut self, addr: &str, cx: &mut Context<Self>) {
-        self.publish_recipients
-            .retain(|r| !r.eq_ignore_ascii_case(addr));
-        cx.notify();
+    fn prompt_message(&self) -> Option<String> {
+        let text = self.prompt_msg_text.trim();
+        (!text.is_empty()).then(|| text.to_owned())
     }
 
-    pub fn submit_remind(
+    pub(super) fn submit_remind(
         &mut self,
-        emails: Vec<String>,
+        emails: &[String],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let msg = self.prompt_msg_text.trim().to_owned();
-        let msg_opt = (!msg.is_empty()).then_some(msg);
-        self.prompt = None;
-        if let Some(cb) = self.on_remind_guests.clone() {
-            cb(&emails, msg_opt.as_deref(), window, cx);
+        let message = self.prompt_message();
+        self.close_prompt(cx);
+        if let Some(remind) = self.on_remind_guests.clone() {
+            remind(emails, message.as_deref(), window, cx);
         }
-        cx.notify();
     }
 
-    pub fn submit_publish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_publish_to_draft();
-        if self.publish_recipients.is_empty() {
-            return;
+    pub(super) fn submit_publish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let message = self.prompt_message();
+        let to = std::mem::take(&mut self.information_recipients);
+        self.close_prompt(cx);
+        if let Some(publish) = self.on_publish_event.clone() {
+            publish(&to, message.as_deref(), window, cx);
         }
-        let recipients = self.publish_recipients.clone();
-        let msg = self.prompt_msg_text.trim().to_owned();
-        let msg_opt = (!msg.is_empty()).then_some(msg);
-        self.prompt = None;
-        if let Some(cb) = self.on_publish_event.clone() {
-            cb(&recipients, msg_opt.as_deref(), window, cx);
-        }
-        cx.notify();
     }
 
     pub fn handle_save_clicked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.validated_form().is_err() {
+        if self.read_only || self.prompt.is_some() || self.validated_form().is_err() {
             return;
         }
-        if self.recurring {
-            self.prompt = Some(EditorPrompt::SaveScope);
-            cx.notify();
-            return;
+        if self.is_existing() && !self.current_diff().any() {
+            self.close(window, cx);
+        } else if self.recurring {
+            self.open_prompt(EditorPrompt::SaveScope, cx);
+        } else {
+            self.save_with_scope(None, window, cx);
         }
-        self.proceed_save_with_scope(None, window, cx);
     }
 
-    pub fn confirm_save_scope(
-        &mut self,
-        scope: CalendarEditScope,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.prompt = None;
-        self.proceed_save_with_scope(Some(scope), window, cx);
-    }
-
-    fn proceed_save_with_scope(
+    pub(super) fn save_with_scope(
         &mut self,
         scope: Option<CalendarEditScope>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let preview = self.current_preview();
-        if let SendPreview::Ask { kept, fields, .. } = preview {
-            self.prompt = Some(EditorPrompt::Ask {
-                scope,
-                kept,
-                fields,
-            });
-            cx.notify();
-            return;
-        }
-        let notify = if self.silent {
-            Some(false)
-        } else if will_send(&preview) {
-            Some(true)
+        if matches!(self.current_preview(), SendPreview::Ask { .. }) {
+            self.open_prompt(EditorPrompt::Ask { scope }, cx);
         } else {
-            None
-        };
-        self.submit_save(scope, notify, window, cx);
+            self.submit_save(scope, None, window, cx);
+        }
     }
 
-    pub fn submit_save(
+    /// `answer` is what the user chose when asked whether to tell the guests.
+    pub(super) fn submit_save(
+        &mut self,
+        scope: Option<CalendarEditScope>,
+        answer: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(form) = self.validated_form() else {
+            return;
+        };
+        let preview = self.current_preview();
+        let notify_attendees = notify_option(&preview, answer);
+        let note = self.guest_msg_text.trim();
+        let message = (will_send(&preview) && notify_attendees != Some(false) && !note.is_empty())
+            .then(|| note.to_owned());
+        let request = SaveEventRequest {
+            form,
+            attendees: self.attendees.clone(),
+            scope,
+            notify_attendees,
+            message,
+        };
+        self.close_prompt(cx);
+        if let Some(save) = self.on_save_request.clone() {
+            save(&request, window, cx);
+        }
+    }
+
+    pub(super) fn request_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.recurring {
+            self.open_prompt(EditorPrompt::DeleteScope, cx);
+        } else {
+            self.delete_with_scope(None, window, cx);
+        }
+    }
+
+    pub(super) fn delete_with_scope(
+        &mut self,
+        scope: Option<CalendarEditScope>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.organizer_is_me && !self.guests_to_cancel().is_empty() {
+            self.open_prompt(EditorPrompt::Cancel { scope }, cx);
+        } else if scope.is_some() {
+            self.submit_delete(scope, None, window, cx);
+        } else {
+            self.open_prompt(EditorPrompt::DeleteConfirm, cx);
+        }
+    }
+
+    pub(super) fn submit_delete(
         &mut self,
         scope: Option<CalendarEditScope>,
         notify_attendees: Option<bool>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.prompt = None;
-        let Ok(form) = self.validated_form() else {
-            return;
-        };
-        let msg = self.guest_msg_text.trim().to_owned();
-        let message = (!msg.is_empty() && notify_attendees != Some(false)).then_some(msg);
-        if let Some(cb) = self.on_save_request.clone() {
-            let req = SaveEventRequest {
-                form,
-                attendees: self.attendees.clone(),
+        let message = self
+            .prompt_message()
+            .filter(|_| notify_attendees == Some(true));
+        self.close_prompt(cx);
+        if let Some(delete) = self.on_delete_request.clone() {
+            let request = DeleteEventRequest {
                 scope,
                 notify_attendees,
                 message,
             };
-            cb(&req, window, cx);
+            delete(request, window, cx);
         }
-        cx.notify();
-    }
-
-    pub fn confirm_delete_scope(
-        &mut self,
-        scope: CalendarEditScope,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let guests = self.other_guest_count();
-        if guests > 0 && self.organizer_is_me {
-            self.prompt = Some(EditorPrompt::Cancel {
-                scope: Some(scope),
-                guest_count: guests,
-                server_sends: self.server_sends(),
-            });
-            cx.notify();
-        } else {
-            self.submit_delete(Some(scope), false, window, cx);
-        }
-    }
-
-    pub fn submit_delete(
-        &mut self,
-        scope: Option<CalendarEditScope>,
-        notify_attendees: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.prompt = None;
-        if let Some(cb) = self.on_delete_request.clone() {
-            cb(
-                DeleteEventRequest {
-                    scope,
-                    notify_attendees,
-                },
-                window,
-                cx,
-            );
-        }
-        cx.notify();
     }
 
     pub(super) fn validated_form(&self) -> Result<EventForm, StringKey> {

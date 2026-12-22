@@ -3,7 +3,6 @@
 //! Archive and delete first hide the thread for [`REMOVAL_UNDO`] so the user
 //! can take them back. Everything else applies at once.
 
-use std::collections::HashSet;
 use std::time::Duration;
 
 use ferripost_core::i18n::{StringKey, t};
@@ -283,45 +282,7 @@ impl Shell {
         let Some(key) = self.inbox_list.read(cx).selected_key.clone() else {
             return;
         };
-        let Ok(rows) = self
-            .services
-            .db()
-            .read_err(|conn| repos::get_thread_messages(conn, &key, true, false, true, &[]))
-        else {
-            self.read_failed(cx);
-            return;
-        };
-        let summary = rows
-            .last()
-            .and_then(|r| r.subject.clone())
-            .unwrap_or_default();
-        let own: HashSet<String> = self
-            .accounts
-            .iter()
-            .map(|a| a.email.to_lowercase())
-            .collect();
-        let mut guests: Vec<String> = Vec::new();
-        for row in &rows {
-            for addr in row
-                .from_addr
-                .iter()
-                .map(String::as_str)
-                .chain(row.to.iter().map(|r| r.address.as_str()))
-                .chain(row.cc.iter().map(|r| r.address.as_str()))
-            {
-                let lower = addr.trim().to_lowercase();
-                if lower.is_empty()
-                    || own.contains(&lower)
-                    || lower.contains("noreply")
-                    || lower.contains("no-reply")
-                    || guests.iter().any(|g| g.eq_ignore_ascii_case(&lower))
-                {
-                    continue;
-                }
-                guests.push(addr.trim().to_owned());
-            }
-        }
-        self.open_meeting_from_thread(summary, guests.join(", "), cx);
+        self.open_meeting_from_thread(&key, cx);
     }
 
     pub(crate) fn decide_thread_task_suggestion(&mut self, accept: bool, cx: &mut Context<Self>) {

@@ -5,18 +5,24 @@ use gpui::prelude::*;
 use gpui::{Context, Div, FontWeight, SharedString, Window, div, px, rgb};
 
 use super::attendees_section::render_attendees_section;
-use super::editor_fields::{alarm_label, field, freq_label, input_div, tint_card};
+use super::editor_fields::{
+    alarm_label, chip, field, field_label, freq_label, input_div, tint_card,
+};
 use super::editor_prompts::render_prompt;
 use super::event_editor::EventEditor;
 use super::format::weekday_short_upper;
 use super::rrule::{ALARM_PRESETS, AlarmChoice, RecurrenceEnd, RecurrenceFreq, WEEKDAYS};
-use super::send_preview::{render_send_preview_line, save_action, save_button_label, will_send};
+use super::send_preview::{
+    DetailField, render_encryption_notice, render_send_preview_line, save_action,
+    save_button_label, will_send,
+};
 use super::time_fields::{
     Typed, calendar_select, day_input, form_select, time_fields, typed_input,
 };
 use super::types::Transparency;
 use super::video_call_field::render_video_call_field;
 use super::{with_freq, with_weekday_toggled};
+use crate::icons::{IconKind, icon_with_stroke};
 use crate::text_edit::TextField;
 use crate::type_scale::TypeScale as _;
 use crate::ui_kit::Look;
@@ -86,15 +92,21 @@ impl EventEditor {
             )
             .when(self.read_only, |el| {
                 el.child(
-                    div()
-                        .px(px(6.))
-                        .rounded(look.small())
+                    chip(env.t(StringKey::CalReadOnly), look)
                         .border_1()
                         .border_color(rgb(p.border))
-                        .fs_xs()
-                        .text_color(rgb(p.text2))
-                        .child(env.t(StringKey::CalReadOnly)),
+                        .text_color(rgb(p.text2)),
                 )
+            })
+            .when(self.pending, |el| {
+                el.child(
+                    chip(env.t(StringKey::CvPending), look)
+                        .bg(rgb(p.accent))
+                        .text_color(rgb(p.on_accent)),
+                )
+            })
+            .when(self.guests_see(DetailField::Title), |el| {
+                el.child(self.changed_chip())
             })
             .child(div().flex_1())
             .child(
@@ -105,7 +117,40 @@ impl EventEditor {
             )
     }
 
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Guests hear of a change to this field.
+    fn guests_see(&self, field: DetailField) -> bool {
+        self.is_existing()
+            && self.organizer_is_me
+            && !self.read_only
+            && !self.attendees.is_empty()
+            && self.current_diff().detail_fields.contains(&field)
+    }
+
+    fn changed_chip(&self) -> Div {
+        let look = self.look();
+        chip(self.env.t(StringKey::IvChanged), look)
+            .border_1()
+            .border_color(rgb(look.palette.accent))
+            .text_color(rgb(look.palette.accent))
+    }
+
+    /// A field with a mark when guests hear of its change.
+    fn marked_field(&self, label: StringKey, fields: &[DetailField], child: Div) -> Div {
+        let changed = fields.iter().any(|f| self.guests_see(*f));
+        let marked = field(self.env.t(label), self.env.palette(), child);
+        if !changed {
+            return marked;
+        }
+        marked.relative().child(
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .child(self.changed_chip()),
+        )
+    }
+
+    pub(super) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(close) = self.on_close.clone() {
             close(window, cx);
         }
@@ -139,8 +184,9 @@ impl EventEditor {
             .as_ref()
             .is_some_and(|i| i.invitation.is_some());
         let organizes = self.organizer_is_me && enabled;
-        let unsaved = self.current_diff().unsaved;
-        let guests = (!self.attendees.is_empty() || organizes || invited)
+        let unsaved = self.current_diff().any();
+        let foreign = !self.organizer_is_me && self.stored_organizer.is_some();
+        let guests = (!self.attendees.is_empty() || organizes || invited || foreign)
             .then(|| render_attendees_section(self, unsaved, cx));
         let message = (enabled && will_send(&self.current_preview()) && !self.silent)
             .then(|| self.guest_message(cx));
@@ -166,6 +212,31 @@ impl EventEditor {
             .pt(px(4.))
             .px(px(18.))
             .pb(px(14.))
+            .children(self.thread_note().map(|note| {
+                div()
+                    .debug_selector(|| "from-thread-note".into())
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .mt(px(6.))
+                    .mb(px(4.))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .bg(rgb(p.pane))
+                    .fs_sm()
+                    .line_height(gpui::relative(1.45))
+                    .text_color(rgb(p.text2))
+                    .child(div().mt(px(2.)).child(icon_with_stroke(
+                        IconKind::Info,
+                        14.,
+                        2.1,
+                        rgb(p.text2),
+                    )))
+                    .child(div().flex_1().min_w_0().child(note))
+            }))
             .child(
                 div()
                     .debug_selector(|| "event-text-0".into())
@@ -194,33 +265,33 @@ impl EventEditor {
             ))
             .children(guests)
             .children(message)
-            .child(field(
-                env.t(StringKey::CvLocation),
-                p,
-                div()
-                    .debug_selector(|| "event-text-1".into())
-                    .child(place)
-                    .child(video_call),
-            ))
-            .child(field(
-                env.t(StringKey::CvDescription),
-                p,
-                div()
-                    .debug_selector(|| "event-text-2".into())
-                    .min_h(px(84.))
-                    .child(description),
-            ))
+            .child(
+                self.marked_field(
+                    StringKey::CvLocation,
+                    &[DetailField::Place, DetailField::Link],
+                    div()
+                        .debug_selector(|| "event-text-1".into())
+                        .child(place)
+                        .child(video_call),
+                ),
+            )
+            .child(
+                self.marked_field(
+                    StringKey::CvDescription,
+                    &[DetailField::Notes],
+                    div()
+                        .debug_selector(|| "event-text-2".into())
+                        .min_h(px(84.))
+                        .child(description),
+                ),
+            )
             .child(self.details(cx))
     }
 
+    /// Goes out with this one mail and is not kept with the event.
     fn guest_message(&self, cx: &mut Context<Self>) -> Div {
         let env = &self.env;
         let p = env.palette();
-        let label = format!(
-            "{} ({})",
-            env.t(StringKey::IvMessage),
-            env.t(StringKey::IvOptional)
-        );
         let input = TextField::bound(
             &self.guest_msg_focus,
             &self.guest_msg_text,
@@ -228,20 +299,19 @@ impl EventEditor {
             cx,
             |editor, text, _| editor.guest_msg_text = text.to_owned(),
         );
-        field(
-            &label,
-            p,
-            div()
-                .debug_selector(|| "guest-message-field".into())
-                .child(input.multiline().max_chars(2000).compact())
-                .child(
-                    div()
-                        .mt(px(4.))
-                        .fs_xs()
-                        .text_color(rgb(p.text2))
-                        .child(env.t(StringKey::IvMessageHelp)),
-                ),
-        )
+        div()
+            .debug_selector(|| "guest-message-field".into())
+            .mt(px(14.))
+            .child(field_label(env, StringKey::IvMessage, true))
+            .child(input.multiline().max_chars(2000).compact().min_height(70.))
+            .child(
+                div()
+                    .mt(px(4.))
+                    .fs_xs()
+                    .line_height(gpui::relative(1.45))
+                    .text_color(rgb(p.text3))
+                    .child(env.t(StringKey::IvMessageHelp)),
+            )
     }
 
     /// Repeat, reminder and "show as" side by side, then what belongs to a series.
@@ -518,60 +588,72 @@ impl EventEditor {
             .then(|| render_send_preview_line(self, &preview, cx))
             .flatten();
         let can_save = error.is_none() && self.form.calendar_id.is_some();
-        let save_label = save_button_label(&env, save_action(&preview, self.is_existing()));
+        let save_label = save_button_label(&env, save_action(&preview));
+        let unencrypted = enabled
+            && !self.silent
+            && will_send(&preview)
+            && self.video_call.settings.require_encryption;
         let publish = self.is_existing()
             && self.organizer_is_me
             && enabled
-            && !self.current_diff().unsaved
+            && !self.current_diff().any()
             && self.on_publish_event.is_some();
         let leave = if enabled {
             StringKey::Cancel
         } else {
             StringKey::CvClose
         };
-        foot.children(line).child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(12.))
-                .when(enabled, |el| {
-                    el.child(
-                        look.small_primary("editor-save", save_label, can_save)
-                            .child(div().opacity(0.6).child("⌘↵"))
-                            .when(can_save, |el| {
-                                el.on_click(cx.listener(|editor, _, window, cx| {
-                                    editor.handle_save_clicked(window, cx);
-                                }))
-                            }),
+        foot.when(unencrypted, |el| el.child(render_encryption_notice(&env)))
+            .children(line)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(12.))
+                    .when(enabled, |el| {
+                        el.child(
+                            look.small_primary("editor-save", save_label, can_save)
+                                .child(div().opacity(0.6).child("⌘↵"))
+                                .track_focus(&self.save_focus)
+                                .when(can_save, |el| {
+                                    el.on_click(cx.listener(|editor, _, window, cx| {
+                                        editor.handle_save_clicked(window, cx);
+                                    }))
+                                }),
+                        )
+                    })
+                    .child(
+                        look.text_button("editor-cancel", env.t(leave)).on_click(
+                            cx.listener(|editor, _, window, cx| editor.close(window, cx)),
+                        ),
                     )
-                })
-                .child(
-                    look.text_button("editor-cancel", env.t(leave))
-                        .on_click(cx.listener(|editor, _, window, cx| editor.close(window, cx))),
-                )
-                .when(publish, |el| {
-                    el.child(
-                        look.text_button("editor-publish", env.t(StringKey::OtInfoOpen))
-                            .on_click(cx.listener(|editor, _, _, cx| {
-                                editor.open_publish_prompt(cx);
-                            })),
-                    )
-                })
-                .when(enabled && self.is_existing(), |el| {
-                    el.child(div().flex_1()).child(
-                        look.text_button("editor-delete", env.t(StringKey::CvDelete))
-                            .text_color(rgb(p.danger))
-                            .on_click(cx.listener(|editor, _, _, cx| editor.request_delete(cx))),
-                    )
-                }),
-        )
+                    .when(publish, |el| {
+                        el.child(
+                            look.text_button("editor-publish", env.t(StringKey::OtInfoOpen))
+                                .on_click(cx.listener(|editor, _, _, cx| {
+                                    editor.open_publish_prompt(cx);
+                                })),
+                        )
+                    })
+                    .when(enabled && self.is_existing(), |el| {
+                        el.child(div().flex_1()).child(
+                            look.text_button("editor-delete", env.t(StringKey::CvDelete))
+                                .text_color(rgb(p.danger))
+                                .on_click(cx.listener(|editor, _, window, cx| {
+                                    editor.request_delete(window, cx);
+                                })),
+                        )
+                    }),
+            )
     }
 }
 
 impl gpui::Render for EventEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.fields.drop_left_drafts(window);
+        self.commit_left_addresses(window);
+        self.take_focus(window);
         let look = self.look();
         let p = look.palette;
         div()

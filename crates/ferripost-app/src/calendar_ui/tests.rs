@@ -79,7 +79,6 @@ fn sample_state() -> CalendarState {
 
 fn sample_form() -> EventForm {
     EventForm {
-        guests: String::new(),
         summary: "Team sync".to_owned(),
         location: "Room 4".to_owned(),
         description: "Weekly sync".to_owned(),
@@ -611,16 +610,16 @@ fn event_editor_scope_choice_and_delete_dialog(cx: &mut TestAppContext) {
         )
     });
     cx.run_until_parked();
-    view.update(cx, |v, cx| v.set_scope_open(true, cx));
+    view.update_in(cx, |v, window, cx| v.request_delete(window, cx));
     cx.run_until_parked();
     assert!(cx.debug_bounds("scope-choice").is_some());
     assert!(cx.debug_bounds("scope-btn-0").is_some());
     assert!(cx.debug_bounds("scope-btn-1").is_some());
     assert!(cx.debug_bounds("scope-btn-2").is_some());
 
-    view.update(cx, |v, cx| {
-        v.set_scope_open(false, cx);
-        v.set_delete_open(true, cx);
+    view.update_in(cx, |v, window, cx| {
+        v.close_prompt(cx);
+        v.delete_with_scope(None, window, cx);
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("delete-dialog").is_some());
@@ -1082,25 +1081,20 @@ fn event_editor_add_and_remove_attendee(cx: &mut TestAppContext) {
     );
     view.read_with(cx, |v, _| assert_eq!(v.attendees().len(), 0));
     // Add a valid attendee (lowercased, NEEDS-ACTION, RSVP).
-    let added = view.update(cx, |v, _| v.add_attendee_local("New@Example.com"));
-    assert!(added);
+    view.update(cx, |v, _| v.add_guest("new@example.com", None));
     view.read_with(cx, |v, _| {
         assert_eq!(v.attendees().len(), 1);
         assert_eq!(v.attendees()[0].email, "new@example.com");
         assert_eq!(v.attendees()[0].partstat, "NEEDS-ACTION");
         assert!(v.attendees()[0].rsvp);
     });
-    // Invalid and duplicate addresses are rejected.
-    view.update(cx, |v, _| {
-        assert!(!v.add_attendee_local("not-an-email"), "invalid rejected");
-        assert!(
-            !v.add_attendee_local("NEW@example.com"),
-            "duplicate rejected"
-        );
+    view.read_with(cx, |v, _| {
+        assert!(v.is_taken(AddressTarget::Guests, "new@example.com"));
+        assert!(!v.is_taken(AddressTarget::Guests, "other@example.com"));
     });
     view.read_with(cx, |v, _| assert_eq!(v.attendees().len(), 1));
     // Remove works locally.
-    view.update(cx, |v, _| v.remove_attendee_local("new@example.com"));
+    view.update(cx, |v, cx| v.remove_guest("new@example.com", cx));
     view.read_with(cx, |v, _| assert_eq!(v.attendees().len(), 0));
 }
 

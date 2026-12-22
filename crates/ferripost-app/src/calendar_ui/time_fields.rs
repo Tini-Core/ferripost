@@ -42,7 +42,7 @@ pub struct FormFields {
     /// complete values.
     drafts: [Option<String>; 7],
     zone_shown: bool,
-    open_menu: Option<&'static str>,
+    open_menu: Option<SharedString>,
 }
 
 impl FormFields {
@@ -70,6 +70,14 @@ impl FormFields {
 
     pub fn close_menu(&mut self) -> bool {
         self.open_menu.take().is_some()
+    }
+
+    pub fn is_menu_open(&self, id: &str) -> bool {
+        self.open_menu.as_ref().is_some_and(|open| open == id)
+    }
+
+    pub fn set_menu(&mut self, id: Option<SharedString>) {
+        self.open_menu = id;
     }
 
     fn typed(&mut self, form: &mut EventForm, field: Typed, text: &str) {
@@ -208,10 +216,10 @@ pub fn form_select<V: FormView>(
     Select::new(id, look, options)
         .chosen(chosen)
         .enabled(enabled)
-        .open(enabled && fields.open_menu == Some(id))
+        .open(enabled && fields.is_menu_open(id))
         .on_toggle(move |open, _, cx| {
             let _ = toggled.update(cx, |view, cx| {
-                view.parts().1.open_menu = open.then_some(id);
+                view.parts().1.set_menu(open.then(|| id.into()));
                 cx.notify();
             });
         })
@@ -219,7 +227,7 @@ pub fn form_select<V: FormView>(
             let _ = picked.update(cx, |view, cx| {
                 let (form, fields) = view.parts();
                 pick(form, i);
-                fields.open_menu = None;
+                fields.set_menu(None);
                 cx.notify();
             });
         })
@@ -343,7 +351,7 @@ pub fn time_fields<V: FormView>(
         })
         .when(zone_visible, |el| {
             // The list is long, so it is only read once it is open.
-            let mut zones = if fields.open_menu == Some("event-zone") {
+            let mut zones = if fields.is_menu_open("event-zone") {
                 ferripost_dav::calendar::time_zone_names()
             } else {
                 Vec::new()
