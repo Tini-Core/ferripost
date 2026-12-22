@@ -11,27 +11,19 @@ use std::time::Duration;
 
 use base64::Engine;
 use ferripost_core::AppError;
+pub use ferripost_core::{MAX_SEND_ATTEMPTS, retry_delay_ms};
 use ferripost_db::DbHandle;
-use ferripost_db::repos::drafts_outbox::{self as outbox_repo, OutboxRecord};
+use ferripost_db::repos::outbox::{self as outbox_repo, OutboxRecord};
 use rusqlite::{Connection, OptionalExtension};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 pub use crate::smtp::{DeliveryPhase, SendErrorKind, SendFailure, SendFailureKind, SendResult};
 
-/// Maximum send attempts (incl. the first) on transient errors.
-pub const MAX_SEND_ATTEMPTS: i64 = 5;
-/// Base retry delay (30 s, doubling per attempt).
-pub const RETRY_BASE_MS: i64 = 30_000;
 /// Default undo window in seconds.
 pub const DEFAULT_UNDO_SECONDS: u64 = 30;
 /// Maximum undo window in seconds.
 pub const MAX_UNDO_SECONDS: u64 = 120;
-
-/// Backoff before the next attempt: 30 s, 60 s, 120 s, 240 s.
-pub fn retry_delay_ms(attempts: i64) -> i64 {
-    RETRY_BASE_MS.saturating_mul(1i64 << (attempts - 1).clamp(0, 20))
-}
 
 /// The time a mail can be taken back, from the setting `compose.undoSeconds`.
 pub fn undo_window(setting: Option<&str>) -> Duration {
@@ -118,7 +110,8 @@ pub struct OutboxPayload {
     pub calendar: Option<CalendarMessage>,
 }
 
-/// What was in the composer when the user pressed Send.
+/// What the user typed. On an answer it goes back to the thread, otherwise to
+/// a new mail.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DraftCopy {
     /// The answered thread. `None` for a new mail.
@@ -161,6 +154,9 @@ pub trait Courier: Send + Sync {
     ) -> rusqlite::Result<()> {
         Ok(())
     }
+    /// Told when mails wait that missed their time. They go out only after
+    /// [`outbox_repo::resume_overdue`].
+    fn overdue(&self) {}
     /// Told after the outcome is stored.
     fn finished(&self, _outbox_id: i64, _payload: &OutboxPayload, _outcome: &SendOutcome) {}
 }
@@ -246,15 +242,22 @@ impl EventDrivenOutboxWorker {
     }
 
     /// Runs until cancelled. Mail that was on its way when the app stopped is
-    /// settled first and never sent twice.
+    /// settled first and never sent twice. Mail that missed its time stays until
+    /// the user has seen it.
     pub async fn run(&self, db: Arc<DbHandle>, courier: Arc<dyn Courier>) -> Result<(), AppError> {
         self.settle_interrupted(&db, &courier).await?;
         while !self.cancel.is_cancelled() {
-            let next_due = db
+            let (next_due, overdue) = db
                 .read_with(|conn| {
-                    outbox_repo::next_due_timestamp(conn).map_err(|_| AppError::Unavailable)
+                    let now = now_ms();
+                    let next = outbox_repo::next_due_timestamp(conn, now)?;
+                    Ok((next, !outbox_repo::overdue_outbox(conn, now)?.is_empty()))
                 })
-                .await?;
+                .await
+                .map_err(|_: ferripost_db::DbError| AppError::Unavailable)?;
+            if overdue {
+                courier.overdue();
+            }
             let wait = next_due.map(|due| due.saturating_sub(now_ms()).max(0).unsigned_abs());
             if wait == Some(0) {
                 self.send_due(&db, &courier).await?;
@@ -302,6 +305,7 @@ impl EventDrivenOutboxWorker {
             return db
                 .write_with(move |tx| {
                     outbox_repo::fail_outbox(tx, id, "malformed payload")
+                        .map(|_| ())
                         .map_err(|_| AppError::Unavailable)
                 })
                 .await;
@@ -316,6 +320,7 @@ impl EventDrivenOutboxWorker {
                         return db
                             .write_with(move |tx| {
                                 outbox_repo::retry_outbox(tx, id, now_ms(), delay, &message)
+                                    .map(|_| ())
                                     .map_err(|_| AppError::Unavailable)
                             })
                             .await;
@@ -335,13 +340,16 @@ impl EventDrivenOutboxWorker {
         db: &Arc<DbHandle>,
         courier: &Arc<dyn Courier>,
     ) -> Result<(), AppError> {
-        let settled = db
-            .write_with(|tx| {
-                outbox_repo::recover_interrupted_outbox(tx).map_err(|_| AppError::Unavailable)
-            })
-            .await?;
-        for (row, in_sent) in settled {
+        let open = db
+            .read_with(outbox_repo::interrupted_outbox)
+            .await
+            .map_err(|_| AppError::Unavailable)?;
+        for (row, in_sent) in open {
             let Ok(payload) = serde_json::from_str(&row.payload_json) else {
+                let id = row.id;
+                db.write_with(move |tx| outbox_repo::mark_outbox_unknown(tx, id, "unreadable"))
+                    .await
+                    .map_err(|_| AppError::Unavailable)?;
                 continue;
             };
             let outcome = if in_sent {
@@ -375,6 +383,7 @@ pub fn file_sent_copy(tx: &Connection, account_id: i64, raw: &[u8]) -> ferripost
 }
 
 /// Stores what became of a mail together with everything that follows from it.
+/// Nothing happens when that is already settled.
 async fn settle(
     db: &Arc<DbHandle>,
     courier: &Arc<dyn Courier>,
@@ -384,23 +393,28 @@ async fn settle(
 ) -> Result<(), AppError> {
     let courier = Arc::clone(courier);
     let id = row.id;
-    let (payload, outcome) = db
+    let settled = db
         .write_with({
             let courier = Arc::clone(&courier);
             move |tx| {
-                match &outcome {
+                let changed = match &outcome {
                     SendOutcome::Sent(_) => outbox_repo::mark_outbox_sent(tx, id),
                     SendOutcome::Unknown(why) => outbox_repo::mark_outbox_unknown(tx, id, why),
                     SendOutcome::Failed(why) => outbox_repo::fail_outbox(tx, id, why),
                 }
                 .map_err(|_| AppError::Unavailable)?;
+                if !changed {
+                    return Ok(None);
+                }
                 book(tx, courier.as_ref(), &row, &payload, &outcome)
                     .map_err(|_| AppError::Unavailable)?;
-                Ok::<_, AppError>((payload, outcome))
+                Ok::<_, AppError>(Some((payload, outcome)))
             }
         })
         .await?;
-    courier.finished(id, &payload, &outcome);
+    if let Some((payload, outcome)) = settled {
+        courier.finished(id, &payload, &outcome);
+    }
     Ok(())
 }
 

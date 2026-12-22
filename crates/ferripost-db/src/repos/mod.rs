@@ -1,15 +1,16 @@
-//! Typed repositories over the Ferripost SQLite schema (migrations 001-058).
+//! Typed repositories over the Ferripost SQLite schema (migrations 001-059).
 //!
 //! Bind SQL values with `params!` on the supplied connection or transaction.
 
 pub mod accounts;
 pub mod contacts;
 pub mod delivery;
-pub mod drafts_outbox;
+pub mod drafts;
 pub mod folders;
 pub mod headers;
 pub mod mail_actions;
 pub mod messages;
+pub mod outbox;
 pub mod rules_followups;
 pub mod settings_ai;
 pub mod sidebar;
@@ -22,11 +23,12 @@ pub mod threads;
 pub use accounts::*;
 pub use contacts::*;
 pub use delivery::*;
-pub use drafts_outbox::*;
+pub use drafts::*;
 pub use folders::*;
 pub use headers::*;
 pub use mail_actions::*;
 pub use messages::*;
+pub use outbox::*;
 pub use rules_followups::*;
 pub use settings_ai::*;
 pub use sidebar::*;

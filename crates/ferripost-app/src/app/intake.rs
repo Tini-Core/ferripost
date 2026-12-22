@@ -245,31 +245,33 @@ pub(crate) fn store_raw_mail(
     } else {
         RichMimeParser::new().parse_rich(&secure.source)
     };
-    services.db().write_err::<_, ferripost_db::DbError>(|tx| {
-        store_parsed(
-            tx,
-            message_id,
-            &parsed,
-            secure.verdict.as_ref(),
-            &headers,
-            now,
-        )?;
-        let parts: Vec<ferripost_dav::itip::CalendarPart<'_>> = parsed
-            .calendar_parts
-            .iter()
-            .map(|part| ferripost_dav::itip::CalendarPart {
-                method: part.method.as_deref(),
-                content: &part.content,
-            })
-            .collect();
-        // A broken invitation never keeps the mail from being read.
-        if let Err(error) =
-            ferripost_dav::itip::store_invitations(tx, message_id, &parts, sender_verified, now)
-        {
-            eprintln!("ferripost invitation not stored: {error}");
-        }
-        Ok(())
-    })?;
+    services
+        .db()
+        .write_refetchable::<_, ferripost_db::DbError>(|tx| {
+            store_parsed(
+                tx,
+                message_id,
+                &parsed,
+                secure.verdict.as_ref(),
+                &headers,
+                now,
+            )?;
+            let parts: Vec<ferripost_dav::itip::CalendarPart<'_>> = parsed
+                .calendar_parts
+                .iter()
+                .map(|part| ferripost_dav::itip::CalendarPart {
+                    method: part.method.as_deref(),
+                    content: &part.content,
+                })
+                .collect();
+            // A broken invitation never keeps the mail from being read.
+            if let Err(error) =
+                ferripost_dav::itip::store_invitations(tx, message_id, &parts, sender_verified, now)
+            {
+                eprintln!("ferripost invitation not stored: {error}");
+            }
+            Ok(())
+        })?;
     RulesEngine::new(Arc::clone(services.db()))
         .apply_ingest_with_actions(MessageId::try_from(message_id)?)?;
     Ok(())

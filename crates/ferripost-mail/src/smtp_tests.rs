@@ -99,8 +99,40 @@ fn envelope_debug_hides_bcc_addresses() {
 fn dot_stuffing_is_byte_exact() {
     let raw = b"From: a@b.cd\r\n\r\n.line one\r\n..line two\r\nnormal\r\n";
     let data = dot_stuff(raw);
-    assert!(data.starts_with(b"From: a@b.cd\r\n\r\n..line one\r\n...line two\r\n"));
-    assert!(data.ends_with(b".\r\n"));
+    assert_eq!(
+        data,
+        b"From: a@b.cd\r\n\r\n..line one\r\n...line two\r\nnormal\r\n"
+    );
+}
+
+/// Every mail of up to seven pieces: the server reads back exactly what was
+/// written, and no line of the mail ends it early.
+#[test]
+fn no_text_can_end_a_mail_early() {
+    const PIECES: [&[u8]; 3] = [b".", b"a", b"\r\n"];
+    for length in 0..=7u32 {
+        for number in 0..PIECES.len().pow(length) {
+            let mut rest = number;
+            let mut raw = Vec::new();
+            for _ in 0..length {
+                raw.extend_from_slice(PIECES[rest % PIECES.len()]);
+                rest /= PIECES.len();
+            }
+            let wire =
+                String::from_utf8([dot_stuff(&raw), END_OF_MAIL.to_vec()].concat()).expect("ascii");
+            let mut read = String::new();
+            let mut lines = wire.split_inclusive("\r\n");
+            for line in lines.by_ref().take_while(|line| *line != ".\r\n") {
+                read.push_str(line.strip_prefix('.').unwrap_or(line));
+            }
+            assert_eq!(lines.next(), None, "ended early: {raw:?}");
+            let mut expected = String::from_utf8(raw).expect("ascii");
+            if !expected.ends_with("\r\n") {
+                expected.push_str("\r\n");
+            }
+            assert_eq!(read, expected);
+        }
+    }
 }
 
 #[tokio::test]

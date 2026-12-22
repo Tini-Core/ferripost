@@ -9,7 +9,7 @@ macro_rules! sql {
 }
 
 // The array position plus one is the schema version. Only append migrations.
-const MIGRATIONS: [&str; 58] = [
+const MIGRATIONS: [&str; 59] = [
     sql!("001_init.sql"),
     sql!("002_list_unsubscribe.sql"),
     sql!("003_tasks.sql"),
@@ -68,11 +68,15 @@ const MIGRATIONS: [&str; 58] = [
     sql!("056_occurrence_replies.sql"),
     sql!("057_local_ollama_defaults.sql"),
     sql!("058_contact_stats_triggers.sql"),
+    sql!("059_whole_drafts.sql"),
 ];
+
+/// The version of a database that has every migration.
+pub const LATEST_VERSION: u32 = MIGRATIONS.len() as u32;
 
 pub(super) fn check_version(db: &Connection) -> Result<u32> {
     let found = db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?;
-    let supported = MIGRATIONS.len() as u32;
+    let supported = LATEST_VERSION;
     if found > supported {
         return Err(DbError::DatabaseTooNew { found, supported });
     }

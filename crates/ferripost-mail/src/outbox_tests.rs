@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use ferripost_core::AccountId;
 use ferripost_db::DbHandle;
-use ferripost_db::repos::drafts_outbox as outbox_repo;
+use ferripost_db::repos::outbox as outbox_repo;
 use rusqlite::Connection;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -217,8 +217,8 @@ async fn a_passing_error_is_tried_again_and_reported_only_at_the_end() {
 
     db.write(|tx| {
         tx.execute(
-            "UPDATE outbox SET attempts = ?1, send_at = 0",
-            [MAX_SEND_ATTEMPTS - 1],
+            "UPDATE outbox SET attempts = ?1, send_at = ?2",
+            [MAX_SEND_ATTEMPTS - 1, now_ms()],
         )
     })
     .expect("last attempt");

@@ -35,9 +35,186 @@ fn drafts_crud() {
     assert!(!delete_draft(&db, "thread-a").expect("delete again"));
 }
 
+#[test]
+fn a_draft_keeps_its_files_wherever_it_goes() {
+    let db = open_in_memory().expect("open db");
+    let files =
+        |names: &[&'static str]| -> Vec<(&'static str, &'static str, &'static str, &'static [u8])> {
+            names
+                .iter()
+                .map(|name| (*name, *name, "text/plain", name.as_bytes()))
+                .collect()
+        };
+    let stored = |key: &str| -> Vec<String> {
+        draft_files(&db, key)
+            .expect("files")
+            .into_iter()
+            .map(|file| {
+                assert_eq!(file.content, file.filename.as_bytes());
+                file.filename
+            })
+            .collect()
+    };
+    upsert_draft(&db, NEW_MAIL_KEY, "first", "", 1).expect("save");
+    set_draft_files(&db, NEW_MAIL_KEY, files(&["a", "b"]).into_iter()).expect("files");
+    set_draft_files(&db, NEW_MAIL_KEY, files(&["b", "c"]).into_iter()).expect("changed");
+    assert_eq!(stored(NEW_MAIL_KEY), ["b", "c"]);
+
+    let aside = set_draft_aside(&db, NEW_MAIL_KEY)
+        .expect("aside")
+        .expect("there was one");
+    assert_eq!(set_draft_aside(&db, NEW_MAIL_KEY).expect("empty"), None);
+    assert_eq!(stored(&aside), ["b", "c"]);
+    assert!(
+        get_draft(&db, &aside)
+            .expect("get")
+            .expect("row")
+            .is_new_mail()
+    );
+
+    // Another mail takes the place while the first one is thrown away.
+    let trash = discard_draft(&db, &aside, 10)
+        .expect("discard")
+        .expect("key");
+    assert!(list_drafts(&db).expect("list").is_empty());
+    assert_eq!(
+        last_discarded_draft(&db).expect("last"),
+        Some(trash.clone())
+    );
+    upsert_draft(&db, &aside, "second", "", 2).expect("save");
+    let back = bring_draft_back(&db, &trash).expect("back").expect("key");
+    assert_ne!(back, aside);
+    assert_eq!(stored(&back), ["b", "c"]);
+    assert_eq!(list_drafts(&db).expect("list").len(), 2);
+    assert_eq!(bring_draft_back(&db, &trash).expect("twice"), None);
+
+    // Only what was thrown away expires.
+    discard_draft(&db, &back, 10).expect("discard");
+    assert_eq!(
+        expire_discarded_drafts(&db, 10 + DISCARDED_RETENTION_MS).expect("too early"),
+        0
+    );
+    assert_eq!(
+        expire_discarded_drafts(&db, 11 + DISCARDED_RETENTION_MS).expect("expired"),
+        1
+    );
+    let texts: Vec<_> = list_drafts(&db)
+        .expect("list")
+        .into_iter()
+        .map(|d| d.text)
+        .collect();
+    assert_eq!(texts, ["second"]);
+    let left: i64 = db
+        .query_row("SELECT count(*) FROM draft_files", [], |row| row.get(0))
+        .expect("count");
+    assert_eq!(left, 0);
+}
+
 // ---------------------------------------------------------------------------
 // Outbox
 // ---------------------------------------------------------------------------
+
+/// The SQL and the rules in `ferripost-core` are the same machine: every
+/// change is tried in every state.
+#[test]
+fn every_change_of_a_queued_mail_follows_the_rules() {
+    use ferripost_core::OutboxEvent as Event;
+    let db = open_in_memory().expect("open db");
+    let acc = make_account(&db, "alice@example.com", "Personal");
+    let events = [
+        Event::TakeBack,
+        Event::Reschedule,
+        Event::Claim,
+        Event::TryAgain,
+        Event::Delivered,
+        Event::Failed,
+        Event::LostTrack,
+        Event::MakeDraft,
+    ];
+    for state in OutboxState::ALL {
+        for event in events {
+            let t = now();
+            let id = enqueue_outbox(&db, acc, "{}", t, "<m@example.com>").expect("enqueue");
+            db.execute(
+                "UPDATE outbox SET state = ?1 WHERE id = ?2",
+                params![state.as_str(), id],
+            )
+            .expect("state");
+            let changed = match event {
+                Event::TakeBack => cancel_outbox_atomic(&db, id).expect("cancel").is_some(),
+                Event::Reschedule => send_now(&db, id, t).expect("send now"),
+                Event::Claim => !claim_due_outbox(&db, t, 1).expect("claim").is_empty(),
+                Event::TryAgain => retry_outbox(&db, id, t, 1, "x").expect("retry"),
+                Event::Delivered => mark_outbox_sent(&db, id).expect("sent"),
+                Event::Failed => fail_outbox(&db, id, "x").expect("fail"),
+                Event::LostTrack => mark_outbox_unknown(&db, id, "x").expect("unknown"),
+                Event::MakeDraft => take_unknown_outbox(&db, id).expect("take").is_some(),
+            };
+            let after = get_outbox(&db, id).expect("get").expect("row").state;
+            let expected = state.after(event);
+            assert_eq!(changed, expected.is_some(), "{state:?} {event:?}");
+            assert_eq!(after, expected.unwrap_or(state), "{state:?} {event:?}");
+            db.execute("DELETE FROM outbox", []).expect("clear");
+        }
+    }
+}
+
+#[test]
+fn a_mail_that_missed_its_time_waits_until_it_gets_a_new_one() {
+    let db = open_in_memory().expect("open db");
+    let acc = make_account(&db, "alice@example.com", "Personal");
+    let t = now();
+    let id = enqueue_outbox(&db, acc, "{}", t + 1_000, "<m@example.com>").expect("enqueue");
+    assert!(overdue_outbox(&db, t).expect("overdue").is_empty());
+    assert!(!resume_overdue(&db, id, t, t).expect("not overdue"));
+
+    // The app was closed.
+    assert_eq!(hold_waiting_outbox(&db).expect("hold"), 1);
+    assert_eq!(next_due_timestamp(&db, t).expect("next"), None);
+    assert!(
+        claim_due_outbox(&db, t + 5_000, 5)
+            .expect("claim")
+            .is_empty()
+    );
+    assert_eq!(overdue_outbox(&db, t).expect("overdue")[0].id, id);
+
+    assert!(resume_overdue(&db, id, t, t + 30_000).expect("resume"));
+    assert_eq!(next_due_timestamp(&db, t).expect("next"), Some(t + 30_000));
+    assert!(claim_due_outbox(&db, t, 5).expect("early").is_empty());
+    assert_eq!(claim_due_outbox(&db, t + 30_000, 5).expect("due").len(), 1);
+}
+
+#[test]
+fn the_copy_of_a_sent_mail_is_never_given_up() {
+    let db = open_in_memory().expect("open db");
+    let acc = make_account(&db, "alice@example.com", "Personal");
+    let year = 365 * 24 * 3_600_000;
+    let id = enqueue_op(&db, acc, OpKind::Append, "{}").expect("enqueue");
+    for _ in 0..3 * MAX_OP_ATTEMPTS {
+        assert!(!record_op_failure(&db, id, "offline", now()).expect("fail"));
+    }
+    assert!(
+        list_ready_ops(&db, acc, now() + 5 * 3_600_000)
+            .expect("ready")
+            .is_empty()
+    );
+    assert_eq!(
+        list_ready_ops(&db, acc, now() + 7 * 3_600_000)
+            .expect("ready")
+            .len(),
+        1
+    );
+
+    dead_letter_op(&db, id, DeadReason::NoTarget, "refused").expect("no Sent folder");
+    bury_undeliverable_ops(&db, acc, now() + year).expect("bury");
+    assert_eq!(list_dead_ops(&db, acc).expect("kept").len(), 1);
+    make_folder(&db, acc, "Sent", Some("\\Sent"));
+    bury_undeliverable_ops(&db, acc, now() + year).expect("bury");
+    assert_eq!(
+        list_ready_ops(&db, acc, now() + year).expect("ready").len(),
+        1
+    );
+}
 
 #[test]
 fn outbox_enqueue_and_cancel_atomic() {
@@ -107,6 +284,8 @@ fn outbox_claim_respects_due_guard_within_single_statement() {
 
     // A row whose send_at was moved into the future (newly scheduled retry)
     // must not be claimed even though it was a stale candidate before.
+    let second = claim_due_outbox(&db, now(), 1).expect("claim the other");
+    assert_eq!(second[0].id, later);
     retry_outbox(&db, later, now(), 60_000, "transient").expect("retry later");
     let claimed2 = claim_due_outbox(&db, now(), 5).expect("claim rest");
     assert!(
@@ -126,11 +305,14 @@ fn outbox_send_now_and_next_due() {
     let db = open_in_memory().expect("open db");
     let acc = make_account(&db, "alice@example.com", "Personal");
 
-    assert_eq!(next_due_timestamp(&db).expect("next due"), None);
+    assert_eq!(next_due_timestamp(&db, now()).expect("next due"), None);
 
     let future = now() + 60_000;
     let id = enqueue_outbox(&db, acc, "{}", future, "<m@example.com>").expect("enqueue");
-    assert_eq!(next_due_timestamp(&db).expect("next due"), Some(future));
+    assert_eq!(
+        next_due_timestamp(&db, now()).expect("next due"),
+        Some(future)
+    );
 
     assert!(send_now(&db, id, now()).expect("send now"));
     let row = get_outbox(&db, id).expect("get").expect("exists");

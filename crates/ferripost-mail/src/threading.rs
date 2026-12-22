@@ -15,8 +15,8 @@
 use std::collections::HashSet;
 
 use ferripost_core::{AccountId, AppError, ThreadKey};
-use ferripost_db::aux_tables;
 use ferripost_db::repos::messages::Recipient;
+use ferripost_db::{aux_tables, repos};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 
@@ -304,9 +304,8 @@ fn ensure_account_references_indexed(
 /// messages and union their ENTIRE thread groups atomically.
 ///
 /// Lookup uses the indexed `message_references(account_id, ref_id)` table
-/// (O(log N), never a full-account scan or SQL `LIKE`). Colliding user drafts
-/// are preserved losslessly in `draft_conflicts` (Review 3 P0-3), and every
-/// followup row is re-pointed without `OR IGNORE` drops. All SQL errors
+/// (O(log N), never a full-account scan or SQL `LIKE`). When both threads have a
+/// draft, the second one becomes a new mail of its own. Every followup row is re-pointed without `OR IGNORE` drops. All SQL errors
 /// propagate.
 pub fn merge_late_parent(
     tx: &Transaction<'_>,
@@ -378,95 +377,16 @@ pub fn merge_late_parent(
         .map_err(|_| AppError::Unavailable)?;
     }
 
-    // Non-lossy draft merge (P0-3): NEVER delete a user's draft on collision.
-    // If `surviving_key` already has a draft, preserve `old_key`'s draft in
-    // `draft_conflicts` under `surviving_key` before clearing the old primary
-    // row, and carry forward any pre-existing `draft_conflicts`.
-    aux_tables::ensure_draft_conflicts_table(tx).map_err(|_| AppError::Unavailable)?;
-    let merged_at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
+    // Both drafts stay when both threads have one: the second waits as a new
+    // mail of its own.
     for old_key in &merged_keys {
-        tx.execute(
-            "UPDATE draft_conflicts SET thread_key = ?1 WHERE thread_key = ?2",
-            params![surviving_key, old_key],
-        )
-        .map_err(|_| AppError::Unavailable)?;
-
-        struct DraftRow {
-            display_name: Option<String>,
-            subject: Option<String>,
-            text: String,
-            html: String,
-            updated_at: i64,
-        }
-
-        let old_draft: Option<DraftRow> = tx
-            .query_row(
-                "SELECT display_name, subject, text, html, updated_at
-                   FROM drafts WHERE thread_key = ?1",
-                params![old_key],
-                |r| {
-                    Ok(DraftRow {
-                        display_name: r.get(0)?,
-                        subject: r.get(1)?,
-                        text: r.get(2)?,
-                        html: r.get(3)?,
-                        updated_at: r.get(4)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(|_| AppError::Unavailable)?;
-
-        let Some(DraftRow {
-            display_name,
-            subject,
-            text,
-            html,
-            updated_at,
-        }) = old_draft
-        else {
-            continue;
-        };
-
-        let surviving_has_draft: Option<i64> = tx
-            .query_row(
-                "SELECT rowid FROM drafts WHERE thread_key = ?1",
-                params![surviving_key],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|_| AppError::Unavailable)?;
-
-        if surviving_has_draft.is_some() {
-            // Preserve every byte of the colliding draft in `draft_conflicts`.
-            tx.execute(
-                "INSERT INTO draft_conflicts (
-                    thread_key, original_thread_key, display_name, subject,
-                    text, html, updated_at, merged_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    surviving_key,
-                    old_key,
-                    display_name,
-                    subject,
-                    text,
-                    html,
-                    updated_at,
-                    merged_at
-                ],
-            )
-            .map_err(|_| AppError::Unavailable)?;
-            tx.execute("DELETE FROM drafts WHERE thread_key = ?1", params![old_key])
-                .map_err(|_| AppError::Unavailable)?;
+        let taken = repos::get_draft(tx, &surviving_key)
+            .map_err(|_| AppError::Unavailable)?
+            .is_some();
+        if taken {
+            repos::set_draft_aside(tx, old_key).map_err(|_| AppError::Unavailable)?;
         } else {
-            tx.execute(
-                "UPDATE drafts SET thread_key = ?1 WHERE thread_key = ?2",
-                params![surviving_key, old_key],
-            )
-            .map_err(|_| AppError::Unavailable)?;
+            repos::take_draft_up(tx, old_key, &surviving_key).map_err(|_| AppError::Unavailable)?;
         }
     }
 

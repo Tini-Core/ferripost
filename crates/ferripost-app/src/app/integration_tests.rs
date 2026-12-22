@@ -214,7 +214,11 @@ fn harness_db_applies_all_migrations_and_seeds() -> Result<(), AppError> {
         .conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|_| AppError::Unavailable)?;
-    assert_eq!(version, 58, "all migrations applied");
+    assert_eq!(
+        version,
+        ferripost_db::LATEST_VERSION,
+        "all migrations applied"
+    );
     let account = db
         .seed_account("synthetic")
         .map_err(|_| AppError::Unavailable)?;
@@ -855,7 +859,11 @@ fn app_runtime_persists_tofu_pins_pgp_and_smime_stores_across_restart() -> Resul
         .db()
         .read(|conn| conn.pragma_query_value(None, "user_version", |r| r.get(0)))
         .map_err(|_| AppError::Unavailable)?;
-    assert_eq!(version, 58, "SQLCipher user_version stays");
+    assert_eq!(
+        version,
+        ferripost_db::LATEST_VERSION,
+        "SQLCipher user_version stays"
+    );
     Ok(())
 }
 
