@@ -41,7 +41,7 @@ fn command_bar_actions_dispatch_to_flag_archive_and_reply(cx: &mut TestAppContex
     bar.update(cx, |_, cx| cx.emit(CmdAction::Reply));
     cx.run_until_parked();
     shell.read_with(cx, |s, cx| {
-        assert_eq!(s.view(cx), ShellView::Compose);
+        assert!(s.email_sheet.read(cx).reply_card().is_some());
     });
 }
 
@@ -364,7 +364,7 @@ fn forward_attaches_visible_attachments_and_resolves_local_path_to_outbox(cx: &m
     let (shell, cx) = test_shell(cx, services);
     cx.run_until_parked();
 
-    shell.update(cx, |s, cx| s.compose_from_thread(None, cx));
+    shell.update(cx, |s, cx| s.forward_thread(cx));
     cx.run_until_parked();
 
     let compose = shell.read_with(cx, |s, _| s.compose_sheet.clone());

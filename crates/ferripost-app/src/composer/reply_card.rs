@@ -52,6 +52,8 @@ impl ReplyMode {
 /// Events the card emits to its parent.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ReplyCardEvent {
+    /// ⌘D or the Dictate button: start/stop dictating.
+    DictateRequested,
     Send(Box<OutgoingDraft>),
     Discard,
     /// ⌘⇧A toggled Reply vs Reply-All.
@@ -107,11 +109,19 @@ impl ReplyComposerCard {
         cx: &mut Context<Self>,
     ) -> Self {
         let slot = reply_note_slot(thread_key);
-        let ferris_notes = cx.new(|_| FerrisNoteStore::new());
-        let ferris_bar =
-            cx.new(|cx| FerrisBar::new(env, ferris_notes.clone(), &slot, FerrisVariant::Reply, cx));
-        let dictation = cx.new(|cx| DictationStrip::new(env, cx));
+        let ferris_notes = FerrisNoteStore::shared(cx);
         let editor = cx.new(|cx| RichEditorView::new(env, cx));
+        let ferris_bar = cx.new(|cx| {
+            FerrisBar::new(
+                env,
+                ferris_notes.clone(),
+                &slot,
+                FerrisVariant::Reply,
+                editor.clone(),
+                cx,
+            )
+        });
+        let dictation = cx.new(|cx| DictationStrip::new(env, cx));
         let removed_chips: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
         let track = |removed: &Rc<RefCell<Vec<String>>>| {
             let removed = removed.clone();
@@ -196,6 +206,10 @@ impl ReplyComposerCard {
 
     pub fn ferris_bar(&self) -> Entity<FerrisBar> {
         self.ferris_bar.clone()
+    }
+
+    pub fn dictation(&self) -> Entity<DictationStrip> {
+        self.dictation.clone()
     }
 
     pub fn recipient_input(&self, cc: bool) -> Entity<RecipientInput> {
@@ -644,6 +658,22 @@ impl gpui::Render for ReplyComposerCard {
                                 this.send(cx);
                             }))
                             .child(format!("{} ⌘↵", self.env.t(StringKey::ComposerSendReply))),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "reply-dictate".into())
+                            .id("reply-dictate")
+                            .cursor_pointer()
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .text_sm()
+                            .text_color(rgb(p.text2))
+                            .hover(|el| el.bg(rgb(p.pane)))
+                            .on_click(cx.listener(|_, _: &gpui::ClickEvent, _, cx| {
+                                cx.emit(ReplyCardEvent::DictateRequested);
+                            }))
+                            .child(format!("🎤 {} ⌘D", self.env.t(StringKey::BarDictate))),
                     )
                     .child(
                         div()

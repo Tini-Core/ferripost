@@ -516,7 +516,9 @@ impl Shell {
                     }
                     "r" => self.open_inline_reply(crate::composer::ReplyMode::Reply, cx),
                     "a" => self.open_inline_reply(crate::composer::ReplyMode::ReplyAll, cx),
-                    "f" => self.compose_from_thread(None, cx),
+                    "R" => self.redraft_reply(cx),
+                    "v" => self.dictate_mail(cx),
+                    "f" => self.forward_thread(cx),
                     "n" => self.set_view(ShellView::Ferris, cx),
                     "G" => self.load_more_threads(cx),
                     key if key.len() == 1 && key.chars().all(|c| c.is_ascii_digit()) => {

@@ -370,29 +370,6 @@ pub async fn run_event_extraction(
     .map_err(AppError::from)
 }
 
-/// Free/busy slot for draft scheduling: only start/end are exposed — never
-/// titles or attendees.
-#[derive(Clone, Debug, PartialEq)]
-pub struct FreeBusySlot {
-    pub start_local: String,
-    pub end_local: String,
-}
-
-/// Renders free-time slots for a draft prompt (no titles, no attendees).
-pub fn free_busy_block(slots: &[FreeBusySlot]) -> String {
-    if slots.is_empty() {
-        return String::new();
-    }
-    let lines: Vec<String> = slots
-        .iter()
-        .map(|s| format!("- {} bis {}", s.start_local, s.end_local))
-        .collect();
-    format!(
-        "\n\nFreie Zeiten (nur Start/Ende, keine Titel oder Teilnehmer):\n{}",
-        lines.join("\n")
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,15 +472,5 @@ mod tests {
         assert_eq!(parsed[1].start_local, "2026-10-14T10:00:00");
         assert_eq!(parse_events(&json!({}), day("2026-10-05")), Ok(vec![]));
         assert!(parse_events(&json!({ "events": "none" }), day("2026-10-05")).is_err());
-    }
-
-    #[test]
-    fn free_busy_exposes_no_titles() {
-        let block = free_busy_block(&[FreeBusySlot {
-            start_local: "2026-06-16T09:00:00".to_owned(),
-            end_local: "2026-06-16T10:00:00".to_owned(),
-        }]);
-        assert!(block.contains("- 2026-06-16T09:00:00 bis 2026-06-16T10:00:00"));
-        assert_eq!(free_busy_block(&[]), "");
     }
 }

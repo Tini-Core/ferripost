@@ -3,20 +3,13 @@
 //! - Inline `ReplyComposerCard` activation, autosave, close & send in `EmailSheet`
 //! - Forward attachment byte resolution (`attachments.local_path` fast path +
 //!   async IMAP `fetch_raw` + `RichMimeParser::extract_attachment`)
-//! - `WaitingSheetEvent::Ferris` compose assist (`DraftEngine::draft_nudge` streaming,
-//!   undo snapshot, `cache_nudge_draft`, live `pgp_ai_policy`)
 
 use std::time::SystemTime;
 
-use ferripost_ai::drafts::{DraftEngine, DraftInput, ThreadMessage};
-use ferripost_ai::providers::message_protection_class;
+use ferripost_core::AppError;
 use ferripost_core::i18n::StringKey;
-use ferripost_core::{AppError, ProtectedMailClass};
 use ferripost_db::{DbError, repos};
 use gpui::{AppContext, Context};
-use rusqlite::OptionalExtension;
-use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
 
 use crate::composer::attachments::{
     AttachmentSource, MAX_OUTGOING_ATTACHMENT_BYTES, OutgoingAttachment,
@@ -25,8 +18,9 @@ use crate::composer::{
     ComposerEnv, FerrisBarEvent, OutgoingDraft, ReplyCardEvent, ReplyComposerCard, ReplyMessage,
     ReplyMode, RestoredDraft, RichDocument, SendBlocker,
 };
-use crate::shell::{Shell, ShellView};
+use crate::shell::Shell;
 
+use super::ferris_writes::Desk;
 use super::services::LiveAppServices;
 
 /// Matches the allowlist in ferripost-core.
@@ -267,7 +261,15 @@ impl Shell {
         let Some(thread_key) = self.inbox_selection(cx) else {
             return;
         };
-        self.open_inline_reply_for_thread(&thread_key, mode, cx);
+        let open = self.email_sheet.read(cx).reply_card();
+        match open.filter(|_| self.inline_reply_thread.as_ref() == Some(&thread_key)) {
+            Some(card) => card.update(cx, |card, cx| card.set_mode(mode, cx)),
+            None => self.open_inline_reply_for_thread(&thread_key, mode, cx),
+        }
+        if let Some(card) = self.email_sheet.read(cx).reply_card() {
+            let editor = card.read(cx).editor();
+            editor.update(cx, |editor, cx| editor.request_focus(cx));
+        }
     }
 
     pub(crate) fn open_inline_reply_for_thread(
@@ -344,13 +346,20 @@ impl Shell {
                     shell.delete_saved_draft(&tk_sub, cx);
                     shell.close_inline_reply(false, cx);
                 }
+                ReplyCardEvent::DictateRequested => shell.dictate_mail(cx),
                 ReplyCardEvent::ScopeChanged(_) => {}
             },
         );
 
         self.inline_reply_thread = Some(thread_key.to_owned());
         self.inline_reply_account = Some(account_id);
-        self.inline_reply_subscription = Some(sub);
+        let bar = card.read(cx).ferris_bar();
+        let ferris = cx.subscribe(&bar, |shell, _, event: &FerrisBarEvent, cx| {
+            shell.handle_ferris_bar(Desk::Reply, event, cx);
+        });
+        let editor = card.read(cx).editor();
+        let autosave = cx.observe(&editor, |shell, _, cx| shell.schedule_draft_save(cx));
+        self.inline_reply_subscription = Some([sub, ferris, autosave]);
         self.email_sheet
             .update(cx, |sheet, cx| sheet.set_reply_card(Some(card), cx));
         cx.notify();
@@ -476,178 +485,5 @@ impl Shell {
         );
         self.push_info_toast(msg, now_ms, cx);
         self.close_inline_reply(false, cx);
-    }
-
-    // -----------------------------------------------------------------------
-    // WaitingSheetEvent::Ferris compose assist (streaming DraftEngine::draft_nudge)
-    // -----------------------------------------------------------------------
-
-    pub(crate) fn handle_waiting_ferris_event(
-        &mut self,
-        event: FerrisBarEvent,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            FerrisBarEvent::DictateRequested => self.toggle_waiting_dictation(cx),
-            FerrisBarEvent::ToMail => {
-                self.set_view(ShellView::Ferris, cx);
-            }
-            FerrisBarEvent::Undo { .. } => {
-                let current_id = self
-                    .waiting_sheet
-                    .read(cx)
-                    .current_item()
-                    .map(|i| i.message_id);
-                if let (Some(mid), Some((snap_id, prev))) =
-                    (current_id, self.waiting_ferris_undo.take())
-                    && mid == snap_id
-                {
-                    let editor = self.waiting_sheet.read(cx).editor();
-                    editor.update(cx, |ed, cx| {
-                        ed.set_document(RichDocument::from_plain_text(&prev), cx);
-                    });
-                    self.waiting_sheet.update(cx, |sheet, cx| {
-                        let bar = sheet.ferris_bar();
-                        bar.update(cx, |b, cx| b.set_written(false, cx));
-                        sheet.sync_ferris_has_text(cx);
-                    });
-                    let _ = self.services.db().write(move |tx| {
-                        repos::cache_nudge_draft(tx, mid, &prev).map_err(DbError::into_rusqlite)
-                    });
-                }
-            }
-            FerrisBarEvent::Ask { note, .. } => {
-                self.run_waiting_ferris_nudge(note, cx);
-            }
-            FerrisBarEvent::TryAgain { .. } => {
-                let note = self.waiting_sheet.read(cx).ferris_bar().read(cx).note(cx);
-                self.run_waiting_ferris_nudge(note, cx);
-            }
-        }
-    }
-
-    fn run_waiting_ferris_nudge(&mut self, instruction: String, cx: &mut Context<Self>) {
-        let Some(item) = self.waiting_sheet.read(cx).current_item().cloned() else {
-            return;
-        };
-        let message_id = item.message_id;
-        let prev_text = self.waiting_sheet.read(cx).draft_text(cx);
-        self.waiting_ferris_undo = Some((message_id, prev_text.clone()));
-
-        let Some(task) = self.drafting_model(cx) else {
-            return;
-        };
-
-        let Some(runtime) = self.services.tokio() else {
-            return;
-        };
-
-        // Load protection class from message_security so pgp_ai_policy is enforced.
-        let protection = self
-            .services
-            .db()
-            .read(|conn| {
-                let row: Option<(i64, Option<String>)> = conn
-                    .query_row(
-                        "SELECT encrypted, signature FROM message_security WHERE message_id = ?1",
-                        [message_id],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .optional()?;
-                Ok(match row {
-                    Some((enc, sig)) => message_protection_class(enc != 0, sig.as_deref()),
-                    None => ProtectedMailClass::Plain,
-                })
-            })
-            .unwrap_or(ProtectedMailClass::Unknown);
-        let source_body = item
-            .source
-            .as_ref()
-            .and_then(|s| s.body_text.clone())
-            .unwrap_or_default();
-        let input = DraftInput {
-            thread: vec![ThreadMessage {
-                from_name: item.source.as_ref().and_then(|s| s.from_name.clone()),
-                from_addr: item.source.as_ref().and_then(|s| s.from_addr.clone()),
-                date: item.source.as_ref().and_then(|s| s.date),
-                body: source_body,
-                own: true,
-                protection,
-            }],
-            instructions: if instruction.trim().is_empty() && !prev_text.trim().is_empty() {
-                format!("Polish and improve this draft:\n{prev_text}")
-            } else {
-                instruction
-            },
-            ..DraftInput::default()
-        };
-
-        let ferris_bar = self.waiting_sheet.read(cx).ferris_bar();
-        ferris_bar.update(cx, |b, cx| b.set_busy(true, cx));
-
-        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-        let cancel = CancellationToken::new();
-        let cancel_guard = cancel.clone().drop_guard();
-        let policy_gate = self.services.ai_registry().ai_policy_gate();
-        let work = runtime.spawn(async move {
-            let engine = DraftEngine::for_task(&task, policy_gate);
-            let mut on_delta = |chunk: &str| {
-                let _ = tx.send(chunk.to_owned());
-            };
-            engine.draft_nudge(&input, &mut on_delta, &cancel).await
-        });
-
-        let db = self.services.db().clone();
-        self.waiting_ferris_task = Some(cx.spawn(async move |shell, cx| {
-            let _guard = cancel_guard;
-            let mut streamed = String::new();
-            while let Some(chunk) = rx.recv().await {
-                streamed.push_str(&chunk);
-                let live = streamed.clone();
-                let _ = shell.update(cx, |shell, cx| {
-                    let editor = shell.waiting_sheet.read(cx).editor();
-                    editor.update(cx, |ed, cx| {
-                        ed.set_document(RichDocument::from_plain_text(&live), cx);
-                    });
-                });
-            }
-            let outcome = work.await;
-            let _ = shell.update(cx, |shell, cx| {
-                let bar = shell.waiting_sheet.read(cx).ferris_bar();
-                match outcome {
-                    Ok(Ok(final_text)) => {
-                        let cleaned = final_text.trim().to_owned();
-                        let editor = shell.waiting_sheet.read(cx).editor();
-                        editor.update(cx, |ed, cx| {
-                            ed.set_document(RichDocument::from_plain_text(&cleaned), cx);
-                        });
-                        bar.update(cx, |b, cx| {
-                            b.set_busy(false, cx);
-                            b.set_written(true, cx);
-                        });
-                        shell
-                            .waiting_sheet
-                            .update(cx, |s, cx| s.sync_ferris_has_text(cx));
-                        let _ = db.write(move |tx| {
-                            repos::cache_nudge_draft(tx, message_id, &cleaned)
-                                .map_err(DbError::into_rusqlite)
-                        });
-                    }
-                    _ => {
-                        // Restore pre-Ferris snapshot on failure or policy block.
-                        let editor = shell.waiting_sheet.read(cx).editor();
-                        editor.update(cx, |ed, cx| {
-                            ed.set_document(RichDocument::from_plain_text(&prev_text), cx);
-                        });
-                        bar.update(cx, |b, cx| b.set_busy(false, cx));
-                        shell
-                            .waiting_sheet
-                            .update(cx, |s, cx| s.sync_ferris_has_text(cx));
-                        shell.read_failed(cx);
-                    }
-                }
-                shell.waiting_ferris_task = None;
-            });
-        }));
     }
 }

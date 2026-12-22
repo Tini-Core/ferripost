@@ -120,7 +120,8 @@ impl ResponsesProvider {
     }
 
     fn effort_for(&self, req: &LlmRequest) -> Option<ReasoningEffort> {
-        req.reasoning_effort.or_else(|| self.default_effort())
+        req.reasoning_effort
+            .or_else(|| self.default_effort().filter(|_| !req.allow_thinking))
     }
 
     /// P0 #04: checks the LIVE local_only gate before dispatch.
@@ -502,6 +503,7 @@ fn accumulate_event(
                 .and_then(Value::as_str)
                 .map(str::len)
                 .unwrap_or(0);
+            on_delta("");
         }
         "response.completed" | "response.incomplete" => {
             let response = event.get("response");
@@ -618,7 +620,7 @@ mod tests {
         assert_eq!(result.reasoning_chars, 8);
         assert_eq!(result.usage.input_tokens, 3);
         assert_eq!(result.usage.output_tokens, 2);
-        assert_eq!(deltas, vec!["Hello".to_owned(), " world".to_owned()]);
+        assert_eq!(deltas, ["Hello", "", " world"]);
     }
 
     #[test]

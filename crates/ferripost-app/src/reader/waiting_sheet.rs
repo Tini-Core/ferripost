@@ -3,7 +3,7 @@
 //! SILENCE callout + a working nudge composer ([`RichEditorView`], [`FerrisBar`],
 //! [`DictationStrip`]) + the original sent mail (reusing `MailFrameView` /
 //! `PlainTextBody` through [`OriginalMailBody`]). `⌘↵` sends the nudge, the
-//! draft autosaves debounced through [`WaitingSheetEvent::SaveDraft`], and
+//! draft is saved by the shell shortly after the last change, and
 //! "Stop waiting" (`D`) drops the follow-up. Once nudged today, the composer
 //! is replaced by the "Nudged today" note.
 
@@ -54,8 +54,6 @@ pub enum WaitingSheetEvent {
     },
     /// "Stop waiting" (`D`): drop the follow-up for `message_id`.
     StopWaiting(i64),
-    /// Debounced nudge-draft autosave.
-    SaveDraft { message_id: i64, body: String },
     /// `⌘D` or the mic button: start/stop dictating the nudge.
     DictateRequested,
     /// Ferris bar asked for a rewrite (forwarded from the embedded bar).
@@ -89,7 +87,7 @@ impl WaitingSheet {
             cx.new(|cx| OriginalMailBody::new(env.clone(), item.source.as_ref(), item.loading, cx))
         });
         let editor = cx.new(|cx| RichEditorView::new(composer_env, cx));
-        let ferris_notes = cx.new(|_| FerrisNoteStore::new());
+        let ferris_notes = FerrisNoteStore::shared(cx);
         let slot = item
             .as_ref()
             .map(|item| nudge_note_slot(item.message_id))
@@ -100,6 +98,7 @@ impl WaitingSheet {
                 ferris_notes.clone(),
                 &slot,
                 FerrisVariant::Nudge,
+                editor.clone(),
                 cx,
             )
         });
@@ -126,11 +125,8 @@ impl WaitingSheet {
 
     /// Forwards the embedded FerrisBar's events as [`WaitingSheetEvent::Ferris`].
     fn wire_ferris_bar(&mut self, cx: &mut Context<Self>) {
-        let weak = cx.weak_entity();
-        self._ferris_subscription = Some(cx.subscribe(&self.ferris_bar, move |_, _, event, cx| {
-            let _ = weak.update(cx, |_, cx| {
-                cx.emit(WaitingSheetEvent::Ferris(event.clone()));
-            });
+        self._ferris_subscription = Some(cx.subscribe(&self.ferris_bar, |_, _, event, cx| {
+            cx.emit(WaitingSheetEvent::Ferris(event.clone()));
         }));
     }
 
@@ -149,21 +145,12 @@ impl WaitingSheet {
         self.ferris_bar.update(cx, |bar, cx| {
             bar.set_slot(next_slot, cx);
         });
-        self.sync_ferris_has_text(cx);
         cx.notify();
     }
 
     /// The currently displayed follow-up item, if any.
     pub fn current_item(&self) -> Option<&WaitingItem> {
         self.item.as_ref()
-    }
-
-    /// Syncs the embedded FerrisBar's `has_text` flag from the nudge editor.
-    pub fn sync_ferris_has_text(&mut self, cx: &mut Context<Self>) {
-        let has_text = !self.draft_text(cx).trim().is_empty();
-        self.ferris_bar.update(cx, |bar, cx| {
-            bar.set_has_text(has_text, cx);
-        });
     }
 
     pub fn is_empty(&self) -> bool {
@@ -216,23 +203,6 @@ impl WaitingSheet {
         };
         let message_id = item.message_id;
         cx.emit(WaitingSheetEvent::StopWaiting(message_id));
-    }
-
-    /// Emits the debounced draft save for the current item.
-    pub fn save_draft(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = &self.item else {
-            return;
-        };
-        if item.nudged_today {
-            return;
-        }
-        let body = self.draft_text(cx);
-        // Respect the column's contract limit (nudge_draft, max 10,000 chars).
-        let body: String = body.chars().take(10_000).collect();
-        cx.emit(WaitingSheetEvent::SaveDraft {
-            message_id: item.message_id,
-            body,
-        });
     }
 }
 
@@ -611,20 +581,6 @@ mod tests {
         {
             let captured = events.borrow();
             assert!(captured.contains(&WaitingSheetEvent::StopWaiting(42)));
-        }
-
-        // Save draft emits SaveDraft with the current body.
-        view.update(cx, |sheet, cx| {
-            sheet.save_draft(cx);
-        });
-        cx.run_until_parked();
-        {
-            let captured = events.borrow();
-            assert!(
-                captured
-                    .iter()
-                    .any(|e| matches!(e, WaitingSheetEvent::SaveDraft { message_id: 42, .. }))
-            );
         }
     }
 

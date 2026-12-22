@@ -169,6 +169,8 @@ pub struct LlmRequest {
     pub json: bool,
     /// Overrides the per-profile default (local servers: `none`).
     pub reasoning_effort: Option<ReasoningEffort>,
+    /// Lets a local model think, which is off otherwise.
+    pub allow_thinking: bool,
 }
 
 impl LlmRequest {
@@ -189,6 +191,7 @@ impl LlmRequest {
             max_tokens: None,
             json: false,
             reasoning_effort: None,
+            allow_thinking: false,
         }
     }
 }

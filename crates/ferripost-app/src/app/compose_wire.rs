@@ -16,9 +16,11 @@ use gpui::Context;
 
 use crate::composer::{
     CancelResult, ComposeSheet, ComposeSheetEvent, ComposerPhase, OutgoingDraft, PendingSend,
-    RecipientField, ReplyScope, RestoredDraft, SendBlocker,
+    RecipientField, RestoredDraft, SendBlocker,
 };
 use crate::shell::{Shell, ShellView};
+
+use super::ferris_writes::Desk;
 
 /// The domain part of an address (`user@example.com` → `example.com`).
 pub(super) fn address_domain(address: &str) -> &str {
@@ -108,6 +110,13 @@ impl Shell {
     /// wiring). The undo-send handler is reachable from the shell's
     /// keyboard cascade and the inbox undo button.
     pub(crate) fn connect_compose(&mut self, cx: &mut Context<Self>) {
+        let editor = self.compose_sheet.read(cx).editor();
+        cx.observe(&editor, |shell, _, cx| shell.schedule_draft_save(cx))
+            .detach();
+        cx.observe(&self.compose_sheet, |shell, _, cx| {
+            shell.schedule_draft_save(cx)
+        })
+        .detach();
         cx.subscribe(&self.compose_sheet, |shell, sheet, event, cx| match event {
             ComposeSheetEvent::PickAttachments => {
                 if shell.pick_compose_attachments(cx).is_err() {
@@ -119,12 +128,8 @@ impl Shell {
                 shell.delete_saved_draft(key, cx);
                 shell.set_view(ShellView::Inbox, cx);
             }
-            // Ferris/dictation events are handled by the shell's AI wiring; the
-            // compose wire only forwards Send/Discard/PickAttachments.
-            ComposeSheetEvent::FerrisAsk { .. }
-            | ComposeSheetEvent::FerrisUndo { .. }
-            | ComposeSheetEvent::FerrisTryAgain { .. }
-            | ComposeSheetEvent::DictateRequested => {}
+            ComposeSheetEvent::Ferris(event) => shell.handle_ferris_bar(Desk::NewMail, event, cx),
+            ComposeSheetEvent::DictateRequested => shell.dictate_mail(cx),
         })
         .detach();
     }
@@ -224,14 +229,8 @@ impl Shell {
         self.inbox_list.read(cx).selected_key.clone()
     }
 
-    pub(crate) fn compose_from_thread(
-        &mut self,
-        scope: Option<ReplyScope>,
-        cx: &mut Context<Self>,
-    ) {
-        use crate::composer::{
-            ForwardMessage, ReplyMessage, compute_reply_recipients, forward_body, forward_subject,
-        };
+    pub(crate) fn forward_thread(&mut self, cx: &mut Context<Self>) {
+        use crate::composer::{ForwardMessage, forward_body, forward_subject};
         let Some(key) = self.inbox_selection(cx) else {
             return;
         };
@@ -252,99 +251,68 @@ impl Shell {
             return;
         };
         let Some(last) = rows.last() else { return };
-        if let Some(scope) = scope {
-            let messages: Vec<_> = rows
+        let message = ForwardMessage {
+            from_name: last.from_name.clone(),
+            from_addr: last.from_addr.clone(),
+            to: last
+                .to
                 .iter()
-                .filter(|row| row.account_id == last.account_id)
-                .map(|row| ReplyMessage {
-                    id: row.id,
-                    from_addr: row.from_addr.clone(),
-                    to: row.to.iter().map(|r| r.address.clone()).collect(),
-                    cc: row.cc.iter().map(|r| r.address.clone()).collect(),
-                    reply_to: row.reply_to.iter().map(|r| r.address.clone()).collect(),
-                    subject: row.subject.clone(),
-                })
-                .collect();
-            let own: Vec<_> = self.accounts.iter().map(|a| a.email.clone()).collect();
-            let Some(reply) = compute_reply_recipients(&messages, &own, scope) else {
-                return;
-            };
-            self.start_compose(
-                RestoredDraft {
-                    account_id: Some(last.account_id),
-                    thread_key: Some(key),
-                    to: reply.to,
-                    cc: reply.cc,
-                    subject: reply.subject,
-                    ..Default::default()
-                },
-                Some(reply.reply_to_message_id),
-                cx,
-            );
-        } else {
-            let message = ForwardMessage {
-                from_name: last.from_name.clone(),
-                from_addr: last.from_addr.clone(),
-                to: last
-                    .to
-                    .iter()
-                    .map(|r| (r.name.clone(), r.address.clone()))
-                    .collect(),
-                cc: last
-                    .cc
-                    .iter()
-                    .map(|r| (r.name.clone(), r.address.clone()))
-                    .collect(),
-                subject: last.subject.clone(),
-                body_text: last.body_text.clone(),
-                body_html: last.body_html.clone(),
-                ..Default::default()
-            };
-            let draft = RestoredDraft {
-                account_id: Some(last.account_id),
-                subject: forward_subject(last.subject.as_deref()),
-                text_body: forward_body(&message, self.state.read(cx).language),
-                ..Default::default()
-            };
-            let forward_attachments: Vec<crate::composer::OutgoingAttachment> = self
-                .services
-                .db()
-                .read(|conn| {
-                    let mut stmt = conn.prepare(
-                        "SELECT id, filename, mime_type, size FROM attachments
-                         WHERE message_id = ?1 AND (content_id IS NULL OR content_id = '')
-                         ORDER BY id",
-                    )?;
-                    let rows = stmt
-                        .query_map([last.id], |r| {
-                            Ok((
-                                r.get::<_, i64>(0)?,
-                                r.get::<_, Option<String>>(1)?,
-                                r.get::<_, Option<String>>(2)?,
-                                r.get::<_, Option<i64>>(3)?,
-                            ))
-                        })?
-                        .collect::<rusqlite::Result<Vec<_>>>()?;
-                    Ok(rows)
-                })
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(id, filename, mime_type, size)| {
-                    crate::composer::OutgoingAttachment::forward(
-                        format!("fwd-{id}"),
-                        filename.unwrap_or_else(|| format!("attachment-{id}")),
-                        mime_type.unwrap_or_else(|| "application/octet-stream".to_owned()),
-                        size.unwrap_or(0).max(0) as u64,
-                        id,
-                    )
-                })
-                .collect();
-            self.start_compose(draft, None, cx);
-            if !forward_attachments.is_empty() {
-                self.compose_sheet.update(cx, |sheet, cx| {
-                    sheet.add_attachments(forward_attachments, cx)
-                });
-            }
+                .map(|r| (r.name.clone(), r.address.clone()))
+                .collect(),
+            cc: last
+                .cc
+                .iter()
+                .map(|r| (r.name.clone(), r.address.clone()))
+                .collect(),
+            subject: last.subject.clone(),
+            body_text: last.body_text.clone(),
+            body_html: last.body_html.clone(),
+            ..Default::default()
+        };
+        let draft = RestoredDraft {
+            account_id: Some(last.account_id),
+            subject: forward_subject(last.subject.as_deref()),
+            text_body: forward_body(&message, self.state.read(cx).language),
+            ..Default::default()
+        };
+        let forward_attachments: Vec<crate::composer::OutgoingAttachment> = self
+            .services
+            .db()
+            .read(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, filename, mime_type, size FROM attachments
+                     WHERE message_id = ?1 AND (content_id IS NULL OR content_id = '')
+                     ORDER BY id",
+                )?;
+                let rows = stmt
+                    .query_map([last.id], |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, Option<i64>>(3)?,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(rows)
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, filename, mime_type, size)| {
+                crate::composer::OutgoingAttachment::forward(
+                    format!("fwd-{id}"),
+                    filename.unwrap_or_else(|| format!("attachment-{id}")),
+                    mime_type.unwrap_or_else(|| "application/octet-stream".to_owned()),
+                    size.unwrap_or(0).max(0) as u64,
+                    id,
+                )
+            })
+            .collect();
+        self.start_compose(draft, None, cx);
+        if !forward_attachments.is_empty() {
+            self.compose_sheet.update(cx, |sheet, cx| {
+                sheet.add_attachments(forward_attachments, cx)
+            });
         }
     }
 

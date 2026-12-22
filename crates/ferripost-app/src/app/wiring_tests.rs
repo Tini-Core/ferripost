@@ -327,7 +327,7 @@ fn compose_send_wakes_shared_outbox_after_commit_and_undo_cancels(cx: &mut TestA
 #[gpui::test]
 fn reply_menu_saves_real_body_and_queues_parent_headers(cx: &mut TestAppContext) {
     use crate::composer::RichDocument;
-    use crate::keyboard::{GoInbox, ReplyMail};
+    use crate::keyboard::{GoInbox, GoWaiting, ReplyMail};
     let dir = tempfile::tempdir().expect("dir");
     let (services, _, db) = test_services(&dir).expect("services");
     seed_mail(&db).expect("seed");
@@ -336,25 +336,25 @@ fn reply_menu_saves_real_body_and_queues_parent_headers(cx: &mut TestAppContext)
     cx.run_until_parked();
     cx.dispatch_action(ReplyMail);
     cx.run_until_parked();
-    let compose = shell.read_with(cx, |s, cx| {
-        assert_eq!(s.view(cx), ShellView::Compose);
-        s.compose_sheet.clone()
+    let card = shell.read_with(cx, |s, cx| {
+        s.email_sheet.read(cx).reply_card().expect("inline reply")
     });
-    compose.update(cx, |sheet, cx| {
-        sheet.editor().update(cx, |editor, cx| {
+    card.update(cx, |card, cx| {
+        card.editor().update(cx, |editor, cx| {
             editor.set_document(RichDocument::from_plain_text("A synthetic reply"), cx);
         });
     });
-    cx.dispatch_action(GoInbox);
+    cx.dispatch_action(GoWaiting);
     cx.run_until_parked();
     let saved = db
         .read_err(|c| ferripost_db::repos::get_draft(c, "thread-1"))
         .expect("read")
         .expect("draft");
     assert_eq!(saved.text, "A synthetic reply");
+    cx.dispatch_action(GoInbox);
     cx.dispatch_action(ReplyMail);
     cx.run_until_parked();
-    compose.update(cx, |sheet, cx| sheet.send(cx));
+    card.update(cx, |card, cx| card.send(cx));
     cx.run_until_parked();
     let json: String = db
         .read(|c| c.query_row("SELECT payload_json FROM outbox", [], |row| row.get(0)))

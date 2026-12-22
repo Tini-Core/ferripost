@@ -7,9 +7,10 @@ use gpui::{KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
 
 use crate::Quit;
 use crate::keyboard::{
-    ArchiveMail, DeleteMail, EscapeCascade, ForwardMail, GoCalendar, GoFerris, GoInbox, GoTasks,
-    GoWaiting, NewCompose, OpenHelp, OpenOverrideMenu, OpenPalette, OpenSettings, ReplyAllMail,
-    ReplyMail, TextSizeDown, TextSizeReset, TextSizeUp, UndoAction, key_allowed,
+    ArchiveMail, DeleteMail, Dictate, EscapeCascade, ForwardMail, GoCalendar, GoFerris, GoInbox,
+    GoTasks, GoWaiting, NewCompose, OpenHelp, OpenOverrideMenu, OpenPalette, OpenSettings,
+    ReplyAllMail, ReplyMail, TextSizeDown, TextSizeReset, TextSizeUp, ToggleFerrisBar, UndoAction,
+    key_allowed,
 };
 use crate::shell::{NextTheme, ToggleMode, ToggleSidebar};
 
@@ -39,6 +40,8 @@ pub fn key_bindings(single_keys: bool) -> Vec<KeyBinding> {
         KeyBinding::new("cmd-f", OpenPalette, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-n", NewCompose, None),
+        KeyBinding::new("cmd-j", ToggleFerrisBar, None),
+        KeyBinding::new("cmd-d", Dictate, None),
         KeyBinding::new("cmd-1", GoInbox, None),
         KeyBinding::new("cmd-2", GoWaiting, None),
         KeyBinding::new("cmd-3", GoTasks, None),

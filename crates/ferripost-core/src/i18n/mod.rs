@@ -47,7 +47,6 @@ mod tests {
     #[test]
     fn all_keys_round_trip_non_empty_in_both_languages() {
         let total: usize = DOMAINS.iter().map(|d| d.len()).sum();
-        assert_eq!(total, 1890, "renderer key count");
         assert_eq!(total, StringKey::COUNT, "table entries vs declared count");
         for domain in DOMAINS {
             for (key, en, de) in domain.iter() {

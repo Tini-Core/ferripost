@@ -39,19 +39,7 @@ pub enum ComposeSheetEvent {
     /// Guards passed: enqueue this draft (the mail crate assigns the outbox ID).
     Send(Box<OutgoingDraft>),
     Discard(String),
-    /// Ferris bar asked for an AI draft/rewrite.
-    FerrisAsk {
-        slot: String,
-        note: String,
-    },
-    /// Ferris bar's Undo was tapped.
-    FerrisUndo {
-        slot: String,
-    },
-    /// Ferris bar's Try again was tapped.
-    FerrisTryAgain {
-        slot: String,
-    },
+    Ferris(FerrisBarEvent),
     /// ⌘D or the Dictate button: start/stop dictating.
     DictateRequested,
 }
@@ -106,18 +94,19 @@ impl ComposeSheet {
         let to = cx.new(|cx| RecipientInput::new(env, env.label("An", "To"), cx));
         let cc = cx.new(|cx| RecipientInput::new(env, "CC", cx));
         let bcc = cx.new(|cx| RecipientInput::new(env, "BCC", cx));
-        let ferris_notes = cx.new(|_| FerrisNoteStore::new());
+        let ferris_notes = FerrisNoteStore::shared(cx);
+        let editor = cx.new(|cx| RichEditorView::new(env, cx));
         let ferris_bar = cx.new(|cx| {
             FerrisBar::new(
                 env,
                 ferris_notes.clone(),
                 NEW_NOTE_SLOT,
                 FerrisVariant::New,
+                editor.clone(),
                 cx,
             )
         });
         let dictation = cx.new(|cx| DictationStrip::new(env, cx));
-        let editor = cx.new(|cx| RichEditorView::new(env, cx));
         let encryption =
             cx.new(|cx| EncryptionToggle::new(env, EncryptionToggle::organizational_default(), cx));
         let mut sheet = Self {
@@ -150,31 +139,11 @@ impl ComposeSheet {
         sheet
     }
 
-    /// Forwards the embedded FerrisBar's events as [`ComposeSheetEvent`]s so the
+    /// Forwards the embedded FerrisBar's events as [`ComposeSheetEvent::Ferris`] so the
     /// shell can drive the AI draft/dictation flows.
     fn wire_ferris_bar(&mut self, cx: &mut Context<Self>) {
-        let weak = cx.weak_entity();
-        self._ferris_subscription = Some(cx.subscribe(&self.ferris_bar, move |_, _, event, cx| {
-            let _ = weak.update(cx, |_, cx| match event {
-                FerrisBarEvent::Ask { slot, note } => {
-                    cx.emit(ComposeSheetEvent::FerrisAsk {
-                        slot: slot.clone(),
-                        note: note.clone(),
-                    });
-                }
-                FerrisBarEvent::Undo { slot } => {
-                    cx.emit(ComposeSheetEvent::FerrisUndo { slot: slot.clone() });
-                }
-                FerrisBarEvent::TryAgain { slot } => {
-                    cx.emit(ComposeSheetEvent::FerrisTryAgain { slot: slot.clone() });
-                }
-                FerrisBarEvent::ToMail => {
-                    // Focus back to the mail editor.
-                }
-                FerrisBarEvent::DictateRequested => {
-                    cx.emit(ComposeSheetEvent::DictateRequested);
-                }
-            });
+        self._ferris_subscription = Some(cx.subscribe(&self.ferris_bar, |_, _, event, cx| {
+            cx.emit(ComposeSheetEvent::Ferris(event.clone()));
         }));
     }
 
@@ -226,6 +195,11 @@ impl ComposeSheet {
 
     pub fn phase(&self) -> ComposerPhase {
         self.phase
+    }
+
+    /// The addresses in the To field.
+    pub fn to_addresses(&self, cx: &App) -> Vec<String> {
+        self.to.read(cx).all_addresses()
     }
 
     pub fn subject(&self) -> &str {

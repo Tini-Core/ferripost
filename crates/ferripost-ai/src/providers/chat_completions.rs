@@ -129,7 +129,8 @@ impl ChatCompletionsProvider {
     }
 
     fn effort_for(&self, req: &LlmRequest) -> Option<ReasoningEffort> {
-        req.reasoning_effort.or_else(|| self.default_effort())
+        req.reasoning_effort
+            .or_else(|| self.default_effort().filter(|_| !req.allow_thinking))
     }
 
     /// P0 #04: checks the LIVE local_only gate against this profile's
@@ -585,7 +586,11 @@ fn accumulate_stream_part(
             result.text.push_str(delta);
             on_delta(delta);
         }
-        result.reasoning_chars += choice.get("delta").map(reasoning_of).unwrap_or(0);
+        let reasoning = choice.get("delta").map(reasoning_of).unwrap_or(0);
+        if reasoning > 0 {
+            result.reasoning_chars += reasoning;
+            on_delta("");
+        }
         if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
             result.finish_reason = Some(reason.to_owned());
         }

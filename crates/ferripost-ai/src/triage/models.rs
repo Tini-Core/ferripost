@@ -16,7 +16,8 @@ pub trait ChatComplete: Send + Sync {
         cancel: &'a CancellationToken,
     ) -> ServiceFuture<'a, LlmResult>;
 
-    /// Streaming completion; `on_delta` receives each text delta.
+    /// Streaming completion; `on_delta` receives each text delta. An empty
+    /// one says that the model is thinking.
     fn stream<'a>(
         &'a self,
         req: &'a LlmRequest,

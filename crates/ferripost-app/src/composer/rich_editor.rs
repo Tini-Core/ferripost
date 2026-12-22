@@ -119,6 +119,10 @@ pub struct RichEditorView {
     link_popover: bool,
     link_draft: String,
     link_error: bool,
+    /// Ferris is writing here, so typing waits.
+    locked: bool,
+    /// Take the keyboard once the editor is on screen.
+    wants_focus: bool,
 }
 
 impl RichEditorView {
@@ -146,7 +150,36 @@ impl RichEditorView {
             link_popover: false,
             link_draft: String::new(),
             link_error: false,
+            locked: false,
+            wants_focus: false,
         }
+    }
+
+    pub fn set_locked(&mut self, locked: bool) {
+        self.locked = locked;
+    }
+
+    /// Takes the keyboard with the next frame.
+    pub fn request_focus(&mut self, cx: &mut Context<Self>) {
+        self.wants_focus = true;
+        cx.notify();
+    }
+
+    /// Adds a dictated text as its own paragraph.
+    pub fn append_paragraph(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.with_document(
+            |doc| {
+                let end = doc.len_chars();
+                doc.set_cursor(end);
+                let text = text.trim();
+                if doc.to_plain_text().trim().is_empty() {
+                    doc.insert_text(text);
+                } else {
+                    doc.insert_text(&format!("\n\n{text}"));
+                }
+            },
+            cx,
+        );
     }
 
     /// Attaches a spellcheck backend (macOS `NSSpellChecker` / `spellbook`).
@@ -383,7 +416,10 @@ impl RichEditorView {
 }
 
 impl gpui::Render for RichEditorView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.wants_focus) {
+            window.focus(&self.focus);
+        }
         let p = self.env.palette();
         let format = self.doc.current_format();
         let paragraphs = styled_paragraphs(&self.doc, &self.misspelled);
@@ -403,6 +439,9 @@ impl gpui::Render for RichEditorView {
             )
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 let key = &event.keystroke;
+                if this.locked {
+                    return;
+                }
                 // While the link popover is open its URL input owns the
                 // keyboard (typing, Backspace, ⌘V, Enter confirm, Esc cancel).
                 if this.link_popover {

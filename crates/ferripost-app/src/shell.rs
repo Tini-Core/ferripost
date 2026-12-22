@@ -34,10 +34,11 @@ use crate::calendar_ui::{
 use crate::chrome::{CommandBar, DragEnd, PaneDrag, PaneId, Sidebar, ToastQueue, TopBar};
 use crate::composer::{AccountSummary, ComposeSheet, ComposerEnv};
 use crate::keyboard::{
-    ArchiveMail, CalendarState as EscapeCalendarState, ComposerState, DeleteMail, EscapeCascade,
-    EscapeState, EscapeTarget, ForwardMail, GoCalendar, GoFerris, GoInbox, GoTasks, GoWaiting,
-    NewCompose, OpenHelp, OpenOverrideMenu, OpenPalette, OpenSettings, ReplyAllMail, ReplyMail,
-    TextSizeDown, TextSizeReset, TextSizeUp, UndoAction, View as KeyView, resolve_escape,
+    ArchiveMail, CalendarState as EscapeCalendarState, ComposerState, DeleteMail, Dictate,
+    EscapeCascade, EscapeState, EscapeTarget, ForwardMail, GoCalendar, GoFerris, GoInbox, GoTasks,
+    GoWaiting, NewCompose, OpenHelp, OpenOverrideMenu, OpenPalette, OpenSettings, ReplyAllMail,
+    ReplyMail, TextSizeDown, TextSizeReset, TextSizeUp, ToggleFerrisBar, UndoAction,
+    View as KeyView, resolve_escape,
 };
 use crate::lists::{InboxList, TasksList, WaitingList};
 use crate::overlays::{HelpOverlay, OverrideMenu, PaperPalette};
@@ -283,10 +284,10 @@ pub struct Shell {
     pub(crate) threat_checks: std::collections::HashSet<i64>,
     pub(crate) inline_reply_thread: Option<String>,
     pub(crate) inline_reply_account: Option<i64>,
-    pub(crate) inline_reply_subscription: Option<gpui::Subscription>,
-    /// Streaming Ferris assist task & undo snapshot for `WaitingSheet`.
-    pub(crate) waiting_ferris_task: Option<gpui::Task<()>>,
-    pub(crate) waiting_ferris_undo: Option<(i64, String)>,
+    pub(crate) inline_reply_subscription: Option<[gpui::Subscription; 3]>,
+    /// Saves what is being written shortly after the last change.
+    pub(crate) draft_save: Option<gpui::Task<()>>,
+    pub(crate) ferris_writing: Option<crate::app::ferris_writes::FerrisWriting>,
     focused_once: bool,
     inbox_signalled: bool,
     // Chrome.
@@ -301,6 +302,8 @@ pub struct Shell {
     pub(crate) search_task: Option<gpui::Task<()>>,
     pub(crate) dictation_task: Option<gpui::Task<()>>,
     pub(crate) dictation_stop: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Shows the running dictation.
+    pub(crate) dictation_strip: Option<Entity<crate::composer::DictationStrip>>,
     pub(crate) oauth_task: Option<gpui::Task<()>>,
     pub(crate) ferris_task: Option<gpui::Task<()>>,
     pub(crate) event_task: Option<gpui::Task<()>>,
@@ -449,8 +452,8 @@ impl Shell {
             inline_reply_thread: None,
             inline_reply_account: None,
             inline_reply_subscription: None,
-            waiting_ferris_task: None,
-            waiting_ferris_undo: None,
+            ferris_writing: None,
+            draft_save: None,
             focused_once: false,
             inbox_signalled: false,
             top_bar: cx.new(|cx| TopBar::new(theme, mode, language).with_focus(cx)),
@@ -461,6 +464,7 @@ impl Shell {
             search_task: None,
             dictation_task: None,
             dictation_stop: None,
+            dictation_strip: None,
             oauth_task: None,
             ferris_task: None,
             event_task: None,
@@ -596,6 +600,8 @@ impl Shell {
         // An archive or delete still counts when the app quits right after it.
         cx.on_app_quit(|shell, cx| {
             shell.commit_removal(cx);
+            shell.stop_ferris_writing(cx);
+            shell.save_drafts(cx);
             async {}
         })
         .detach();
@@ -678,11 +684,14 @@ impl Shell {
         if self.view(cx) == ShellView::Compose && view != ShellView::Compose {
             self.save_compose_draft(cx);
         }
+        if self.view(cx) == ShellView::Inbox && view != ShellView::Inbox {
+            self.save_inline_reply_draft(cx);
+        }
         if self.view(cx) == ShellView::Settings && view != ShellView::Settings {
             self.settings
                 .update(cx, |settings, _| settings.clear_sensitive_fields());
         }
-        if self.view(cx) == ShellView::Ferris && view != ShellView::Ferris {
+        if self.view(cx) != view {
             self.cancel_dictation(cx);
         }
         self.focused_once = false;
@@ -709,6 +718,9 @@ impl Shell {
     /// onboarding → ferris query → calendar sub-states → compose → settings →
     /// waiting. An open dialog always takes precedence over the view behind.
     fn escape(&mut self, cx: &mut Context<Self>) {
+        if !self.overlay_active(cx) && self.stop_ferris_or_dictation(cx) {
+            return;
+        }
         let ferris_query = !self.ferris_view.read(cx).query().is_empty();
         let composer = if let Some(card) = self.email_sheet.read(cx).reply_card() {
             let editor = card.read(cx).editor();
@@ -1195,13 +1207,19 @@ impl gpui::Render for Shell {
                 this.new_compose(cx);
             }))
             .on_action(cx.listener(|this, _: &ReplyMail, _, cx| {
-                this.compose_from_thread(Some(crate::composer::ReplyScope::Sender), cx);
+                this.open_inline_reply(crate::composer::ReplyMode::Reply, cx);
             }))
             .on_action(cx.listener(|this, _: &ReplyAllMail, _, cx| {
-                this.compose_from_thread(Some(crate::composer::ReplyScope::All), cx);
+                this.open_inline_reply(crate::composer::ReplyMode::ReplyAll, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFerrisBar, _, cx| {
+                this.focus_ferris_note(cx);
+            }))
+            .on_action(cx.listener(|this, _: &Dictate, _, cx| {
+                this.dictate_mail(cx);
             }))
             .on_action(cx.listener(|this, _: &ForwardMail, _, cx| {
-                this.compose_from_thread(None, cx);
+                this.forward_thread(cx);
             }))
             .on_action(cx.listener(|this, _: &ArchiveMail, _, cx| {
                 if let Some(key) = this.inbox_selection(cx) {

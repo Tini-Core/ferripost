@@ -415,7 +415,7 @@ impl Shell {
         wizard.update(cx, |w, cx| w.set_train_progress(id, 10, cx));
         let work = cx
             .background_executor()
-            .spawn(async move { train(&db, id) });
+            .spawn(async move { train_account_style(&db, id) });
         cx.spawn(async move |_, cx| {
             let count = work.await;
             let _ = wizard.update(cx, |w, cx| {
@@ -434,99 +434,8 @@ impl Shell {
     }
 }
 
-fn features(samples: &[String]) -> serde_json::Value {
-    let words = samples
-        .iter()
-        .map(|s| s.split_whitespace().count())
-        .sum::<usize>()
-        / samples.len();
-    let common = |options: &[&'static str]| {
-        options
-            .iter()
-            .copied()
-            .filter(|phrase| {
-                samples
-                    .iter()
-                    .filter(|sample| {
-                        sample.lines().any(|line| {
-                            line.trim()
-                                .strip_prefix(phrase)
-                                .is_some_and(|s| s.is_empty() || s.starts_with([' ', ',', '!']))
-                        })
-                    })
-                    .count()
-                    * 3
-                    >= samples.len()
-            })
-            .take(6)
-            .collect::<Vec<_>>()
-    };
-    let greetings = common(&[
-        "Hallo",
-        "Hi",
-        "Hello",
-        "Dear",
-        "Guten Tag",
-        "Sehr geehrte",
-        "Hey",
-    ]);
-    let closings = common(&[
-        "Viele Grüße",
-        "Beste Grüße",
-        "Mit freundlichen Grüßen",
-        "Best regards",
-        "Thanks",
-        "Best",
-        "Cheers",
-    ]);
-    let formality = ferripost_ai::drafts::detect_formality(samples).as_str();
-    let mut languages = Vec::new();
-    if formality != "unknown" || greetings.contains(&"Hallo") {
-        languages.push("de");
-    }
-    if greetings.contains(&"Hello")
-        || greetings.contains(&"Dear")
-        || closings.contains(&"Best regards")
-    {
-        languages.push("en");
-    }
-    serde_json::json!({"languages":languages,"formality":formality,"greetings":greetings,"closings":closings,"style_notes":[format!("Average reply length: {words} words.")]})
-}
-
 pub(super) fn train_account_style(db: &DbHandle, id: i64) -> Option<usize> {
-    train(db, id)
-}
-
-fn train(db: &DbHandle, id: i64) -> Option<usize> {
-    let samples=db.read(|conn|{
-        let mut stmt=conn.prepare("SELECT substr(b.text_plain,1,4000) FROM messages m
-          JOIN folders f ON m.folder_id=f.id JOIN message_bodies b ON m.id=b.message_id
-          JOIN accounts a ON m.account_id=a.id WHERE a.id=?1 AND a.ai_enabled=1 AND f.special_use='\\Sent'
-          AND length(b.text_plain)>40 AND NOT EXISTS(SELECT 1 FROM message_security s WHERE s.message_id=m.id AND s.encrypted=1)
-          ORDER BY m.date DESC LIMIT 50")?;
-        stmt.query_map([id],|row|row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()
-    }).ok()?.into_iter().map(|body|crate::reader::split_text_quote(&body).0).filter(|s|s.split_whitespace().count()>=5).collect::<Vec<_>>();
-    if samples.is_empty() {
-        return None;
-    }
-    let count = samples.len();
-    let profile = features(&samples).to_string();
-    let meta =
-        serde_json::json!({"replies":count,"updatedAt":chrono::Local::now().timestamp_millis()})
-            .to_string();
-    db.write(|tx| {
-        if !tx.query_row("SELECT ai_enabled FROM accounts WHERE id=?1", [id], |r| {
-            r.get::<_, bool>(0)
-        })? {
-            return Err(rusqlite::Error::InvalidQuery);
-        }
-        repos::set_setting(tx, &format!("ai.styleProfile.{id}"), &profile)
-            .map_err(ferripost_db::DbError::into_rusqlite)?;
-        repos::set_setting(tx, &format!("ai.styleMeta.{id}"), &meta)
-            .map_err(ferripost_db::DbError::into_rusqlite)
-    })
-    .ok()?;
-    Some(count)
+    ferripost_ai::drafts::learn_profile(db, id).ok().flatten()
 }
 
 #[cfg(test)]
@@ -538,14 +447,6 @@ mod tests {
         assert!(!valid_endpoint("https://example.test", true));
         assert!(!valid_endpoint("https://example.test/?q=1", false));
         assert!(!valid_endpoint("http://example.test", false));
-    }
-    #[test]
-    fn features_keep_only_aggregate_data() {
-        let profile =
-            features(&["Hallo Example,\nwie geht es dir heute?\nViele Grüße\nExample".into()]);
-        assert_eq!(profile["formality"], "du");
-        assert_eq!(profile["greetings"][0], "Hallo");
-        assert!(!profile.to_string().contains("Example"));
     }
 }
 
@@ -797,7 +698,7 @@ mod integration {
             )
         })
         .expect("seed body");
-        assert_eq!(train(&db, id), None);
+        assert_eq!(train_account_style(&db, id), None);
         db.write(|tx| {
             tx.execute(
                 "UPDATE folders SET special_use='\\Sent' WHERE id=?1",
@@ -805,10 +706,10 @@ mod integration {
             )
         })
         .expect("mark as sent");
-        assert_eq!(train(&db, id), Some(1));
+        assert_eq!(train_account_style(&db, id), Some(1));
         db.write(|tx| tx.execute("UPDATE accounts SET ai_enabled=0 WHERE id=?1", [id]))
             .expect("disable AI");
-        assert_eq!(train(&db, id), None);
+        assert_eq!(train_account_style(&db, id), None);
     }
 
     #[tokio::test]

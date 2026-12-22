@@ -7,7 +7,7 @@
 //! loopback HTTP, respect local-only mode and set explicit timeouts. Keep API
 //! keys in [`zeroize::Zeroizing`] and out of Debug output.
 
-use ferripost_core::{AccountId, DraftId, MessageId, ServiceFuture, ThreadKey};
+use ferripost_core::{AccountId, MessageId, ServiceFuture};
 
 pub mod apple_fm;
 pub mod budget;
@@ -37,9 +37,6 @@ pub trait EmbeddingService: Send + Sync {
 }
 pub trait AppleFmClient: AiProvider {
     fn available(&self) -> ServiceFuture<'_, bool>;
-}
-pub trait DraftService: Send + Sync {
-    fn draft(&self, thread: ThreadKey, instructions: String) -> ServiceFuture<'_, DraftId>;
 }
 pub trait ChatService: Send + Sync {
     fn ask(&self, account: AccountId, prompt: String) -> ServiceFuture<'_, String>;

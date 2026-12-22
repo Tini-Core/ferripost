@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ferripost_ai::budget::{BudgetEnforcer, DAILY_BUDGET_KEY, today_key, usage_summary};
 use ferripost_ai::chat::ChatEngine;
-use ferripost_ai::drafts::{DraftEngine, DraftInput, DraftServiceImpl, ThreadMessage};
+use ferripost_ai::drafts::{DraftEngine, DraftRequest, DraftTask};
 use ferripost_ai::embeddings::{EMBEDDING_DIMENSIONS, EmbeddingBackend, EmbeddingIndexer};
 use ferripost_ai::providers::registry::{ProfileInput, ProfilePatch, ProfileRegistry};
 use ferripost_ai::providers::{
@@ -223,46 +223,40 @@ async fn p0_1_chat_drafts_triage_embeddings_never_dispatch_protected_mail_to_rem
 
             // 2. Drafts (remote target): MUST deny and make 0 calls to backend.
             let draft_backend = Arc::new(RecordingChat::new());
-            let draft_engine = Arc::new(
-                DraftEngine::new(draft_backend.clone(), "m")
-                    .with_ai_policy(AiPolicyGate::new(if policy == "off" {
-                        AiPolicy::Off
-                    } else {
-                        AiPolicy::Local
-                    }))
-                    .with_target_locality(TargetLocality::Remote),
+            let draft_engine = DraftEngine::new(
+                Arc::clone(&db),
+                ResolvedTask {
+                    profile: remote_profile(),
+                    model: "m".to_owned(),
+                    client: draft_backend.clone(),
+                },
+                AiPolicyGate::new(if policy == "off" {
+                    AiPolicy::Off
+                } else {
+                    AiPolicy::Local
+                }),
+                Arc::new(|_, _, _| Vec::new()),
             );
-            let draft_service = DraftServiceImpl::new(Arc::clone(&db), Arc::clone(&draft_engine));
-            let res = draft_service
-                .draft_reply_for_thread(&thread_key, "Reply briefly", &cancel)
-                .await;
-            assert!(
-                matches!(res, Err(AppError::PolicyDenied)),
-                "drafts must deny policy={policy} encrypted={encrypted} sig={signature:?}"
-            );
+            for task in [
+                DraftTask::Reply {
+                    thread_key: thread_key.0.clone(),
+                },
+                DraftTask::FollowUp {
+                    message_id: message_id.0.get(),
+                },
+            ] {
+                let request = DraftRequest {
+                    task,
+                    note: "Reply briefly".to_owned(),
+                    draft: String::new(),
+                };
+                let res = draft_engine.write(&request, &mut |_| {}, &cancel).await;
+                assert!(
+                    matches!(res, Err(AppError::PolicyDenied)),
+                    "drafts must deny policy={policy} encrypted={encrypted} sig={signature:?}"
+                );
+            }
             assert_eq!(draft_backend.call_count(), 0, "drafts sent 0 calls");
-
-            // Direct DraftEngine::draft_nudge with encrypted thread also denies.
-            let nudge_input = DraftInput {
-                thread: vec![ThreadMessage {
-                    from_name: Some("Alice".into()),
-                    from_addr: Some("alice@example.invalid".into()),
-                    date: Some(2000),
-                    body: "secret".into(),
-                    own: false,
-                    protection: if encrypted {
-                        ProtectedMailClass::Encrypted
-                    } else {
-                        ProtectedMailClass::SignedOnly
-                    },
-                }],
-                ..DraftInput::default()
-            };
-            let res = draft_engine
-                .draft_nudge(&nudge_input, &mut |_| {}, &cancel)
-                .await;
-            assert!(matches!(res, Err(AppError::PolicyDenied)));
-            assert_eq!(draft_backend.call_count(), 0);
 
             // 3. Triage (remote model): MUST deny and make 0 calls to backend.
             let triage_backend = Arc::new(RecordingChat::new());

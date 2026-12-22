@@ -19,9 +19,6 @@ row_ids!(
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ThreadKey(pub String);
-/// Migration 015 keys drafts by thread, not by an integer row ID.
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct DraftId(pub ThreadKey);
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct EmailAddress(String);
 

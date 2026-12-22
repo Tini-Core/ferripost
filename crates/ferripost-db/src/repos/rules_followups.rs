@@ -258,7 +258,8 @@ pub fn dismiss_followup(db: &Connection, message_id: i64) -> Result<bool> {
 /// Cache a nudge draft on the followup (generate once, show on next open).
 pub fn cache_nudge_draft(db: &Connection, message_id: i64, draft: &str) -> Result<()> {
     db.execute(
-        "UPDATE followups SET nudge_draft = ?1 WHERE message_id = ?2",
+        "UPDATE followups SET nudge_draft = ?1
+          WHERE message_id = ?2 AND coalesce(nudge_draft, '') <> ?1",
         params![draft, message_id],
     )?;
     Ok(())

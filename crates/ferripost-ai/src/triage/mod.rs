@@ -11,7 +11,7 @@
 
 pub mod decision;
 mod engine;
-mod input;
+pub(crate) mod input;
 mod json;
 pub mod models;
 mod store;

@@ -14,7 +14,7 @@ use crate::chrome::folder_tree::{
     AccountEntry as TreeAccount, FolderEntry, FolderRole, UnifiedTarget,
 };
 use crate::chrome::sidebar::SidebarEvent;
-use crate::composer::ReplyScope;
+use crate::composer::{ReplyMode, RichDocument};
 use crate::lists::Mbox;
 use crate::lists::account_filter::AccountFilterEvent;
 use crate::lists::inbox_list::{InboxActionEvent, RowAction};
@@ -25,6 +25,8 @@ use crate::reader::{TaskItem, TaskSyncState, WaitingItem, WaitingSheetEvent};
 use crate::settings_ui::rows::SettingsPageId;
 use crate::shell::{LIST, RAIL, Shell, ShellView};
 use crate::views::ReportProblemEvent;
+
+use super::ferris_writes::Desk;
 
 fn address_domain(address: &str) -> &str {
     address
@@ -74,22 +76,15 @@ impl Shell {
         cx.subscribe(&self.command_bar, |shell, _, action: &CmdAction, cx| {
             let selected = shell.inbox_list.read(cx).selected_key.clone();
             match action {
-                CmdAction::Reply => {
-                    shell.compose_from_thread(Some(ReplyScope::Sender), cx);
-                }
-                CmdAction::ReplyAll => {
-                    shell.compose_from_thread(Some(ReplyScope::All), cx);
-                }
+                CmdAction::Reply => shell.open_inline_reply(ReplyMode::Reply, cx),
+                CmdAction::ReplyAll => shell.open_inline_reply(ReplyMode::ReplyAll, cx),
                 CmdAction::Forward => {
-                    shell.compose_from_thread(None, cx);
+                    shell.forward_thread(cx);
                 }
                 CmdAction::ScheduleMeeting => {
                     shell.schedule_meeting_from_thread(cx);
                 }
-                CmdAction::Dictate => {
-                    shell.new_compose(cx);
-                    shell.toggle_compose_dictation(cx);
-                }
+                CmdAction::Dictate => shell.dictate_mail(cx),
                 CmdAction::File => {
                     if let Some(key) = selected {
                         shell.archive_thread(&key, cx);
@@ -359,6 +354,9 @@ impl Shell {
     // ------------------------------------------------------------------
 
     fn connect_waiting(&mut self, cx: &mut Context<Self>) {
+        let editor = self.waiting_sheet.read(cx).editor();
+        cx.observe(&editor, |shell, _, cx| shell.schedule_draft_save(cx))
+            .detach();
         cx.subscribe(
             &self.waiting_list,
             |shell, _, event: &WaitingListEvent, cx| match event {
@@ -376,15 +374,10 @@ impl Shell {
                     body_html,
                 } => shell.send_waiting_nudge(*message_id, body_text, body_html, cx),
                 WaitingSheetEvent::StopWaiting(id) => shell.stop_waiting_followup(*id, cx),
-                WaitingSheetEvent::SaveDraft { message_id, body } => {
-                    let id = *message_id;
-                    let body = body.clone();
-                    let _ = shell.services.db().write(move |tx| {
-                        repos::cache_nudge_draft(tx, id, &body).map_err(DbError::into_rusqlite)
-                    });
+                WaitingSheetEvent::DictateRequested => shell.dictate_mail(cx),
+                WaitingSheetEvent::Ferris(event) => {
+                    shell.handle_ferris_bar(Desk::FollowUp, event, cx);
                 }
-                WaitingSheetEvent::DictateRequested => shell.toggle_waiting_dictation(cx),
-                WaitingSheetEvent::Ferris(ev) => shell.handle_waiting_ferris_event(ev.clone(), cx),
             },
         )
         .detach();
@@ -415,6 +408,12 @@ impl Shell {
             list.selected_id = Some(id.to_owned());
             cx.notify();
         });
+        let shown = self.waiting_sheet.read(cx).current_item();
+        let is_shown = shown.is_some_and(|item| item.message_id == message_id);
+        if !is_shown {
+            self.stop_ferris_writing(cx);
+            self.keep_follow_up_draft(cx);
+        }
         let db = self.services.db().clone();
         let now_ms = chrono::Local::now().timestamp_millis();
         let today = chrono::Local::now().date_naive();
@@ -512,15 +511,12 @@ impl Shell {
         };
         self.waiting_sheet.update(cx, |sheet, cx| {
             sheet.set_item(Some(item), cx);
-            if let Some(draft_text) = draft {
-                let editor = sheet.editor();
-                editor.update(cx, |ed, cx| {
-                    ed.set_document(
-                        crate::composer::RichDocument::from_plain_text(&draft_text),
-                        cx,
-                    );
-                });
-                sheet.sync_ferris_has_text(cx);
+            // A refresh of the shown item leaves alone what is being written.
+            if !is_shown {
+                let draft = RichDocument::from_plain_text(draft.as_deref().unwrap_or_default());
+                sheet
+                    .editor()
+                    .update(cx, |editor, cx| editor.set_document(draft, cx));
             }
         });
     }

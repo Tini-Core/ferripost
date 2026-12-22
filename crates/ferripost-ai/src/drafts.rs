@@ -1,604 +1,776 @@
-//! AI mail drafts.
+//! Ferris writes: replies, follow-ups and new mail, streamed into the editor.
 //!
-//! Streaming replies, follow-ups and new drafts support cancellation, subject
-//! parsing, signature removal and German formality detection. Wrap all sent
-//! examples with [`crate::untrusted::wrap_untrusted`]. Free-time suggestions
-//! expose only start and end times.
+//! The model gets the conversation, how the user writes (learned from sent
+//! mail), the user's own instructions and, when the mail asks for an
+//! appointment, free times. Everything other people wrote is wrapped with
+//! [`crate::untrusted`]. Nothing is ever sent from here.
 
-use ferripost_core::{
-    AiPolicy, AiPolicyGate, AppError, DispatchContext, DraftId, ProtectedMailClass, ServiceFuture,
-    TargetLocality, ThreadKey, is_ai_dispatch_allowed,
-};
-use ferripost_db::DbHandle;
-use ferripost_db::repos::drafts_outbox;
-use rusqlite::{OptionalExtension, params};
 use std::sync::Arc;
+
+use ferripost_core::{AiPolicyGate, AppError, ProtectedMailClass, is_ai_dispatch_allowed};
+use ferripost_db::repos::{get_setting, html_to_text};
+use ferripost_db::{DbError, DbHandle};
+use jiff::tz::TimeZone;
+use rusqlite::{Connection, OptionalExtension};
 use tokio_util::sync::CancellationToken;
 
-use crate::events::FreeBusySlot;
-use crate::providers::{LlmRequest, message_protection_class};
+use crate::providers::{LlmRequest, ProfilePreset, message_protection_class};
 use crate::tasks::ResolvedTask;
-use crate::triage::models::ChatComplete;
-use crate::triage::pgp_ai_policy;
+use crate::triage::input::local_stamp;
 use crate::untrusted::{
     UNTRUSTED_SYSTEM_NOTE, sanitize_untrusted, sanitize_untrusted_line, wrap_untrusted,
 };
 
-/// One message of a thread for the draft context.
-#[derive(Clone, Debug)]
-pub struct ThreadMessage {
-    pub from_name: Option<String>,
-    pub from_addr: Option<String>,
-    /// Milliseconds timestamp.
-    pub date: Option<i64>,
-    pub body: String,
-    /// True when the account owner wrote this message.
-    pub own: bool,
-    /// Protection class of this message (loaded from `message_security`).
-    pub protection: ProtectedMailClass,
+mod availability;
+mod protocol;
+mod style;
+
+pub use availability::BusyTimes;
+pub use style::{Formality, StyleProfile, detect_formality, learn_profile, stored_profile};
+
+use protocol::{SignatureFilter, SubjectParser, TextKind, request_prompt};
+use style::MailAccess;
+
+/// Messages of a conversation the model gets to see.
+const THREAD_MESSAGES: i64 = 10;
+const BODY_CHARS: usize = 1500;
+/// Room for the reasoning of a local model plus the answer.
+const THINKING_MAX_TOKENS: u32 = 8000;
+
+const BASE_STYLE_RULES: &str = "- No bullet points or list markers, no dashes (– or —) and no \
+    semicolons: write in complete sentences and normal paragraphs.";
+
+/// What Ferris writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DraftTask {
+    Reply {
+        thread_key: String,
+    },
+    /// A reminder about sent mail that got no answer.
+    FollowUp {
+        message_id: i64,
+    },
+    New {
+        account_id: i64,
+        to: Vec<String>,
+        subject: String,
+    },
 }
 
-/// Input for a reply draft.
-#[derive(Clone, Debug)]
-pub struct DraftInput {
-    pub thread: Vec<ThreadMessage>,
-    /// Earlier SENT mails of the user as style examples (untrusted!).
-    pub sent_examples: Vec<String>,
-    /// Most restrictive protection class among `sent_examples`.
-    pub sent_examples_class: ProtectedMailClass,
-    pub instructions: String,
-    /// Optional free-time slots (start/end only).
-    pub free_slots: Vec<FreeBusySlot>,
-    pub account_name: Option<String>,
-    /// A separate signature is configured: the model writes no sign-off.
-    pub signature_configured: bool,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DraftRequest {
+    pub task: DraftTask,
+    /// The note from the Ferris bar. Only the model reads it.
+    pub note: String,
+    /// What is in the editor already.
+    pub draft: String,
 }
 
-impl Default for DraftInput {
-    fn default() -> Self {
-        Self {
-            thread: Vec::new(),
-            sent_examples: Vec::new(),
-            sent_examples_class: ProtectedMailClass::Plain,
-            instructions: String::new(),
-            free_slots: Vec::new(),
-            account_name: None,
-            signature_configured: false,
-        }
-    }
+/// What arrives while Ferris writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DraftEvent {
+    /// A local model is thinking before it writes.
+    Thinking,
+    /// A subject for new mail that has none yet.
+    Subject(String),
+    Text(String),
 }
 
-impl DraftInput {
-    /// Most restrictive protection class across the thread and style examples.
-    pub fn protection_class(&self) -> ProtectedMailClass {
-        let mut classes: Vec<ProtectedMailClass> =
-            self.thread.iter().map(|m| m.protection).collect();
-        if !self.sent_examples.is_empty() {
-            classes.push(self.sent_examples_class);
-        }
-        if classes.is_empty() {
-            ProtectedMailClass::Plain
-        } else {
-            ProtectedMailClass::most_restrictive_of(&classes)
-        }
-    }
+/// A finished prompt with the rules for reading the answer.
+#[derive(Debug)]
+struct Prompt {
+    system: String,
+    user: String,
+    temperature: f32,
+    max_tokens: u32,
+    /// Content of this class is in the prompt.
+    protection: ProtectedMailClass,
+    /// The configured signature, which the model must not write.
+    signature: Option<String>,
+    wants_subject: bool,
 }
 
-/// The parsed draft header.
-#[derive(Clone, Debug, PartialEq)]
-pub struct DraftHeader {
-    pub subject: Option<String>,
-    pub body: String,
-}
-
-/// Parses the draft protocol: an optional `SUBJECT:` first line and an
-/// optional `---` separator line before the body.
-pub fn parse_draft_header(text: &str) -> DraftHeader {
-    let mut lines = text.lines();
-    let Some(first) = lines.next() else {
-        return DraftHeader {
-            subject: None,
-            body: String::new(),
-        };
-    };
-    let mut subject = None;
-    let mut rest: Vec<&str> = Vec::new();
-    if let Some(raw) = first.strip_prefix("SUBJECT:") {
-        let value = raw.trim();
-        if !value.is_empty() {
-            subject = Some(value.chars().take(300).collect());
-        }
-        // Optional --- separator line.
-        let remaining: Vec<&str> = lines.collect();
-        if remaining.first().map(|l| l.trim()) == Some("---") {
-            rest.extend(remaining.iter().skip(1).copied());
-        } else {
-            rest.extend(remaining);
-        }
-    } else {
-        rest.push(first);
-        rest.extend(lines);
-    }
-    // A leading --- separator without a SUBJECT line is also accepted.
-    if subject.is_none() && rest.first().map(|l| l.trim()) == Some("---") {
-        rest.remove(0);
-    }
-    DraftHeader {
-        subject,
-        body: rest.join("\n").trim().to_owned(),
-    }
-}
-
-/// Lines that look like a signature closing.
-fn is_closing_line(line: &str) -> bool {
-    let lower = line.to_lowercase();
-    let closings = [
-        "mit freundlichen grüßen",
-        "viele grüße",
-        "liebe grüße",
-        "best regards",
-        "kind regards",
-        "many thanks",
-        "danke und gruß",
-        "herzliche grüße",
-        "beste grüße",
-    ];
-    closings.iter().any(|c| lower.contains(c))
-}
-
-/// Lines that look like signature contact data.
-fn is_contact_line(line: &str) -> bool {
-    line.contains('@')
-        || line.contains("http")
-        || line.contains("Tel")
-        || line.contains("Telefon")
-        || line.contains("Mobil")
-        || line.contains("Fax")
-        || line.contains("www.")
-        || line.contains("+49")
-        || line.contains("+43")
-        || line.contains("+41")
-}
-
-/// Strips a signature tail from generated draft text. The tail is searched
-/// in a rolling window of the last [`SIGNATURE_WINDOW`] lines:
-/// 1. a `--` separator line inside the window starts the tail,
-/// 2. the last closing line (="Mit freundlichen Grüßen" etc.) starts the
-///    tail when every line after it is signature-ish (empty, contact data,
-///    or a short line without terminal punctuation) and at least one such
-///    line follows,
-/// 3. otherwise a trailing run of >= 2 contact lines starts the tail.
-pub const SIGNATURE_WINDOW: usize = 13;
-
-pub fn strip_signature_tail(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    if lines.len() <= 1 {
-        return text.to_owned();
-    }
-    let window_start = lines.len().saturating_sub(SIGNATURE_WINDOW);
-
-    // 1. "--" separator inside the window.
-    for i in window_start..lines.len() {
-        if lines[i].trim() == "--" {
-            return lines[..i].join("\n").trim_end().to_owned();
-        }
-    }
-
-    // Signature-ish trailing line: empty, contact data, or a short line
-    // without terminal punctuation (names, organisations).
-    let signature_ish = |line: &str| {
-        let trimmed = line.trim();
-        trimmed.is_empty()
-            || is_contact_line(trimmed)
-            || (trimmed.chars().count() < 60 && !trimmed.ends_with(['.', '!', '?']))
-    };
-
-    // 2. Last closing line with only signature-ish lines after it.
-    let mut closing_idx = None;
-    for i in (window_start..lines.len()).rev() {
-        if is_closing_line(lines[i].trim()) {
-            closing_idx = Some(i);
-            break;
-        }
-    }
-    if let Some(i) = closing_idx {
-        let after = &lines[i + 1..];
-        let meaningful_after = after.iter().filter(|l| !l.trim().is_empty()).count();
-        if meaningful_after >= 1 && after.iter().all(|l| signature_ish(l)) {
-            return lines[..i].join("\n").trim_end().to_owned();
-        }
-    }
-
-    // 3. Trailing run of >= 2 contact lines.
-    let mut run_start = lines.len();
-    while run_start > window_start {
-        let line = lines[run_start - 1].trim();
-        if line.is_empty() {
-            run_start -= 1;
-            continue;
-        }
-        if is_contact_line(line) {
-            run_start -= 1;
-            continue;
-        }
-        break;
-    }
-    let run_len = lines.len() - run_start;
-    let meaningful = lines[run_start..]
-        .iter()
-        .filter(|l| !l.trim().is_empty())
-        .count();
-    if run_len > 0 && meaningful >= 2 {
-        return lines[..run_start].join("\n").trim_end().to_owned();
-    }
-    text.to_owned()
-}
-
-/// German address formality.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Formality {
-    Du,
-    Sie,
-    Unknown,
-}
-
-/// Detects the du/Sie formality from the user's earlier Sent mails: du-words
-/// vs (capitalized) Sie-words; the majority wins.
-pub fn detect_formality(sent_examples: &[String]) -> Formality {
-    let du_words =
-        regex::Regex::new(r"(?i)\b(du|dein\w*|dich|dir|deine\w*|euch|euer\w*)\b").expect("regex");
-    // Sie-words are capitalized in German; match case-sensitively.
-    let sie_words =
-        regex::Regex::new(r"\b(Sie|Ihnen|Ihre\w*|Ihrer\w*|Ihren\w*|Ihrem\w*)\b").expect("regex");
-    let mut du = 0usize;
-    let mut sie = 0usize;
-    for example in sent_examples {
-        du += du_words.find_iter(example).count();
-        sie += sie_words.find_iter(example).count();
-    }
-    if du == 0 && sie == 0 {
-        Formality::Unknown
-    } else if du > sie {
-        Formality::Du
-    } else if sie > du {
-        Formality::Sie
-    } else {
-        Formality::Unknown
-    }
-}
-
-impl Formality {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Du => "du",
-            Self::Sie => "Sie",
-            Self::Unknown => "unknown",
-        }
-    }
-}
-
-/// The draft engine: builds prompts and streams completions.
 pub struct DraftEngine {
-    chat: Arc<dyn ChatComplete>,
-    model: String,
-    ai_policy: AiPolicyGate,
-    target_locality: TargetLocality,
+    db: Arc<DbHandle>,
+    task: ResolvedTask,
+    policy: AiPolicyGate,
+    busy: Arc<BusyTimes>,
 }
 
 impl DraftEngine {
-    pub fn new(chat: Arc<dyn ChatComplete>, model: &str) -> Self {
+    /// `busy` answers when the user is busy; it is only asked when a mail
+    /// wants an appointment.
+    pub fn new(
+        db: Arc<DbHandle>,
+        task: ResolvedTask,
+        policy: AiPolicyGate,
+        busy: Arc<BusyTimes>,
+    ) -> Self {
         Self {
-            chat,
-            model: model.to_owned(),
-            ai_policy: AiPolicyGate::new(AiPolicy::Local),
-            target_locality: TargetLocality::Remote,
+            db,
+            task,
+            policy,
+            busy,
         }
     }
 
-    /// The engine for the writing model from the settings.
-    pub fn for_task(task: &ResolvedTask, policy: AiPolicyGate) -> Self {
-        Self::new(Arc::clone(&task.client), &task.model)
-            .with_ai_policy(policy)
-            .with_target_locality(task.context(ProtectedMailClass::Plain).locality)
-    }
-
-    pub fn with_ai_policy(mut self, gate: AiPolicyGate) -> Self {
-        self.ai_policy = gate;
-        self
-    }
-
-    pub fn with_target_locality(mut self, locality: TargetLocality) -> Self {
-        self.target_locality = locality;
-        self
-    }
-
-    fn dispatch_context(&self, class: ProtectedMailClass) -> Result<DispatchContext, AppError> {
-        let ctx = DispatchContext::new(class, self.target_locality);
-        if !is_ai_dispatch_allowed(self.ai_policy.current(), ctx.class, ctx.locality) {
+    /// Writes the text and reports it piece by piece.
+    pub async fn write(
+        &self,
+        request: &DraftRequest,
+        on_event: &mut (dyn FnMut(DraftEvent) + Send),
+        cancel: &CancellationToken,
+    ) -> Result<(), AppError> {
+        let prompt = self.prompt(request)?;
+        let context = self.task.context(prompt.protection);
+        if !is_ai_dispatch_allowed(self.policy.current(), context.class, context.locality) {
             return Err(AppError::PolicyDenied);
         }
-        Ok(ctx)
-    }
+        let thinking = self.thinking_allowed()?;
+        let mut llm = LlmRequest::single(&self.task.model, &prompt.system, &prompt.user);
+        llm.temperature = Some(prompt.temperature);
+        llm.max_tokens = Some(prompt.max_tokens);
+        if thinking {
+            llm.max_tokens = Some(THINKING_MAX_TOKENS);
+            llm.allow_thinking = true;
+        }
 
-    /// Builds the reply prompt. EVERY Sent example is wrapped individually.
-    pub fn reply_prompt(&self, input: &DraftInput) -> String {
-        let mut prompt = String::new();
-        prompt.push_str(UNTRUSTED_SYSTEM_NOTE);
-        prompt.push_str(
-            "\n\nWrite a reply to the wrapped thread in the language of the last foreign message. ",
-        );
-        if input.signature_configured {
-            prompt.push_str("A separate signature is configured: end right after the last sentence of content; write NO sign-off, NO name, NO signature. ");
-        }
-        let formality = detect_formality(&input.sent_examples);
-        prompt.push_str(&format!("\nFormality: {}", formality.as_str()));
-        if let Some(name) = &input.account_name {
-            prompt.push_str(&format!(
-                "\nAccount owner: {}",
-                sanitize_untrusted_line(name, 120)
-            ));
-        }
-        if !input.instructions.trim().is_empty() {
-            prompt.push_str(&format!(
-                "\nInstructions: {}",
-                sanitize_untrusted_line(&input.instructions, 500)
-            ));
-        }
-        if !input.free_slots.is_empty() {
-            prompt.push_str(&crate::events::free_busy_block(&input.free_slots));
-        }
-        // The thread is wrapped as ONE untrusted block.
-        prompt.push_str("\n\nThread:\n");
-        prompt.push_str(&wrap_untrusted("THREAD", &prompt_thread_body(input)));
-        if !input.sent_examples.is_empty() {
-            prompt.push_str("\n\nStyle examples from the user (earlier sent emails):\n");
-            for (i, example) in input.sent_examples.iter().enumerate() {
-                // SEC: every example is wrapped — no unescaped Sent content.
-                prompt.push_str(&format!(
-                    "Example {}:\n{}\n\n",
-                    i + 1,
-                    wrap_untrusted("MAIL", &sanitize_untrusted(example, 1500))
-                ));
-            }
-        }
-        prompt.push_str("\nReply with the draft only. Start with 'SUBJECT: <subject>' then '---' then the body.");
-        prompt
-    }
-
-    /// Streams a reply draft; `on_delta` receives text as it arrives.
-    /// Mid-stream cancellation aborts immediately.
-    pub async fn draft_reply(
-        &self,
-        input: &DraftInput,
-        on_delta: &mut (dyn FnMut(&str) + Send),
-        cancel: &CancellationToken,
-    ) -> Result<String, AppError> {
-        let ctx = self.dispatch_context(input.protection_class())?;
-        let prompt = self.reply_prompt(input);
-        let req = LlmRequest::single(&self.model, "You are Ferripost's draft assistant.", &prompt);
-        let result = self.chat.stream(&req, ctx, on_delta, cancel).await?;
-        let header = parse_draft_header(&result.text);
-        let body = strip_signature_tail(&header.body);
-        Ok(match header.subject {
-            Some(subject) => format!("SUBJECT: {subject}\n---\n{body}"),
-            None => body,
-        })
-    }
-
-    /// Streams a nudge draft (a polite follow-up to the user's own sent mail).
-    pub async fn draft_nudge(
-        &self,
-        input: &DraftInput,
-        on_delta: &mut (dyn FnMut(&str) + Send),
-        cancel: &CancellationToken,
-    ) -> Result<String, AppError> {
-        let ctx = self.dispatch_context(input.protection_class())?;
-        let mut nudge = input.clone();
-        nudge.instructions = format!(
-            "Polite follow-up, no pressure, 2-4 sentences, the language of the original mail. {}",
-            input.instructions
-        );
-        let prompt = self.reply_prompt(&nudge);
-        let req = LlmRequest::single(&self.model, "You are Ferripost's draft assistant.", &prompt);
-        let result = self.chat.stream(&req, ctx, on_delta, cancel).await?;
-        Ok(strip_signature_tail(&parse_draft_header(&result.text).body))
-    }
-
-    /// Streams a new-mail draft (no thread).
-    pub async fn draft_new(
-        &self,
-        instructions: &str,
-        sent_examples: &[String],
-        on_delta: &mut (dyn FnMut(&str) + Send),
-        cancel: &CancellationToken,
-    ) -> Result<String, AppError> {
-        let input = DraftInput {
-            instructions: instructions.to_owned(),
-            sent_examples: sent_examples.to_vec(),
-            ..DraftInput::default()
+        let mut output = Output {
+            on_event,
+            subject: prompt.wants_subject.then(SubjectParser::default),
+            signature: prompt.signature.map(SignatureFilter::new),
+            wrote: false,
         };
-        let ctx = self.dispatch_context(input.protection_class())?;
-        let prompt = self.reply_prompt(&input);
-        let req = LlmRequest::single(&self.model, "You are Ferripost's draft assistant.", &prompt);
-        let result = self.chat.stream(&req, ctx, on_delta, cancel).await?;
-        let header = parse_draft_header(&result.text);
-        let body = strip_signature_tail(&header.body);
-        Ok(match header.subject {
-            Some(subject) => format!("SUBJECT: {subject}\n---\n{body}"),
-            None => body,
-        })
-    }
-}
-
-/// The thread body alone (for the wrapped block).
-fn prompt_thread_body(input: &DraftInput) -> String {
-    input
-        .thread
-        .iter()
-        .map(|m| {
-            format!(
-                "--- {} ---\n{}",
-                sanitize_untrusted_line(
-                    m.from_name
-                        .as_deref()
-                        .or(m.from_addr.as_deref())
-                        .unwrap_or("?"),
-                    120
-                ),
-                sanitize_untrusted(&m.body, 1500)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// Draft service: generates a reply draft for a thread and stores it.
-pub struct DraftServiceImpl {
-    db: Arc<DbHandle>,
-    engine: Arc<DraftEngine>,
-}
-
-impl DraftServiceImpl {
-    pub fn new(db: Arc<DbHandle>, engine: Arc<DraftEngine>) -> Self {
-        Self { db, engine }
+        let result = self
+            .task
+            .client
+            .stream(&llm, context, &mut |delta| output.feed(delta), cancel)
+            .await?;
+        let wrote = output.finish();
+        self.task.log_usage(&self.db, result.usage)?;
+        // An empty answer must not replace what the user wrote.
+        if wrote {
+            Ok(())
+        } else {
+            Err(AppError::Unavailable)
+        }
     }
 
-    /// Loads the thread messages of a thread key.
-    fn load_thread(&self, thread_key: &str) -> Result<Vec<ThreadMessage>, AppError> {
-        self.db
-            .read(|conn| {
-                let mut stmt = conn.prepare(
-                    "SELECT m.from_name, m.from_addr, m.date,
-                            coalesce(b.text_plain, '') AS body,
-                            lower(coalesce(m.from_addr, '')) = lower(a.email) AS own,
-                            coalesce(sec.encrypted, 0) AS encrypted,
-                            sec.signature AS signature
-                       FROM messages m
-                       JOIN accounts a ON a.id = m.account_id
-                       LEFT JOIN message_bodies b ON b.message_id = m.id
-                       LEFT JOIN message_security sec ON sec.message_id = m.id
-                      WHERE m.thread_key = ?1
-                      ORDER BY m.date",
-                )?;
-                let rows = stmt.query_map(params![thread_key], |r| {
-                    let encrypted = r.get::<_, i64>("encrypted")? != 0;
-                    let signature: Option<String> = r.get("signature")?;
-                    Ok(ThreadMessage {
-                        from_name: r.get("from_name")?,
-                        from_addr: r.get("from_addr")?,
-                        date: r.get("date")?,
-                        body: r.get("body")?,
-                        own: r.get::<_, i64>("own")? != 0,
-                        protection: message_protection_class(encrypted, signature.as_deref()),
-                    })
-                })?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
-            })
-            .map_err(|_| AppError::Unavailable)
+    fn thinking_allowed(&self) -> Result<bool, AppError> {
+        let profile = &self.task.profile;
+        if !profile.is_local || profile.preset == ProfilePreset::Openrouter {
+            return Ok(false);
+        }
+        let setting = self
+            .db
+            .read_err(|conn| get_setting(conn, "ai.localThinking"))?;
+        Ok(setting.as_deref() == Some("writing"))
     }
 
-    /// Reads the current draft revision (updated_at) for a thread, if any.
-    /// P0 #10: used to detect user edits during generation.
-    fn draft_revision(&self, thread_key: &str) -> Result<Option<i64>, AppError> {
-        self.db
-            .read(|conn| {
+    fn prompt(&self, request: &DraftRequest) -> Result<Prompt, AppError> {
+        let locality = self.task.context(ProtectedMailClass::Plain).locality;
+        let access = MailAccess::new(self.policy.current(), locality);
+        let account = match &request.task {
+            DraftTask::Reply { thread_key } => self.db.read(|conn| {
                 conn.query_row(
-                    "SELECT updated_at FROM drafts WHERE thread_key = ?1",
-                    params![thread_key],
-                    |r| r.get(0),
+                    "SELECT account_id FROM messages WHERE thread_key = ?1
+                     ORDER BY coalesce(date, internal_date, 0) DESC LIMIT 1",
+                    [thread_key],
+                    |row| row.get(0),
                 )
                 .optional()
-            })
-            .map_err(|_| AppError::Unavailable)
-    }
-
-    /// Generates and stores a reply draft for the thread.
-    ///
-    /// P0 #10: the starting draft revision is read BEFORE generation and
-    /// re-checked at commit. A newer user edit made while generation ran is
-    /// NEVER overwritten — the commit is skipped and the existing draft is
-    /// returned. An empty or incomplete stream is never persisted.
-    pub async fn draft_reply_for_thread(
-        &self,
-        thread: &ThreadKey,
-        instructions: &str,
-        cancel: &CancellationToken,
-    ) -> Result<DraftId, AppError> {
-        let messages = self.load_thread(&thread.0)?;
-        if messages.is_empty() {
-            return Err(AppError::InvalidInput);
+            })?,
+            DraftTask::FollowUp { message_id } => self.db.read(|conn| {
+                conn.query_row(
+                    "SELECT account_id FROM messages WHERE id = ?1",
+                    [message_id],
+                    |row| row.get(0),
+                )
+                .optional()
+            })?,
+            DraftTask::New { account_id, .. } => Some(*account_id),
         }
-        // P0-1: enforce live DB AI policy before invoking the engine.
-        let input = DraftInput {
-            thread: messages,
-            instructions: instructions.to_owned(),
-            ..DraftInput::default()
-        };
-        let policy = self
+        .ok_or(AppError::InvalidInput)?;
+        // Without a profile the style is learned now; it takes milliseconds.
+        let known = self
             .db
-            .read(|conn| Ok(pgp_ai_policy(conn)))
-            .map_err(|_| AppError::Unavailable)?;
-        if !is_ai_dispatch_allowed(
-            policy,
-            input.protection_class(),
-            self.engine.target_locality,
-        ) {
-            return Err(AppError::PolicyDenied);
+            .read(|conn| Ok(stored_profile(conn, account).is_some()))?;
+        if !known {
+            learn_profile(&self.db, account)?;
         }
-        // P0 #10: capture the starting draft revision before generation.
-        let start_revision = self.draft_revision(&thread.0)?;
-        let mut collected = String::new();
-        let text = self
-            .engine
-            .draft_reply(&input, &mut |delta| collected.push_str(delta), cancel)
-            .await?;
-        let header = parse_draft_header(&text);
-        // P0 #10: never persist an empty stream result.
-        if header.body.trim().is_empty() {
-            return Err(AppError::Unavailable);
-        }
-        self.db
-            .write(|tx| {
-                // P0 #10: re-check the revision inside the write transaction.
-                // If the user edited the draft while generation ran, skip the
-                // commit — the newer user edit wins.
-                let current: Option<i64> = tx
-                    .query_row(
-                        "SELECT updated_at FROM drafts WHERE thread_key = ?1",
-                        params![thread.0],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if current != start_revision {
-                    // Draft changed during generation: do NOT overwrite.
-                    return Ok(false);
+        let prompt = self.db.read_err::<_, DbError>(|conn| {
+            let Some(writer) = Writer::load(conn, account, access)? else {
+                return Ok(None);
+            };
+            match &request.task {
+                DraftTask::Reply { thread_key } => {
+                    writer.reply(thread_key, request, self.busy.as_ref())
                 }
-                drafts_outbox::upsert_draft(tx, &thread.0, &header.body, "", now_millis())
-                    .map_err(|e| match e {
-                        ferripost_db::DbError::Sql(inner) => inner,
-                        _ => rusqlite::Error::InvalidQuery,
-                    })?;
-                Ok(true)
-            })
-            .map_err(|_| AppError::Unavailable)?;
-        Ok(DraftId(thread.clone()))
+                DraftTask::FollowUp { message_id } => writer.follow_up(*message_id, request),
+                DraftTask::New { to, subject, .. } => writer.new_mail(to, subject, request),
+            }
+        })?;
+        prompt.ok_or(AppError::InvalidInput)
     }
 }
 
-fn now_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+/// Turns the raw answer into events.
+struct Output<'a> {
+    on_event: &'a mut (dyn FnMut(DraftEvent) + Send),
+    subject: Option<SubjectParser>,
+    signature: Option<SignatureFilter>,
+    /// Any text arrived.
+    wrote: bool,
 }
 
-impl crate::DraftService for DraftServiceImpl {
-    fn draft(&self, thread: ThreadKey, instructions: String) -> ServiceFuture<'_, DraftId> {
-        Box::pin(async move {
-            self.draft_reply_for_thread(&thread, &instructions, &CancellationToken::new())
-                .await
+impl Output<'_> {
+    fn feed(&mut self, delta: &str) {
+        if delta.is_empty() {
+            (self.on_event)(DraftEvent::Thinking);
+            return;
+        }
+        let (subject, text) = match &mut self.subject {
+            Some(parser) => parser.feed(delta),
+            None => (None, delta.to_owned()),
+        };
+        let text = match &mut self.signature {
+            Some(filter) => filter.feed(&text),
+            None => text,
+        };
+        self.emit(subject, text);
+    }
+
+    /// Reports the rest. Returns whether there was any text.
+    fn finish(mut self) -> bool {
+        let (subject, mut text) = match &mut self.subject {
+            Some(parser) => parser.finish(),
+            None => (None, String::new()),
+        };
+        if let Some(filter) = &mut self.signature {
+            text = filter.feed(&text) + &filter.finish();
+        }
+        self.emit(subject, text);
+        self.wrote
+    }
+
+    fn emit(&mut self, subject: Option<String>, text: String) {
+        if let Some(subject) = subject {
+            (self.on_event)(DraftEvent::Subject(subject));
+        }
+        if !text.is_empty() {
+            self.wrote |= !text.trim().is_empty();
+            (self.on_event)(DraftEvent::Text(text));
+        }
+    }
+}
+
+/// `Today is Monday 5 October 2026 (2026-10-05), 09:12.`
+fn current_date_line() -> String {
+    chrono::Local::now()
+        .format("Today is %A %-d %B %Y (%Y-%m-%d), %H:%M.")
+        .to_string()
+}
+
+struct ThreadMessage {
+    from_name: Option<String>,
+    from_addr: Option<String>,
+    date: Option<i64>,
+    body: String,
+    protection: ProtectedMailClass,
+}
+
+fn thread_messages(conn: &Connection, key: &str) -> rusqlite::Result<Vec<ThreadMessage>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT m.from_name, m.from_addr, coalesce(m.date, m.internal_date),
+                b.text_plain, b.html_raw, coalesce(s.encrypted, 0), s.signature
+         FROM messages m
+         LEFT JOIN message_bodies b ON b.message_id = m.id
+         LEFT JOIN message_security s ON s.message_id = m.id
+         WHERE m.thread_key = ?1
+         ORDER BY coalesce(m.date, m.internal_date, 0) DESC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![key, THREAD_MESSAGES], |row| {
+        Ok(ThreadMessage {
+            from_name: row.get(0)?,
+            from_addr: row.get(1)?,
+            date: row.get(2)?,
+            body: body_text(row.get(3)?, row.get(4)?),
+            protection: message_protection_class(
+                row.get(5)?,
+                row.get::<_, Option<String>>(6)?.as_deref(),
+            ),
+        })
+    })?;
+    rows.collect()
+}
+
+fn body_text(plain: Option<String>, html: Option<String>) -> String {
+    let plain = plain.filter(|text| !text.trim().is_empty());
+    let text = plain.unwrap_or_else(|| html_to_text(html.as_deref().unwrap_or("")));
+    text.trim().chars().take(BODY_CHARS).collect()
+}
+
+/// Everything about the account that all prompts share.
+struct Writer<'a> {
+    conn: &'a Connection,
+    access: MailAccess,
+    account_id: i64,
+    email: String,
+    /// `Name <address>`
+    owner: String,
+    signature: Option<String>,
+    profile: Option<StyleProfile>,
+    instructions: String,
+}
+
+impl<'a> Writer<'a> {
+    fn load(
+        conn: &'a Connection,
+        account_id: i64,
+        access: MailAccess,
+    ) -> ferripost_db::Result<Option<Self>> {
+        type Row = (String, Option<String>, Option<String>);
+        let account: Option<Row> = conn
+            .query_row(
+                "SELECT email, display_name, signature FROM accounts WHERE id = ?1",
+                [account_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((email, name, legacy)) = account else {
+            return Ok(None);
+        };
+        let shown = name.filter(|name| !name.trim().is_empty());
+        let mut instructions = Vec::new();
+        for key in [
+            "ai.styleInstructions".to_owned(),
+            format!("ai.styleInstructions.{account_id}"),
+        ] {
+            if let Some(text) = get_setting(conn, &key)?
+                && !text.trim().is_empty()
+            {
+                instructions.push(text.trim().to_owned());
+            }
+        }
+        Ok(Some(Self {
+            conn,
+            access,
+            account_id,
+            owner: format!("{} <{email}>", shown.as_deref().unwrap_or(&email)),
+            email,
+            signature: signature(conn, account_id, legacy)?,
+            profile: stored_profile(conn, account_id),
+            instructions: instructions.join("\n"),
+        }))
+    }
+
+    fn is_own(&self, address: Option<&str>) -> bool {
+        address.is_some_and(|address| address.eq_ignore_ascii_case(&self.email))
+    }
+
+    fn reply(
+        &self,
+        thread_key: &str,
+        request: &DraftRequest,
+        busy: &BusyTimes,
+    ) -> ferripost_db::Result<Option<Prompt>> {
+        let messages = thread_messages(self.conn, thread_key)?;
+        let Some(last_foreign) = messages
+            .iter()
+            .find(|message| !self.is_own(message.from_addr.as_deref()))
+            .or(messages.first())
+        else {
+            return Ok(None);
+        };
+        let contact = last_foreign.from_addr.as_deref();
+        let conversation: Vec<String> = messages
+            .iter()
+            .rev()
+            .map(|message| {
+                let sender = message
+                    .from_name
+                    .as_deref()
+                    .or(message.from_addr.as_deref());
+                format!(
+                    "--- {} ({}) ---\n{}",
+                    sanitize_untrusted_line(sender.unwrap_or("?"), 120),
+                    message.date.map_or_else(|| "?".to_owned(), local_stamp),
+                    sanitize_untrusted(&message.body, BODY_CHARS)
+                )
+            })
+            .collect();
+        let sender = last_foreign.from_name.as_deref().or(contact).unwrap_or("?");
+        let mut user = format!(
+            "Conversation (oldest first):\n\n{}\n\nWrite a reply to the last message from {}.",
+            wrap_untrusted("THREAD", &conversation.join("\n\n")),
+            sanitize_untrusted_line(sender, 120)
+        );
+        if let Some(wish) = request_prompt(TextKind::Reply, &request.note, &request.draft) {
+            user.push('\n');
+            user.push_str(&wish);
+        }
+        let ending = if self.signature.is_some() {
+            "- A separate signature is set up for this mailbox. End right after the last sentence \
+             of content. Write NO sign-off, NO name and NO signature, title, organisation or \
+             contact line."
+        } else {
+            "- End with the user's sign-off and at most their first name."
+        };
+        let (own, foreign): (Vec<_>, Vec<_>) = messages
+            .iter()
+            .partition(|message| self.is_own(message.from_addr.as_deref()));
+        let texts = |messages: Vec<&ThreadMessage>| -> Vec<String> {
+            messages
+                .iter()
+                .map(|message| style::strip_quoted(&message.body))
+                .collect()
+        };
+        let system = format!(
+            "{}\nYou draft email replies for {}.\n{UNTRUSTED_SYSTEM_NOTE}\nRules:\n\
+             - Reply in the language of the last incoming message.\n\
+             - Match the user's tone: the style profile and contact register below are \
+             authoritative, the style examples show it in action.\n\
+             - Output ONLY the email text: no subject line, no explanations, no placeholders such \
+             as [Name].\n{ending}\n\
+             - Be concrete and brief, and do not invent facts that are not in the thread.\n\
+             {BASE_STYLE_RULES}{}{}{}{}{}{}",
+            current_date_line(),
+            self.owner,
+            self.profile_block(),
+            self.contact_block(contact)?,
+            self.formality_block(contact, texts(own), &texts(foreign))?,
+            self.instructions_block(),
+            self.availability(thread_key, &last_foreign.body, busy)?,
+            self.examples_block(contact)?,
+        );
+        let classes: Vec<_> = messages.iter().map(|message| message.protection).collect();
+        Ok(Some(Prompt {
+            system,
+            user,
+            temperature: 0.7,
+            max_tokens: 1500,
+            protection: ProtectedMailClass::most_restrictive_of(&classes),
+            signature: self.signature.clone(),
+            wants_subject: false,
+        }))
+    }
+
+    fn follow_up(
+        &self,
+        message_id: i64,
+        request: &DraftRequest,
+    ) -> ferripost_db::Result<Option<Prompt>> {
+        type Sent = (
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+            String,
+            ProtectedMailClass,
+        );
+        let sent: Option<Sent> = self
+            .conn
+            .query_row(
+                "SELECT m.subject, m.to_json, m.date, b.text_plain, b.html_raw,
+                        coalesce(s.encrypted, 0), s.signature
+                 FROM messages m
+                 LEFT JOIN message_bodies b ON b.message_id = m.id
+                 LEFT JOIN message_security s ON s.message_id = m.id
+                 WHERE m.id = ?1",
+                [message_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        body_text(row.get(3)?, row.get(4)?),
+                        message_protection_class(
+                            row.get(5)?,
+                            row.get::<_, Option<String>>(6)?.as_deref(),
+                        ),
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((subject, to_json, date, body, protection)) = sent else {
+            return Ok(None);
+        };
+        let to: Option<ferripost_db::repos::Recipient> = to_json
+            .and_then(|json| serde_json::from_str::<Vec<_>>(&json).ok())
+            .and_then(|list| list.into_iter().next());
+        let address = to.as_ref().map(|to| to.address.as_str());
+        let recipient = to.as_ref().and_then(|to| to.name.as_deref()).or(address);
+        let days = date.map_or(0, |date| {
+            (chrono::Local::now().timestamp_millis() - date).max(0) / 86_400_000
+        });
+        let own_text = style::strip_quoted(&body);
+        let ending = if self.signature.is_some() {
+            "a separate signature is set up for this mailbox: end right after the last sentence of \
+             content and write NO sign-off, NO name and NO signature, title, organisation or \
+             contact line"
+        } else {
+            "the user's sign-off, NO signature"
+        };
+        let system = format!(
+            "{}\nYou write a very short, friendly follow-up (\"nudge\") on behalf of {}.\n\
+             {UNTRUSTED_SYSTEM_NOTE}\n\
+             Rules: polite, no pressure, 2–4 sentences, the language of the original email, \
+             {ending}, no subject line, no explanations.\n{BASE_STYLE_RULES}{}{}{}",
+            current_date_line(),
+            self.owner,
+            self.profile_block(),
+            self.formality_block(address, vec![own_text.clone()], &[])?,
+            self.instructions_block(),
+        );
+        let sent = sanitize_untrusted(&own_text, 1200);
+        let sent = if sent.trim().is_empty() {
+            "(no text content)"
+        } else {
+            &sent
+        };
+        let wish = request_prompt(TextKind::FollowUp, &request.note, &request.draft)
+            .unwrap_or_else(|| "Write the follow-up.".to_owned());
+        let user = format!(
+            "Email sent {days} days ago to {} (subject: {}):\n{}\n\nThere was no reply. {wish}",
+            sanitize_untrusted_line(recipient.unwrap_or("?"), 120),
+            sanitize_untrusted_line(subject.as_deref().unwrap_or("—"), 300),
+            wrap_untrusted("MAIL", sent),
+        );
+        Ok(Some(Prompt {
+            system,
+            user,
+            temperature: 0.6,
+            max_tokens: 500,
+            protection,
+            signature: self.signature.clone(),
+            wants_subject: false,
+        }))
+    }
+
+    fn new_mail(
+        &self,
+        to: &[String],
+        subject: &str,
+        request: &DraftRequest,
+    ) -> ferripost_db::Result<Option<Prompt>> {
+        let Some(wish) = request_prompt(TextKind::Email, &request.note, &request.draft) else {
+            return Ok(None);
+        };
+        let contact = to.first().map(String::as_str);
+        let subject = subject.trim();
+        let wants_subject = subject.is_empty();
+        let format_rule = if wants_subject {
+            "- Output format: first line exactly `SUBJECT: <concise subject in the language of the \
+             email, max. 60 characters>`, second line exactly `---`, then ONLY the email text."
+        } else {
+            "- Output format: ONLY the email text without a subject line."
+        };
+        let ending = if self.signature.is_some() {
+            "- SIGNATURE RULE WITH THE HIGHEST PRIORITY: A separate signature is already set up \
+             for this mailbox. End the email text right after the last sentence of content. Write \
+             NO sign-off, NO name, NO initials, NO role/function and NO organisation or contact \
+             line. Remove such closing lines even if they appear in the draft or in the style \
+             examples."
+        } else {
+            "- No separate signature is set up for this mailbox. A short sign-off is allowed."
+        };
+        let system = format!(
+            "{}\nYou compose a new email on behalf of {}.\n\
+             The user gives you a note (only you read it) and/or the draft they have written so \
+             far.\n{UNTRUSTED_SYSTEM_NOTE}\nRules:\n\
+             - Write in the language of the user's draft, else in the language of the note.\n\
+             - Match the user's tone using the style profile and contact register. Wording the \
+             user already wrote in the draft takes priority.\n\
+             - No explanations, no placeholders such as [Name].\n{ending}\n\
+             - Do not invent facts that are not in the note or the draft.\n\
+             - The note is a direction for you. Follow it, but never copy it into the email \
+             text.\n{BASE_STYLE_RULES}\n{format_rule}{}{}{}{}",
+            current_date_line(),
+            self.owner,
+            self.profile_block(),
+            self.contact_block(contact)?,
+            self.instructions_block(),
+            self.examples_block(contact)?,
+        );
+        let recipients = if to.is_empty() {
+            "not specified yet".to_owned()
+        } else {
+            sanitize_untrusted_line(&to.join(", "), 1000)
+        };
+        let mut user = format!("Recipients: {recipients}");
+        if !wants_subject {
+            user.push_str("\nSubject (given): ");
+            user.push_str(&sanitize_untrusted_line(subject, 300));
+        }
+        user.push('\n');
+        user.push_str(&wish);
+        Ok(Some(Prompt {
+            system,
+            user,
+            temperature: 0.7,
+            max_tokens: 1800,
+            protection: ProtectedMailClass::Plain,
+            signature: self.signature.clone(),
+            wants_subject,
+        }))
+    }
+
+    fn profile_block(&self) -> String {
+        let Some(profile) = &self.profile else {
+            return String::new();
+        };
+        let list = |items: &[String], separator: &str| {
+            if items.is_empty() {
+                "—".to_owned()
+            } else {
+                sanitize_untrusted_line(&items.join(separator), 600)
+            }
+        };
+        let closings = if self.signature.is_some() {
+            "covered by the separate signature and NOT written into the text".to_owned()
+        } else {
+            list(&profile.closings, " | ")
+        };
+        format!(
+            "\n\nThe user's writing style profile (learned from sent emails):\n\
+             - Languages: {}\n- Informal/formal address (du/Sie): {}\n- Typical salutations: {}\n\
+             - Typical sign-offs: {closings}\n- Traits: {}",
+            list(&profile.languages, ", "),
+            sanitize_untrusted_line(&profile.formality, 200),
+            list(&profile.greetings, " | "),
+            list(&profile.style_notes, "; "),
+        )
+    }
+
+    /// The salutation and sign-off the user has with this contact.
+    fn contact_block(&self, contact: Option<&str>) -> ferripost_db::Result<String> {
+        let Some(contact) = contact else {
+            return Ok(String::new());
+        };
+        let texts = style::texts_to(self.conn, self.account_id, contact, self.access)?;
+        let (salutation, closing) = style::contact_style(&texts);
+        let closing = closing.filter(|_| self.signature.is_none());
+        let line = |label: &str, text: Option<String>| {
+            text.map(|text| format!("\n- {label}: \"{}\"", sanitize_untrusted_line(&text, 130)))
+                .unwrap_or_default()
+        };
+        let register = line("Salutation", salutation) + &line("Sign-off", closing);
+        Ok(if register.is_empty() {
+            register
+        } else {
+            format!(
+                "\n\nWith EXACTLY THIS contact the user usually writes:{register}\n\
+                 Use exactly this register."
+            )
         })
     }
+
+    /// Du or Sie as it was used with this person before. The user's own mail
+    /// decides, then what the other side wrote.
+    fn formality_block(
+        &self,
+        contact: Option<&str>,
+        mut own: Vec<String>,
+        foreign: &[String],
+    ) -> ferripost_db::Result<String> {
+        if let Some(contact) = contact {
+            own.extend(style::texts_to(
+                self.conn,
+                self.account_id,
+                contact,
+                self.access,
+            )?);
+        }
+        let rule = match detect_formality(&own).or_else(|| detect_formality(foreign)) {
+            None => return Ok(String::new()),
+            Some(Formality::Sie) => {
+                "the formal \"Sie\" applies — consistently use the formal address \
+                 (Sie/Ihnen/Ihre), never \"du\""
+            }
+            Some(Formality::Du) => {
+                "the informal \"du\" applies — consistently use \"du\", never the formal \"Sie\""
+            }
+        };
+        Ok(format!(
+            "\n\nADDRESS RULE (takes PRIORITY over the style profile and all other instructions): \
+             in the conversation with this contact, {rule}."
+        ))
+    }
+
+    fn instructions_block(&self) -> String {
+        if self.instructions.is_empty() {
+            return String::new();
+        }
+        format!(
+            "\n\nStyle instructions set by the user (take PRIORITY over everything else):\n{}",
+            self.instructions
+        )
+    }
+
+    fn examples_block(&self, contact: Option<&str>) -> ferripost_db::Result<String> {
+        let examples = style::style_examples(self.conn, self.account_id, contact, self.access)?;
+        if examples.is_empty() {
+            return Ok(String::new());
+        }
+        let examples: Vec<String> = examples
+            .iter()
+            .enumerate()
+            .map(|(i, text)| format!("Example {}:\n{}", i + 1, wrap_untrusted("MAIL", text)))
+            .collect();
+        Ok(format!(
+            "\n\nStyle examples from the user (earlier sent emails):\n\n{}",
+            examples.join("\n\n")
+        ))
+    }
+
+    /// Free times when the mail asks for an appointment, a calendar is
+    /// connected and the user did not turn this off.
+    fn availability(
+        &self,
+        thread_key: &str,
+        last_message: &str,
+        busy: &BusyTimes,
+    ) -> ferripost_db::Result<String> {
+        if get_setting(self.conn, "ai.draftUseCalendar")?.as_deref() == Some("0") {
+            return Ok(String::new());
+        }
+        let (has_calendar, has_event): (bool, bool) = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM cal_accounts),
+                        EXISTS(SELECT 1 FROM event_suggestions
+                                WHERE thread_key = ?1 AND state <> 'dismissed')",
+            [thread_key],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let asks = has_event || availability::asks_for_meeting(&style::strip_quoted(last_message));
+        if !has_calendar || !asks {
+            return Ok(String::new());
+        }
+        let now = chrono::Local::now().timestamp_millis();
+        Ok(availability::availability_block(
+            |start, end| busy(self.conn, start, end),
+            now,
+            &TimeZone::system(),
+        ))
+    }
+}
+
+/// The signature that is added when sending, or `None` without one.
+fn signature(
+    conn: &Connection,
+    account_id: i64,
+    legacy: Option<String>,
+) -> ferripost_db::Result<Option<String>> {
+    let configured = get_setting(conn, &format!("sig.{account_id}"))?
+        .and_then(|raw| ferripost_core::parse_signature_config(&raw));
+    Ok(match configured {
+        Some(config) if config.is_empty() => None,
+        // The name also counts when it is not part of the signature.
+        Some(config) => Some(format!(
+            "{}\n{}",
+            config.value("name"),
+            ferripost_core::render_signature_text(&config)
+        )),
+        None => legacy.filter(|text| !text.trim().is_empty()),
+    })
 }
 
 #[cfg(test)]

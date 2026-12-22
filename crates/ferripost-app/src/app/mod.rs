@@ -20,6 +20,7 @@ mod compose_wire;
 mod diagnostics;
 mod dictation;
 mod ferris_wire;
+pub(crate) mod ferris_writes;
 pub(crate) mod intake;
 pub(crate) mod mail_actions;
 pub(crate) mod mailbox;
@@ -40,6 +41,8 @@ pub(crate) mod work_wire;
 
 #[cfg(test)]
 mod background_tests;
+#[cfg(test)]
+mod ferris_writes_tests;
 #[cfg(test)]
 mod integration_tests;
 #[cfg(test)]

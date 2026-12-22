@@ -315,7 +315,7 @@ mod tests {
                 .map(|address| serde_json::json!({ "name": null, "address": address }))
                 .collect::<Vec<_>>(),
         )
-        .unwrap()
+        .expect("json")
     }
 
     fn named(names: &[&str]) -> Salutation {
