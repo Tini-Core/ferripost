@@ -6,6 +6,7 @@ use ferripost_core::i18n::{StringKey, fmt, t};
 
 use crate::theme::Palette;
 
+use super::events::SettingsAction;
 use super::rows::{
     NoteTone, block_row, link_text, note_line, org_locked_badge, page_head, section_header,
     segment, segmented_track, setting_row, sub_row, switch_track,
@@ -375,9 +376,8 @@ pub fn render_help(
                 div()
                     .id("show-shortcuts")
                     .cursor_pointer()
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.state.help_open = true;
-                        cx.notify();
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(SettingsAction::ShowHelp);
                     }))
                     .child(link_text(p, t(lang, StringKey::SetShow), false, false))
                     .into_any_element(),
@@ -413,9 +413,8 @@ pub fn render_help(
                 div()
                     .id("report-problem")
                     .cursor_pointer()
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.state.report_open = true;
-                        cx.notify();
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(SettingsAction::ReportProblem);
                     }))
                     .child(link_text(p, t(lang, StringKey::SetReport), false, false))
                     .into_any_element(),

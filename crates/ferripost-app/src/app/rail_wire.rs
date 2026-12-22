@@ -132,6 +132,17 @@ fn voice_note(account: &str, style: Option<&ferripost_ai::drafts::StyleProfile>)
     }
 }
 
+/// The pane on the right.
+#[derive(Default)]
+pub(crate) struct Rail {
+    refresh: Option<gpui::Task<()>>,
+    /// The compose editor whose changes show up in the drafts.
+    observed_editor: Option<gpui::Entity<crate::composer::RichEditorView>>,
+    /// The draft keys and waiting mails in the order of their rows.
+    draft_keys: Vec<String>,
+    waiting_ids: Vec<String>,
+}
+
 impl Shell {
     /// Wires Ferris rail and its agenda: callbacks, the initial data load
     /// and the live-refresh subscription.
@@ -189,7 +200,7 @@ impl Shell {
         // Live refresh on the domain events (a second subscriber beside
         // shell_wiring's own — the bus is a broadcast).
         let mut events = self.services.events().subscribe();
-        self.rail_task = Some(cx.spawn(async move |shell, cx| {
+        self.rail.refresh = Some(cx.spawn(async move |shell, cx| {
             loop {
                 let event = match events.recv().await {
                     Ok(event) => event,
@@ -243,10 +254,10 @@ impl Shell {
     /// (a new draft replaces it).
     fn observe_compose_editor(&mut self, cx: &mut Context<Self>) {
         let editor = self.compose_sheet.read(cx).editor();
-        if self.observed_editor.as_ref() == Some(&editor) {
+        if self.rail.observed_editor.as_ref() == Some(&editor) {
             return;
         }
-        self.observed_editor = Some(editor.clone());
+        self.rail.observed_editor = Some(editor.clone());
         cx.observe(&editor, |shell, _, cx| shell.refresh_rail(cx))
             .detach();
     }
@@ -452,8 +463,8 @@ impl Shell {
                 .map(|(_, name)| voice_note(&name, style.as_ref()))
                 .unwrap_or_default(),
         };
-        self.rail_draft_keys = draft_keys;
-        self.rail_waiting_ids = hits.iter().map(|hit| hit.message_id.to_string()).collect();
+        self.rail.draft_keys = draft_keys;
+        self.rail.waiting_ids = hits.iter().map(|hit| hit.message_id.to_string()).collect();
         self.ferris_rail
             .update(cx, |rail, cx| rail.set_data(data, cx));
         self.waiting_list.update(cx, |list, cx| {
@@ -543,7 +554,7 @@ impl Shell {
         let mut join_links: std::collections::HashMap<String, Option<String>> =
             std::collections::HashMap::new();
         for (instance, ics) in rows {
-            if !self.calendar_state.is_visible(instance.calendar_id) {
+            if !self.calendar.view.is_visible(instance.calendar_id) {
                 continue;
             }
             join_links.insert(
@@ -564,14 +575,14 @@ impl Shell {
     // ------------------------------------------------------------------
 
     fn review_rail_draft(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(key) = self.rail_draft_keys.get(index).cloned() else {
+        let Some(key) = self.rail.draft_keys.get(index).cloned() else {
             return;
         };
         self.open_draft(&key, cx);
     }
 
     fn delete_rail_draft(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(key) = self.rail_draft_keys.get(index).cloned() {
+        if let Some(key) = self.rail.draft_keys.get(index).cloned() {
             self.discard_draft(&key, cx);
         }
     }
@@ -593,7 +604,7 @@ impl Shell {
 
     /// Nudges a waiting follow-up: open the Waiting view and select the item.
     fn nudge_rail_waiting(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(id) = self.rail_waiting_ids.get(index).cloned() else {
+        let Some(id) = self.rail.waiting_ids.get(index).cloned() else {
             return;
         };
         self.set_view(ShellView::Waiting, cx);
@@ -612,8 +623,8 @@ impl Shell {
                 .map(|dt| dt.with_timezone(&chrono::Local).date_naive())
                 .unwrap_or_else(|| chrono::Local::now().date_naive())
         });
-        self.calendar_state.set_anchor(day);
-        self.calendar_state.selected_key = Some(event.key.clone());
+        self.calendar.view.set_anchor(day);
+        self.calendar.view.selected_key = Some(event.key.clone());
         self.sync_calendar_state(cx);
     }
 
@@ -722,9 +733,8 @@ impl Shell {
 
     /// Pushes an info toast with a fresh sequence id.
     pub(crate) fn push_info_toast(&mut self, text: String, now: i64, cx: &mut Context<Self>) {
-        self.toast_seq += 1;
-        let id = self.toast_seq;
-        self.toasts.push(Toast::info(id, text, now), now);
+        let toast_id = self.toasts.next_id();
+        self.toasts.push(Toast::info(toast_id, text, now), now);
         cx.notify();
     }
 

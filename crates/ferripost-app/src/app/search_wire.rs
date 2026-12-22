@@ -58,7 +58,7 @@ impl Shell {
     /// drops its results.
     pub(crate) fn run_search(&mut self, query: String, cx: &mut Context<Self>) {
         let trimmed = query.trim().to_owned();
-        self.search_task = None;
+        self.mailbox.search = None;
         if trimmed.is_empty() {
             self.show_found(&[], false, cx);
             return;
@@ -72,7 +72,7 @@ impl Shell {
         };
         let by_meaning = self.services.search_index.is_cached() && engine.uses_meaning(&query);
         let executor = cx.background_executor().clone();
-        self.search_task = Some(cx.spawn(async move |shell, cx| {
+        self.mailbox.search = Some(cx.spawn(async move |shell, cx| {
             // Lives as long as this task and stops the search with it.
             let stop = SearchStop::default();
             let search = |vector: Option<Vec<f32>>| {

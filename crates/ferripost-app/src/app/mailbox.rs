@@ -14,6 +14,30 @@ use std::sync::Arc;
 /// step each time the user scrolls near the bottom.
 pub(crate) const MAILBOX_PAGE: usize = 500;
 
+/// Which mails the list shows.
+pub(crate) struct Mailbox {
+    load: Option<gpui::Task<()>>,
+    pub(super) limit: usize,
+    /// The chosen folder. `None` for the inbox of all accounts.
+    pub(super) folder_id: Option<i64>,
+    /// An archived or deleted thread that can still come back.
+    pub(super) pending_removal: Option<super::mail_actions::PendingRemoval>,
+    /// Replacing it stops the old search and keeps its results out.
+    pub(super) search: Option<gpui::Task<()>>,
+}
+
+impl Default for Mailbox {
+    fn default() -> Self {
+        Self {
+            load: None,
+            limit: MAILBOX_PAGE,
+            folder_id: None,
+            pending_removal: None,
+            search: None,
+        }
+    }
+}
+
 impl Shell {
     pub(crate) fn connect_mailbox(&mut self, cx: &mut Context<Self>) {
         cx.subscribe(&self.inbox_list, |shell, _, event, cx| match event {
@@ -30,7 +54,7 @@ impl Shell {
     /// Called from the inbox list's scroll-near-bottom handler (wired in
     /// Wave 5D) and exercised by the wiring tests.
     pub(crate) fn load_more_threads(&mut self, cx: &mut Context<Self>) {
-        self.mailbox_limit = self.mailbox_limit.saturating_add(MAILBOX_PAGE);
+        self.mailbox.limit = self.mailbox.limit.saturating_add(MAILBOX_PAGE);
         self.load_mailbox(cx);
     }
 
@@ -46,13 +70,13 @@ impl Shell {
             .account_filter
             .filter
             .and_then(|id| i64::try_from(id).ok());
-        let folder_id = self.active_folder_id;
+        let folder_id = self.mailbox.folder_id;
         let query = repos::ThreadListQuery {
             folder_id,
             account_id,
             mailbox,
             needs_you_only: list.needs_you_only,
-            limit: self.mailbox_limit,
+            limit: self.mailbox.limit,
             ..Default::default()
         };
         let unfiltered_query = if list.needs_you_only {
@@ -92,7 +116,7 @@ impl Shell {
                 ))
             })
         });
-        self.mailbox_task = Some(cx.spawn(async move |shell, cx| {
+        self.mailbox.load = Some(cx.spawn(async move |shell, cx| {
             let result = read.await;
             let _ = shell.update(cx, |shell, cx| {
                 let Ok((threads, counts, unfiltered_total, unfiltered_unread, draft_keys, tasks)) =
@@ -101,7 +125,11 @@ impl Shell {
                     shell.read_failed(cx);
                     return;
                 };
-                let hidden = shell.pending_removal.as_ref().map(|r| &r.thread_key);
+                let hidden = shell
+                    .mailbox
+                    .pending_removal
+                    .as_ref()
+                    .map(|r| &r.thread_key);
                 let language = shell.state.read(cx).language;
                 let now = chrono::Local::now();
                 let mbox = shell.inbox_list.read(cx).mbox;
@@ -215,7 +243,7 @@ impl Shell {
                 if let Some(key) = selected {
                     shell.open_thread(key, cx);
                 } else {
-                    shell.thread_task = None;
+                    shell.reading.load = None;
                     shell.display_thread(String::new(), Vec::new(), cx);
                 }
             });

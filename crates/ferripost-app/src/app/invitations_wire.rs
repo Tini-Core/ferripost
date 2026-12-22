@@ -145,7 +145,7 @@ impl Shell {
             InvitationEvent::OpenThread(key) => self.jump_to_thread(key, cx),
             InvitationEvent::ShowDeclined => {
                 self.set_view(ShellView::Calendar, cx);
-                self.calendar_state.open_declined();
+                self.calendar.view.open_declined();
                 self.sync_calendar_state(cx);
             }
             InvitationEvent::Join(url) => {
@@ -214,8 +214,8 @@ impl Shell {
         };
         self.dismiss_answer_toast(invitation, cx);
         let lang = self.state.read(cx).language;
-        self.toast_seq += 1;
-        let mut toast = Toast::info(self.toast_seq, countdown.clone(), now_ms);
+        let toast_id = self.toasts.next_id();
+        let mut toast = Toast::info(toast_id, countdown.clone(), now_ms);
         toast.kind = ToastKind::Countdown;
         toast.action = Some(ToastAction {
             label: t(lang, StringKey::IcUndo).to_owned(),
@@ -261,7 +261,7 @@ impl Shell {
 
     /// Waits for held answers and restores and carries out those that are due.
     pub(crate) fn watch_held_answers(&mut self, cx: &mut Context<Self>) {
-        self.held_answers_task = Some(cx.spawn(async move |shell, cx| {
+        self.calendar.held_answers = Some(cx.spawn(async move |shell, cx| {
             loop {
                 let due = shell.update(cx, |shell, _| {
                     shell
@@ -362,7 +362,7 @@ impl Shell {
         if self.invitation_changed(sent, cx) {
             self.toast_key(StringKey::CvRsvpSent, cx);
             if partstat == RsvpPartstat::Declined {
-                self.calendar_state.close_editor();
+                self.calendar.view.close_editor();
             }
             self.sync_calendar_state(cx);
         }
@@ -427,7 +427,7 @@ impl Shell {
                 .map(|at| at.with_timezone(&Local).date_naive())
         });
         if let Some(day) = day {
-            self.calendar_state.set_anchor(day);
+            self.calendar.view.set_anchor(day);
         }
         self.open_calendar_editor(&instance, cx);
     }
@@ -487,9 +487,9 @@ impl Shell {
         };
         let calendar_id = form.calendar_id;
         self.set_view(ShellView::Calendar, cx);
-        self.calendar_state.set_anchor(form.start_date);
-        self.calendar_state.open_new(form, 0);
-        self.calendar_state.suggestion = Some(id);
+        self.calendar.view.set_anchor(form.start_date);
+        self.calendar.view.open_new(form, 0);
+        self.calendar.view.suggestion = Some(id);
         self.sync_calendar_state(cx);
         if let Some(calendar_id) = calendar_id {
             let shell = cx.weak_entity();

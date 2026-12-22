@@ -65,17 +65,25 @@ async fn record(
     transcript(&line)
 }
 
+/// The running dictation.
+#[derive(Default)]
+pub(crate) struct Dictation {
+    task: Option<gpui::Task<()>>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    strip: Option<gpui::Entity<crate::composer::DictationStrip>>,
+}
+
 impl Shell {
     pub(super) fn stop_dictation(&mut self) {
-        if let Some(stop) = self.dictation_stop.take() {
+        if let Some(stop) = self.dictation.stop.take() {
             let _ = stop.send(());
         }
     }
 
     pub(crate) fn cancel_dictation(&mut self, cx: &mut Context<Self>) {
-        self.dictation_task = None;
-        self.dictation_stop = None;
-        if let Some(strip) = self.dictation_strip.take() {
+        self.dictation.task = None;
+        self.dictation.stop = None;
+        if let Some(strip) = self.dictation.strip.take() {
             strip.update(cx, |strip, cx| strip.set_state(DictationState::Idle, cx));
         }
     }
@@ -83,7 +91,7 @@ impl Shell {
     /// Esc: stops what is running in a composer. Returns whether there was
     /// anything to stop.
     pub(crate) fn stop_ferris_or_dictation(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.dictation_task.is_some() {
+        if self.dictation.task.is_some() {
             self.cancel_dictation(cx);
             return true;
         }
@@ -129,7 +137,7 @@ impl Shell {
         cx: &mut Context<Self>,
         on_finish: impl FnOnce(&mut Shell, Option<String>, &mut Context<Self>) + 'static,
     ) {
-        if self.dictation_stop.is_some() {
+        if self.dictation.stop.is_some() {
             self.stop_dictation();
             return;
         }
@@ -137,8 +145,8 @@ impl Shell {
             return;
         }
         let (stop, rx) = oneshot::channel();
-        self.dictation_stop = Some(stop);
-        self.dictation_strip = Some(strip.clone());
+        self.dictation.stop = Some(stop);
+        self.dictation.strip = Some(strip.clone());
         let (tx, mut updates) = mpsc::unbounded_channel();
         let cancel = CancellationToken::new();
         let guard = cancel.clone().drop_guard();
@@ -151,7 +159,7 @@ impl Shell {
             })
         });
         let mut on_finish = Some(on_finish);
-        self.dictation_task = Some(cx.spawn(async move |shell, cx| {
+        self.dictation.task = Some(cx.spawn(async move |shell, cx| {
             let _guard = guard;
             while let Some((state, seconds)) = updates.recv().await {
                 let _ = strip.update(cx, |strip, cx| {
@@ -164,9 +172,9 @@ impl Shell {
                 None => None,
             };
             let _ = shell.update(cx, |shell, cx| {
-                shell.dictation_stop = None;
-                shell.dictation_strip = None;
-                shell.dictation_task = None;
+                shell.dictation.stop = None;
+                shell.dictation.strip = None;
+                shell.dictation.task = None;
                 strip.update(cx, |strip, cx| strip.set_state(DictationState::Idle, cx));
                 if let Some(cb) = on_finish.take() {
                     cb(shell, text, cx);

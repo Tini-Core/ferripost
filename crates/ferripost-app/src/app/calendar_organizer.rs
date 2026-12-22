@@ -81,7 +81,7 @@ impl Shell {
             ed.set_busy_loader(busy_loader(&self.services, object_id), cx);
         });
         // Another calendar can belong to another account.
-        self.edited_calendar = Some(cx.observe(&editor, move |shell, editor, cx| {
+        self.calendar._edited = Some(cx.observe(&editor, move |shell, editor, cx| {
             let chosen = editor.read(cx).form().calendar_id;
             if let Some(chosen) = chosen.filter(|chosen| *chosen != calendar_id) {
                 shell.hydrate_open_editor(chosen, object_id, cx);
@@ -92,7 +92,7 @@ impl Shell {
     /// Shows what a mail to the guests changed in the open editor.
     fn reload_scheduling_info(&mut self, cx: &mut Context<Self>) {
         if let Some(cal::EditorTarget::Existing { object_id, .. }) =
-            &self.calendar_state.editor_state
+            &self.calendar.view.editor_state
             && let Some(editor) = self.calendar_sheet.read(cx).editor()
             && let Some(calendar_id) = editor.read(cx).form().calendar_id
         {
@@ -134,7 +134,7 @@ impl Shell {
     ) {
         let now_ms = Local::now().timestamp_millis();
         let rid = existing_object_id.and_then(|id| self.edit_rid(id).map(str::to_owned));
-        let suggestion = self.calendar_state.edited_suggestion();
+        let suggestion = self.calendar.view.edited_suggestion();
         let saved = self.services.db().write_err(|tx| {
             let calendar = save_event(tx, req, existing_object_id, rid, now_ms)?;
             if let Some(id) = suggestion {
@@ -162,7 +162,7 @@ impl Shell {
         scope: Option<CalendarEditScope>,
         cx: &mut Context<Self>,
     ) {
-        let Some(target) = self.calendar_state.delete_target.take() else {
+        let Some(target) = self.calendar.view.delete_target.take() else {
             return;
         };
         let request = DeleteEventRequest {
@@ -227,8 +227,8 @@ impl Shell {
                 .publish(AppEvent::CalendarChanged(id));
         }
         self.services.calendar_sync.request();
-        self.calendar_state.close_editor();
-        self.calendar_state.set_quick(None);
+        self.calendar.view.close_editor();
+        self.calendar.view.set_quick(None);
         self.sync_calendar_state(cx);
     }
 

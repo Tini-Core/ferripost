@@ -84,3 +84,12 @@ pub fn group_label(text: &'static str, look: Look) -> Div {
         .text_color(rgb(look.palette.text2))
         .child(text)
 }
+
+/// Counts how often an overlay asked the shell to close it.
+#[cfg(test)]
+pub(super) fn count_escapes(cx: &mut gpui::App) -> std::rc::Rc<std::cell::Cell<usize>> {
+    let count = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = count.clone();
+    cx.on_action(move |_: &EscapeCascade, _| seen.set(seen.get() + 1));
+    count
+}

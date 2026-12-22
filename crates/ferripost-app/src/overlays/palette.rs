@@ -90,8 +90,6 @@ pub struct PaperPalette {
     pub now: DateTime<Local>,
     /// The last entry run, for the owning shell and tests.
     pub last_run: Option<String>,
-    /// Set when EscapeCascade reached the palette.
-    pub closed: bool,
     /// A search is in flight for the current query (the host clears it when
     /// the hits arrive); shows "Searching…" in the empty mail section.
     pub search_pending: bool,
@@ -115,7 +113,6 @@ impl PaperPalette {
             },
             now: Local::now(),
             last_run: None,
-            closed: false,
             search_pending: false,
             dictation: cx.new(|cx| DictationStrip::new(env, cx)),
             focus: None,
@@ -135,7 +132,6 @@ impl PaperPalette {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.closed = false;
         self.commands = commands;
         self.type_query("");
         if let Some(focus) = &self.focus {
@@ -562,8 +558,6 @@ impl Render for PaperPalette {
                     cx.emit(PaletteAction::CancelDictation);
                     return;
                 }
-                this.closed = true;
-                cx.notify();
                 cx.propagate();
             }))
             .on_key_down(cx.listener(|view, event, _, cx| view.key_down(event, cx)))
@@ -683,7 +677,6 @@ mod tests {
             assert_eq!(palette.selection.id, None);
             assert!(!palette.selection.manual);
             assert!(!palette.search_pending);
-            assert!(!palette.closed);
             assert_eq!(palette.commands, commands());
         });
     }
@@ -725,6 +718,7 @@ mod tests {
 
     #[gpui::test]
     fn scrim_click_and_dictate_button_work(cx: &mut gpui::TestAppContext) {
+        let escapes = cx.update(super::super::card::count_escapes);
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut palette =
                 PaperPalette::new(Theme::Ferripost, Mode::Light, Language::En, cx).with_focus(cx);
@@ -759,7 +753,7 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("dictation-recording").is_some());
         cx.dispatch_action(EscapeCascade);
-        assert!(!view.read_with(cx, |palette, _| palette.closed));
+        assert_eq!(escapes.get(), 0, "the dictation ends first");
         view.update(cx, |palette, cx| {
             palette.dictation.update(cx, |strip, cx| {
                 strip.set_state(DictationState::Idle, cx);
@@ -771,12 +765,13 @@ mod tests {
         let corner = scrim.origin + gpui::point(px(8.), px(8.));
         cx.simulate_click(corner, gpui::Modifiers::default());
         cx.run_until_parked();
-        assert!(view.read_with(cx, |palette, _| palette.closed));
+        assert_eq!(escapes.get(), 1);
     }
 
     #[gpui::test]
     fn palette_renders_in_both_themes(cx: &mut gpui::TestAppContext) {
         for theme in [Theme::Ferripost, Theme::Paper] {
+            let escapes = cx.update(super::super::card::count_escapes);
             let (view, cx) = cx.add_window_view(|window, cx| {
                 let mut palette =
                     PaperPalette::new(theme, Mode::Light, Language::En, cx).with_focus(cx);
@@ -804,7 +799,7 @@ mod tests {
             });
             // EscapeCascade closes the palette.
             cx.dispatch_action(EscapeCascade);
-            view.read_with(cx, |palette, _| assert!(palette.closed));
+            assert_eq!(escapes.get(), 1);
         }
     }
 }

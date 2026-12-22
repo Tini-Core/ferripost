@@ -57,7 +57,7 @@ fn mail_is_found_by_meaning_once_the_model_is_there(cx: &mut TestAppContext) {
     let (shell, cx) = test_shell(cx, services);
     cx.run_until_parked();
     shell.update(cx, |shell, cx| shell.run_search("garden".to_owned(), cx));
-    let search = shell.update(cx, |shell, _| shell.search_task.take());
+    let search = shell.update(cx, |shell, _| shell.mailbox.search.take());
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(250));
     cx.executor().block_test(search.expect("a search runs"));

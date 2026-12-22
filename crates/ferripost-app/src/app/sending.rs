@@ -81,7 +81,7 @@ impl SendDesk {
             Self::Card(card) => {
                 let open = shell.email_sheet.read(cx).reply_card();
                 card.read(cx).phase() == ComposerPhase::Sending
-                    && (shell.inline_reply_thread.as_deref() != thread
+                    && (shell.drafts.reply_thread() != thread
                         || open.is_none_or(|open| open == *card))
             }
         }
@@ -223,7 +223,7 @@ impl Shell {
     ) {
         let account_id = match &desk {
             SendDesk::Sheet(_) => draft.account_id,
-            SendDesk::Card(_) => self.inline_reply_account,
+            SendDesk::Card(_) => self.drafts.reply.as_ref().map(|reply| reply.account_id),
         };
         let account_id =
             account_id.filter(|id| self.accounts.iter().any(|account| account.id == *id));
@@ -348,7 +348,7 @@ impl Shell {
         };
         services.outbox.wake();
 
-        self.toast_seq += 1;
+        let toast_id = self.toasts.next_id();
         let mail = OutgoingMail {
             outbox_id,
             account_id,
@@ -358,7 +358,7 @@ impl Shell {
             queued_at_ms: chrono::Local::now().timestamp_millis(),
             undo_until_ms,
             outcome: None,
-            toast_id: self.toast_seq,
+            toast_id,
             answered,
         };
         let text = fmt(
@@ -569,7 +569,7 @@ impl Shell {
         answered: Option<(String, Vec<i64>)>,
     ) -> OutgoingMail {
         let account = self.accounts.iter().find(|a| a.id == row.account_id);
-        self.toast_seq += 1;
+        let toast_id = self.toasts.next_id();
         OutgoingMail {
             outbox_id: row.id,
             account_id: row.account_id,
@@ -579,7 +579,7 @@ impl Shell {
             queued_at_ms: chrono::Local::now().timestamp_millis(),
             undo_until_ms,
             outcome: None,
-            toast_id: self.toast_seq,
+            toast_id,
             answered,
         }
     }
@@ -680,8 +680,8 @@ impl Shell {
     /// An error stays until the user closes it.
     fn push_error(&mut self, text: String, action: Option<ToastAction>, cx: &mut Context<Self>) {
         let now = chrono::Local::now().timestamp_millis();
-        self.toast_seq += 1;
-        let mut toast = Toast::info(self.toast_seq, text, now);
+        let toast_id = self.toasts.next_id();
+        let mut toast = Toast::info(toast_id, text, now);
         toast.kind = ToastKind::Error;
         toast.dismiss = true;
         toast.action = action;
@@ -760,7 +760,7 @@ impl Shell {
             )
         });
         if let Ok(Some((key, thread))) = waiting
-            && self.inline_reply_thread.as_ref() != Some(&thread)
+            && self.drafts.reply_thread() != Some(thread.as_str())
         {
             self.take_home(&key, &thread, cx);
         }

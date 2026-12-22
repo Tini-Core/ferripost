@@ -251,6 +251,32 @@ pub(super) fn existing_attendees(
     (attendees, organizer)
 }
 
+/// The calendars and what their view shows.
+pub(crate) struct CalendarDesk {
+    pub(super) list: Vec<crate::calendar_ui::CalendarSummary>,
+    pub(crate) view: crate::calendar_ui::CalendarState,
+    load: Option<gpui::Task<()>>,
+    /// Waits for answers to invitations that are due.
+    pub(super) held_answers: Option<gpui::Task<()>>,
+    /// Watches which calendar the open event editor has chosen.
+    pub(super) _edited: Option<gpui::Subscription>,
+}
+
+impl CalendarDesk {
+    pub(crate) fn new(
+        list: Vec<crate::calendar_ui::CalendarSummary>,
+        view: crate::calendar_ui::CalendarState,
+    ) -> Self {
+        Self {
+            list,
+            view,
+            load: None,
+            held_answers: None,
+            _edited: None,
+        }
+    }
+}
+
 impl Shell {
     /// Persist a calendar's visibility toggle in SQLite (`calendars.visible`).
     fn persist_calendar_visible(
@@ -389,17 +415,18 @@ impl Shell {
             }
         })
         .detach();
-        for calendar in &self.calendars {
-            self.calendar_state
+        for calendar in &self.calendar.list {
+            self.calendar
+                .view
                 .set_visible(calendar.id, calendar.visible);
         }
         cx.subscribe(&self.calendar_sheet, |shell, _, _: &CalendarAction, cx| {
-            shell.calendar_state.close_editor();
+            shell.calendar.view.close_editor();
             shell.sync_calendar_state(cx);
         })
         .detach();
         cx.subscribe(&self.calendar_sheet, |shell, _, day: &NaiveDate, cx| {
-            shell.calendar_state.show_day(*day);
+            shell.calendar.view.show_day(*day);
             shell.sync_calendar_state(cx);
         })
         .detach();
@@ -417,13 +444,13 @@ impl Shell {
                 }
                 cal::EditorEvent::DeleteTarget(scope) => shell.delete_target(*scope, cx),
                 cal::EditorEvent::ToggleDeleteNotify => {
-                    if let Some(target) = &mut shell.calendar_state.delete_target {
+                    if let Some(target) = &mut shell.calendar.view.delete_target {
                         target.notify = !target.notify;
                     }
                     shell.sync_calendar_state(cx);
                 }
                 cal::EditorEvent::CancelDelete => {
-                    shell.calendar_state.delete_target = None;
+                    shell.calendar.view.delete_target = None;
                     shell.sync_calendar_state(cx);
                 }
                 cal::EditorEvent::RemindGuests(id, emails, msg) => {
@@ -448,9 +475,9 @@ impl Shell {
                 // QuickCreate "More …": open the full editor with the draft.
                 // The popover already cleared itself; the deferred sync drops it.
                 cal::EditorEvent::OpenNew(form) => {
-                    shell.calendar_state.set_quick(None);
+                    shell.calendar.view.set_quick(None);
                     let cal_id = form.calendar_id;
-                    shell.calendar_state.open_new((**form).clone(), 0);
+                    shell.calendar.view.open_new((**form).clone(), 0);
                     shell.sync_calendar_state(cx);
                     if let Some(cid) = cal_id {
                         let shell_weak = cx.weak_entity();
@@ -474,8 +501,8 @@ impl Shell {
                 let shell = shell_weak.clone();
                 move |id, _, cx| {
                     let _ = shell.update(cx, |s, cx| {
-                        let visible = !s.calendar_state.is_visible(id);
-                        s.calendar_state.set_visible(id, visible);
+                        let visible = !s.calendar.view.is_visible(id);
+                        s.calendar.view.set_visible(id, visible);
                         s.persist_calendar_visible(id, visible, cx);
                         s.sync_calendar_state(cx);
                     });
@@ -485,7 +512,7 @@ impl Shell {
                 let shell = shell_weak.clone();
                 move |id, color, _, cx| {
                     let _ = shell.update(cx, |s, cx| {
-                        s.calendar_state.color_overrides.insert(id, color.clone());
+                        s.calendar.view.color_overrides.insert(id, color.clone());
                         s.persist_calendar_color(id, color, cx);
                         s.sync_calendar_state(cx);
                     });
@@ -495,7 +522,7 @@ impl Shell {
                 let shell = shell_weak.clone();
                 move |_, cx| {
                     let _ = shell.update(cx, |s, cx| {
-                        s.calendar_state.open_declined();
+                        s.calendar.view.open_declined();
                         s.sync_calendar_state(cx);
                     });
                 }
@@ -504,7 +531,7 @@ impl Shell {
                 let shell = shell_weak.clone();
                 move |_, cx| {
                     let _ = shell.update(cx, |s, cx| {
-                        s.calendar_state.close_declined();
+                        s.calendar.view.close_declined();
                         s.sync_calendar_state(cx);
                     });
                 }
@@ -529,7 +556,7 @@ impl Shell {
                 let shell = shell_weak.clone();
                 move |_, cx| {
                     let _ = shell.update(cx, |s, cx| {
-                        s.calendar_state.close_declined();
+                        s.calendar.view.close_declined();
                         s.sync_calendar_state(cx);
                     });
                 }
@@ -574,8 +601,8 @@ impl Shell {
 
     /// Toggle the "Show declined" overlay on the grid.
     fn toggle_show_declined(&mut self, cx: &mut Context<Self>) {
-        self.calendar_state.show_declined = !self.calendar_state.show_declined;
-        let show = self.calendar_state.show_declined;
+        self.calendar.view.show_declined = !self.calendar.view.show_declined;
+        let show = self.calendar.view.show_declined;
         self.calendar_sheet.update(cx, |sheet, cx| {
             sheet.set_show_declined(show, cx);
         });
@@ -592,7 +619,7 @@ impl Shell {
     /// Runs a calendar shortcut. Returns whether the key was one.
     pub(crate) fn calendar_key(&mut self, key: &str, held: bool, cx: &mut Context<Self>) -> bool {
         // Editor keystrokes belong to its own form, never the stale initial snapshot.
-        if self.calendar_state.editor_state.is_some() {
+        if self.calendar.view.editor_state.is_some() {
             return true;
         }
         let Some(action) = cal::calendar_key_action(key) else {
@@ -608,12 +635,12 @@ impl Shell {
             return true;
         }
         match action {
-            CalendarAction::Day => self.calendar_state.set_mode(CalendarViewMode::Day),
-            CalendarAction::Week => self.calendar_state.set_mode(CalendarViewMode::Week),
-            CalendarAction::Month => self.calendar_state.set_mode(CalendarViewMode::Month),
-            CalendarAction::Next => self.calendar_state.shift(1),
-            CalendarAction::Prev => self.calendar_state.shift(-1),
-            CalendarAction::Today => self.calendar_state.go_today(Local::now().date_naive()),
+            CalendarAction::Day => self.calendar.view.set_mode(CalendarViewMode::Day),
+            CalendarAction::Week => self.calendar.view.set_mode(CalendarViewMode::Week),
+            CalendarAction::Month => self.calendar.view.set_mode(CalendarViewMode::Month),
+            CalendarAction::Next => self.calendar.view.shift(1),
+            CalendarAction::Prev => self.calendar.view.shift(-1),
+            CalendarAction::Today => self.calendar.view.go_today(Local::now().date_naive()),
             CalendarAction::New => self.new_event(cx),
             CalendarAction::Open | CalendarAction::Edit => {
                 self.open_selected_event(cx);
@@ -622,7 +649,7 @@ impl Shell {
                 self.delete_selected_event(cx);
             }
             CalendarAction::Escape => {
-                self.calendar_state.escape();
+                self.calendar.view.escape();
             }
         }
         self.sync_calendar_state(cx);
@@ -631,7 +658,7 @@ impl Shell {
 
     /// The currently selected instance, read back from the sheet's events.
     fn selected_instance(&self, cx: &App) -> Option<CalendarInstance> {
-        let key = self.calendar_state.selected_key.as_deref()?;
+        let key = self.calendar.view.selected_key.as_deref()?;
         self.calendar_sheet
             .read(cx)
             .events
@@ -656,7 +683,8 @@ impl Shell {
         if instance.read_only {
             return;
         }
-        self.calendar_state
+        self.calendar
+            .view
             .set_delete_target(Some(cal::DeleteTarget {
                 object_id: instance.object_id,
                 recurrence_id: instance.recurrence_id.clone(),
@@ -669,7 +697,7 @@ impl Shell {
     }
 
     pub(super) fn edit_rid(&self, id: i64) -> Option<&str> {
-        match &self.calendar_state.editor_state {
+        match &self.calendar.view.editor_state {
             Some(cal::EditorTarget::Existing {
                 object_id,
                 recurrence_id,
@@ -704,7 +732,8 @@ impl Shell {
             return;
         };
         let cal_id = form.calendar_id;
-        self.calendar_state
+        self.calendar
+            .view
             .open_existing(instance.object_id, instance.recurrence_id.clone());
         self.calendar_sheet.update(cx, |sheet, cx| {
             sheet.edit_with_attendees(
@@ -728,7 +757,7 @@ impl Shell {
     pub(crate) fn new_event(&mut self, cx: &mut Context<Self>) {
         use chrono::Timelike;
         let today = Local::now().date_naive();
-        let anchor = self.calendar_state.anchor_date;
+        let anchor = self.calendar.view.anchor_date;
         // On today the new event starts at the next full hour; on any other
         // day it starts at 09:00.
         let (day, start) = if anchor == today {
@@ -750,7 +779,8 @@ impl Shell {
         all_day: bool,
     ) -> Option<cal::EventForm> {
         let calendar = self
-            .calendars
+            .calendar
+            .list
             .iter()
             .find(|c| c.holds_events() && !c.read_only)?;
         let time = |minutes: i64| format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60);
@@ -806,8 +836,8 @@ impl Shell {
             .map(|guest| cal::CalendarAttendee::new(guest.email, guest.name))
             .collect();
         self.set_view(crate::shell::ShellView::Calendar, cx);
-        self.calendar_state.show_day(slot.date());
-        self.calendar_state.open_new(form.clone(), 0);
+        self.calendar.view.show_day(slot.date());
+        self.calendar.view.open_new(form.clone(), 0);
         self.calendar_sheet.update(cx, |sheet, cx| {
             sheet.edit_with_attendees(form, None, false, guests, true, cx);
             if let Some(editor) = sheet.editor() {
@@ -829,15 +859,14 @@ impl Shell {
         all_day: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.calendar_state.editor_state.is_some() || self.calendar_state.quick_create.is_some()
-        {
+        if self.calendar.view.editor_state.is_some() || self.calendar.view.quick_create.is_some() {
             return;
         }
         let Some(form) = self.build_event_form(day, start, end, all_day) else {
             return;
         };
         let cal_id = form.calendar_id;
-        self.calendar_state.open_new(form, 0);
+        self.calendar.view.open_new(form, 0);
         self.sync_calendar_state(cx);
         if let Some(cid) = cal_id {
             let shell_weak = cx.weak_entity();
@@ -859,15 +888,14 @@ impl Shell {
         all_day: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.calendar_state.editor_state.is_some() || self.calendar_state.quick_create.is_some()
-        {
+        if self.calendar.view.editor_state.is_some() || self.calendar.view.quick_create.is_some() {
             return;
         }
         let Some(form) = self.build_event_form(day, start, end, all_day) else {
             return;
         };
         let midnight = cal::ms_of_local_midnight(day, &Local);
-        self.calendar_state.set_quick(Some(cal::QuickSlot {
+        self.calendar.view.set_quick(Some(cal::QuickSlot {
             start_ms: midnight + start * 60_000,
             end_ms: midnight + end * 60_000,
             all_day,
@@ -888,8 +916,9 @@ impl Shell {
             return;
         };
         for calendar in &calendars {
-            if !self.calendars.iter().any(|c| c.id == calendar.id) {
-                self.calendar_state
+            if !self.calendar.list.iter().any(|c| c.id == calendar.id) {
+                self.calendar
+                    .view
                     .set_visible(calendar.id, calendar.visible);
             }
         }
@@ -898,13 +927,13 @@ impl Shell {
             cx.notify();
         });
         let no_account = names.is_empty();
-        self.calendars = calendars;
+        self.calendar.list = calendars;
         self.calendar_sidebar.update(cx, |sidebar, _| {
-            sidebar.calendars.clone_from(&self.calendars);
+            sidebar.calendars.clone_from(&self.calendar.list);
             sidebar.account_names = names;
         });
         self.calendar_sheet.update(cx, |sheet, cx| {
-            sheet.refresh_calendars(&self.calendars);
+            sheet.refresh_calendars(&self.calendar.list);
             sheet.set_no_account(no_account, cx);
         });
         self.load_declined(cx);
@@ -913,7 +942,7 @@ impl Shell {
 
     pub(crate) fn load_calendar(&mut self, cx: &mut Context<Self>) {
         let db = self.services.db().clone();
-        let state = self.calendar_state.clone();
+        let state = self.calendar.view.clone();
         let (first, last) = cal::visible_range(state.mode, state.anchor_date);
         let start = cal::ms_of_local_midnight(first, &Local);
         let end = cal::ms_of_local_midnight(last, &Local);
@@ -929,7 +958,7 @@ impl Shell {
                 )?)
             })
         });
-        self.calendar_task = Some(cx.spawn(async move |shell, cx| {
+        self.calendar.load = Some(cx.spawn(async move |shell, cx| {
             let result = read.await;
             let _ = shell.update(cx, |shell, cx| {
                 let Ok(mut events) = result else {

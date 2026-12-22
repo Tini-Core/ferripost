@@ -409,12 +409,19 @@ pub struct CalendarState {
     pub sel_key: bool,
 }
 
+/// What lies over the whole window. Only one at a time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Overlay {
+    Palette,
+    Help,
+    /// Chooses the category of a mail.
+    OverrideMenu,
+}
+
 /// Everything [`resolve_escape`] needs to know about the current UI.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct EscapeState {
-    pub palette_open: bool,
-    pub help_open: bool,
-    pub override_menu_open: bool,
+    pub overlay: Option<Overlay>,
     /// The onboarding wizard replaces the entire shell (no account yet).
     pub onboarding_open: bool,
     /// Update notices banner is showing.
@@ -437,9 +444,7 @@ pub struct EscapeState {
 /// Resolve one press of Esc, starting with the topmost overlay.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EscapeTarget {
-    ClosePalette,
-    CloseHelp,
-    CloseOverrideMenu,
+    CloseOverlay,
     /// Close the topmost modal dialog (confirm → add-account → report).
     CloseConfirmDialog,
     CloseAddAccount,
@@ -471,18 +476,12 @@ pub enum EscapeTarget {
 
 /// The pure Esc cascade. Topmost modal first — an open dialog or wizard
 /// always takes precedence over the view behind it:
-/// Palette → Help → OverrideMenu → ConfirmDialog → AddAccount →
+/// Overlay → ConfirmDialog → AddAccount →
 /// ReportProblem → UpdateNotices → Onboarding → FerrisQueryClear → Calendar →
 /// Compose → Settings → Waiting → InboxComposer.
 pub fn resolve_escape(state: &EscapeState) -> EscapeTarget {
-    if state.palette_open {
-        return EscapeTarget::ClosePalette;
-    }
-    if state.help_open {
-        return EscapeTarget::CloseHelp;
-    }
-    if state.override_menu_open {
-        return EscapeTarget::CloseOverrideMenu;
+    if state.overlay.is_some() {
+        return EscapeTarget::CloseOverlay;
     }
     // Modal dialogs take precedence over everything behind them.
     if state.confirm_dialog_open {
@@ -595,15 +594,11 @@ mod tests {
     fn escape_cascade_precedence() {
         // Overlays beat everything below them.
         let mut s = state(View::Inbox);
-        s.palette_open = true;
-        s.help_open = true;
-        s.override_menu_open = true;
-        assert_eq!(resolve_escape(&s), EscapeTarget::ClosePalette);
-        s.palette_open = false;
-        assert_eq!(resolve_escape(&s), EscapeTarget::CloseHelp);
-        s.help_open = false;
-        assert_eq!(resolve_escape(&s), EscapeTarget::CloseOverrideMenu);
-        s.override_menu_open = false;
+        s.overlay = Some(Overlay::Palette);
+        s.confirm_dialog_open = true;
+        assert_eq!(resolve_escape(&s), EscapeTarget::CloseOverlay);
+        s.overlay = None;
+        s.confirm_dialog_open = false;
         assert_eq!(resolve_escape(&s), EscapeTarget::None);
 
         // Modal dialogs take precedence over the view behind them — Esc never

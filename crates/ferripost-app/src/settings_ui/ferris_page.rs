@@ -17,7 +17,7 @@ use crate::chrome::ai_status::AiHealthState;
 use crate::theme::Palette;
 use crate::views::DraftBlock;
 
-use super::events::{ModelState, SettingsAction};
+use super::events::{AiAction, ModelState, SettingsAction};
 use super::rows::{
     NoteTone, StatusTone, block_row, link_text, note_line, org_locked_badge, page_head,
     section_header, segment, segmented_track, setting_row, status_line, sub_row, switch_track,
@@ -192,7 +192,7 @@ pub fn render(
         .when(!s.ferris_testing, |el| {
             el.cursor_pointer().on_click(cx.listener(|view, _, _, cx| {
                 view.state.ferris_testing = true;
-                cx.emit(super::events::SettingsAction::TestFerrisHealth);
+                cx.emit(super::events::SettingsAction::Ai(AiAction::TestHealth));
                 cx.notify();
             }))
         })
@@ -235,7 +235,7 @@ pub fn render(
             .cursor_pointer()
             .on_click(cx.listener(move |view, _, _, cx| {
                 view.state.ferris_mode = m;
-                cx.emit(super::events::SettingsAction::SwitchFerrisMode(m));
+                cx.emit(super::events::SettingsAction::Ai(AiAction::SwitchMode(m)));
                 cx.notify();
             }))
             .child(segment(p, s.theme, t(lang, label_key), selected, false))
@@ -505,11 +505,11 @@ pub fn render(
                         .unwrap_or_default()
                 };
                 view.set_task_assignment_local("stt", &prof_id, "");
-                cx.emit(super::events::SettingsAction::SetTaskModel {
+                cx.emit(super::events::SettingsAction::Ai(AiAction::SetTaskModel {
                     task: "stt".to_owned(),
                     profile_id: prof_id,
                     model: String::new(),
-                });
+                }));
                 cx.notify();
             }))
             .child(segment(p, s.theme, label, selected, false))
@@ -674,7 +674,7 @@ fn search_model_block(
         .when(loading, |el| el.opacity(0.6))
         .when(!loading, |el| {
             el.cursor_pointer().on_click(cx.listener(|_, _, _, cx| {
-                cx.emit(SettingsAction::DownloadSearchModel);
+                cx.emit(SettingsAction::Ai(AiAction::DownloadSearchModel));
             }))
         })
         .child(label);

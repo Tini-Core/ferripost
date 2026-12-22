@@ -140,7 +140,7 @@ impl Shell {
             return false;
         };
         if aside.is_some() {
-            self.draft_aside = aside;
+            self.drafts.aside = aside;
             self.offer_draft(
                 StringKey::ComposeDraftSetAside,
                 StringKey::ComposeDraftBringBack,
@@ -161,8 +161,8 @@ impl Shell {
     ) {
         let now = chrono::Local::now().timestamp_millis();
         let lang = self.state.read(cx).language;
-        self.toast_seq += 1;
-        let mut toast = Toast::info(self.toast_seq, t(lang, text), now);
+        let toast_id = self.toasts.next_id();
+        let mut toast = Toast::info(toast_id, t(lang, text), now);
         toast.kind = ToastKind::Action;
         toast.expires_at_ms = Some(now + BRING_BACK_MS);
         toast.action = Some(ToastAction {
@@ -175,7 +175,7 @@ impl Shell {
     }
 
     pub(crate) fn bring_back_draft(&mut self, cx: &mut Context<Self>) {
-        if let Some(key) = self.draft_aside.take() {
+        if let Some(key) = self.drafts.aside.take() {
             self.open_draft(&key, cx);
         }
     }
@@ -239,7 +239,7 @@ impl Shell {
         if !self.has_thread(thread) {
             return false;
         }
-        if self.inline_reply_thread.as_deref() == Some(thread) {
+        if self.drafts.reply_thread() == Some(thread) {
             let card = self.email_sheet.read(cx).reply_card();
             let sending = card.is_some_and(|card| card.read(cx).phase() == ComposerPhase::Sending);
             if sending || !self.save_inline_reply_draft(cx) {
@@ -257,7 +257,7 @@ impl Shell {
 
     /// Shows a thread with its stored reply open.
     pub(crate) fn show_reply(&mut self, thread: &str, cx: &mut Context<Self>) {
-        self.reopen_reply = Some(thread.to_owned());
+        self.drafts.reopen = Some(thread.to_owned());
         self.inbox_list
             .update(cx, |list, _| list.mbox = crate::lists::Mbox::Inbox);
         self.jump_to_thread(thread, cx);
@@ -270,7 +270,7 @@ impl Shell {
         // What was typed last counts too.
         let in_sheet =
             key == NEW_MESSAGE_SLOT && self.compose_sheet.read(cx).phase() != ComposerPhase::Idle;
-        let in_card = self.inline_reply_thread.as_deref() == Some(key);
+        let in_card = self.drafts.reply_thread() == Some(key);
         let saved = if in_sheet {
             let draft = self.compose_sheet.read(cx).snapshot(cx);
             self.store_draft(key, (!draft.is_empty()).then_some(&draft), cx)
@@ -308,7 +308,7 @@ impl Shell {
             self.close_inline_reply(false, cx);
         }
         if discarded.is_some() {
-            self.discarded_at_ms = now;
+            self.drafts.discarded_at_ms = now;
             self.offer_draft(
                 StringKey::ToastDraftDeleted,
                 StringKey::ToastUndo,
@@ -322,7 +322,7 @@ impl Shell {
     /// The undo key: brings a draft back that was discarded a moment ago.
     pub(crate) fn undo_discard(&mut self, cx: &mut Context<Self>) -> bool {
         let now = chrono::Local::now().timestamp_millis();
-        now - self.discarded_at_ms < BRING_BACK_MS && self.bring_back_discarded(cx)
+        now - self.drafts.discarded_at_ms < BRING_BACK_MS && self.bring_back_discarded(cx)
     }
 
     /// Brings back the draft that was discarded last. Returns whether there
@@ -460,8 +460,8 @@ impl Shell {
             self.draft_not_saved(cx);
             return false;
         }
-        if self.draft_unsaved {
-            self.draft_unsaved = false;
+        if self.drafts.unsaved {
+            self.drafts.unsaved = false;
             self.toasts.dismiss(UNSAVED_TOAST, now);
         }
         true
@@ -470,10 +470,10 @@ impl Shell {
     /// Warns until the draft can be stored again. Its text is still in the
     /// window.
     fn draft_not_saved(&mut self, cx: &mut Context<Self>) {
-        if self.draft_unsaved {
+        if self.drafts.unsaved {
             return;
         }
-        self.draft_unsaved = true;
+        self.drafts.unsaved = true;
         let now = chrono::Local::now().timestamp_millis();
         let text = t(self.state.read(cx).language, StringKey::ToastDraftNotSaved);
         let mut toast = Toast::info(UNSAVED_TOAST, text, now);

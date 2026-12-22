@@ -131,7 +131,7 @@ fn an_answer_reaches_calendar_and_organizer(cx: &mut TestAppContext) {
         shell.read_with(cx, |shell, cx| {
             assert_eq!(shell.view(cx), ShellView::Calendar);
             assert!(matches!(
-                shell.calendar_state.editor_state,
+                shell.calendar.view.editor_state,
                 Some(EditorTarget::Existing { object_id: open, .. }) if open == object_id
             ));
         });

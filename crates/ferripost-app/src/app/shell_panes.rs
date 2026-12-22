@@ -19,6 +19,7 @@ use crate::chrome::{
     pane_strip,
 };
 use crate::composer::ComposerEnv;
+use crate::keyboard::Overlay;
 use crate::lists::{ListPaneKind, key_hints_footer};
 use crate::reader::ReaderEnv;
 use crate::shell::{CENTER, Shell, ShellView};
@@ -450,42 +451,22 @@ pub(crate) fn render_overlays(
     cx: &mut Context<Shell>,
     palette: &'static Palette,
 ) -> Vec<AnyElement> {
-    let (palette_open, help_open, override_menu_open) = {
-        let state = shell.state.read(cx);
-        (
-            state.palette_open,
-            state.help_open,
-            state.override_menu_open,
-        )
-    };
     let mut overlays: Vec<AnyElement> = Vec::new();
-    if palette_open {
+    if let Some(overlay) = shell.state.read(cx).overlay {
+        let (name, view) = match overlay {
+            Overlay::Palette => (
+                "palette-overlay",
+                gpui::AnyView::from(shell.palette.clone()),
+            ),
+            Overlay::Help => ("help-overlay", shell.help.clone().into()),
+            Overlay::OverrideMenu => ("override-menu-overlay", shell.override_menu.clone().into()),
+        };
         overlays.push(
             div()
-                .debug_selector(|| "palette-overlay".into())
+                .debug_selector(move || name.into())
                 .absolute()
                 .size_full()
-                .child(shell.palette.clone())
-                .into_any_element(),
-        );
-    }
-    if help_open {
-        overlays.push(
-            div()
-                .debug_selector(|| "help-overlay".into())
-                .absolute()
-                .size_full()
-                .child(shell.help.clone())
-                .into_any_element(),
-        );
-    }
-    if override_menu_open {
-        overlays.push(
-            div()
-                .debug_selector(|| "override-menu-overlay".into())
-                .absolute()
-                .size_full()
-                .child(shell.override_menu.clone())
+                .child(view)
                 .into_any_element(),
         );
     }

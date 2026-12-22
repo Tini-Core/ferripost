@@ -978,7 +978,7 @@ fn live_shell_keyboard_and_data_in_both_themes(cx: &mut TestAppContext) {
         }
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        shell.read_with(cx, |s, _| assert!(s.calendar_state.editor_state.is_none()));
+        shell.read_with(cx, |s, _| assert!(s.calendar.view.editor_state.is_none()));
         cx.dispatch_action(GoInbox);
         cx.run_until_parked();
     }

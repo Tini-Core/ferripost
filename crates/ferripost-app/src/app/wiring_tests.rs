@@ -723,15 +723,15 @@ fn load_more_threads_expands_page_window(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     shell.read_with(cx, |shell, _| {
-        assert_eq!(shell.mailbox_limit, 500, "initial page size");
+        assert_eq!(shell.mailbox.limit, 500, "initial page size");
     });
     shell.update(cx, |shell, cx| shell.load_more_threads(cx));
     shell.read_with(cx, |shell, _| {
-        assert_eq!(shell.mailbox_limit, 1000, "page window expanded by +500");
+        assert_eq!(shell.mailbox.limit, 1000, "page window expanded by +500");
     });
     shell.update(cx, |shell, cx| shell.load_more_threads(cx));
     shell.read_with(cx, |shell, _| {
-        assert_eq!(shell.mailbox_limit, 1500, "page window expanded again");
+        assert_eq!(shell.mailbox.limit, 1500, "page window expanded again");
     });
 }
 
@@ -885,13 +885,13 @@ fn editing_and_deleting_one_occurrence_preserves_siblings(cx: &mut TestAppContex
     form.summary = "Changed".into();
     form.rec_custom = None;
     shell.update(cx, |shell, cx| {
-        shell.calendar_state.open_existing(id, Some(rid.clone()));
+        shell.calendar.view.open_existing(id, Some(rid.clone()));
         shell.save_calendar_event_request(&SaveEventRequest::new(form.clone()), Some(id), cx);
     });
     cx.run_until_parked();
     assert_eq!(titles(), ["Dentist", "Changed", "Dentist"]);
     shell.update(cx, |shell, cx| {
-        shell.calendar_state.open_existing(id, Some(rid));
+        shell.calendar.view.open_existing(id, Some(rid));
         shell.delete_calendar_event_request(id, DELETE, cx);
     });
     cx.run_until_parked();
@@ -938,7 +938,7 @@ fn moving_a_whole_series_from_a_later_occurrence_keeps_its_first_day(cx: &mut Te
         ..SaveEventRequest::new(form)
     };
     shell.update(cx, |shell, cx| {
-        shell.calendar_state.open_existing(id, Some(rid));
+        shell.calendar.view.open_existing(id, Some(rid));
         shell.save_calendar_event_request(&request, Some(id), cx);
     });
     cx.run_until_parked();
@@ -1200,7 +1200,7 @@ fn ferris_cancel_ask_drops_task(cx: &mut TestAppContext) {
     ferris.update(cx, |view, cx| view.cancel_ask(cx));
     cx.run_until_parked();
     shell.read_with(cx, |shell, _| {
-        assert!(shell.ferris_task.is_none(), "ferris_task dropped");
+        assert!(shell.assistant.answer.is_none(), "ferris_task dropped");
     });
 }
 
@@ -1227,7 +1227,7 @@ fn a_background_refresh_keeps_the_open_reply(cx: &mut TestAppContext) {
         shell.read_with(cx, |shell, cx| {
             let reply = shell.email_sheet.read(cx).reply_card();
             assert_eq!(reply, Some(card.clone()));
-            assert_eq!(shell.inline_reply_thread.as_deref(), Some("thread-1"));
+            assert_eq!(shell.drafts.reply_thread(), Some("thread-1"));
             shell.email_sheet.clone()
         })
     };

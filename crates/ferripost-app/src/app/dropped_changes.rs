@@ -96,11 +96,11 @@ impl Shell {
         let lang = self.state.read(cx).language;
         let now = chrono::Local::now().timestamp_millis();
         for (key, name, value) in notices {
-            self.toast_seq += 1;
+            let toast_id = self.toasts.next_id();
             let text = fmt(lang, key, &[(name, &value)]);
             let toast = Toast {
                 kind: ToastKind::Error,
-                ..Toast::info(self.toast_seq, text, now)
+                ..Toast::info(toast_id, text, now)
             };
             self.toasts.push(toast, now);
             cx.notify();

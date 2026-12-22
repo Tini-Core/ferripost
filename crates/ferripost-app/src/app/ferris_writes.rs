@@ -92,7 +92,7 @@ impl Shell {
 
     /// Returns whether Ferris was writing.
     pub(crate) fn stop_ferris_writing(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(writing) = self.ferris_writing.take() else {
+        let Some(writing) = self.assistant.writing.take() else {
             return false;
         };
         let _ = writing.bar.update(cx, |bar, cx| bar.stop(cx));
@@ -150,7 +150,7 @@ impl Shell {
                     self.ferris_write(parts, request, cx);
                 }
             }
-            FerrisBarEvent::Stopped => self.ferris_writing = None,
+            FerrisBarEvent::Stopped => self.assistant.writing = None,
             FerrisBarEvent::TextChanged => {
                 if desk == Desk::FollowUp {
                     self.keep_follow_up_draft(cx);
@@ -180,7 +180,7 @@ impl Shell {
                 }
             }
             Desk::Reply => DraftTask::Reply {
-                thread_key: self.inline_reply_thread.clone()?,
+                thread_key: self.drafts.reply_thread()?.to_owned(),
             },
             Desk::FollowUp => DraftTask::FollowUp {
                 message_id: self.waiting_sheet.read(cx).current_item()?.message_id,
@@ -190,16 +190,16 @@ impl Shell {
 
     /// Saves everything that is being written, once typing pauses.
     pub(crate) fn schedule_draft_save(&mut self, cx: &mut Context<Self>) {
-        self.draft_save = Some(cx.spawn(async move |shell, cx| {
+        self.drafts.save = Some(cx.spawn(async move |shell, cx| {
             cx.background_executor().timer(DRAFT_SAVE_DELAY).await;
             let _ = shell.update(cx, |shell, cx| shell.save_drafts(cx));
         }));
     }
 
     pub(crate) fn save_drafts(&mut self, cx: &mut Context<Self>) {
-        self.draft_save = None;
+        self.drafts.save = None;
         // Half a text is no draft. The finished one comes back here.
-        if self.ferris_writing.is_none() {
+        if self.assistant.writing.is_none() {
             let _ = self.save_compose_draft(cx);
             let _ = self.save_inline_reply_draft(cx);
             self.keep_follow_up_draft(cx);
@@ -305,9 +305,9 @@ impl Shell {
                     bar.finish(success, cx);
                 }
             });
-            let _ = shell.update(cx, |shell, _| shell.ferris_writing = None);
+            let _ = shell.update(cx, |shell, _| shell.assistant.writing = None);
         });
-        self.ferris_writing = Some(FerrisWriting {
+        self.assistant.writing = Some(FerrisWriting {
             bar: bar.downgrade(),
             _task: task,
         });

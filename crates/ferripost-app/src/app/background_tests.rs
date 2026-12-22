@@ -586,7 +586,7 @@ fn discovered_calendar_accepts_editor_clicks_after_theme_change(cx: &mut TestApp
         .expect("saved event");
     assert!(ics.contains("SUMMARY:meet"));
     assert!(ics.contains("TRANSP:TRANSPARENT"));
-    assert!(shell.read_with(cx, |s, _| s.calendar_state.editor_state.is_none()));
+    assert!(shell.read_with(cx, |s, _| s.calendar.view.editor_state.is_none()));
 }
 
 // 7. Stub file picker enforces the bounds through live services

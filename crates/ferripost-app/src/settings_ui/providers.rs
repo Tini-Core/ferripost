@@ -8,7 +8,7 @@ use gpui::{Context, Div, FontWeight, div, prelude::*, rgb};
 use zeroize::Zeroizing;
 
 use super::SettingsView;
-use super::events::SettingsAction;
+use super::events::{AiAction, SettingsAction};
 use super::rows::link_text;
 use crate::text_edit::TextField;
 use crate::theme::Palette;
@@ -121,9 +121,9 @@ pub fn render_providers_card(
                                     .id(("prof-test", i))
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.emit(SettingsAction::TestAiProfile {
+                                        cx.emit(SettingsAction::Ai(AiAction::TestProfile {
                                             id: id_test.clone(),
-                                        });
+                                        }));
                                     }))
                                     .child(link_text(p, t(lang, StringKey::CalTest), false, false)),
                             )
@@ -149,9 +149,11 @@ pub fn render_providers_card(
                                         .id(("prof-clr-key", i))
                                         .cursor_pointer()
                                         .on_click(cx.listener(move |_, _, _, cx| {
-                                            cx.emit(SettingsAction::ClearAiProfileKey {
-                                                id: id_clear.clone(),
-                                            });
+                                            cx.emit(SettingsAction::Ai(
+                                                AiAction::ClearProfileKey {
+                                                    id: id_clear.clone(),
+                                                },
+                                            ));
                                         }))
                                         .child(link_text(
                                             p,
@@ -167,9 +169,9 @@ pub fn render_providers_card(
                                         .id(("prof-del", i))
                                         .cursor_pointer()
                                         .on_click(cx.listener(move |_, _, _, cx| {
-                                            cx.emit(SettingsAction::DeleteAiProfile {
+                                            cx.emit(SettingsAction::Ai(AiAction::DeleteProfile {
                                                 id: id_del.clone(),
-                                            });
+                                            }));
                                         }))
                                         .child(link_text(
                                             p,

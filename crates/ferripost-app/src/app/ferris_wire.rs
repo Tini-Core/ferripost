@@ -304,7 +304,7 @@ impl Shell {
             }
             FerrisViewEvent::CancelAsk => {
                 // Dropping the task cancels the stream at the next await.
-                shell.ferris_task = None;
+                shell.assistant.answer = None;
             }
             FerrisViewEvent::DictateRequested => shell.toggle_dictation(cx),
         })
@@ -380,7 +380,7 @@ impl Shell {
         let count = cx
             .background_executor()
             .spawn(async move { super::background::search_index::status(&services) });
-        self.index_status_task = Some(cx.spawn(async move |shell, cx| {
+        self.assistant.index_status = Some(cx.spawn(async move |shell, cx| {
             let status = count.await;
             let _ = shell.update(cx, |shell, cx| {
                 shell.settings.update(cx, |view, cx| {
@@ -562,7 +562,7 @@ impl Shell {
         });
         let db = self.services.db().clone();
         let pane = self.ferris_conversations.clone();
-        self.ferris_task = Some(cx.spawn(async move |_, cx| {
+        self.assistant.answer = Some(cx.spawn(async move |_, cx| {
             let _guard = guard;
             let mut streamed = false;
             while let Some(message) = rx.recv().await {

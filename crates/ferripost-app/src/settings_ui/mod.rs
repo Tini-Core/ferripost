@@ -18,10 +18,10 @@ mod invitations;
 pub(crate) use accounts_page::{grouped, short_time};
 pub(crate) use caldav::{CalDavInput, CalDavRequest};
 pub use events::{
-    AddressBookView, AiProfileView, BenchmarkRowView, CalAccountCardView, CalItemView,
-    DiagnosticsSnapshot, DraftRulePreview, KeyAction, ModelState, OwnPgpKeyView, PeerPgpKeyView,
-    RuleItemView, SearchModelView, SettingsAction, SmimeCertView, TaskModelAssignments,
-    VtodoCalendarChoice, WritingStyleView,
+    AccountAction, AddressBookView, AiAction, AiProfileView, BenchmarkRowView, CalAccountCardView,
+    CalItemView, CalendarAction, DiagnosticsSnapshot, DraftRulePreview, KeyAction, ModelState,
+    OwnPgpKeyView, PeerPgpKeyView, RuleAction, RuleItemView, SearchModelView, SettingsAction,
+    SmimeCertView, StyleAction, TaskModelAssignments, VtodoCalendarChoice, WritingStyleView,
 };
 pub mod ferris_page;
 pub mod mail_calendar_pages;

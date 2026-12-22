@@ -7,7 +7,7 @@ use ferripost_core::{MAX_MEETING_ROOMS, MeetingRoom, https_address};
 use gpui::{Context, Div, SharedString, div, prelude::*, px, rgb};
 
 use super::SettingsView;
-use super::events::SettingsAction;
+use super::events::{CalendarAction, SettingsAction};
 use super::rows::{block_help, block_label, radio_row, stack};
 use crate::text_edit::TextField;
 use crate::theme::Palette;
@@ -27,9 +27,9 @@ pub fn tasks_sync_choice(
     let chosen = ids.iter().position(|id| *id == view.tasks_sync_calendar);
     view.select("tasks-sync", p, names, chosen, cx, move |v, i, cx| {
         v.tasks_sync_calendar = ids[i];
-        cx.emit(SettingsAction::SetTasksSyncCalendar {
+        cx.emit(SettingsAction::Calendar(CalendarAction::SetTasksCalendar {
             calendar_id: ids[i],
-        });
+        }));
     })
 }
 
@@ -95,10 +95,12 @@ fn sender(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsVie
                             {
                                 account.itip_sender = sender.into();
                             }
-                            cx.emit(SettingsAction::SetInvitationSender {
-                                account_id: id,
-                                sender: sender.into(),
-                            });
+                            cx.emit(SettingsAction::Calendar(
+                                CalendarAction::SetInvitationSender {
+                                    account_id: id,
+                                    sender: sender.into(),
+                                },
+                            ));
                             cx.notify();
                         }))
                 })

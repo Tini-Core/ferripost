@@ -5,7 +5,7 @@ use ferripost_core::i18n::{StringKey, t};
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, relative, rgb};
 
 use super::SettingsView;
-use super::events::SettingsAction;
+use super::events::{RuleAction, SettingsAction};
 use super::rows::small_switch;
 use crate::one_line::one_line;
 use crate::text_edit::TextField;
@@ -180,11 +180,11 @@ pub fn render_rules_section(
                             )
                             .on_click(cx.listener(
                                 move |v, _, _, cx| {
-                                    cx.emit(SettingsAction::SaveRule {
+                                    cx.emit(SettingsAction::Rule(RuleAction::Save {
                                         name: name.clone(),
                                         description: desc.clone(),
                                         rule_json: json.clone(),
-                                    });
+                                    }));
                                     v.rule_draft = None;
                                     v.rule_prompt.clear();
                                     cx.notify();
@@ -242,10 +242,10 @@ pub fn render_rules_section(
                             if let Some(r) = v.rules.iter_mut().find(|r| r.id == id) {
                                 r.enabled = !enabled;
                             }
-                            cx.emit(SettingsAction::ToggleRule {
+                            cx.emit(SettingsAction::Rule(RuleAction::Toggle {
                                 id,
                                 enabled: !enabled,
-                            });
+                            }));
                             cx.notify();
                         })),
                 )
@@ -280,7 +280,7 @@ pub fn render_rules_section(
                         .cursor_pointer()
                         .on_click(cx.listener(move |v, _, _, cx| {
                             v.rules.retain(|r| r.id != id);
-                            cx.emit(SettingsAction::DeleteRule { id });
+                            cx.emit(SettingsAction::Rule(RuleAction::Delete { id }));
                             cx.notify();
                         }))
                         .child("×"),

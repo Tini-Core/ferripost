@@ -247,7 +247,7 @@ fn the_shortcut_opens_the_reply_with_the_note(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     let bar = fixture.shell.update(cx, |shell, cx| {
-        assert_eq!(shell.inline_reply_thread.as_deref(), Some("thread-1"));
+        assert_eq!(shell.drafts.reply_thread(), Some("thread-1"));
         shell.handle_ferris_bar(Desk::Reply, &crate::composer::FerrisBarEvent::Stopped, cx);
         let card = shell.email_sheet.read(cx).reply_card().expect("reply");
         card.read(cx).ferris_bar()

@@ -109,7 +109,6 @@ pub struct SettingsState {
     pub auto_update: bool,
     pub update_checking: bool,
     pub update_status: Option<String>,
-    pub pane_widths_reset: bool,
     pub show_folders: bool,
     pub auto_junk: bool,
     pub ferris_mode: FerrisMode,
@@ -149,8 +148,6 @@ pub struct SettingsState {
     pub pgp_key_lookup: u8,
     /// AI policy for encrypted mail: 0 = off, 1 = local only, 2 = all.
     pub pgp_ai_policy: u8,
-    pub report_open: bool,
-    pub help_open: bool,
     pub error_count: usize,
     pub accounts: Vec<AccountEntry>,
     /// Per-account armed disconnect state (account id → armed).
@@ -188,7 +185,6 @@ impl SettingsState {
             auto_update: false,
             update_checking: false,
             update_status: None,
-            pane_widths_reset: false,
             show_folders: false,
             auto_junk: false,
             ferris_mode: FerrisMode::Local,
@@ -225,8 +221,6 @@ impl SettingsState {
             pgp_post_quantum: true,
             pgp_key_lookup: 2,
             pgp_ai_policy: 1,
-            report_open: false,
-            help_open: false,
             error_count: 0,
             accounts: Vec::new(),
             disconnect_armed: Vec::new(),

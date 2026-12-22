@@ -5,7 +5,7 @@ use ferripost_core::i18n::{self, StringKey, t};
 use gpui::{Context, Div, div, prelude::*, px};
 
 use super::SettingsView;
-use super::events::SettingsAction;
+use super::events::{SettingsAction, StyleAction};
 use super::rows::{NoteTone, example, link_text, note_line, setting_row, stack, switch_track};
 use crate::text_edit::TextField;
 use crate::theme::Palette;
@@ -76,10 +76,10 @@ pub fn render_writing_style_rows(
                         .entry(account_id)
                         .or_default()
                         .learn_enabled = next;
-                    cx.emit(SettingsAction::SetStyleLearn {
+                    cx.emit(SettingsAction::Style(StyleAction::SetLearn {
                         account_id: account_id as i64,
                         enabled: next,
-                    });
+                    }));
                     cx.notify();
                 }))
                 .into_any_element(),
@@ -163,9 +163,9 @@ pub fn render_writing_style_rows(
                                 style.previewing = true;
                                 style.preview_reply = None;
                                 style.failure = None;
-                                cx.emit(SettingsAction::PreviewStyle {
+                                cx.emit(SettingsAction::Style(StyleAction::Preview {
                                     account_id: account_id as i64,
-                                });
+                                }));
                                 cx.notify();
                             }))
                             .child(link_text(
@@ -191,9 +191,9 @@ pub fn render_writing_style_rows(
                                 if !relearning {
                                     v.writing_styles.entry(account_id).or_default().relearning =
                                         true;
-                                    cx.emit(SettingsAction::RelearnStyle {
+                                    cx.emit(SettingsAction::Style(StyleAction::Relearn {
                                         account_id: account_id as i64,
-                                    });
+                                    }));
                                     cx.notify();
                                 }
                             }))

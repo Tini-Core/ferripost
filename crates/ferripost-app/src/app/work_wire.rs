@@ -23,7 +23,7 @@ use crate::lists::waiting_list::WaitingListEvent;
 use crate::overlays::override_menu::{AiCategory, OverrideEvent};
 use crate::reader::{TaskItem, WaitingItem, WaitingSheetEvent};
 use crate::settings_ui::rows::SettingsPageId;
-use crate::shell::{LIST, RAIL, Shell, ShellView};
+use crate::shell::{Shell, ShellView};
 use crate::views::ReportProblemEvent;
 
 use super::ferris_writes::Desk;
@@ -129,7 +129,7 @@ impl Shell {
                 InboxActionEvent::LoadMore => {
                     let list = shell.inbox_list.read(cx);
                     let loaded = list.total_rows.unwrap_or(list.rows.len());
-                    if loaded >= shell.mailbox_limit {
+                    if loaded >= shell.mailbox.limit {
                         shell.load_more_threads(cx);
                     }
                 }
@@ -141,7 +141,7 @@ impl Shell {
                     shell.load_mailbox(cx);
                 }
                 InboxActionEvent::ClearFilters => {
-                    shell.active_folder_id = None;
+                    shell.mailbox.folder_id = None;
                     shell.inbox_list.update(cx, |list, cx| {
                         list.needs_you_only = false;
                         list.account_filter.filter = None;
@@ -159,7 +159,7 @@ impl Shell {
             &self.inbox_list,
             |shell, _, event: &AccountFilterEvent, cx| match event {
                 AccountFilterEvent::Select(account_id) => {
-                    shell.active_folder_id = None;
+                    shell.mailbox.folder_id = None;
                     shell.inbox_list.update(cx, |list, cx| {
                         list.account_filter.filter = *account_id;
                         list.show_folders = false;
@@ -212,7 +212,7 @@ impl Shell {
                                 )
                             })
                     });
-                    shell.active_folder_id = folder_id.and_then(|id| i64::try_from(id).ok());
+                    shell.mailbox.folder_id = folder_id.and_then(|id| i64::try_from(id).ok());
                     shell.sidebar.update(cx, |sidebar, cx| {
                         sidebar.folder_tree.active_folder = *folder_id;
                         sidebar.folder_tree.active_unified =
@@ -759,7 +759,7 @@ impl Shell {
         cx.subscribe(
             &self.override_menu,
             |shell, _, event: &OverrideEvent, cx| {
-                shell.change(cx, |s| s.override_menu_open = false);
+                shell.show_overlay(None, cx);
                 if let OverrideEvent::Pick(category) = event
                     && let Some(key) = shell.inbox_list.read(cx).selected_key.clone()
                 {
@@ -818,40 +818,6 @@ impl Shell {
                 }
             },
         )
-        .detach();
-
-        cx.observe(&self.settings, |shell, settings, cx| {
-            let (help_open, report_open, reset_widths) = {
-                let s = &settings.read(cx).state;
-                (s.help_open, s.report_open, s.pane_widths_reset)
-            };
-            if help_open || report_open || reset_widths {
-                settings.update(cx, |view, _| {
-                    view.state.help_open = false;
-                    view.state.report_open = false;
-                    view.state.pane_widths_reset = false;
-                });
-            }
-            if help_open {
-                shell.help.update(cx, |help, cx| {
-                    help.closed = false;
-                    cx.notify();
-                });
-                shell.change(cx, |s| s.help_open = true);
-            }
-            if report_open {
-                shell
-                    .report_problem
-                    .update(cx, |dialog, cx| dialog.open(cx));
-            }
-            if reset_widths {
-                shell.change(cx, |s| {
-                    s.list_width = LIST;
-                    s.rail_width = RAIL;
-                });
-                shell.persist_pane_widths(cx);
-            }
-        })
         .detach();
     }
 

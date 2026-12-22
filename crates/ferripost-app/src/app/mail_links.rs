@@ -22,10 +22,10 @@ impl Shell {
                 risks,
             } => (href, warning(lang, display_host, target_host, risks)),
         };
-        self.suspicious_link = Some(href.clone());
-        self.toast_seq += 1;
+        self.reading.suspicious_link = Some(href.clone());
+        let toast_id = self.toasts.next_id();
         let now = chrono::Local::now().timestamp_millis();
-        let mut toast = Toast::info(self.toast_seq, text, now);
+        let mut toast = Toast::info(toast_id, text, now);
         toast.dismiss = true;
         toast.action = Some(ToastAction {
             label: t(lang, StringKey::LinkMismatchOpen).to_owned(),
@@ -37,7 +37,7 @@ impl Shell {
     }
 
     pub(crate) fn open_suspicious_link(&mut self, cx: &mut Context<Self>) {
-        if let Some(href) = self.suspicious_link.take() {
+        if let Some(href) = self.reading.suspicious_link.take() {
             cx.open_url(&href);
         }
     }

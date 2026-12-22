@@ -101,8 +101,6 @@ pub struct OverrideMenu {
     pub selected: usize,
     /// The applied category (`None` = reset to Ferris), when one was chosen.
     pub applied: Option<Option<AiCategory>>,
-    /// Set when EscapeCascade reached the menu.
-    pub closed: bool,
     focus: Option<FocusHandle>,
 }
 
@@ -126,7 +124,6 @@ impl OverrideMenu {
             subject,
             selected: 0,
             applied: None,
-            closed: false,
             focus: None,
         }
     }
@@ -151,7 +148,6 @@ impl OverrideMenu {
             return false;
         };
         self.applied = Some(option.category);
-        self.closed = true;
         true
     }
 
@@ -159,7 +155,6 @@ impl OverrideMenu {
     pub fn apply_selected(&mut self) {
         let option = &OVERRIDE_OPTIONS[self.selected.min(OVERRIDE_OPTIONS.len() - 1)];
         self.applied = Some(option.category);
-        self.closed = true;
     }
 
     pub fn move_selection(&mut self, delta: i64) {
@@ -175,7 +170,6 @@ impl OverrideMenu {
 
     /// Dismiss the menu and emit the close.
     fn close(&mut self, cx: &mut Context<Self>) {
-        self.closed = true;
         cx.emit(OverrideEvent::Close);
         cx.notify();
     }
@@ -308,7 +302,7 @@ mod tests {
     }
 
     #[test]
-    fn applying_a_key_sets_the_category_and_closes() {
+    fn applying_a_key_sets_the_category() {
         let mut menu = OverrideMenu::new(
             Theme::Ferripost,
             Mode::Light,
@@ -317,7 +311,6 @@ mod tests {
         );
         assert!(menu.apply_key("2"));
         assert_eq!(menu.applied, Some(Some(AiCategory::Work)));
-        assert!(menu.closed);
 
         let mut menu = OverrideMenu::new(
             Theme::Ferripost,
@@ -358,7 +351,6 @@ mod tests {
         cx.run_until_parked();
         view.read_with(cx, |menu, _| {
             assert_eq!(menu.applied, Some(Some(AiCategory::Work)));
-            assert!(menu.closed);
         });
         assert_eq!(
             events.borrow().as_slice(),
@@ -402,7 +394,6 @@ mod tests {
 
         // A number key applies its option directly.
         view.update(cx, |menu, cx| {
-            menu.closed = false;
             menu.applied = None;
             cx.notify();
         });
@@ -410,7 +401,6 @@ mod tests {
         cx.run_until_parked();
         view.read_with(cx, |menu, _| {
             assert_eq!(menu.applied, Some(None));
-            assert!(menu.closed);
         });
         assert_eq!(
             events.borrow().as_slice(),
