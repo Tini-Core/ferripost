@@ -6,12 +6,13 @@ use gpui::{Context, Div, div, prelude::*, px, rgb};
 use super::SettingsView;
 use super::events::SettingsAction;
 use super::rows::{MIN_FONT, link_text, setting_row, switch_track};
+use crate::text_edit::TextField;
 use crate::theme::Palette;
 
 pub fn render_writing_style_rows(
     view: &SettingsView,
     account_id: u64,
-    p: &Palette,
+    p: &'static Palette,
     cx: &mut Context<SettingsView>,
 ) -> Vec<Div> {
     let s = &view.state;
@@ -115,32 +116,25 @@ pub fn render_writing_style_rows(
             div()
                 .id(("style-instr-input", account_id))
                 .debug_selector(move || format!("style-instr-input-{account_id}"))
-                .track_focus(&view.style_instr_focus)
                 .w_full()
                 .mt_1()
-                .p_2()
-                .rounded_md()
-                .border_1()
-                .border_color(rgb(p.accent))
-                .bg(rgb(p.raised))
-                .text_size(px(MIN_FONT))
-                .text_color(rgb(if instr_val.is_empty() {
-                    p.text3
-                } else {
-                    p.text
-                }))
-                .cursor_text()
-                .on_click(cx.listener(|v, _, window, _| {
-                    window.focus(&v.style_instr_focus);
-                }))
                 .on_key_down(cx.listener(move |v, ev: &gpui::KeyDownEvent, _, cx| {
                     v.handle_style_instr_key(account_id, ev, cx);
                 }))
-                .child(if instr_val.is_empty() {
-                    t(lang, StringKey::VoiceRulesPh).to_owned()
-                } else {
-                    instr_val
-                })
+                .child(
+                    TextField::bound(
+                        &view.style_instr_focus,
+                        &instr_val,
+                        p,
+                        cx,
+                        move |v, text, _| {
+                            let style = v.writing_styles.entry(account_id).or_default();
+                            style.instructions = text.to_owned();
+                        },
+                    )
+                    .placeholder(t(lang, StringKey::VoiceRulesPh))
+                    .boxed(),
+                )
                 .into_any_element()
         }),
     ));

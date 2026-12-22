@@ -11,7 +11,7 @@ use crate::theme::Palette;
 pub fn render_address_books_panel(
     view: &SettingsView,
     account: &CalAccountCardView,
-    p: &Palette,
+    p: &'static Palette,
     cx: &mut Context<SettingsView>,
 ) -> Div {
     let lang = view.state.language;

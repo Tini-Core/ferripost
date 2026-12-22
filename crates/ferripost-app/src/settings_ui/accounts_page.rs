@@ -11,6 +11,7 @@ use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude:
 use ferripost_core::i18n::{StringKey, t};
 
 use crate::chrome::font_size;
+use crate::text_edit::TextField;
 use crate::theme::Palette;
 
 use super::events::SettingsAction;
@@ -69,7 +70,7 @@ fn initial(account: &AccountEntry) -> String {
 fn account_section(
     account: &AccountEntry,
     view: &SettingsView,
-    p: &Palette,
+    p: &'static Palette,
     cx: &mut Context<SettingsView>,
 ) -> AnyElement {
     let s = &view.state;
@@ -117,24 +118,31 @@ fn account_section(
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text))
                             .cursor_text()
-                            .when(renaming, |el| {
-                                el.px_1p5()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .border_1()
-                                    .border_color(rgb(p.accent))
-                                    .bg(rgb(p.raised))
-                                    .track_focus(&view.rename_focus)
-                                    .on_key_down(cx.listener(
-                                        move |v, ev: &gpui::KeyDownEvent, _, cx| {
-                                            v.handle_rename_key(id, ev, cx);
-                                        },
-                                    ))
-                            })
-                            .on_click(cx.listener(move |v, _, window, cx| {
-                                v.start_rename_account(id, window, cx);
-                            }))
-                            .child(rename_val),
+                            .map(|el| {
+                                if !renaming {
+                                    return el
+                                        .on_click(cx.listener(move |v, _, window, cx| {
+                                            v.start_rename_account(id, window, cx);
+                                        }))
+                                        .child(rename_val);
+                                }
+                                el.on_key_down(cx.listener(
+                                    move |v, ev: &gpui::KeyDownEvent, _, cx| {
+                                        v.handle_rename_key(id, ev, cx);
+                                    },
+                                ))
+                                .child(
+                                    TextField::bound(
+                                        &view.rename_focus,
+                                        &view.rename_draft,
+                                        p,
+                                        cx,
+                                        |v, text, _| v.rename_draft = text.to_owned(),
+                                    )
+                                    .max_chars(40)
+                                    .boxed(),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -506,7 +514,7 @@ fn account_section(
 /// Render the Accounts page.
 pub fn render(
     view: &SettingsView,
-    p: &Palette,
+    p: &'static Palette,
     _window: &mut Window,
     cx: &mut Context<SettingsView>,
 ) -> AnyElement {

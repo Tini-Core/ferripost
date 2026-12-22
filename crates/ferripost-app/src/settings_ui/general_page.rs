@@ -83,7 +83,11 @@ fn theme_swatch(theme: Theme, mode: Mode) -> AnyElement {
 }
 
 /// The theme picker: 5 live window-miniature swatches (`ThemePicker`).
-fn theme_picker(s: &SettingsState, p: &Palette, cx: &mut Context<SettingsView>) -> AnyElement {
+fn theme_picker(
+    s: &SettingsState,
+    p: &'static Palette,
+    cx: &mut Context<SettingsView>,
+) -> AnyElement {
     let lang = s.language;
     let current_mode = s.resolved_mode();
     let mut row = div().flex().w_full().flex_row().flex_wrap().gap_3();
@@ -128,7 +132,7 @@ fn theme_picker(s: &SettingsState, p: &Palette, cx: &mut Context<SettingsView>) 
 #[allow(clippy::too_many_arguments)]
 fn segmented_row(
     s: &SettingsState,
-    p: &Palette,
+    p: &'static Palette,
     id: &str,
     label: &str,
     desc: Option<&str>,
@@ -171,7 +175,7 @@ fn segmented_row(
 #[allow(clippy::too_many_arguments)]
 fn toggle_row(
     s: &SettingsState,
-    p: &Palette,
+    p: &'static Palette,
     id: &str,
     label: &str,
     desc: Option<&str>,
@@ -210,7 +214,7 @@ fn toggle_row(
 /// Render the General page.
 pub fn render(
     s: &SettingsState,
-    p: &Palette,
+    p: &'static Palette,
     _window: &mut Window,
     cx: &mut Context<SettingsView>,
 ) -> AnyElement {

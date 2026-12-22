@@ -10,7 +10,7 @@ use super::events::SettingsAction;
 use super::rows::{MIN_FONT, link_text, switch_track};
 use crate::theme::Palette;
 
-pub fn render_network_connections_table(view: &SettingsView, p: &Palette) -> Div {
+pub fn render_network_connections_table(view: &SettingsView, p: &'static Palette) -> Div {
     let lang = view.state.language;
     let local_only = view.state.local_only;
     let rows = &view.diagnostics.network;
@@ -110,7 +110,7 @@ pub fn render_network_connections_table(view: &SettingsView, p: &Palette) -> Div
 
 pub fn render_diagnostics_panel(
     view: &SettingsView,
-    p: &Palette,
+    p: &'static Palette,
     cx: &mut Context<SettingsView>,
 ) -> Div {
     let lang = view.state.language;

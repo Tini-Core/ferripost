@@ -27,7 +27,7 @@ fn short_fpr(fpr: &str) -> String {
 
 pub fn render_pgp_keys_panel(
     view: &SettingsView,
-    p: &Palette,
+    p: &'static Palette,
     cx: &mut Context<SettingsView>,
 ) -> Div {
     let lang = view.state.language;
@@ -481,7 +481,7 @@ pub fn render_pgp_keys_panel(
 
 pub fn render_smime_certs_panel(
     view: &SettingsView,
-    p: &Palette,
+    p: &'static Palette,
     cx: &mut Context<SettingsView>,
 ) -> Div {
     let lang = view.state.language;

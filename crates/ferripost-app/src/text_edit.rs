@@ -27,17 +27,22 @@ pub use field::TextField;
 pub(crate) use field::selection_color;
 pub use layout::{StyledRun, TextLayout, plain_run};
 
-/// The key context of every text field. Shortcuts of single letters check it.
-pub const TEXT_CONTEXT: &str = "TextInput";
-
 const BLINK: Duration = Duration::from_millis(530);
 
-/// Whether the user is typing in a text field.
-pub fn is_typing(window: &Window) -> bool {
-    window
-        .context_stack()
-        .iter()
-        .any(|context| context.contains(TEXT_CONTEXT))
+/// The text field that had the keyboard last.
+///
+/// This is no key context on purpose: a context would sit below those of the
+/// views around the field, and the shortcuts of the whole app, which have no
+/// context, would then win over the shortcuts of these views.
+struct TypingIn(FocusHandle);
+
+impl gpui::Global for TypingIn {}
+
+/// Whether the user is typing in a text field. Shortcuts of single letters
+/// have to check this.
+pub fn is_typing(window: &Window, cx: &App) -> bool {
+    cx.try_global::<TypingIn>()
+        .is_some_and(|field| field.0.is_focused(window))
 }
 
 /// The state of one text field.
@@ -301,7 +306,6 @@ pub fn text_area<V: TextHost>(host: &V, cx: &mut Context<V>) -> gpui::Div {
     let core = host.text_core();
     div()
         .track_focus(&core.focus)
-        .key_context(TEXT_CONTEXT)
         .cursor(CursorStyle::IBeam)
         .on_mouse_down(MouseButton::Left, cx.listener(mouse_down))
         .on_mouse_move(cx.listener(mouse_move))
@@ -417,6 +421,8 @@ pub fn key_down<V: TextHost>(
             let target = core.step(cursor, side == "end", Reach::Line);
             core.move_to(target, extend);
         }
+        // In an empty field the view around it may use them.
+        "backspace" | "delete" if core.text().is_empty() => return false,
         "backspace" => changed = core.delete(false, reach),
         "delete" => changed = core.delete(true, reach),
         "enter" if core.multiline && !modifiers.platform => changed = core.insert("\n"),
@@ -630,8 +636,11 @@ impl<V: TextHost> Element for TextElement<V> {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let focus = self.host.read(cx).text_core().focus.clone();
+        if focus.is_focused(window) {
+            cx.set_global(TypingIn(focus.clone()));
+        }
         let core = self.host.read(cx).text_core();
-        let focus = core.focus.clone();
         let focused = focus.is_focused(window) && window.is_window_active();
         let origin = bounds.origin - point(core.scrolled, px(0.));
         let blinking = core.blink.is_some();

@@ -60,15 +60,7 @@ impl SettingsView {
                 }
                 cx.notify();
             }
-            _ => {
-                if crate::keyboard::edit_form_field(&mut self.rename_draft, event, cx) {
-                    if self.rename_draft.chars().count() > 40 {
-                        self.rename_draft = self.rename_draft.chars().take(40).collect();
-                    }
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }
+            _ => {}
         }
     }
 
@@ -88,8 +80,6 @@ impl SettingsView {
 
     pub(super) fn handle_sig_block_key(
         &mut self,
-        account_id: u64,
-        block: &str,
         event: &gpui::KeyDownEvent,
         cx: &mut Context<Self>,
     ) {
@@ -97,25 +87,23 @@ impl SettingsView {
             cx.stop_propagation();
             self.sig_editing_block = None;
             cx.notify();
-            return;
         }
-        let default_name = self
-            .state
-            .accounts
-            .iter()
-            .find(|a| a.id == account_id)
-            .map(|a| a.name.clone())
-            .unwrap_or_default();
-        let entry = self
-            .signature_configs
-            .entry(account_id)
-            .or_insert_with(|| SignatureConfig::with_default_name(&default_name));
-        let val = entry.values.entry(block.to_owned()).or_default();
-        if crate::keyboard::edit_form_field(val, event, cx) {
-            cx.stop_propagation();
-            self.emit_signature_save(account_id, cx);
-            cx.notify();
-        }
+    }
+
+    pub(super) fn set_sig_value(
+        &mut self,
+        account_id: u64,
+        block: &str,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.mutate_sig(
+            account_id,
+            |config| {
+                config.values.insert(block.to_owned(), text.to_owned());
+            },
+            cx,
+        );
     }
 
     pub(super) fn mutate_sig(
@@ -237,16 +225,6 @@ impl SettingsView {
                 instructions: instr,
             });
             cx.notify();
-            return;
-        }
-        let instr = &mut self
-            .writing_styles
-            .entry(account_id)
-            .or_default()
-            .instructions;
-        if crate::keyboard::edit_form_field(instr, event, cx) {
-            cx.stop_propagation();
-            cx.notify();
         }
     }
 
@@ -314,19 +292,26 @@ impl SettingsView {
                 self.submit_profile_draft(cx);
             }
             _ => {
-                let target = match draft.active_field {
-                    0 => &mut draft.name,
-                    1 => &mut draft.base_url,
-                    _ => &mut *draft.api_key,
-                };
-                if crate::keyboard::edit_form_field(target, event, cx) {
-                    if draft.active_field == 1 {
-                        draft.is_local = is_loopback_url(draft.base_url.trim());
-                    }
+                // Only the key is masked and edited here.
+                if draft.active_field == 2
+                    && crate::keyboard::edit_form_field(&mut draft.api_key, event, cx)
+                {
                     cx.stop_propagation();
                     cx.notify();
                 }
             }
+        }
+    }
+
+    pub(super) fn set_profile_field(&mut self, field: usize, text: &str) {
+        let Some(draft) = &mut self.profile_draft else {
+            return;
+        };
+        if field == 0 {
+            draft.name = text.to_owned();
+        } else {
+            draft.base_url = text.to_owned();
+            draft.is_local = is_loopback_url(text.trim());
         }
     }
 
@@ -397,8 +382,10 @@ impl SettingsView {
                 model,
             });
             cx.notify();
-            return;
         }
+    }
+
+    pub(super) fn set_task_model(&mut self, task: &str, model: &str) {
         let field = match task {
             "triage" => &mut self.task_models.triage_model,
             "draft" => &mut self.task_models.draft_model,
@@ -406,10 +393,7 @@ impl SettingsView {
             "stt" => &mut self.task_models.stt_model,
             _ => return,
         };
-        if crate::keyboard::edit_form_field(field, event, cx) {
-            cx.stop_propagation();
-            cx.notify();
-        }
+        *field = model.to_owned();
     }
 
     // --- Rules helpers -------------------------------------------------------

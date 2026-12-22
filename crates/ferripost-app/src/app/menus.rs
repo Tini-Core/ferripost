@@ -8,9 +8,8 @@ use gpui::{KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
 use crate::Quit;
 use crate::keyboard::{
     ArchiveMail, DeleteMail, Dictate, EscapeCascade, ForwardMail, GoCalendar, GoFerris, GoInbox,
-    GoTasks, GoWaiting, NewCompose, OpenHelp, OpenOverrideMenu, OpenPalette, OpenSettings,
-    ReplyAllMail, ReplyMail, TextSizeDown, TextSizeReset, TextSizeUp, ToggleFerrisBar, UndoAction,
-    key_allowed,
+    GoTasks, GoWaiting, NewCompose, OpenHelp, OpenPalette, OpenSettings, ReplyAllMail, ReplyMail,
+    TextSizeDown, TextSizeReset, TextSizeUp, ToggleFerrisBar, UndoAction,
 };
 use crate::shell::{NextTheme, ToggleMode, ToggleSidebar};
 
@@ -27,12 +26,9 @@ actions!(
     ]
 );
 
-/// The keyboard binding table. Character chords are dropped while
-/// `single_keys` is off (WCAG 2.1.4) — `key_allowed` is the same predicate
-/// the help overlay's `SHORTCUTS` table uses, so a key that works is a key
-/// that is listed.
-pub fn key_bindings(single_keys: bool) -> Vec<KeyBinding> {
-    let mut bindings: Vec<KeyBinding> = vec![
+/// The shortcuts with ⌘ and Esc. Single letters are in `single_keys.rs`.
+pub fn key_bindings() -> Vec<KeyBinding> {
+    vec![
         KeyBinding::new("cmd-b", ToggleSidebar, None),
         KeyBinding::new("cmd-alt-t", NextTheme, None),
         KeyBinding::new("cmd-shift-l", ToggleMode, None),
@@ -52,17 +48,7 @@ pub fn key_bindings(single_keys: bool) -> Vec<KeyBinding> {
         KeyBinding::new("cmd-=", TextSizeUp, None),
         KeyBinding::new("cmd--", TextSizeDown, None),
         KeyBinding::new("cmd-0", TextSizeReset, None),
-    ];
-    if key_allowed("/", single_keys) {
-        bindings.push(KeyBinding::new("/", OpenPalette, Some("SingleKeys")));
-    }
-    if key_allowed("?", single_keys) {
-        bindings.push(KeyBinding::new("?", OpenHelp, Some("SingleKeys")));
-    }
-    if key_allowed("l", single_keys) {
-        bindings.push(KeyBinding::new("l", OpenOverrideMenu, Some("SingleKeys")));
-    }
-    bindings
+    ]
 }
 
 /// The application menu bar. Menu items dispatch the shared actions; the

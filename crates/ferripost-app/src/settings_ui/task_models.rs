@@ -7,12 +7,13 @@ use gpui::{Context, Div, div, prelude::*, px, rgb};
 use super::SettingsView;
 use super::events::SettingsAction;
 use super::rows::MIN_FONT;
+use crate::text_edit::TextField;
 use crate::theme::Palette;
 
 pub fn render_task_model_picker(
     view: &SettingsView,
     task: &'static str,
-    p: &Palette,
+    p: &'static Palette,
     cx: &mut Context<SettingsView>,
 ) -> Div {
     let lang = view.state.language;
@@ -123,31 +124,44 @@ pub fn render_task_model_picker(
             div()
                 .id(("task-model", task_idx))
                 .debug_selector(move || format!("task-model-{task}"))
-                .px_2()
-                .py_0p5()
-                .rounded_sm()
-                .border_1()
-                .border_color(rgb(if editing_model { p.accent } else { p.border }))
-                .bg(rgb(p.raised))
-                .text_size(px(MIN_FONT))
-                .text_color(rgb(if cur_model.is_empty() {
-                    p.text3
-                } else {
-                    p.text
-                }))
-                .cursor_text()
-                .on_click(cx.listener(move |v, _, window, cx| {
-                    v.task_model_editing = Some(task);
-                    window.focus(&v.task_model_focus);
-                    cx.notify();
-                }))
-                .when(editing_model, |el| {
-                    el.track_focus(&view.task_model_focus)
-                        .on_key_down(cx.listener(move |v, ev: &gpui::KeyDownEvent, _, cx| {
-                            v.handle_task_model_key(task, &prof_for_key, ev, cx);
+                .map(|el| {
+                    if editing_model {
+                        return el
+                            .min_w(px(180.))
+                            .on_key_down(cx.listener(move |v, ev: &gpui::KeyDownEvent, _, cx| {
+                                v.handle_task_model_key(task, &prof_for_key, ev, cx);
+                            }))
+                            .child(
+                                TextField::bound(
+                                    &view.task_model_focus,
+                                    cur_model,
+                                    p,
+                                    cx,
+                                    move |v, text, _| v.set_task_model(task, text),
+                                )
+                                .boxed(),
+                            );
+                    }
+                    el.px_2p5()
+                        .py_1p5()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .bg(rgb(p.raised))
+                        .text_sm()
+                        .text_color(rgb(if cur_model.is_empty() {
+                            p.text3
+                        } else {
+                            p.text
                         }))
-                })
-                .child(model_text),
+                        .cursor_text()
+                        .on_click(cx.listener(move |v, _, window, cx| {
+                            v.task_model_editing = Some(task);
+                            window.focus(&v.task_model_focus);
+                            cx.notify();
+                        }))
+                        .child(model_text)
+                }),
         );
     }
 

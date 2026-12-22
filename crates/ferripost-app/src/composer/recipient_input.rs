@@ -14,6 +14,7 @@ use gpui::{Context, FocusHandle, Window, actions, div, prelude::*, px, rgb};
 use regex::Regex;
 
 use super::ComposerEnv;
+use crate::text_edit::TextField;
 
 /// Fired with the address whenever a chip is removed (for `↺` restore).
 pub type ChipRemovedHandler = Rc<dyn Fn(&str)>;
@@ -303,67 +304,28 @@ impl RecipientInput {
         }
     }
 
-    /// Applies one key press to the field. Returns `true` when the key was
-    /// consumed. Adds Tab (commit), Escape (dismiss the popup only) and ⌘V
-    /// (paste) to the existing Enter/comma/arrows/Backspace/typing handling.
-    pub fn handle_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        let key = &event.keystroke;
-        // ⌘V pastes clipboard text into the field.
-        if key.modifiers.platform && key.key == "v" {
-            let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
-                return false;
-            };
-            let mut current = self.text.clone();
-            current.push_str(&text);
-            self.set_text(&current, cx);
-            return true;
-        }
-        if key.modifiers.platform || key.modifiers.control {
+    /// Enter, Tab and separators confirm the text; the arrow keys walk
+    /// through the suggestions. Returns `true` when the key was used.
+    fn handle_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        if event.keystroke.modifiers.platform || event.keystroke.modifiers.control {
             return false;
         }
-        match key.key.as_str() {
-            "enter" | "tab" => {
-                // Enter/Tab pick the active suggestion, else commit the text.
-                if !self.commit_active_suggestion(cx) {
-                    self.commit_text(cx);
-                }
-                true
-            }
-            "escape" => {
-                // Only consume Escape when the popup is open; otherwise let
-                // the composer's Esc cascade close the composer.
-                if self.open {
-                    self.dismiss_suggestions(cx);
-                    true
-                } else {
-                    false
-                }
-            }
-            "," | ";" => {
-                self.commit_text(cx);
-                true
-            }
-            "up" => {
-                self.move_active(-1, cx);
-                true
-            }
-            "down" => {
-                self.move_active(1, cx);
-                true
-            }
-            "backspace" if self.text.is_empty() => {
-                self.backspace(cx);
-                true
-            }
-            _ => {
-                let mut text = self.text.clone();
-                if !crate::keyboard::edit_line(&mut text, event) {
-                    return false;
-                }
-                self.set_text(&text, cx);
-                true
-            }
+        match event.keystroke.key.as_str() {
+            // Pick the active suggestion, else commit the text.
+            "enter" if !self.commit_active_suggestion(cx) => self.commit_text(cx),
+            "enter" => {}
+            "tab" if self.text.trim().is_empty() => return false,
+            "tab" if !self.commit_active_suggestion(cx) => self.commit_text(cx),
+            "tab" => {}
+            // Without a popup the composer closes.
+            "escape" if self.open => self.dismiss_suggestions(cx),
+            "," | ";" => self.commit_text(cx),
+            "up" => self.move_active(-1, cx),
+            "down" => self.move_active(1, cx),
+            "backspace" if self.text.is_empty() => self.backspace(cx),
+            _ => return false,
         }
+        true
     }
 
     /// Blur-commit: losing focus confirms the raw text. When the popup is
@@ -397,7 +359,6 @@ impl gpui::Render for RecipientInput {
         let open = self.open;
         div()
             .debug_selector(|| "recipient-input".into())
-            .track_focus(&self.focus)
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, window, _| window.focus(&this.focus)),
@@ -479,16 +440,18 @@ impl gpui::Render for RecipientInput {
                             .flex_1()
                             .min_w(px(120.))
                             .text_sm()
-                            .text_color(rgb(if self.text.is_empty() {
-                                p.text3
-                            } else {
-                                p.text
-                            }))
-                            .child(if self.text.is_empty() {
-                                self.env.label("E-Mail-Adresse", "Email address").to_owned()
-                            } else {
-                                self.text.clone()
-                            }),
+                            .child(
+                                TextField::bound(
+                                    &self.focus,
+                                    &self.text,
+                                    p,
+                                    cx,
+                                    |input, text, cx| {
+                                        input.set_text(text, cx);
+                                    },
+                                )
+                                .placeholder(self.env.label("E-Mail-Adresse", "Email address")),
+                            ),
                     ),
             )
             .when_some(self.rejected.clone(), |el, rejected| {
@@ -648,42 +611,18 @@ mod tests {
         }
     }
 
-    fn char_event(c: &str) -> gpui::KeyDownEvent {
-        gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke {
-                modifiers: gpui::Modifiers::default(),
-                key: c.to_owned(),
-                key_char: Some(c.to_owned()),
-            },
-            is_held: false,
-        }
-    }
-
-    fn key_event(key: &str) -> gpui::KeyDownEvent {
-        gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke {
-                modifiers: gpui::Modifiers::default(),
-                key: key.to_owned(),
-                key_char: None,
-            },
-            is_held: false,
-        }
-    }
-
     #[gpui::test]
     fn recipient_input_tab_commits_and_escape_dismisses_popup(cx: &mut TestAppContext) {
         let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
         let (view, cx) = cx.add_window_view(|_, cx| RecipientInput::new(env, "To", cx));
         cx.run_until_parked();
 
+        let focus = view.read_with(cx, |input, _| input.focus_handle());
+        cx.update(|window, _| window.focus(&focus));
         // Typing then Tab commits the raw text as a chip.
-        view.update(cx, |input, cx| {
-            for c in ["a", "@", "b", ".", "c"] {
-                assert!(input.handle_key(&char_event(c), cx));
-            }
-            assert_eq!(input.text(), "a@b.c");
-            assert!(input.handle_key(&key_event("tab"), cx));
-        });
+        cx.simulate_input("a@b.c");
+        view.read_with(cx, |input, _| assert_eq!(input.text(), "a@b.c"));
+        cx.simulate_keystrokes("tab");
         view.read_with(cx, |input, _| {
             assert_eq!(input.chips().len(), 1);
             assert_eq!(input.chips()[0].address.as_str(), "a@b.c");
@@ -695,23 +634,20 @@ mod tests {
             input.set_text("len", cx);
             input.set_suggestions(vec!["lena@ferripost.example".to_owned()], cx);
             assert!(input.is_open());
-            assert!(input.handle_key(&key_event("escape"), cx));
+        });
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |input, _| {
             assert!(!input.is_open());
             // The text is preserved; the composer stays open.
             assert_eq!(input.text(), "len");
-        });
-
-        // With the popup closed, Escape is NOT consumed (Esc cascade closes).
-        view.update(cx, |input, cx| {
-            assert!(!input.handle_key(&key_event("escape"), cx));
         });
 
         // Tab with the popup open picks the active suggestion.
         view.update(cx, |input, cx| {
             input.set_text("len", cx);
             input.set_suggestions(vec!["lena@ferripost.example".to_owned()], cx);
-            assert!(input.handle_key(&key_event("tab"), cx));
         });
+        cx.simulate_keystrokes("tab");
         view.read_with(cx, |input, _| {
             assert!(
                 input

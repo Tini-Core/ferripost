@@ -1,16 +1,8 @@
-//! A minimal single-line text field state for the settings search box and the
-//! write-only API key input.
+//! The state of the password and key fields in the settings.
 //!
-//! GPUI 0.2.2 ships no ready-made input element (its `examples/input.rs`
-//! builds one on `EntityInputHandler` with full IME and grapheme-cluster
-//! support). Settings fields need none of that: Latin text, no IME, no
-//! selection. The owning view renders the field inline and forwards
-//! `on_key_down` events to [`TextFieldState::apply_key`] — `key_char` carries
-//! the typed character (including option-dead-keys like `ß`), `key` carries
-//! the editing keys — which keeps the component small and auditable.
-//!
-//! Secret fields (the OpenRouter key) store their content in
-//! [`Zeroizing`], so the buffer is wiped on drop and never echoed back.
+//! Everything else uses [`crate::text_edit::TextField`]. Secrets have no undo
+//! history and no selection that could be copied: they are typed or pasted at
+//! the end, kept in [`Zeroizing`] and shown as bullets only.
 
 use gpui::{KeyDownEvent, SharedString};
 use zeroize::{Zeroize, Zeroizing};

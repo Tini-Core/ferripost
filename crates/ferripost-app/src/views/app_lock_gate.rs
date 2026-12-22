@@ -542,7 +542,7 @@ impl<V: gpui::Render> AppLockGate<V> {
                             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                                 this.handle_password_key(event, cx);
                             }))
-                            .child(input_box(&self.env, "", &self.lock.password, true, ids))
+                            .child(input_box(&self.env, "", &self.lock.password, true, ids).show())
                     })
                     .child(
                         div()

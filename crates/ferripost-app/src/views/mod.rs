@@ -63,62 +63,101 @@ pub use update_notices::{
 };
 
 pub use crate::composer::ComposerEnv;
+use crate::text_edit::TextField;
 
 use std::cell::Cell;
 
 use gpui::{ElementId, div, prelude::*, rgb};
 
-/// A text field display shared by the views (the IME `EntityInputHandler`
-/// wiring is a follow-up, as in the composer): a bordered box showing the
-/// value, the placeholder when empty, and bullets when masked. Each box
-/// takes a unique integer id from the render pass.
+/// A bordered text field, shared by the views. Give it to [`editable`], or
+/// show it as it is.
+pub(crate) struct InputBox {
+    palette: &'static crate::theme::Palette,
+    placeholder: String,
+    value: zeroize::Zeroizing<String>,
+    masked: bool,
+    id: ElementId,
+}
+
+/// Each box takes a unique integer id from the render pass.
 pub(crate) fn input_box(
     env: &ComposerEnv,
     placeholder: &str,
     value: &str,
     masked: bool,
     ids: &Cell<u64>,
-) -> gpui::Stateful<gpui::Div> {
-    let p = env.palette();
+) -> InputBox {
     let id = ids.get();
     ids.set(id + 1);
-    let shown = if masked {
-        "•".repeat(value.chars().count())
-    } else {
-        value.to_owned()
-    };
-    div()
-        .id(ElementId::Integer(id))
-        .px_3()
-        .py_2()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(p.border))
-        .bg(rgb(p.raised))
-        .text_sm()
-        .text_color(rgb(if shown.is_empty() { p.text3 } else { p.text }))
-        .child(if shown.is_empty() {
-            placeholder.to_owned()
-        } else {
-            shown
-        })
+    InputBox {
+        palette: env.palette(),
+        placeholder: placeholder.to_owned(),
+        value: value.to_owned().into(),
+        masked,
+        id: ElementId::Integer(id),
+    }
 }
 
-/// Give account and endpoint fields their own key target. Secret values
-/// stay in their owner's zeroizing buffer and only bullets reach layout.
+impl InputBox {
+    fn frame(&self) -> gpui::Stateful<gpui::Div> {
+        let p = self.palette;
+        div()
+            .id(self.id.clone())
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(p.raised))
+            .text_sm()
+            .text_color(rgb(p.text))
+    }
+
+    /// Only displays the value.
+    pub(crate) fn show(self) -> gpui::Stateful<gpui::Div> {
+        let frame = self.frame();
+        if self.value.is_empty() {
+            let color = rgb(self.palette.text3);
+            frame.text_color(color).child(self.placeholder)
+        } else if self.masked {
+            frame.child("•".repeat(self.value.chars().count()))
+        } else {
+            frame.child(self.value.to_string())
+        }
+    }
+}
+
+/// Makes the box editable. Secret values stay in their owner's zeroizing
+/// buffer and only bullets reach layout.
 fn editable<V: 'static>(
-    input: gpui::Stateful<gpui::Div>,
+    input: InputBox,
     focus: &gpui::FocusHandle,
     cx: &gpui::Context<V>,
     field: fn(&mut V) -> &mut String,
 ) -> gpui::Stateful<gpui::Div> {
+    if !input.masked {
+        let text = TextField::bound(
+            focus,
+            &input.value,
+            input.palette,
+            cx,
+            move |view, text, _| {
+                *field(view) = text.to_owned();
+            },
+        );
+        return div()
+            .id(input.id)
+            .child(text.placeholder(input.placeholder).boxed());
+    }
     let handle = focus.clone();
+    let accent = rgb(input.palette.accent);
     input
+        .show()
         .track_focus(focus)
         .cursor_text()
         .whitespace_nowrap()
         .overflow_hidden()
-        .focus(|el| el.border_color(rgb(0x3569dd)))
+        .focus(move |el| el.border_color(accent))
         .on_click(move |_, window, _| window.focus(&handle))
         .on_key_down(cx.listener(move |view, event: &gpui::KeyDownEvent, _, cx| {
             if event.keystroke.key == "backspace"

@@ -9,6 +9,7 @@ use super::SettingsView;
 use super::address_books::render_address_books_panel;
 use super::events::SettingsAction;
 use super::rows::{MIN_FONT, link_text, switch_track};
+use crate::text_edit::TextField;
 use crate::{calendar_ui::input_div, theme::Palette};
 use ferripost_core::i18n::{self, StringKey, t};
 use gpui::{Context, Div, FocusHandle, FontWeight, div, prelude::*, px, rgb};
@@ -36,7 +37,11 @@ pub(crate) struct Setup {
 }
 
 impl SettingsView {
-    pub(super) fn calendar_accounts_section(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+    pub(super) fn calendar_accounts_section(
+        &self,
+        p: &'static Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let lang = self.state.language;
         let theme = self.state.theme;
         let mut panel = div()
@@ -393,40 +398,66 @@ impl SettingsView {
             for (i, handle) in form.fields.iter().enumerate() {
                 let focus = handle.clone();
                 panel = panel.child(
-                    input_div(values[i], t(lang, labels[i]), p)
+                    div()
                         .id(("caldav", i))
-                        .track_focus(&focus)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .focus(|el| el.border_color(rgb(p.accent)))
-                        .cursor_text()
-                        .on_click(move |_, window, _| window.focus(&focus))
+                        .map(|el| {
+                            if i < 3 {
+                                return el.child(
+                                    TextField::bound(
+                                        handle,
+                                        values[i],
+                                        p,
+                                        cx,
+                                        move |view, text, _| {
+                                            let Some(form) = view
+                                                .caldav
+                                                .as_mut()
+                                                .filter(|form| form.task.is_none())
+                                            else {
+                                                return;
+                                            };
+                                            let field = match i {
+                                                0 => &mut form.input.name,
+                                                1 => &mut form.input.server,
+                                                _ => &mut form.input.username,
+                                            };
+                                            *field = text.to_owned();
+                                            form.feedback = None;
+                                        },
+                                    )
+                                    .placeholder(t(lang, labels[i]))
+                                    .boxed(),
+                                );
+                            }
+                            // The password stays in its zeroizing buffer.
+                            el.child(
+                                input_div(values[i], t(lang, labels[i]), p)
+                                    .track_focus(&focus)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .focus(|el| el.border_color(rgb(p.accent)))
+                                    .cursor_text(),
+                            )
+                            .on_click(move |_, window, _| window.focus(&focus))
+                        })
                         .on_key_down(cx.listener(
                             move |view, event: &gpui::KeyDownEvent, window, cx| {
-                                cx.stop_propagation();
                                 let Some(form) = &mut view.caldav else { return };
-                                if form.task.is_some() {
-                                    return;
-                                }
                                 if event.keystroke.key == "tab" {
-                                    window.focus(
-                                        &form.fields[(i + if event.keystroke.modifiers.shift {
-                                            3
-                                        } else {
-                                            1
-                                        }) % 4],
-                                    );
-                                    return;
-                                }
-                                let field = match i {
-                                    0 => &mut form.input.name,
-                                    1 => &mut form.input.server,
-                                    2 => &mut form.input.username,
-                                    _ => &mut *form.input.password,
-                                };
-                                if crate::keyboard::edit_form_field(field, event, cx) {
-                                    form.feedback = None;
-                                    cx.notify();
+                                    let step = if event.keystroke.modifiers.shift {
+                                        3
+                                    } else {
+                                        1
+                                    };
+                                    window.focus(&form.fields[(i + step) % 4]);
+                                    cx.stop_propagation();
+                                } else if i == 3 && form.task.is_none() {
+                                    let password = &mut form.input.password;
+                                    if crate::keyboard::edit_form_field(password, event, cx) {
+                                        form.feedback = None;
+                                        cx.notify();
+                                    }
+                                    cx.stop_propagation();
                                 }
                             },
                         )),

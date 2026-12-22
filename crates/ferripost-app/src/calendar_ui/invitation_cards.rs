@@ -18,6 +18,7 @@ use crate::calendar_ui::card_text::{
 };
 use crate::calendar_ui::types::{InvitationMethod, InvitationState, InvitationView, RsvpPartstat};
 use crate::reader::ReaderEnv;
+use crate::text_edit::TextField;
 
 /// An invitation-card callback passing an answer.
 pub type AnswerHandler = Rc<dyn Fn(RsvpPartstat, &mut Window, &mut App)>;
@@ -43,7 +44,7 @@ pub struct InvitationCard {
     propose_start: String,
     propose_end: String,
     propose_comment: String,
-    propose_focus: gpui::FocusHandle,
+    propose_focus: [gpui::FocusHandle; 4],
     on_answer: Option<AnswerHandler>,
     on_undo: Option<InviteIdHandler>,
     on_send_now: Option<InviteIdHandler>,
@@ -91,7 +92,7 @@ impl InvitationCard {
             propose_start,
             propose_end,
             propose_comment: String::new(),
-            propose_focus: cx.focus_handle(),
+            propose_focus: std::array::from_fn(|_| cx.focus_handle()),
             on_answer: None,
             on_undo: None,
             on_send_now: None,
@@ -230,26 +231,23 @@ impl InvitationCard {
 
     /// The propose-new-time form (`ProposeForm`): a date, start/end time and an
     /// optional comment; Send proposes, Cancel returns to the answer row.
-    fn propose_form(&self, cx: &mut Context<Self>, p: &crate::theme::Palette) -> Div {
+    fn propose_form(&self, cx: &mut Context<Self>, p: &'static crate::theme::Palette) -> Div {
         let env = &self.env;
         let on_propose = self.on_propose.clone();
         let id = self.inv.id;
-        let field = |value: &str, placeholder: &str| {
-            div()
-                .flex_1()
-                .px_2()
-                .py_1p5()
-                .rounded_md()
-                .border_1()
-                .border_color(rgb(p.border))
-                .bg(rgb(p.raised))
-                .text_sm()
-                .text_color(rgb(if value.is_empty() { p.text3 } else { p.text }))
-                .child(if value.is_empty() {
-                    placeholder.to_owned()
-                } else {
-                    value.to_owned()
-                })
+        let field = |index: usize, value: &str, placeholder: &'static str| {
+            let focus = &self.propose_focus[index];
+            TextField::bound(focus, value, p, cx, move |this, text, _| {
+                let field = match index {
+                    0 => &mut this.propose_date,
+                    1 => &mut this.propose_start,
+                    2 => &mut this.propose_end,
+                    _ => &mut this.propose_comment,
+                };
+                *field = text.to_owned();
+            })
+            .placeholder(placeholder)
+            .boxed()
         };
         div()
             .debug_selector(|| "propose-form".into())
@@ -273,26 +271,19 @@ impl InvitationCard {
                 div()
                     .flex()
                     .gap_2()
-                    .child(field(&self.propose_date, "YYYY-MM-DD"))
-                    .child(field(&self.propose_start, "HH:mm"))
-                    .child(field(&self.propose_end, "HH:mm")),
+                    .child(field(0, &self.propose_date, "YYYY-MM-DD"))
+                    .child(field(1, &self.propose_start, "HH:mm"))
+                    .child(field(2, &self.propose_end, "HH:mm")),
             )
             .child(
                 div()
                     .id("propose-comment")
                     .debug_selector(|| "propose-comment".into())
-                    .track_focus(&self.propose_focus)
-                    .cursor(gpui::CursorStyle::IBeam)
-                    .on_click(cx.listener(|this, _, window, _| {
-                        window.focus(&this.propose_focus);
-                    }))
-                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                        if crate::keyboard::edit_form_field(&mut this.propose_comment, event, cx) {
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    }))
-                    .child(field(&self.propose_comment, env.t(StringKey::IvOptional))),
+                    .child(field(
+                        3,
+                        &self.propose_comment,
+                        env.t(StringKey::IvOptional),
+                    )),
             )
             .child(
                 div()

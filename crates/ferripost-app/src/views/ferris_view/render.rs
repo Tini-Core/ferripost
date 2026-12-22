@@ -10,6 +10,7 @@ use gpui::{ClickEvent, Context, ElementId, Window, div, prelude::*, px, rgb};
 
 use crate::chrome::{control_radius, font_size};
 use crate::composer::DictationState;
+use crate::text_edit::TextField;
 
 use super::super::ferris_markdown::{cited_source_indices, render_markdown};
 use super::super::ferris_state::{
@@ -56,16 +57,15 @@ impl super::FerrisView {
                 div()
                     .id("ferris-input")
                     .debug_selector(|| "ferris-input".into())
-                    .on_click(cx.listener(|this, _, window, _| window.focus(&this.focus)))
                     .flex_1()
                     .min_w(px(80.))
                     .text_sm()
-                    .text_color(rgb(if query.is_empty() { p.text3 } else { p.text }))
-                    .child(if query.is_empty() {
-                        placeholder.to_owned()
-                    } else {
-                        query.clone()
-                    }),
+                    .child(
+                        TextField::bound(&self.focus, &query, p, cx, |view, text, cx| {
+                            view.set_query(text, cx);
+                        })
+                        .placeholder(placeholder),
+                    ),
             )
             .child(
                 div()
@@ -712,15 +712,7 @@ impl gpui::Render for super::FerrisView {
         };
         div()
             .debug_selector(|| "ferris-view".into())
-            .track_focus(&self.focus)
             .key_context("FerrisQuery")
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                let mut query = this.query().to_owned();
-                if crate::keyboard::edit_line(&mut query, event) {
-                    this.set_query(&query, cx);
-                    cx.stop_propagation();
-                }
-            }))
             .size_full()
             .flex()
             .flex_col()

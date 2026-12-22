@@ -7,11 +7,12 @@ use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
 use super::SettingsView;
 use super::events::SettingsAction;
 use super::rows::{MIN_FONT, link_text, segment, segmented_track};
+use crate::text_edit::TextField;
 use crate::theme::Palette;
 
 pub fn render_tasks_sync_control(
     view: &SettingsView,
-    p: &Palette,
+    p: &'static Palette,
     cx: &mut Context<SettingsView>,
 ) -> gpui::AnyElement {
     let lang = view.state.language;
@@ -59,7 +60,7 @@ pub fn render_tasks_sync_control(
 
 pub fn render_invitations_section(
     view: &SettingsView,
-    p: &Palette,
+    p: &'static Palette,
     cx: &mut Context<SettingsView>,
 ) -> Div {
     let lang = view.state.language;
@@ -253,40 +254,20 @@ pub fn render_invitations_section(
                 div()
                     .id("inv-jitsi-input")
                     .debug_selector(|| "inv-jitsi-input".into())
-                    .track_focus(&view.jitsi_focus)
-                    .px_2p5()
-                    .py_1p5()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(if jitsi_bad { p.danger } else { p.border }))
-                    .bg(rgb(p.raised))
-                    .text_size(px(MIN_FONT))
-                    .text_color(rgb(if jitsi_val.is_empty() {
-                        p.text3
-                    } else {
-                        p.text
-                    }))
-                    .cursor_text()
-                    .on_click(cx.listener(|v, _, window, _| {
-                        window.focus(&v.jitsi_focus);
-                    }))
                     .on_key_down(cx.listener(|v, ev: &gpui::KeyDownEvent, _, cx| {
                         if ev.keystroke.key == "enter" {
                             cx.stop_propagation();
                             v.emit_invite_prefs(cx);
-                            return;
-                        }
-                        if crate::keyboard::edit_form_field(&mut v.state.jitsi_server, ev, cx) {
-                            cx.stop_propagation();
-                            v.emit_invite_prefs(cx);
-                            cx.notify();
                         }
                     }))
-                    .child(if jitsi_val.is_empty() {
-                        t(lang, StringKey::IvSetJitsiPh).to_owned()
-                    } else {
-                        jitsi_val
-                    }),
+                    .child(
+                        TextField::bound(&view.jitsi_focus, &jitsi_val, p, cx, |v, text, cx| {
+                            v.state.jitsi_server = text.to_owned();
+                            v.emit_invite_prefs(cx);
+                        })
+                        .placeholder(t(lang, StringKey::IvSetJitsiPh))
+                        .boxed(),
+                    ),
             )
             .when(jitsi_bad, |el| {
                 el.child(
@@ -381,75 +362,39 @@ pub fn render_invitations_section(
                 .items_center()
                 .gap_2()
                 .child(
-                    div()
-                        .id("inv-room-name")
-                        .track_focus(&view.room_draft_focus[0])
-                        .w(px(140.))
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .bg(rgb(p.raised))
-                        .text_size(px(MIN_FONT))
-                        .text_color(rgb(if draft_name.is_empty() {
-                            p.text3
-                        } else {
-                            p.text
-                        }))
-                        .cursor_text()
-                        .on_click(cx.listener(|v, _, window, _| {
-                            window.focus(&v.room_draft_focus[0]);
-                        }))
-                        .on_key_down(cx.listener(|v, ev: &gpui::KeyDownEvent, _, cx| {
-                            if crate::keyboard::edit_form_field(&mut v.room_draft_name, ev, cx) {
-                                cx.stop_propagation();
-                                cx.notify();
-                            }
-                        }))
-                        .child(if draft_name.is_empty() {
-                            t(lang, StringKey::IvSetRoomName).to_owned()
-                        } else {
-                            draft_name
-                        }),
+                    div().id("inv-room-name").w(px(140.)).child(
+                        TextField::bound(
+                            &view.room_draft_focus[0],
+                            &draft_name,
+                            p,
+                            cx,
+                            |v, text, _| v.room_draft_name = text.to_owned(),
+                        )
+                        .placeholder(t(lang, StringKey::IvSetRoomName))
+                        .boxed(),
+                    ),
                 )
                 .child(
                     div()
                         .id("inv-room-url")
-                        .track_focus(&view.room_draft_focus[1])
                         .flex_1()
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .bg(rgb(p.raised))
-                        .text_size(px(MIN_FONT))
-                        .text_color(rgb(if draft_url.is_empty() {
-                            p.text3
-                        } else {
-                            p.text
-                        }))
-                        .cursor_text()
-                        .on_click(cx.listener(|v, _, window, _| {
-                            window.focus(&v.room_draft_focus[1]);
-                        }))
                         .on_key_down(cx.listener(|v, ev: &gpui::KeyDownEvent, _, cx| {
                             if ev.keystroke.key == "enter" {
                                 cx.stop_propagation();
                                 v.add_meeting_room_draft(cx);
-                                return;
-                            }
-                            if crate::keyboard::edit_form_field(&mut v.room_draft_url, ev, cx) {
-                                cx.stop_propagation();
-                                cx.notify();
                             }
                         }))
-                        .child(if draft_url.is_empty() {
-                            t(lang, StringKey::IvSetRoomUrl).to_owned()
-                        } else {
-                            draft_url
-                        }),
+                        .child(
+                            TextField::bound(
+                                &view.room_draft_focus[1],
+                                &draft_url,
+                                p,
+                                cx,
+                                |v, text, _| v.room_draft_url = text.to_owned(),
+                            )
+                            .placeholder(t(lang, StringKey::IvSetRoomUrl))
+                            .boxed(),
+                        ),
                 )
                 .child(
                     div()

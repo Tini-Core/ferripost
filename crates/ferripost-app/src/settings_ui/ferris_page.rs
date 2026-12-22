@@ -49,7 +49,7 @@ fn save_api_key(view: &mut SettingsView, cx: &mut Context<SettingsView>) {
 #[allow(clippy::too_many_arguments)]
 fn toggle_row(
     s: &SettingsState,
-    p: &Palette,
+    p: &'static Palette,
     id: &str,
     label: &str,
     desc: Option<&str>,
@@ -84,7 +84,7 @@ fn toggle_row(
 /// Render Ferris page.
 pub fn render(
     view: &SettingsView,
-    p: &Palette,
+    p: &'static Palette,
     _window: &mut Window,
     cx: &mut Context<SettingsView>,
     api_key_display: &SharedString,
@@ -243,7 +243,10 @@ pub fn render(
                         return;
                     }
                     match view.api_key.apply_key(event) {
-                        Edit::Changed => cx.notify(),
+                        Edit::Changed => {
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
                         Edit::Submitted => save_api_key(view, cx),
                         // Esc is handled by the SettingsEsc action (bindings
                         // dispatch before key-down listeners).

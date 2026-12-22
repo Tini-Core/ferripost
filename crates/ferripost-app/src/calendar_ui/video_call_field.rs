@@ -14,7 +14,7 @@ use gpui::prelude::*;
 use gpui::{ClipboardItem, Context, Div, FontWeight, div, px, rgb};
 
 use crate::calendar_ui::event_editor::EventEditor;
-use crate::calendar_ui::text_buffer::PlainTextBuffer;
+use crate::text_edit::TextField;
 
 /// User-configured invitation/meeting settings passed into `CalendarSheet` and `EventEditor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,7 +48,7 @@ pub enum VideoCallMode {
 #[derive(Debug, Clone)]
 pub struct VideoCallState {
     pub mode: VideoCallMode,
-    pub draft: PlainTextBuffer,
+    pub draft: String,
     pub touched: bool,
     pub copied: bool,
     pub settings: InviteSettings,
@@ -58,7 +58,7 @@ impl VideoCallState {
     pub fn new(settings: InviteSettings) -> Self {
         Self {
             mode: VideoCallMode::Closed,
-            draft: PlainTextBuffer::new("", false, 2000),
+            draft: String::new(),
             touched: false,
             copied: false,
             settings,
@@ -72,7 +72,7 @@ impl VideoCallState {
     pub fn open_add(&mut self) {
         self.copied = false;
         if self.only_paste() {
-            self.draft.set_text("");
+            self.draft.clear();
             self.touched = false;
             self.mode = VideoCallMode::Paste;
         } else {
@@ -84,7 +84,7 @@ impl VideoCallState {
     }
 
     pub fn open_paste(&mut self, initial: &str) {
-        self.draft.set_text(initial);
+        self.draft = initial.to_owned();
         self.touched = false;
         self.copied = false;
         self.mode = VideoCallMode::Paste;
@@ -96,11 +96,11 @@ impl VideoCallState {
     }
 
     pub fn validated_draft(&self) -> Option<String> {
-        https_address(Some(self.draft.text()))
+        https_address(Some(&self.draft))
     }
 
     pub fn draft_error(&self) -> Option<StringKey> {
-        let raw = self.draft.text().trim();
+        let raw = self.draft.trim();
         if raw.is_empty() || !self.touched || self.validated_draft().is_some() {
             return None;
         }
@@ -140,7 +140,6 @@ fn fill_random_bytes(buf: &mut [u8]) -> bool {
 pub fn render_video_call_field(
     editor: &EventEditor,
     paste_focus: &gpui::FocusHandle,
-    window: &gpui::Window,
     cx: &mut Context<EventEditor>,
 ) -> Div {
     let env = &editor.env;
@@ -261,7 +260,6 @@ pub fn render_video_call_field(
         let valid = vc.validated_draft();
         let recognized = valid.as_deref().and_then(|u| vc.provider_name(u));
         let err = vc.draft_error();
-        let focused = paste_focus.is_focused(window);
         let can_add = valid.is_some();
 
         return div()
@@ -284,18 +282,19 @@ pub fn render_video_call_field(
                     .child(env.t(StringKey::IvCallAddress)),
             )
             .child(
-                vc.draft
-                    .render_box("https://…", focused, p)
-                    .id("vc-paste-input")
+                div()
                     .debug_selector(|| "vc-paste-input".into())
-                    .track_focus(paste_focus)
-                    .cursor(gpui::CursorStyle::IBeam)
-                    .on_click(cx.listener(|ed, _, window, _| {
-                        ed.focus_video_call_paste(window);
-                    }))
                     .on_key_down(cx.listener(|ed, ev: &gpui::KeyDownEvent, _, cx| {
                         ed.handle_video_call_paste_key(ev, cx);
-                    })),
+                    }))
+                    .child(
+                        TextField::bound(paste_focus, &vc.draft, p, cx, |ed, text, _| {
+                            ed.set_video_call_draft(text);
+                        })
+                        .placeholder("https://…")
+                        .max_chars(2000)
+                        .boxed(),
+                    ),
             )
             .when_some(recognized, |el, prov| {
                 el.child(

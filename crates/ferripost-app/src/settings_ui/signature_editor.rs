@@ -10,6 +10,7 @@ use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
 use super::SettingsView;
 use super::events::SettingsAction;
 use super::rows::MIN_FONT;
+use crate::text_edit::TextField;
 use crate::theme::Palette;
 
 fn block_label(lang: ferripost_core::Language, kind: &str) -> &'static str {
@@ -29,7 +30,7 @@ fn block_label(lang: ferripost_core::Language, kind: &str) -> &'static str {
 pub fn render_signature_editor(
     view: &SettingsView,
     account_id: u64,
-    p: &Palette,
+    p: &'static Palette,
     cx: &mut Context<SettingsView>,
 ) -> Div {
     let lang = view.state.language;
@@ -100,25 +101,34 @@ pub fn render_signature_editor(
                 div()
                     .id(("sig-field", (account_id * 32) + idx as u64))
                     .flex_1()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(rgb(if is_editing { p.accent } else { p.border }))
-                    .bg(rgb(p.content))
-                    .text_size(px(MIN_FONT))
-                    .text_color(rgb(if val.is_empty() { p.text3 } else { p.text }))
-                    .cursor_text()
-                    .on_click(cx.listener(move |v, _, window, cx| {
-                        v.focus_sig_block(account_id, b_click.clone(), window, cx);
-                    }))
-                    .when(is_editing, |el| {
-                        el.track_focus(&view.sig_field_focus)
-                            .on_key_down(cx.listener(move |v, ev: &gpui::KeyDownEvent, _, cx| {
-                                v.handle_sig_block_key(account_id, &b_key, ev, cx);
+                    .map(|el| {
+                        if is_editing {
+                            el.on_key_down(cx.listener(|v, ev: &gpui::KeyDownEvent, _, cx| {
+                                v.handle_sig_block_key(ev, cx);
                             }))
-                    })
-                    .child(display),
+                            .child(
+                                TextField::bound(&view.sig_field_focus, &val, p, cx, {
+                                    move |v, text, cx| v.set_sig_value(account_id, &b_key, text, cx)
+                                })
+                                .placeholder(block_label(lang, block))
+                                .boxed(),
+                            )
+                        } else {
+                            el.px_2p5()
+                                .py_1p5()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(rgb(p.border))
+                                .bg(rgb(p.raised))
+                                .text_sm()
+                                .text_color(rgb(if val.is_empty() { p.text3 } else { p.text }))
+                                .cursor_text()
+                                .on_click(cx.listener(move |v, _, window, cx| {
+                                    v.focus_sig_block(account_id, b_click.clone(), window, cx);
+                                }))
+                                .child(display)
+                        }
+                    }),
             );
         }
 

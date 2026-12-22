@@ -18,6 +18,7 @@ use gpui::{App, Context, Entity, FocusHandle, Window, actions, div, prelude::*, 
 use super::ComposerEnv;
 use super::dictation_strip::{DictationState, DictationStrip};
 use super::{RichDocument, RichEditorView};
+use crate::text_edit::TextField;
 
 /// Session slot of the new-message composer.
 pub const NEW_NOTE_SLOT: &str = "new";
@@ -190,6 +191,7 @@ impl FerrisBar {
             gpui::KeyBinding::new("cmd-j", FerrisToMail, Some("FerrisNote")),
             gpui::KeyBinding::new("cmd-d", FerrisDictate, Some("FerrisNote")),
             gpui::KeyBinding::new("enter", FerrisAsk, Some("FerrisNote")),
+            gpui::KeyBinding::new("cmd-enter", FerrisAsk, Some("FerrisNote")),
             gpui::KeyBinding::new("escape", FerrisLeave, Some("FerrisNote")),
         ]);
         // An empty bar can ask as soon as the mail has text.
@@ -349,63 +351,6 @@ impl FerrisBar {
         !self.is_busy() && self.dictation.read(cx).state() == DictationState::Idle
     }
 
-    /// Applies one key press to the editable note. Returns `true` when the
-    /// key was consumed (typing, Backspace, ⌘V paste, Shift+Enter newline,
-    /// ⌘↵ ask). Plain Enter returns `false` so the `enter → FerrisAsk` key
-    /// binding fires exactly one ask; ⌘J/⌘D fall through to their bindings.
-    pub fn handle_note_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        let key = &event.keystroke;
-        // ⌘↵ asks Ferris from the note (never sends the email).
-        if key.modifiers.platform && key.key == "enter" {
-            self.ask(cx);
-            return true;
-        }
-        // ⌘V pastes clipboard text into the note.
-        if key.modifiers.platform && key.key == "v" {
-            let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
-                return false;
-            };
-            let mut note = self.note(cx);
-            note.push_str(&text);
-            self.set_note(&note, cx);
-            return true;
-        }
-        // Other ⌘/ctrl chords (⌘J, ⌘D, …) belong to the key bindings.
-        if key.modifiers.platform || key.modifiers.control {
-            return false;
-        }
-        match key.key.as_str() {
-            // Shift+Enter inserts a newline; plain Enter is left to the
-            // FerrisAsk binding (returns false).
-            "enter" => {
-                if key.modifiers.shift {
-                    let mut note = self.note(cx);
-                    note.push('\n');
-                    self.set_note(&note, cx);
-                    true
-                } else {
-                    false
-                }
-            }
-            "backspace" => {
-                let mut note = self.note(cx);
-                let changed = note.pop().is_some();
-                if changed {
-                    self.set_note(&note, cx);
-                }
-                changed
-            }
-            _ => {
-                let mut note = self.note(cx);
-                if !crate::keyboard::edit_line(&mut note, event) {
-                    return false;
-                }
-                self.set_note(&note, cx);
-                true
-            }
-        }
-    }
-
     pub fn ask(&mut self, cx: &mut Context<Self>) {
         if self.can_ask(cx) {
             self.emit_ask(cx);
@@ -501,17 +446,11 @@ impl gpui::Render for FerrisBar {
         let note_focused = self.focus.is_focused(window);
         div()
             .debug_selector(|| "ferris-bar-wrap".into())
-            .track_focus(&self.focus)
             .key_context("FerrisNote")
             .flex_none()
             .flex()
             .flex_col()
             .gap_1()
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if this.handle_note_key(event, cx) {
-                    cx.stop_propagation();
-                }
-            }))
             .on_action(cx.listener(|this, _: &FerrisAsk, _, cx| this.ask(cx)))
             .on_action(cx.listener(|this, _: &FerrisUndo, _, cx| this.undo(cx)))
             .on_action(cx.listener(|this, _: &FerrisTryAgain, _, cx| this.try_again(cx)))
@@ -574,12 +513,13 @@ impl gpui::Render for FerrisBar {
                             } else {
                                 p.ferris_line
                             }))
-                            .text_color(rgb(if note.is_empty() { p.text3 } else { p.text }))
-                            .child(if note.is_empty() {
-                                self.env.t(StringKey::FerrisBarPlaceholder).to_owned()
-                            } else {
-                                note
-                            }),
+                            .child(
+                                TextField::bound(&self.focus, &note, p, cx, |bar, text, cx| {
+                                    bar.set_note(text, cx);
+                                })
+                                .placeholder(self.env.t(StringKey::FerrisBarPlaceholder))
+                                .multiline(),
+                            ),
                     )
                     .child(
                         div()
@@ -873,66 +813,31 @@ mod tests {
         });
     }
 
-    fn char_event(c: &str) -> gpui::KeyDownEvent {
-        gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke {
-                modifiers: gpui::Modifiers::default(),
-                key: c.to_owned(),
-                key_char: Some(c.to_owned()),
-            },
-            is_held: false,
-        }
-    }
-
-    fn key_event(key: &str) -> gpui::KeyDownEvent {
-        gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke {
-                modifiers: gpui::Modifiers::default(),
-                key: key.to_owned(),
-                key_char: None,
-            },
-            is_held: false,
-        }
-    }
-
     #[gpui::test]
-    fn ferris_bar_note_is_editable_by_keyboard(cx: &mut TestAppContext) {
+    fn the_note_is_typed_and_enter_asks(cx: &mut TestAppContext) {
         let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
         let (view, cx) = cx.add_window_view(|_, cx| {
             let store = cx.new(|_| FerrisNoteStore::new());
             let editor = cx.new(|cx| RichEditorView::new(env, cx));
             FerrisBar::new(env, store, NEW_NOTE_SLOT, FerrisVariant::New, editor, cx)
         });
-        cx.run_until_parked();
-
-        // Typing appends to the note.
-        view.update(cx, |bar, cx| {
-            assert!(bar.handle_note_key(&char_event("h"), cx));
-            assert!(bar.handle_note_key(&char_event("i"), cx));
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let notes = asked.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event, _| {
+                if let FerrisBarEvent::Ask { note, .. } = event {
+                    notes.borrow_mut().push(note.clone());
+                }
+            })
         });
-        view.read_with(cx, |bar, cx| assert_eq!(bar.note(cx), "hi"));
-
-        // Backspace removes the last character.
-        view.update(cx, |bar, cx| {
-            assert!(bar.handle_note_key(&key_event("backspace"), cx));
-        });
-        view.read_with(cx, |bar, cx| assert_eq!(bar.note(cx), "h"));
-
-        // Shift+Enter inserts a newline; plain Enter is left to the binding.
-        let mut shift_enter = key_event("enter");
-        shift_enter.keystroke.modifiers.shift = true;
-        view.update(cx, |bar, cx| {
-            assert!(bar.handle_note_key(&shift_enter, cx));
-            assert!(!bar.handle_note_key(&key_event("enter"), cx));
-        });
-        view.read_with(cx, |bar, cx| assert_eq!(bar.note(cx), "h\n"));
-
-        // A bare ⌘ chord (⌘J) is not consumed by the note editor.
-        let mut cmd_j = char_event("j");
-        cmd_j.keystroke.modifiers.platform = true;
-        view.update(cx, |bar, cx| {
-            assert!(!bar.handle_note_key(&cmd_j, cx));
-        });
-        view.read_with(cx, |bar, cx| assert_eq!(bar.note(cx), "h\n"));
+        let focus = view.read_with(cx, |bar, _| bar.focus.clone());
+        cx.update(|window, _| window.focus(&focus));
+        cx.simulate_input("hio");
+        cx.simulate_keystrokes("backspace shift-enter");
+        view.read_with(cx, |bar, cx| assert_eq!(bar.note(cx), "hi\n"));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("cmd-enter");
+        view.read_with(cx, |bar, cx| assert_eq!(bar.note(cx), "hi\n"));
+        assert_eq!(asked.borrow().len(), 2);
     }
 }

@@ -1,7 +1,6 @@
 //! The event editor. Docks at `>= 900px`.
 //!
 //! Modularized across sibling modules:
-//! - [`text_buffer`] — cursor & selection for multi-line Description and messages
 //! - [`video_call_field`] — paste/rooms/Jitsi video-call picker
 //! - [`send_preview`] — `SendPreviewLine` & save-action classification
 //! - [`attendees_section`] — guest list, role toggle, contact autocomplete, inline RSVP
@@ -33,7 +32,6 @@ use crate::calendar_ui::send_preview::{
     SendPreview, classify_send_preview, compute_form_diff, guests_besides_organizer,
     render_send_preview_line, save_action, save_button_label, will_send,
 };
-use crate::calendar_ui::text_buffer::PlainTextBuffer;
 use crate::calendar_ui::types::{
     CalendarAttendee, CalendarEditScope, CalendarSummary, EventForm, RsvpPartstat, Transparency,
 };
@@ -41,6 +39,7 @@ use crate::calendar_ui::video_call_field::{
     InviteSettings, VideoCallMode, VideoCallState, render_video_call_field,
 };
 use crate::reader::ReaderEnv;
+use crate::text_edit::TextField;
 
 /// Rich save payload emitted by `EventEditor` when saving an event.
 #[derive(Debug, Clone)]
@@ -73,15 +72,14 @@ pub struct EventEditor {
     baseline_form: EventForm,
     field_focus: [gpui::FocusHandle; 9],
     dates: [String; 2],
-    desc_buf: PlainTextBuffer,
-    guest_msg_buf: PlainTextBuffer,
+    guest_msg_text: String,
     guest_msg_focus: gpui::FocusHandle,
     video_call: VideoCallState,
     vc_paste_focus: gpui::FocusHandle,
     calendars: Vec<CalendarSummary>,
     attendees: Vec<CalendarAttendee>,
     baseline_attendees: Vec<CalendarAttendee>,
-    attendee_buf: PlainTextBuffer,
+    attendee_text: String,
     attendee_focus: gpui::FocusHandle,
     contact_suggestions: Vec<ContactSuggestion>,
     active_suggestion: usize,
@@ -92,10 +90,10 @@ pub struct EventEditor {
     silent: bool,
     rsvp_busy: bool,
     prompt: Option<EditorPrompt>,
-    prompt_msg_buf: PlainTextBuffer,
+    prompt_msg_text: String,
     prompt_msg_focus: gpui::FocusHandle,
     publish_recipients: Vec<String>,
-    publish_to_buf: PlainTextBuffer,
+    publish_to_text: String,
     publish_to_focus: gpui::FocusHandle,
     existing_calendar_id: Option<i64>,
     read_only: bool,
@@ -133,7 +131,6 @@ impl EventEditor {
         organizer_is_me: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        let desc_buf = PlainTextBuffer::new(&form.description, true, 5000);
         let dates = [form.start_date.to_string(), form.end_date.to_string()];
         let baseline_form = form.clone();
         let baseline_attendees = attendees.clone();
@@ -141,8 +138,7 @@ impl EventEditor {
             env,
             field_focus: std::array::from_fn(|_| cx.focus_handle()),
             dates,
-            desc_buf,
-            guest_msg_buf: PlainTextBuffer::new("", true, 2000),
+            guest_msg_text: String::new(),
             guest_msg_focus: cx.focus_handle(),
             video_call: VideoCallState::new(InviteSettings::default()),
             vc_paste_focus: cx.focus_handle(),
@@ -151,7 +147,7 @@ impl EventEditor {
             calendars,
             attendees,
             baseline_attendees,
-            attendee_buf: PlainTextBuffer::new("", false, 200),
+            attendee_text: String::new(),
             attendee_focus: cx.focus_handle(),
             contact_suggestions: Vec::new(),
             active_suggestion: 0,
@@ -162,10 +158,10 @@ impl EventEditor {
             silent: false,
             rsvp_busy: false,
             prompt: None,
-            prompt_msg_buf: PlainTextBuffer::new("", true, 2000),
+            prompt_msg_text: String::new(),
             prompt_msg_focus: cx.focus_handle(),
             publish_recipients: Vec::new(),
-            publish_to_buf: PlainTextBuffer::new("", false, 200),
+            publish_to_text: String::new(),
             publish_to_focus: cx.focus_handle(),
             existing_calendar_id,
             read_only,
@@ -400,7 +396,6 @@ impl EventEditor {
 
     pub fn set_form(&mut self, form: EventForm, cx: &mut Context<Self>) {
         self.dates = [form.start_date.to_string(), form.end_date.to_string()];
-        self.desc_buf.set_text(&form.description);
         self.form = form;
         cx.notify();
     }
@@ -411,14 +406,6 @@ impl EventEditor {
 
     pub fn attendees(&self) -> &[CalendarAttendee] {
         &self.attendees
-    }
-
-    pub fn description_buffer(&self) -> &PlainTextBuffer {
-        &self.desc_buf
-    }
-
-    pub fn description_buffer_mut(&mut self) -> &mut PlainTextBuffer {
-        &mut self.desc_buf
     }
 
     pub fn is_read_only(&self) -> bool {
@@ -457,8 +444,8 @@ impl EventEditor {
         self.no_free_slot
     }
 
-    pub fn attendee_buf(&self) -> &PlainTextBuffer {
-        &self.attendee_buf
+    pub fn attendee_text(&self) -> &str {
+        &self.attendee_text
     }
 
     pub fn attendee_focus(&self) -> &gpui::FocusHandle {
@@ -477,8 +464,8 @@ impl EventEditor {
         self.copied_guest.as_deref()
     }
 
-    pub fn prompt_msg_buf(&self) -> &PlainTextBuffer {
-        &self.prompt_msg_buf
+    pub fn prompt_msg_text(&self) -> &str {
+        &self.prompt_msg_text
     }
 
     pub fn prompt_msg_focus(&self) -> &gpui::FocusHandle {
@@ -489,8 +476,8 @@ impl EventEditor {
         &self.publish_recipients
     }
 
-    pub fn publish_to_buf(&self) -> &PlainTextBuffer {
-        &self.publish_to_buf
+    pub fn publish_to_text(&self) -> &str {
+        &self.publish_to_text
     }
 
     pub fn publish_to_focus(&self) -> &gpui::FocusHandle {
@@ -601,14 +588,13 @@ impl EventEditor {
                 cx.stop_propagation();
                 self.commit_video_call_paste(cx);
             }
-            _ => {
-                if self.video_call.draft.apply_key(event, cx) {
-                    cx.stop_propagation();
-                    self.video_call.touched = true;
-                    cx.notify();
-                }
-            }
+            _ => {}
         }
+    }
+
+    pub fn set_video_call_draft(&mut self, text: &str) {
+        self.video_call.draft = text.to_owned();
+        self.video_call.touched = true;
     }
 
     pub fn commit_video_call_paste(&mut self, cx: &mut Context<Self>) {
@@ -776,18 +762,17 @@ impl EventEditor {
                     self.commit_attendee_draft(window, cx);
                 }
             }
-            _ => {
-                if self.attendee_buf.apply_key(event, cx) {
-                    cx.stop_propagation();
-                    let q = self.attendee_buf.text().trim().to_owned();
-                    if q.is_empty() {
-                        self.contact_suggestions.clear();
-                    } else if let Some(cb) = self.on_query_contacts.clone() {
-                        cb(&q, window, cx);
-                    }
-                    cx.notify();
-                }
-            }
+            _ => {}
+        }
+    }
+
+    pub fn set_attendee_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.attendee_text = text.to_owned();
+        let query = text.trim();
+        if query.is_empty() {
+            self.contact_suggestions.clear();
+        } else if let Some(callback) = self.on_query_contacts.clone() {
+            callback(query, window, cx);
         }
     }
 
@@ -798,7 +783,7 @@ impl EventEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.attendee_buf.set_text("");
+        self.attendee_text.clear();
         self.contact_suggestions.clear();
         if self.add_attendee_with_name(email, name)
             && let Some(cb) = self.on_add_attendee.clone()
@@ -809,8 +794,8 @@ impl EventEditor {
     }
 
     pub fn commit_attendee_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = self.attendee_buf.text().trim().to_owned();
-        self.attendee_buf.set_text("");
+        let raw = self.attendee_text.trim().to_owned();
+        self.attendee_text.clear();
         self.contact_suggestions.clear();
         for token in raw.split([',', ';']) {
             let email = token.trim().to_lowercase();
@@ -885,14 +870,14 @@ impl EventEditor {
     }
 
     pub fn open_remind_prompt(&mut self, emails: Vec<String>, cx: &mut Context<Self>) {
-        self.prompt_msg_buf.set_text("");
+        self.prompt_msg_text.clear();
         self.prompt = Some(EditorPrompt::Remind { emails });
         cx.notify();
     }
 
     pub fn open_publish_prompt(&mut self, cx: &mut Context<Self>) {
-        self.prompt_msg_buf.set_text("");
-        self.publish_to_buf.set_text("");
+        self.prompt_msg_text.clear();
+        self.publish_to_text.clear();
         self.publish_recipients.clear();
         self.prompt = Some(EditorPrompt::Publish);
         cx.notify();
@@ -902,11 +887,8 @@ impl EventEditor {
         window.focus(&self.prompt_msg_focus);
     }
 
-    pub fn handle_prompt_msg_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
-        if self.prompt_msg_buf.apply_key(event, cx) {
-            cx.stop_propagation();
-            cx.notify();
-        }
+    pub fn set_prompt_msg(&mut self, text: &str) {
+        self.prompt_msg_text = text.to_owned();
     }
 
     pub fn focus_publish_to(&self, window: &mut Window) {
@@ -914,24 +896,20 @@ impl EventEditor {
     }
 
     pub fn handle_publish_to_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
-        match event.keystroke.key.as_str() {
-            "enter" | "," | ";" => {
-                cx.stop_propagation();
-                self.commit_publish_to_draft();
-                cx.notify();
-            }
-            _ => {
-                if self.publish_to_buf.apply_key(event, cx) {
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }
+        if matches!(event.keystroke.key.as_str(), "enter" | "," | ";") {
+            cx.stop_propagation();
+            self.commit_publish_to_draft();
+            cx.notify();
         }
     }
 
+    pub fn set_publish_to(&mut self, text: &str) {
+        self.publish_to_text = text.to_owned();
+    }
+
     fn commit_publish_to_draft(&mut self) {
-        let raw = self.publish_to_buf.text().trim().to_owned();
-        self.publish_to_buf.set_text("");
+        let raw = self.publish_to_text.trim().to_owned();
+        self.publish_to_text.clear();
         for token in raw.split([',', ';']) {
             let email = token.trim().to_lowercase();
             if email.contains('@')
@@ -955,7 +933,7 @@ impl EventEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let msg = self.prompt_msg_buf.text().trim().to_owned();
+        let msg = self.prompt_msg_text.trim().to_owned();
         let msg_opt = (!msg.is_empty()).then_some(msg);
         self.prompt = None;
         if let Some(cb) = self.on_remind_guests.clone() {
@@ -970,7 +948,7 @@ impl EventEditor {
             return;
         }
         let recipients = self.publish_recipients.clone();
-        let msg = self.prompt_msg_buf.text().trim().to_owned();
+        let msg = self.prompt_msg_text.trim().to_owned();
         let msg_opt = (!msg.is_empty()).then_some(msg);
         self.prompt = None;
         if let Some(cb) = self.on_publish_event.clone() {
@@ -1045,7 +1023,7 @@ impl EventEditor {
         let Ok(form) = self.validated_form() else {
             return;
         };
-        let msg = self.guest_msg_buf.text().trim().to_owned();
+        let msg = self.guest_msg_text.trim().to_owned();
         let message = (!msg.is_empty() && notify_attendees != Some(false)).then_some(msg);
         if let Some(cb) = self.on_save_request.clone() {
             let req = SaveEventRequest {
@@ -1126,75 +1104,42 @@ impl EventEditor {
             &self.form.end_time,
             &self.form.guests,
         ][index];
-        let field = input_div(value, placeholder, self.env.palette());
+        let p = self.env.palette();
         if self.read_only {
-            return field;
+            return input_div(value, placeholder, p);
         }
-        div().child(
-            field
-                .id(("event-text", index))
-                .track_focus(&self.field_focus[index])
-                .debug_selector(move || format!("event-text-{index}"))
-                .cursor(gpui::CursorStyle::IBeam)
-                .on_click(
-                    cx.listener(move |editor, _, window, _| {
-                        window.focus(&editor.field_focus[index])
-                    }),
-                )
-                .on_key_down(
-                    cx.listener(move |editor, event: &gpui::KeyDownEvent, _, cx| {
-                        let old_start = (editor.form.start_date, editor.form.start_time.clone());
-                        let old_end = (editor.form.end_date, editor.form.end_time.clone());
-                        let edited = {
-                            let f = match index {
-                                0 => &mut editor.form.summary,
-                                1 => &mut editor.form.location,
-                                2 => &mut editor.form.description,
-                                3 => &mut editor.form.conference,
-                                4 | 5 => &mut editor.dates[index - 4],
-                                6 => &mut editor.form.start_time,
-                                7 => &mut editor.form.end_time,
-                                _ => &mut editor.form.guests,
-                            };
-                            crate::keyboard::edit_form_field(f, event, cx)
-                        };
-                        if edited {
-                            cx.stop_propagation();
-                            if index == 4 || index == 6 {
-                                editor.sync_start_preserving_duration(old_start, old_end);
-                            }
-                            cx.notify();
-                        }
-                    }),
-                ),
+        let mut input = TextField::bound(
+            &self.field_focus[index],
+            value,
+            p,
+            cx,
+            move |editor, text, _| {
+                let old_start = (editor.form.start_date, editor.form.start_time.clone());
+                let old_end = (editor.form.end_date, editor.form.end_time.clone());
+                let field = match index {
+                    0 => &mut editor.form.summary,
+                    1 => &mut editor.form.location,
+                    2 => &mut editor.form.description,
+                    3 => &mut editor.form.conference,
+                    4 | 5 => &mut editor.dates[index - 4],
+                    6 => &mut editor.form.start_time,
+                    7 => &mut editor.form.end_time,
+                    _ => &mut editor.form.guests,
+                };
+                *field = text.to_owned();
+                if index == 4 || index == 6 {
+                    editor.sync_start_preserving_duration(old_start, old_end);
+                }
+            },
         )
-    }
-
-    fn description_input(&self, placeholder: &str, window: &Window, cx: &mut Context<Self>) -> Div {
-        let focused = self.field_focus[2].is_focused(window);
-        let box_el = self
-            .desc_buf
-            .render_box(placeholder, focused, self.env.palette());
-        if self.read_only {
-            return box_el;
+        .placeholder(placeholder.to_owned())
+        .boxed();
+        if index == 2 {
+            input = input.multiline().max_chars(5000);
         }
-        div().child(
-            box_el
-                .id(("event-text", 2usize))
-                .track_focus(&self.field_focus[2])
-                .debug_selector(|| "event-text-2".into())
-                .cursor(gpui::CursorStyle::IBeam)
-                .on_click(cx.listener(|editor, _, window, _| {
-                    window.focus(&editor.field_focus[2]);
-                }))
-                .on_key_down(cx.listener(|editor, event: &gpui::KeyDownEvent, _, cx| {
-                    if editor.desc_buf.apply_key(event, cx) {
-                        editor.form.description = editor.desc_buf.text().to_owned();
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                })),
-        )
+        div()
+            .debug_selector(move || format!("event-text-{index}"))
+            .child(input)
     }
 
     fn sync_start_preserving_duration(
@@ -1434,7 +1379,7 @@ impl EventEditor {
 }
 
 impl gpui::Render for EventEditor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let env = self.env.clone();
         let p = env.palette();
         let docked = self.is_docked();
@@ -1481,7 +1426,7 @@ impl gpui::Render for EventEditor {
         };
 
         let vc_paste_focus = self.vc_paste_focus.clone();
-        let video_call_el = render_video_call_field(self, &vc_paste_focus, window, cx);
+        let video_call_el = render_video_call_field(self, &vc_paste_focus, cx);
         let attendees_el = (!self.attendees.is_empty()
             || (self.organizer_is_me && !read_only)
             || self.on_add_attendee.is_some()
@@ -1489,16 +1434,12 @@ impl gpui::Render for EventEditor {
                 .scheduling_info
                 .as_ref()
                 .is_some_and(|i| i.invitation.is_some()))
-        .then(|| render_attendees_section(self, diff.unsaved, window, cx));
+        .then(|| render_attendees_section(self, diff.unsaved, cx));
         let send_preview_el = (!read_only)
             .then(|| render_send_preview_line(self, &preview, cx))
             .flatten();
-        let prompt_el = self
-            .prompt
-            .clone()
-            .map(|pr| render_prompt(self, &pr, window, cx));
+        let prompt_el = self.prompt.clone().map(|pr| render_prompt(self, &pr, cx));
 
-        let guest_msg_focused = self.guest_msg_focus.is_focused(window);
         let guest_msg_el = show_guest_msg.then(|| {
             field(
                 &format!(
@@ -1510,20 +1451,17 @@ impl gpui::Render for EventEditor {
                 div()
                     .debug_selector(|| "guest-message-field".into())
                     .child(
-                        self.guest_msg_buf
-                            .render_box(env.t(StringKey::IvMessage), guest_msg_focused, p)
-                            .id("editor-guest-message")
-                            .track_focus(&self.guest_msg_focus)
-                            .cursor(gpui::CursorStyle::IBeam)
-                            .on_click(cx.listener(|ed, _, window, _| {
-                                window.focus(&ed.guest_msg_focus);
-                            }))
-                            .on_key_down(cx.listener(|ed, ev: &gpui::KeyDownEvent, _, cx| {
-                                if ed.guest_msg_buf.apply_key(ev, cx) {
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }
-                            })),
+                        TextField::bound(
+                            &self.guest_msg_focus,
+                            &self.guest_msg_text,
+                            p,
+                            cx,
+                            |ed, text, _| ed.guest_msg_text = text.to_owned(),
+                        )
+                        .placeholder(env.t(StringKey::IvMessage))
+                        .multiline()
+                        .max_chars(2000)
+                        .boxed(),
                     )
                     .child(
                         div()
@@ -1706,7 +1644,7 @@ impl gpui::Render for EventEditor {
             .child(field(
                 env.t(StringKey::CvDescription),
                 p,
-                self.description_input(env.t(StringKey::CvDescription), window, cx),
+                self.text_input(2, env.t(StringKey::CvDescription), cx),
             ))
             .when(self.edit_series.is_none(), |el| {
                 el.child(self.recurrence_section(p, cx))

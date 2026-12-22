@@ -9,6 +9,7 @@ use gpui::{App, Context, FontWeight, Window, div, px, rgb};
 
 use crate::calendar_ui::types::{CalendarSummary, EventForm};
 use crate::reader::ReaderEnv;
+use crate::text_edit::TextField;
 
 /// A quick-create callback passing the form.
 pub type QuickFormHandler = Rc<dyn Fn(&EventForm, &mut Window, &mut App)>;
@@ -16,24 +17,6 @@ pub type QuickFormHandler = Rc<dyn Fn(&EventForm, &mut Window, &mut App)>;
 pub type QuickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// A text-input styled div (GPUI headless renders the value as text).
-fn input_div(value: &str, placeholder: &str, p: &crate::theme::Palette) -> gpui::Div {
-    div()
-        .w_full()
-        .px_2()
-        .py_1p5()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(p.border))
-        .bg(rgb(p.raised))
-        .text_sm()
-        .text_color(rgb(if value.is_empty() { p.text3 } else { p.text }))
-        .child(if value.is_empty() {
-            placeholder.to_owned()
-        } else {
-            value.to_owned()
-        })
-}
-
 /// The quick-create popover.
 pub struct QuickCreate {
     env: ReaderEnv,
@@ -148,23 +131,19 @@ impl gpui::Render for QuickCreate {
                 div()
                     .id("quick-title")
                     .debug_selector(|| "quick-title".into())
-                    .track_focus(&self.title_focus)
-                    .cursor(gpui::CursorStyle::IBeam)
-                    .on_click(cx.listener(|this, _, window, _| {
-                        window.focus(&this.title_focus);
-                    }))
                     .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                         if event.keystroke.key == "enter" {
                             cx.stop_propagation();
                             this.save(window, cx);
-                            return;
-                        }
-                        if crate::keyboard::edit_form_field(&mut this.form.summary, event, cx) {
-                            cx.stop_propagation();
-                            cx.notify();
                         }
                     }))
-                    .child(input_div(&summary, env.t(StringKey::CvTitlePh), p)),
+                    .child(
+                        TextField::bound(&self.title_focus, &summary, p, cx, |this, text, _| {
+                            this.form.summary = text.to_owned();
+                        })
+                        .placeholder(env.t(StringKey::CvTitlePh))
+                        .boxed(),
+                    ),
             )
             .child(
                 div()

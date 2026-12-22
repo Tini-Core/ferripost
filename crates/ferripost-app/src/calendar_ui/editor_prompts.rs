@@ -12,6 +12,7 @@ use gpui::{Context, Div, FontWeight, div, rgb};
 use crate::calendar_ui::event_editor::EventEditor;
 use crate::calendar_ui::send_preview::{DetailField, field_words, guest_words};
 use crate::calendar_ui::types::CalendarEditScope;
+use crate::text_edit::TextField;
 use crate::theme::Palette;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,7 +53,6 @@ fn prompt_card(selector: &'static str, p: &Palette) -> Div {
 pub fn render_prompt(
     editor: &EventEditor,
     prompt: &EditorPrompt,
-    window: &gpui::Window,
     cx: &mut Context<EventEditor>,
 ) -> Div {
     let env = &editor.env;
@@ -390,7 +390,6 @@ pub fn render_prompt(
             } else {
                 env.fmt(StringKey::OtRemindBody, &[("who", &who)])
             };
-            let msg_focused = editor.prompt_msg_focus().is_focused(window);
             let target_emails = emails.clone();
 
             prompt_card("editor-remind-prompt", p)
@@ -402,20 +401,7 @@ pub fn render_prompt(
                         .child(title),
                 )
                 .child(div().text_xs().text_color(rgb(p.text2)).child(body))
-                .child(
-                    editor
-                        .prompt_msg_buf()
-                        .render_box(env.t(StringKey::IvMessage), msg_focused, p)
-                        .id("remind-msg-input")
-                        .track_focus(editor.prompt_msg_focus())
-                        .cursor(gpui::CursorStyle::IBeam)
-                        .on_click(cx.listener(|ed, _, window, _| {
-                            ed.focus_prompt_msg(window);
-                        }))
-                        .on_key_down(cx.listener(|ed, ev: &gpui::KeyDownEvent, _, cx| {
-                            ed.handle_prompt_msg_key(ev, cx);
-                        })),
-                )
+                .child(message_input(editor, env.t(StringKey::IvMessage), p, cx))
                 .child(
                     div()
                         .flex()
@@ -454,10 +440,7 @@ pub fn render_prompt(
 
         EditorPrompt::Publish => {
             let recipients = editor.publish_recipients().to_vec();
-            let to_focused = editor.publish_to_focus().is_focused(window);
-            let msg_focused = editor.prompt_msg_focus().is_focused(window);
-            let can_send =
-                !recipients.is_empty() || editor.publish_to_buf().text().trim().contains('@');
+            let can_send = !recipients.is_empty() || editor.publish_to_text().trim().contains('@');
 
             prompt_card("editor-publish-prompt", p)
                 .child(
@@ -509,19 +492,23 @@ pub fn render_prompt(
                         .child(env.t(StringKey::OtInfoTo)),
                 )
                 .child(
-                    editor
-                        .publish_to_buf()
-                        .render_box(env.t(StringKey::OtInfoToPh), to_focused, p)
-                        .id("publish-to-input")
+                    div()
                         .debug_selector(|| "publish-to-input".into())
-                        .track_focus(editor.publish_to_focus())
-                        .cursor(gpui::CursorStyle::IBeam)
-                        .on_click(cx.listener(|ed, _, window, _| {
-                            ed.focus_publish_to(window);
-                        }))
                         .on_key_down(cx.listener(|ed, ev: &gpui::KeyDownEvent, _, cx| {
                             ed.handle_publish_to_key(ev, cx);
-                        })),
+                        }))
+                        .child(
+                            TextField::bound(
+                                editor.publish_to_focus(),
+                                editor.publish_to_text(),
+                                p,
+                                cx,
+                                |ed, text, _| ed.set_publish_to(text),
+                            )
+                            .placeholder(env.t(StringKey::OtInfoToPh))
+                            .max_chars(200)
+                            .boxed(),
+                        ),
                 )
                 .child(
                     div()
@@ -530,20 +517,12 @@ pub fn render_prompt(
                         .text_color(rgb(p.text3))
                         .child(env.t(StringKey::OtInfoMessage)),
                 )
-                .child(
-                    editor
-                        .prompt_msg_buf()
-                        .render_box(env.t(StringKey::OtInfoMessage), msg_focused, p)
-                        .id("publish-msg-input")
-                        .track_focus(editor.prompt_msg_focus())
-                        .cursor(gpui::CursorStyle::IBeam)
-                        .on_click(cx.listener(|ed, _, window, _| {
-                            ed.focus_prompt_msg(window);
-                        }))
-                        .on_key_down(cx.listener(|ed, ev: &gpui::KeyDownEvent, _, cx| {
-                            ed.handle_prompt_msg_key(ev, cx);
-                        })),
-                )
+                .child(message_input(
+                    editor,
+                    env.t(StringKey::OtInfoMessage),
+                    p,
+                    cx,
+                ))
                 .child(
                     div()
                         .flex()
@@ -580,4 +559,24 @@ pub fn render_prompt(
                 )
         }
     }
+}
+
+/// The optional text that goes out with a prompt.
+fn message_input(
+    editor: &EventEditor,
+    placeholder: &'static str,
+    p: &'static crate::theme::Palette,
+    cx: &Context<EventEditor>,
+) -> TextField {
+    TextField::bound(
+        editor.prompt_msg_focus(),
+        editor.prompt_msg_text(),
+        p,
+        cx,
+        |ed, text, _| ed.set_prompt_msg(text),
+    )
+    .placeholder(placeholder)
+    .multiline()
+    .max_chars(2000)
+    .boxed()
 }

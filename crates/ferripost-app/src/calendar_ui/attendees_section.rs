@@ -9,7 +9,7 @@
 use ferripost_core::i18n::StringKey;
 use ferripost_dav::itip::EventSchedulingInfo;
 use gpui::prelude::*;
-use gpui::{Context, Div, FontWeight, Window, div, px, rgb};
+use gpui::{Context, Div, FontWeight, div, px, rgb};
 
 use crate::calendar_ui::availability_strip::render_availability_strip;
 use crate::calendar_ui::editor_fields::{field, partstat_label};
@@ -17,6 +17,7 @@ use crate::calendar_ui::event_editor::EventEditor;
 use crate::calendar_ui::guest_tracking::{render_guest_subline, render_guest_tally};
 use crate::calendar_ui::send_preview::guests_besides_organizer;
 use crate::calendar_ui::types::RsvpPartstat;
+use crate::text_edit::TextField;
 use crate::theme::Palette;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,7 +29,6 @@ pub struct ContactSuggestion {
 pub fn render_attendees_section(
     editor: &EventEditor,
     unsaved: bool,
-    window: &Window,
     cx: &mut Context<EventEditor>,
 ) -> Div {
     let env = &editor.env;
@@ -183,7 +183,6 @@ pub fn render_attendees_section(
 
     // Add-guest input + contact autocomplete dropdown.
     if can_edit {
-        let focused = editor.attendee_focus().is_focused(window);
         let suggestions = editor.contact_suggestions();
         let active_idx = editor.active_suggestion();
 
@@ -200,21 +199,14 @@ pub fn render_attendees_section(
                         .gap_1p5()
                         .child(
                             div().flex_1().child(
-                                editor
-                                    .attendee_buf()
-                                    .render_box(env.t(StringKey::CvAttendeeAddPh), focused, p)
-                                    .id("attendee-add")
+                                div()
                                     .debug_selector(|| "attendee-add".into())
-                                    .track_focus(editor.attendee_focus())
-                                    .cursor(gpui::CursorStyle::IBeam)
-                                    .on_click(cx.listener(|ed, _, window, _| {
-                                        ed.focus_attendee_input(window);
-                                    }))
                                     .on_key_down(cx.listener(
                                         |ed, ev: &gpui::KeyDownEvent, window, cx| {
                                             ed.handle_attendee_input_key(ev, window, cx);
                                         },
-                                    )),
+                                    ))
+                                    .child(attendee_input(editor, p, cx)),
                             ),
                         )
                         .child(
@@ -384,4 +376,23 @@ fn render_inline_rsvp(
                     "editor-rsvp-no",
                 )),
         )
+}
+
+fn attendee_input(
+    editor: &EventEditor,
+    p: &'static crate::theme::Palette,
+    cx: &Context<EventEditor>,
+) -> TextField {
+    let view = cx.weak_entity();
+    TextField::new(editor.attendee_focus(), editor.attendee_text(), p)
+        .focus_handle(editor.attendee_focus())
+        .placeholder(editor.env.t(StringKey::CvAttendeeAddPh))
+        .max_chars(200)
+        .boxed()
+        .on_change(move |text, window, cx| {
+            let _ = view.update(cx, |editor, cx| {
+                editor.set_attendee_text(text, window, cx);
+                cx.notify();
+            });
+        })
 }

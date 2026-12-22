@@ -6,11 +6,12 @@ use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
 use super::SettingsView;
 use super::events::SettingsAction;
 use super::rows::{MIN_FONT, link_text, switch_track};
+use crate::text_edit::TextField;
 use crate::theme::Palette;
 
 pub fn render_rules_section(
     view: &SettingsView,
-    p: &Palette,
+    p: &'static Palette,
     cx: &mut Context<SettingsView>,
 ) -> Div {
     let lang = view.state.language;
@@ -37,39 +38,25 @@ pub fn render_rules_section(
                     .id("rule-prompt-input")
                     .debug_selector(|| "rule-prompt-input".into())
                     .flex_1()
-                    .px_2p5()
-                    .py_1p5()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .bg(rgb(p.raised))
-                    .text_size(px(MIN_FONT))
-                    .text_color(rgb(if prompt_val.is_empty() {
-                        p.text3
-                    } else {
-                        p.text
-                    }))
-                    .track_focus(&view.rule_prompt_focus)
-                    .cursor_text()
-                    .on_click(cx.listener(|v, _, window, _| {
-                        window.focus(&v.rule_prompt_focus);
-                    }))
                     .on_key_down(cx.listener(|v, ev: &gpui::KeyDownEvent, _, cx| {
                         if ev.keystroke.key == "enter" {
                             cx.stop_propagation();
                             v.trigger_draft_rule(cx);
-                            return;
-                        }
-                        if crate::keyboard::edit_form_field(&mut v.rule_prompt, ev, cx) {
-                            cx.stop_propagation();
-                            cx.notify();
                         }
                     }))
-                    .child(if prompt_val.is_empty() {
-                        t(lang, StringKey::RulesPlaceholder).to_owned()
-                    } else {
-                        prompt_val
-                    }),
+                    .child(
+                        TextField::bound(
+                            &view.rule_prompt_focus,
+                            &prompt_val,
+                            p,
+                            cx,
+                            |v, text, _| {
+                                v.rule_prompt = text.to_owned();
+                            },
+                        )
+                        .placeholder(t(lang, StringKey::RulesPlaceholder))
+                        .boxed(),
+                    ),
             )
             .child(
                 div()

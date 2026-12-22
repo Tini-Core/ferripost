@@ -15,6 +15,7 @@ use crate::calendar_ui::format::{format_invitation_when, proposed_when};
 use crate::calendar_ui::invitation_cards::{AnswerHandler, InviteIdHandler};
 use crate::calendar_ui::types::{CounterStatus, InvitationView, RsvpPartstat};
 use crate::reader::ReaderEnv;
+use crate::text_edit::TextField;
 
 /// A proposal-card decide callback: the partstat plus an optional comment
 /// message (the "keep" decision tells the guest with a note).
@@ -346,36 +347,18 @@ impl gpui::Render for ProposalCard {
                                 .id("proposal-keep-message")
                                 .debug_selector(|| "proposal-keep-message".into())
                                 .w_full()
-                                .min_h(px(60.))
-                                .px_2()
-                                .py_1p5()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(rgb(p.border))
-                                .bg(rgb(p.raised))
-                                .text_sm()
-                                .cursor(gpui::CursorStyle::IBeam)
-                                .track_focus(&self.message_focus)
-                                .on_click(cx.listener(|this, _, window, _| {
-                                    window.focus(&this.message_focus);
-                                }))
-                                .on_key_down(cx.listener(
-                                    |this, event: &gpui::KeyDownEvent, _, cx| {
-                                        if crate::keyboard::edit_form_field(
-                                            &mut this.message,
-                                            event,
-                                            cx,
-                                        ) {
-                                            cx.stop_propagation();
-                                            cx.notify();
-                                        }
-                                    },
-                                ))
-                                .child(if self.message.is_empty() {
-                                    env.t(StringKey::IvOptional).to_owned()
-                                } else {
-                                    self.message.clone()
-                                }),
+                                .child(
+                                    TextField::bound(
+                                        &self.message_focus,
+                                        &self.message,
+                                        p,
+                                        cx,
+                                        |this, text, _| this.message = text.to_owned(),
+                                    )
+                                    .placeholder(env.t(StringKey::IvOptional))
+                                    .multiline()
+                                    .boxed(),
+                                ),
                         )
                         .child(
                             div()

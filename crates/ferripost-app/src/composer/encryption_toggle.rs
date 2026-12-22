@@ -16,6 +16,7 @@ use ferripost_security::mail_security::{
 use gpui::{App, Context, FocusHandle, Window, actions, div, prelude::*, px, rgb};
 
 use super::ComposerEnv;
+use crate::text_edit::TextField;
 
 /// Handler that imports an armored key block (the wiring layer performs the
 /// actual `ferripost_security` import; the toggle never touches key material).
@@ -137,6 +138,7 @@ actions!(ferripost, [EncryptionSwitchOn, EncryptionSwitchOff]);
 pub struct EncryptionToggle {
     pub(crate) env: ComposerEnv,
     focus: FocusHandle,
+    key_focus: FocusHandle,
     plan: Option<RecipientKeyPlan>,
     /// `None` = automatic mode.
     encrypt: Option<bool>,
@@ -158,6 +160,7 @@ impl EncryptionToggle {
         Self {
             env,
             focus: cx.focus_handle(),
+            key_focus: cx.focus_handle(),
             plan: None,
             encrypt: None,
             required,
@@ -195,38 +198,6 @@ impl EncryptionToggle {
     pub fn set_armored_input(&mut self, input: &str, cx: &mut Context<Self>) {
         self.armored_input = input.to_owned();
         cx.notify();
-    }
-
-    /// Applies one key press to the armored-key input (typing, Backspace,
-    /// ⌘V paste). Returns `true` when the key was consumed.
-    pub fn handle_armored_key(
-        &mut self,
-        event: &gpui::KeyDownEvent,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let key = &event.keystroke;
-        if key.modifiers.platform && key.key == "v" {
-            let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
-                return false;
-            };
-            let mut input = self.armored_input.clone();
-            input.push_str(&text);
-            self.set_armored_input(&input, cx);
-            return true;
-        }
-        if key.modifiers.platform || key.modifiers.control {
-            return false;
-        }
-        if key.key == "escape" {
-            self.close_add_key(cx);
-            return true;
-        }
-        let mut input = self.armored_input.clone();
-        if !crate::keyboard::edit_line(&mut input, event) {
-            return false;
-        }
-        self.set_armored_input(&input, cx);
-        true
     }
 
     /// The validated armored key block, or `None` when the input is not a
@@ -403,10 +374,9 @@ impl gpui::Render for EncryptionToggle {
             .items_center()
             .gap_2()
             .text_sm()
-            // While the Add-key panel is open its armored input owns the
-            // keyboard (typing, Backspace, ⌘V paste, Esc cancel).
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if this.add_key_open && this.handle_armored_key(event, cx) {
+                if this.add_key_open && event.keystroke.key == "escape" {
+                    this.close_add_key(cx);
                     cx.stop_propagation();
                 }
             }))
@@ -525,14 +495,9 @@ impl EncryptionToggle {
     /// The inline armored-key import panel (ArmoredKeyInput).
     fn render_add_key_panel(
         &self,
-        p: &crate::theme::Palette,
+        p: &'static crate::theme::Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let input = self.armored_input.clone();
-        let placeholder = self.env.label(
-            "-----BEGIN PGP PUBLIC KEY BLOCK-----",
-            "-----BEGIN PGP PUBLIC KEY BLOCK-----",
-        );
         div()
             .debug_selector(|| "add-key-panel".into())
             .flex_none()
@@ -558,12 +523,21 @@ impl EncryptionToggle {
                     .min_h(px(40.))
                     .border_b_1()
                     .border_color(rgb(p.accent))
-                    .text_color(rgb(if input.is_empty() { p.text3 } else { p.text }))
-                    .child(if input.is_empty() {
-                        placeholder.to_owned()
-                    } else {
-                        input
-                    }),
+                    .max_h(px(160.))
+                    .id("add-key-input")
+                    .overflow_y_scroll()
+                    .child(
+                        TextField::bound(
+                            &self.key_focus,
+                            &self.armored_input,
+                            p,
+                            cx,
+                            |toggle, text, cx| toggle.set_armored_input(text, cx),
+                        )
+                        .placeholder("-----BEGIN PGP PUBLIC KEY BLOCK-----")
+                        .multiline()
+                        .max_chars(usize::MAX),
+                    ),
             )
             .child(
                 div()
@@ -803,17 +777,11 @@ mod tests {
         view.update(cx, |toggle, cx| {
             toggle.open_add_key(cx);
             assert!(toggle.is_add_key_open());
-            for c in ["-", "-", "B", "E", "G", "I", "N"] {
-                let event = gpui::KeyDownEvent {
-                    keystroke: gpui::Keystroke {
-                        modifiers: gpui::Modifiers::default(),
-                        key: c.to_owned(),
-                        key_char: Some(c.to_owned()),
-                    },
-                    is_held: false,
-                };
-                assert!(toggle.handle_armored_key(&event, cx));
-            }
+        });
+        let focus = view.read_with(cx, |toggle, _| toggle.key_focus.clone());
+        cx.update(|window, _| window.focus(&focus));
+        cx.simulate_input("--BEGIN");
+        view.read_with(cx, |toggle, _| {
             assert_eq!(toggle.armored_input(), "--BEGIN");
             // Not yet a full armor block.
             assert!(toggle.armored_block().is_none());
@@ -829,15 +797,9 @@ mod tests {
                 cx,
             );
             assert!(toggle.armored_block().is_some());
-            let esc = gpui::KeyDownEvent {
-                keystroke: gpui::Keystroke {
-                    modifiers: gpui::Modifiers::default(),
-                    key: "escape".to_owned(),
-                    key_char: None,
-                },
-                is_held: false,
-            };
-            assert!(toggle.handle_armored_key(&esc, cx));
+        });
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |toggle, _| {
             assert!(!toggle.is_add_key_open());
             assert!(toggle.armored_input().is_empty());
         });

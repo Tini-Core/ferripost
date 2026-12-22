@@ -79,7 +79,7 @@ pub const MIN_FONT: f32 = font_size::SM;
 pub const ROW_PY: f32 = 10.;
 
 /// The small "Expert" tag next to expert row labels and group heads.
-pub fn expert_tag(p: &Palette, lang: Language) -> impl IntoElement {
+pub fn expert_tag(p: &'static Palette, lang: Language) -> impl IntoElement {
     div()
         .ml_2()
         .px_1()
@@ -93,7 +93,7 @@ pub fn expert_tag(p: &Palette, lang: Language) -> impl IntoElement {
 
 /// The "Managed by your organization" lock badge (`PgpManaged` /
 /// `OrgLockedBadge`): shown on rows an `ORG_CONFIG` policy locks.
-pub fn org_locked_badge(p: &Palette, lang: Language) -> impl IntoElement {
+pub fn org_locked_badge(p: &'static Palette, lang: Language) -> impl IntoElement {
     div()
         .flex()
         .items_center()
@@ -106,7 +106,13 @@ pub fn org_locked_badge(p: &Palette, lang: Language) -> impl IntoElement {
 
 /// The left text column of a row: label (with optional expert tag) and an
 /// optional description line below it.
-pub fn row_text(p: &Palette, lang: Language, label: &str, desc: Option<&str>, expert: bool) -> Div {
+pub fn row_text(
+    p: &'static Palette,
+    lang: Language,
+    label: &str,
+    desc: Option<&str>,
+    expert: bool,
+) -> Div {
     let mut col = div()
         .flex()
         .flex_col()
@@ -140,7 +146,7 @@ pub fn row_text(p: &Palette, lang: Language, label: &str, desc: Option<&str>, ex
 /// flash can find the row; `focused` paints the deep-link highlight.
 #[allow(clippy::too_many_arguments)]
 pub fn setting_row(
-    p: &Palette,
+    p: &'static Palette,
     lang: Language,
     id: &str,
     label: &str,
@@ -186,7 +192,7 @@ pub fn setting_row(
 
 /// A full-width block inside a group (a list of accounts, keys, rules),
 /// split from its neighbours by the same hairline (`Block` in `SettingsUi`).
-pub fn block_row(p: &Palette, id: &str, focused: bool, content: AnyElement) -> Div {
+pub fn block_row(p: &'static Palette, id: &str, focused: bool, content: AnyElement) -> Div {
     let selector = format!("setting-{id}");
     div()
         .debug_selector(move || selector.clone())
@@ -203,7 +209,7 @@ pub fn block_row(p: &Palette, id: &str, focused: bool, content: AnyElement) -> D
 /// A titled group of rows (`Group` in `SettingsUi`): heading with space above,
 /// then the rows. Expert groups only render while expert mode is on — the
 /// caller decides by not calling this at all.
-pub fn section_header(p: &Palette, lang: Language, title: &str, expert: bool) -> Div {
+pub fn section_header(p: &'static Palette, lang: Language, title: &str, expert: bool) -> Div {
     div()
         .mt_6()
         .mb_1()
@@ -218,7 +224,7 @@ pub fn section_header(p: &Palette, lang: Language, title: &str, expert: bool) ->
 
 /// The page title and subtitle at the top of the content column
 /// (`SettingsPage` in `SettingsUi`).
-pub fn page_head(p: &Palette, title: &str, sub: &str) -> Div {
+pub fn page_head(p: &'static Palette, title: &str, sub: &str) -> Div {
     div()
         .flex()
         .flex_col()
@@ -242,7 +248,7 @@ pub fn page_head(p: &Palette, title: &str, sub: &str) -> Div {
 /// The on/off switch track (`Switch` in `SettingsUi`): a 36×20 px pill with a
 /// 16 px knob. Square corners in the Paper theme. Pure visual — the caller
 /// wraps it in a clickable div.
-pub fn switch_track(p: &Palette, theme: Theme, checked: bool, disabled: bool) -> Div {
+pub fn switch_track(p: &'static Palette, theme: Theme, checked: bool, disabled: bool) -> Div {
     let radius = control_radius(theme);
     let track_color = if disabled {
         p.border
@@ -273,7 +279,13 @@ pub fn switch_track(p: &Palette, theme: Theme, checked: bool, disabled: bool) ->
 
 /// One segment of a `Segmented` control. Pure visual; the caller wraps each
 /// segment in a clickable div.
-pub fn segment(p: &Palette, theme: Theme, label: &str, selected: bool, disabled: bool) -> Div {
+pub fn segment(
+    p: &'static Palette,
+    theme: Theme,
+    label: &str,
+    selected: bool,
+    disabled: bool,
+) -> Div {
     let radius = control_radius(theme);
     div()
         .px_3()
@@ -299,7 +311,7 @@ pub fn segment(p: &Palette, theme: Theme, label: &str, selected: bool, disabled:
 
 /// The segmented control container (`Segmented` in `SettingsUi`): a row of
 /// segments with a hairline border. Pure visual.
-pub fn segmented_track(p: &Palette, theme: Theme, segments: Vec<AnyElement>) -> Div {
+pub fn segmented_track(p: &'static Palette, theme: Theme, segments: Vec<AnyElement>) -> Div {
     let radius = control_radius(theme);
     div()
         .flex()
@@ -315,7 +327,7 @@ pub fn segmented_track(p: &Palette, theme: Theme, segments: Vec<AnyElement>) -> 
 
 /// An accent (or danger) text button (`LinkButton` in `SettingsUi`). Pure
 /// visual; the caller wraps it in a clickable div.
-pub fn link_text(p: &Palette, label: &str, danger: bool, disabled: bool) -> Div {
+pub fn link_text(p: &'static Palette, label: &str, danger: bool, disabled: bool) -> Div {
     div()
         .text_size(px(MIN_FONT))
         .font_weight(gpui::FontWeight::MEDIUM)
@@ -337,7 +349,7 @@ pub enum NoteTone {
     Success,
 }
 
-pub fn note_line(p: &Palette, text: &str, tone: NoteTone) -> Div {
+pub fn note_line(p: &'static Palette, text: &str, tone: NoteTone) -> Div {
     let color = match tone {
         NoteTone::Plain => p.text3,
         NoteTone::Danger => p.danger,
@@ -360,7 +372,7 @@ pub enum StatusTone {
 }
 
 impl StatusTone {
-    fn color(self, p: &Palette) -> u32 {
+    fn color(self, p: &'static Palette) -> u32 {
         match self {
             Self::Ok => p.success,
             Self::Cloud => p.accent,
@@ -373,7 +385,7 @@ impl StatusTone {
 /// A status line with a coloured dot (`StatusLine` in `SettingsUi`): title,
 /// optional detail, and an optional trailing action.
 pub fn status_line(
-    p: &Palette,
+    p: &'static Palette,
     tone: StatusTone,
     title: &str,
     detail: Option<&str>,
@@ -425,7 +437,7 @@ pub fn status_line(
 }
 
 /// A small circular avatar with the account's initial (`acct__avatar`).
-pub fn avatar(p: &Palette, color: u32, initial: &str, size: f32) -> Div {
+pub fn avatar(p: &'static Palette, color: u32, initial: &str, size: f32) -> Div {
     div()
         .flex()
         .items_center()
@@ -443,7 +455,7 @@ pub fn avatar(p: &Palette, color: u32, initial: &str, size: f32) -> Div {
 
 /// A pastel color dot of the account color picker (`ColorChoice`). Pure
 /// visual; the caller wraps each dot in a clickable div.
-pub fn color_dot(color: u32, selected: bool, p: &Palette) -> Div {
+pub fn color_dot(color: u32, selected: bool, p: &'static Palette) -> Div {
     div()
         .w(px(20.))
         .h(px(20.))

@@ -20,6 +20,7 @@ use crate::overlays::palette_router::{
     MailboxKind, PaletteCommand, PaletteQueryRoute, PaletteSelection, reconcile_palette_selection,
     route_palette_query,
 };
+use crate::text_edit::TextField;
 use crate::theme::{Mode, Palette, Theme};
 
 /// One mail search hit (`SemanticSearchHit`, as far as the palette reads it).
@@ -177,6 +178,17 @@ impl PaperPalette {
 
     fn palette(&self) -> &'static Palette {
         self.theme.palette(self.mode)
+    }
+
+    /// A new query starts a new search.
+    fn type_query(&mut self, text: &str) {
+        self.query = text.to_owned();
+        self.hits.clear();
+        self.selection = PaletteSelection {
+            id: None,
+            manual: false,
+        };
+        self.search_pending = !self.query.trim().is_empty();
     }
 
     /// The route of the current query.
@@ -451,67 +463,59 @@ impl Render for PaperPalette {
             .on_click(|_, _, cx: &mut gpui::App| cx.stop_propagation());
 
         // Input row: prompt icon, the query, the command-mode badge, Esc.
-        card = card.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .w_full()
-                .px_3()
-                .py_2()
-                .border_b_1()
-                .border_color(rgb(palette.border))
-                .child(icon(IconKind::Search, 18., rgb(palette.text3)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .text_sm()
-                        .when(self.query.is_empty(), |el| {
-                            el.text_color(rgb(palette.text3))
-                        })
-                        .when(!self.query.is_empty(), |el| {
-                            el.text_color(rgb(palette.text))
-                        })
-                        .child(if self.query.is_empty() {
-                            t(self.lang, StringKey::FrameSearch).to_owned()
-                        } else {
-                            self.query.clone()
+        card =
+            card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(rgb(palette.border))
+                    .child(icon(IconKind::Search, 18., rgb(palette.text3)))
+                    .child(div().flex_1().min_w(px(0.)).text_sm().children(
+                        self.focus.as_ref().map(|focus| {
+                            TextField::bound(focus, &self.query, palette, cx, |view, text, _| {
+                                view.type_query(text);
+                            })
+                            .placeholder(t(self.lang, StringKey::FrameSearch))
                         }),
-                )
-                .when(route.forced_commands, |el| {
-                    el.child(
+                    ))
+                    .when(route.forced_commands, |el| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(palette.accent))
+                                .child(t(self.lang, StringKey::PalCommandMode)),
+                        )
+                    })
+                    // The dictation trigger (⌘D), accent while listening.
+                    .child(
                         div()
-                            .text_xs()
-                            .text_color(rgb(palette.accent))
-                            .child(t(self.lang, StringKey::PalCommandMode)),
+                            .id("palette-dictate")
+                            .debug_selector(|| "palette-dictate".into())
+                            .p_1()
+                            .rounded(px(control))
+                            .cursor_pointer()
+                            .hover(|el| el.bg(rgb(palette.hover)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.dictating = !this.dictating;
+                                cx.notify();
+                            }))
+                            .child(icon(
+                                IconKind::Mic,
+                                18.,
+                                rgb(if self.dictating {
+                                    palette.accent
+                                } else {
+                                    palette.text3
+                                }),
+                            )),
                     )
-                })
-                // The dictation trigger (⌘D), accent while listening.
-                .child(
-                    div()
-                        .id("palette-dictate")
-                        .debug_selector(|| "palette-dictate".into())
-                        .p_1()
-                        .rounded(px(control))
-                        .cursor_pointer()
-                        .hover(|el| el.bg(rgb(palette.hover)))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.dictating = !this.dictating;
-                            cx.notify();
-                        }))
-                        .child(icon(
-                            IconKind::Mic,
-                            18.,
-                            rgb(if self.dictating {
-                                palette.accent
-                            } else {
-                                palette.text3
-                            }),
-                        )),
-                )
-                .child(kbd_hint("Esc", palette, control)),
-        );
+                    .child(kbd_hint("Esc", palette, control)),
+            );
 
         // The dictation strip under the input row (`DictationStrip`).
         if self.dictating {
@@ -661,7 +665,6 @@ impl Render for PaperPalette {
         div()
             .debug_selector(|| "palette".into())
             .id("palette-scrim")
-            .when_some(self.focus.clone(), |el, focus| el.track_focus(&focus))
             .on_action(cx.listener(|this, _: &EscapeCascade, _, cx| {
                 this.closed = true;
                 cx.notify();
@@ -688,14 +691,6 @@ impl Render for PaperPalette {
                         if let Some(entry) = view.run_active() {
                             view.activate(entry, cx);
                         }
-                    }
-                    _ if crate::keyboard::edit_line(&mut view.query, event) => {
-                        view.hits.clear();
-                        view.selection = PaletteSelection {
-                            id: None,
-                            manual: false,
-                        };
-                        view.search_pending = !view.query.trim().is_empty();
                     }
                     _ => return,
                 }

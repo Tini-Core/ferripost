@@ -1040,6 +1040,13 @@ impl gpui::Render for Shell {
             }
             self.focused_once = true;
         }
+        // Whatever had the keyboard may be gone with this frame, such as a
+        // closed dialog. Then the shortcuts of the shell must still work.
+        cx.defer_in(window, |shell, window, cx| {
+            if !shell.focus.contains_focused(window, cx) {
+                window.focus(&shell.focus);
+            }
+        });
         if !self.inbox_signalled
             && self.state.read(cx).view == ShellView::Inbox
             && !self.shows_onboarding()
@@ -1077,13 +1084,9 @@ impl gpui::Render for Shell {
         div()
             .debug_selector(|| "shell-root".into())
             .track_focus(&self.focus)
-            .when(
-                self.shortcuts_active(cx) && self.inbox_list.read(cx).single_keys,
-                |el| el.key_context("SingleKeys"),
-            )
-            .on_key_down(
-                cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| this.navigate(event, cx)),
-            )
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                this.navigate(event, window, cx);
+            }))
             .on_action(
                 cx.listener(|this, _: &crate::keyboard::ToggleNeedsYou, _, cx| {
                     this.set_view(ShellView::Inbox, cx);

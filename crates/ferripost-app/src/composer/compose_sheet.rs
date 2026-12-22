@@ -31,6 +31,7 @@ use super::send_state::{
     CancelResult, ComposerPhase, PendingSend, RestoredDraft, SendQueueState, mentions_attachment,
 };
 use super::signature_view::{SignatureConfig, SignatureContent};
+use crate::text_edit::TextField;
 
 /// Events the sheet emits to its parent.
 #[derive(Clone, Debug)]
@@ -584,28 +585,18 @@ impl gpui::Render for ComposeSheet {
                         div()
                             .id("compose-subject")
                             .debug_selector(|| "compose-subject".into())
-                            .track_focus(&self.subject_focus)
-                            .on_click(
-                                cx.listener(|this, _, window, _| window.focus(&this.subject_focus)),
-                            )
-                            .on_key_down(cx.listener(|this, event, _, cx| {
-                                if crate::keyboard::edit_line(&mut this.subject, event) {
-                                    cx.notify();
-                                    cx.stop_propagation();
-                                }
-                            }))
                             .flex_1()
                             .text_sm()
-                            .text_color(rgb(if self.subject.is_empty() {
-                                p.text3
-                            } else {
-                                p.text
-                            }))
-                            .child(if self.subject.is_empty() {
-                                self.env.label("Betreff", "Subject").to_owned()
-                            } else {
-                                self.subject.clone()
-                            }),
+                            .child(
+                                TextField::bound(
+                                    &self.subject_focus,
+                                    &self.subject,
+                                    p,
+                                    cx,
+                                    |sheet, text, _| sheet.subject = text.to_owned(),
+                                )
+                                .placeholder(self.env.label("Betreff", "Subject")),
+                            ),
                     ),
             )
             .child(self.ferris_bar.clone())

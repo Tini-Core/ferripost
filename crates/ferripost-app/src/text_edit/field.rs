@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, Context, ElementId, FocusHandle, IntoElement, Pixels, RenderOnce, SharedString, Window,
-    prelude::*, rgb,
+    div, prelude::*, px, rgb,
 };
 
 use super::{StyledRun, TextCore, TextHost, TextLook, mark_composition, plain_run, text_area};
@@ -24,6 +24,7 @@ pub struct TextField {
     placeholder: SharedString,
     focus: Option<FocusHandle>,
     multiline: bool,
+    boxed: bool,
     max_chars: usize,
     on_change: Option<OnChange>,
 }
@@ -37,9 +38,29 @@ impl TextField {
             placeholder: SharedString::default(),
             focus: None,
             multiline: false,
+            boxed: false,
             max_chars: 4096,
             on_change: None,
         }
+    }
+
+    /// A field that keeps its text in the view around it.
+    pub fn bound<V: 'static>(
+        focus: &FocusHandle,
+        value: &str,
+        palette: &'static Palette,
+        cx: &Context<V>,
+        set: impl Fn(&mut V, &str, &mut Context<V>) + 'static,
+    ) -> Self {
+        let view = cx.weak_entity();
+        Self::new(focus, value, palette)
+            .focus_handle(focus)
+            .on_change(move |text, _, cx| {
+                let _ = view.update(cx, |view, cx| {
+                    set(view, text, cx);
+                    cx.notify();
+                });
+            })
     }
 
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
@@ -55,6 +76,12 @@ impl TextField {
     /// Enter starts a new line.
     pub fn multiline(mut self) -> Self {
         self.multiline = true;
+        self
+    }
+
+    /// Draws the box that inputs in forms have.
+    pub fn boxed(mut self) -> Self {
+        self.boxed = true;
         self
     }
 
@@ -94,7 +121,28 @@ impl RenderOnce for TextField {
                 core.marked = None;
             }
         });
-        state
+        if !self.boxed {
+            return state.into_any_element();
+        }
+        let p = self.palette;
+        let focus = state.read(cx).core.focus.clone();
+        let focused = focus.is_focused(window);
+        div()
+            .id(self.id)
+            .w_full()
+            .px_2p5()
+            .py_1p5()
+            .when(self.multiline, |el| el.min_h(px(64.)))
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(if focused { p.accent } else { p.border }))
+            .bg(rgb(p.raised))
+            .text_sm()
+            .cursor_text()
+            // The rest of the box is part of the field.
+            .on_click(move |_, window, _| window.focus(&focus))
+            .child(state)
+            .into_any_element()
     }
 }
 

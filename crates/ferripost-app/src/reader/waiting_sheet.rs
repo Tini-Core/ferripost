@@ -62,10 +62,7 @@ pub enum WaitingSheetEvent {
 
 impl gpui::EventEmitter<WaitingSheetEvent> for WaitingSheet {}
 
-actions!(
-    ferripost,
-    [WaitingSendNudge, WaitingStopWaiting, WaitingDictate]
-);
+actions!(ferripost, [WaitingSendNudge, WaitingDictate]);
 
 /// The waiting sheet for one follow-up.
 pub struct WaitingSheet {
@@ -103,11 +100,10 @@ impl WaitingSheet {
             )
         });
         let dictation = cx.new(|cx| DictationStrip::new(composer_env, cx));
-        // ⌘↵ sends the nudge, D stops waiting, ⌘D dictates (port of the
+        // ⌘↵ sends the nudge, ⌘D dictates (port of the
         // waiting-view keymap; a bare Enter never sends).
         cx.bind_keys([
             gpui::KeyBinding::new("cmd-enter", WaitingSendNudge, Some("WaitingSheet")),
-            gpui::KeyBinding::new("d", WaitingStopWaiting, Some("WaitingSheet")),
             gpui::KeyBinding::new("cmd-d", WaitingDictate, Some("WaitingSheet")),
         ]);
         let mut sheet = Self {
@@ -267,9 +263,6 @@ impl Render for WaitingSheet {
             .overflow_y_scroll()
             .on_action(cx.listener(|this, _: &WaitingSendNudge, _, cx| {
                 this.send_nudge(cx);
-            }))
-            .on_action(cx.listener(|this, _: &WaitingStopWaiting, _, cx| {
-                this.stop_waiting(cx);
             }))
             .on_action(cx.listener(|_, _: &WaitingDictate, _, cx| {
                 cx.emit(WaitingSheetEvent::DictateRequested);

@@ -18,7 +18,7 @@ const MIN_LOCK_PASSWORD_LEN: usize = 6;
 
 pub fn render_app_lock_rows(
     view: &SettingsView,
-    p: &Palette,
+    p: &'static Palette,
     window: &Window,
     cx: &mut Context<SettingsView>,
 ) -> Vec<Div> {

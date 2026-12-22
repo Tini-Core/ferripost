@@ -19,7 +19,7 @@ pub const APP_LOCK_MINUTES: [u32; 5] = [0, 1, 5, 15, 60];
 #[allow(clippy::too_many_arguments)]
 fn toggle_row(
     s: &SettingsState,
-    p: &Palette,
+    p: &'static Palette,
     id: &str,
     label: &str,
     desc: Option<&str>,
@@ -63,7 +63,7 @@ fn toggle_row(
 /// Render the Privacy page.
 pub fn render_privacy(
     view: &SettingsView,
-    p: &Palette,
+    p: &'static Palette,
     _window: &mut Window,
     cx: &mut Context<SettingsView>,
 ) -> AnyElement {
@@ -426,7 +426,11 @@ pub fn render_privacy(
 }
 
 /// Render the Help page.
-pub fn render_help(view: &SettingsView, p: &Palette, cx: &mut Context<SettingsView>) -> AnyElement {
+pub fn render_help(
+    view: &SettingsView,
+    p: &'static Palette,
+    cx: &mut Context<SettingsView>,
+) -> AnyElement {
     let s = &view.state;
     let lang = s.language;
     let expert = s.expert;

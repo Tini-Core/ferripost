@@ -259,7 +259,7 @@ fn render_org_profiles(
                                         &mut v.org_key_input
                                     })
                                 } else {
-                                    input
+                                    input.show()
                                 }
                             }),
                     )

@@ -576,14 +576,24 @@ impl Shell {
         self.load_declined(cx);
     }
 
-    pub(crate) fn calendar_key(&mut self, key: &str, cx: &mut Context<Self>) {
+    /// Runs a calendar shortcut. Returns whether the key was one.
+    pub(crate) fn calendar_key(&mut self, key: &str, held: bool, cx: &mut Context<Self>) -> bool {
         // Editor keystrokes belong to its own form, never the stale initial snapshot.
         if self.calendar_state.editor_state.is_some() {
-            return;
+            return true;
         }
         let Some(action) = cal::calendar_key_action(key) else {
-            return;
+            return false;
         };
+        // A held key must not create or delete again and again.
+        let once = [
+            CalendarAction::New,
+            CalendarAction::Open,
+            CalendarAction::Delete,
+        ];
+        if held && once.contains(&action) {
+            return true;
+        }
         match action {
             CalendarAction::Day => self.calendar_state.set_mode(CalendarViewMode::Day),
             CalendarAction::Week => self.calendar_state.set_mode(CalendarViewMode::Week),
@@ -591,18 +601,19 @@ impl Shell {
             CalendarAction::Next => self.calendar_state.shift(1),
             CalendarAction::Prev => self.calendar_state.shift(-1),
             CalendarAction::Today => self.calendar_state.go_today(Local::now().date_naive()),
-            CalendarAction::New => return self.new_event(cx),
+            CalendarAction::New => self.new_event(cx),
             CalendarAction::Open | CalendarAction::Edit => {
-                return self.open_selected_event(cx);
+                self.open_selected_event(cx);
             }
             CalendarAction::Delete => {
-                return self.delete_selected_event(cx);
+                self.delete_selected_event(cx);
             }
             CalendarAction::Escape => {
                 self.calendar_state.escape();
             }
         }
         self.sync_calendar_state(cx);
+        true
     }
 
     /// The currently selected instance, read back from the sheet's events.

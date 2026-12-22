@@ -660,8 +660,6 @@ fn shell_shows_onboarding_without_accounts(cx: &mut TestAppContext) {
 
 #[test]
 fn single_keys_suppresses_character_chords_only() {
-    // The binding table drops exactly the three character chords.
-    assert_eq!(key_bindings(true).len(), key_bindings(false).len() + 3);
     // The same predicate the help overlay uses (WCAG 2.1.4).
     assert!(crate::keyboard::key_allowed("/", true));
     assert!(!crate::keyboard::key_allowed("/", false));
@@ -874,7 +872,7 @@ fn live_shell_keyboard_and_data_in_both_themes(cx: &mut TestAppContext) {
         tx.execute("INSERT INTO cal_instances(object_id,calendar_id,start_utc,end_utc,summary) VALUES(9,7,?1,?2,'Test')",[now,now+60000])?;
         Ok(())
     }).expect("seed calendar");
-    cx.update(|cx| cx.bind_keys(key_bindings(true)));
+    cx.update(|cx| cx.bind_keys(key_bindings()));
     let (shell, cx) = cx.add_window_view(|window, cx| {
         let shell = Shell::with_services(
             cx,

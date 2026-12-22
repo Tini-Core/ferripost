@@ -51,11 +51,12 @@ use ferripost_core::i18n::{StringKey, t};
 
 use crate::chrome::font_size;
 use crate::icons::{IconKind, icon};
+use crate::text_edit::TextField;
 use crate::theme::Palette;
 
 use rows::{CONTENT_MAX, MIN_FONT, NAV_WIDTH, PAD_BOTTOM, PAD_TOP, PAD_X, SettingsPageId};
 use search::search_settings;
-use text_field::{Edit, TextFieldState};
+use text_field::TextFieldState;
 
 actions!(ferripost, [SettingsBack, SettingsEsc]);
 
@@ -130,7 +131,7 @@ pub struct SettingsView {
     /// The currently selected page (`setSel`).
     pub page: SettingsPageId,
     /// The live search query; non-empty replaces the page with results.
-    pub search: TextFieldState,
+    pub search: String,
     /// The write-only OpenRouter key field (expert, Ferris page).
     pub api_key: TextFieldState,
     /// `[new, repeat, current]` masked password fields for App Lock.
@@ -175,7 +176,6 @@ impl SettingsView {
             Some(SETTINGS_CONTEXT),
         )]);
         let state = SettingsState::new();
-        let search_placeholder: SharedString = t(state.language, StringKey::SetSearch).into();
         Self {
             state,
             calendar_accounts: Vec::new(),
@@ -232,7 +232,7 @@ impl SettingsView {
             room_draft_url: String::new(),
             room_draft_focus: [cx.focus_handle(), cx.focus_handle()],
             page: SettingsPageId::General,
-            search: TextFieldState::new(search_placeholder),
+            search: String::new(),
             api_key: TextFieldState::new("sk-or-v1-…").masked(),
             lock_fields: [
                 TextFieldState::new("").masked(),
@@ -322,22 +322,8 @@ impl SettingsView {
     }
 
     /// True when any settings text field currently holds keyboard focus.
-    fn typing_in_field(&self, window: &Window) -> bool {
-        self.search_focus.is_focused(window)
-            || self.api_key_focus.is_focused(window)
-            || self.lock_focus.iter().any(|focus| focus.is_focused(window))
-            || self.rename_focus.is_focused(window)
-            || self.sig_field_focus.is_focused(window)
-            || self.style_instr_focus.is_focused(window)
-            || self.reauth_pw_focus.is_focused(window)
-            || self.profile_editor_focus.is_focused(window)
-            || self.task_model_focus.is_focused(window)
-            || self.rule_prompt_focus.is_focused(window)
-            || self.cal_pw_focus.is_focused(window)
-            || self.jitsi_focus.is_focused(window)
-            || self.room_draft_focus.iter().any(|f| f.is_focused(window))
-            || self.pgp_import_focus.iter().any(|f| f.is_focused(window))
-            || self.smime_pass_focus.is_focused(window)
+    fn typing_in_field(window: &Window, cx: &gpui::App) -> bool {
+        crate::text_edit::is_typing(window, cx)
     }
 
     /// Esc cascade for Settings: clear the focused field when it holds text
@@ -371,7 +357,7 @@ impl SettingsView {
         if self.search.is_empty() {
             None
         } else {
-            Some(search_settings(self.search.content(), self.state.language))
+            Some(search_settings(&self.search, self.state.language))
         }
     }
 
@@ -393,7 +379,7 @@ impl SettingsView {
 
     /// The left sidebar: back button, title, search input, page buttons,
     /// expert banner.
-    fn nav(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn nav(&self, p: &'static Palette, cx: &mut Context<Self>) -> AnyElement {
         let lang = self.state.language;
         let theme = self.state.theme;
         let control_r = crate::chrome::control_radius(theme);
@@ -442,14 +428,10 @@ impl SettingsView {
                     .child(t(lang, StringKey::FrameSettings)),
             );
         // Live search input.
-        let search_display = self.search.display();
-        let search_empty = self.search.is_empty();
         nav = nav.child(
             div()
                 .id("settings-search")
                 .debug_selector(|| "settings-search-box".into())
-                .track_focus(&self.search_focus)
-                .focus(|el| el.border_color(rgb(p.focus)))
                 .flex()
                 .items_center()
                 .gap_2()
@@ -466,36 +448,27 @@ impl SettingsView {
                     view.focus_search(window, cx);
                 }))
                 .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
-                    // ⌘V pastes clipboard text into the search field.
-                    if event.keystroke.modifiers.platform && event.keystroke.key == "v" {
-                        let pasted = cx.read_from_clipboard().and_then(|item| item.text());
-                        if let Some(text) = pasted
-                            && view.search.apply_paste(&text) == Edit::Changed
-                        {
-                            cx.notify();
-                        }
-                        cx.stop_propagation();
-                        return;
-                    }
-                    match view.search.apply_key(event) {
-                        Edit::Changed => cx.notify(),
-                        Edit::Submitted => {
-                            let first = view.results().and_then(|r| r.first().copied());
-                            if let Some(first) = first {
-                                view.open_entry(first, cx);
-                            }
-                        }
-                        // Esc is handled by the SettingsEsc action (bindings
-                        // dispatch before key-down listeners).
-                        Edit::Cancelled | Edit::Ignored => {}
+                    // Esc is handled by the SettingsEsc action.
+                    if event.keystroke.key == "enter"
+                        && let Some(first) = view.results().and_then(|r| r.first().copied())
+                    {
+                        view.open_entry(first, cx);
                     }
                 }))
                 .child(icon(IconKind::Search, 14., rgb(p.text3)))
                 .child(
-                    div()
-                        .text_size(px(MIN_FONT))
-                        .text_color(rgb(if search_empty { p.text3 } else { p.text }))
-                        .child(search_display),
+                    div().flex_1().text_size(px(MIN_FONT)).child(
+                        TextField::bound(
+                            &self.search_focus,
+                            &self.search,
+                            p,
+                            cx,
+                            |view, text, _| {
+                                view.search = text.to_owned();
+                            },
+                        )
+                        .placeholder(t(lang, StringKey::SetSearch)),
+                    ),
                 ),
         );
         // The 7 page buttons stay visible while searching (the results
@@ -580,7 +553,7 @@ impl SettingsView {
     fn search_results(
         &self,
         results: &[&'static search::SettingEntry],
-        p: &Palette,
+        p: &'static Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let lang = self.state.language;
@@ -712,7 +685,7 @@ impl Render for SettingsView {
                 let stroke = &event.keystroke;
                 if stroke.modifiers.modified()
                     || !view.state.single_keys
-                    || view.typing_in_field(window)
+                    || Self::typing_in_field(window, cx)
                 {
                     return;
                 }
@@ -841,7 +814,7 @@ mod tests {
         cx.run_until_parked();
         // Type a query that matches across pages.
         view.update(cx, |view, cx| {
-            view.search.set_content("theme");
+            view.search = "theme".into();
             cx.notify();
         });
         cx.run_until_parked();
@@ -855,7 +828,7 @@ mod tests {
         assert!(cx.debug_bounds("settings-view").is_some());
         // A query with no results renders the empty note.
         view.update(cx, |view, cx| {
-            view.search.set_content("zzzznope");
+            view.search = "zzzznope".into();
             cx.notify();
         });
         cx.run_until_parked();
@@ -1016,14 +989,11 @@ mod tests {
         // While the search field holds focus, j types instead of navigating.
         cx.simulate_keystrokes("j");
         assert_eq!(view.read_with(cx, |v, _| v.page), SettingsPageId::General);
-        assert_eq!(
-            view.read_with(cx, |v, _| v.search.content().to_owned()),
-            "j"
-        );
+        assert_eq!(view.read_with(cx, |v, _| v.search.clone()), "j");
 
         // Esc with a non-empty field clears it and keeps the keystroke.
         cx.simulate_keystrokes("escape");
-        assert_eq!(view.read_with(cx, |v, _| v.search.content().to_owned()), "");
+        assert_eq!(view.read_with(cx, |v, _| v.search.clone()), "");
         assert_eq!(
             *escapes.borrow(),
             0,

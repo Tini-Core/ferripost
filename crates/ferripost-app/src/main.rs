@@ -100,7 +100,7 @@ fn main() {
             _tokio: tokio_runtime.clone(),
         });
         cx.set_menus(app::menus::app_menus());
-        cx.bind_keys(app::menus::key_bindings(true));
+        cx.bind_keys(app::menus::key_bindings());
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_action(|_: &MinimizeWindow, cx| {
             for window in cx.windows() {

@@ -8,6 +8,7 @@ use zeroize::Zeroizing;
 use super::SettingsView;
 use super::events::SettingsAction;
 use super::rows::{MIN_FONT, link_text};
+use crate::text_edit::TextField;
 use crate::theme::Palette;
 
 #[derive(Clone)]
@@ -37,7 +38,7 @@ impl Default for ProfileDraft {
 
 pub fn render_providers_card(
     view: &SettingsView,
-    p: &Palette,
+    p: &'static Palette,
     cx: &mut Context<SettingsView>,
 ) -> Div {
     let lang = view.state.language;
@@ -230,32 +231,45 @@ pub fn render_providers_card(
                 div()
                     .id(("prof-draft-f", fi))
                     .w_full()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(rgb(if active { p.accent } else { p.border }))
-                    .bg(rgb(p.raised))
-                    .text_size(px(MIN_FONT))
-                    .text_color(rgb(if val.is_empty() { p.text3 } else { p.text }))
-                    .cursor_text()
-                    .when(active, |el| {
-                        el.track_focus(&view.profile_editor_focus)
-                            .on_key_down(cx.listener(|v, ev: &gpui::KeyDownEvent, _, cx| {
-                                v.handle_profile_draft_key(ev, cx);
-                            }))
-                    })
-                    .on_click(cx.listener(move |v, _, window, cx| {
-                        if let Some(d) = &mut v.profile_draft {
-                            d.active_field = fi;
-                        }
-                        window.focus(&v.profile_editor_focus);
-                        cx.notify();
+                    .on_key_down(cx.listener(|v, ev: &gpui::KeyDownEvent, _, cx| {
+                        v.handle_profile_draft_key(ev, cx);
                     }))
-                    .child(if val.is_empty() {
-                        label.to_owned()
-                    } else {
-                        val.to_owned()
+                    .map(|el| {
+                        if active && fi < 2 {
+                            return el.child(
+                                TextField::bound(
+                                    &view.profile_editor_focus,
+                                    val,
+                                    p,
+                                    cx,
+                                    move |v, text, _| v.set_profile_field(fi, text),
+                                )
+                                .placeholder(label)
+                                .boxed(),
+                            );
+                        }
+                        el.px_2p5()
+                            .py_1p5()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(if active { p.accent } else { p.border }))
+                            .bg(rgb(p.raised))
+                            .text_sm()
+                            .text_color(rgb(if val.is_empty() { p.text3 } else { p.text }))
+                            .cursor_text()
+                            .when(active, |el| el.track_focus(&view.profile_editor_focus))
+                            .on_click(cx.listener(move |v, _, window, cx| {
+                                if let Some(d) = &mut v.profile_draft {
+                                    d.active_field = fi;
+                                }
+                                window.focus(&v.profile_editor_focus);
+                                cx.notify();
+                            }))
+                            .child(if val.is_empty() {
+                                label.to_owned()
+                            } else {
+                                val.to_owned()
+                            })
                     }),
             );
         }

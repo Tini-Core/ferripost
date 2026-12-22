@@ -17,7 +17,7 @@ use super::{SettingsState, SettingsView};
 #[allow(clippy::too_many_arguments)]
 fn toggle_row(
     s: &SettingsState,
-    p: &Palette,
+    p: &'static Palette,
     id: &str,
     label: &str,
     desc: Option<&str>,
@@ -49,7 +49,11 @@ fn toggle_row(
 }
 
 /// Render the Mail page.
-pub fn render_mail(view: &SettingsView, p: &Palette, cx: &mut Context<SettingsView>) -> AnyElement {
+pub fn render_mail(
+    view: &SettingsView,
+    p: &'static Palette,
+    cx: &mut Context<SettingsView>,
+) -> AnyElement {
     let s = &view.state;
     let lang = s.language;
     let ferris_on = s.ferris_mode != FerrisMode::Off;
@@ -128,7 +132,7 @@ pub fn render_mail(view: &SettingsView, p: &Palette, cx: &mut Context<SettingsVi
 /// Render the Calendar page.
 pub fn render_calendar(
     view: &SettingsView,
-    p: &Palette,
+    p: &'static Palette,
     cx: &mut Context<SettingsView>,
 ) -> AnyElement {
     let s = &view.state;
