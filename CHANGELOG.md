@@ -19,8 +19,14 @@
 - Notifications for important mail with hidden content, event reminders and a Dock badge.
 - An error log on the device behind "Report a problem", an overview of all network connections and a database measurement.
 
+- Drafts keep everything: recipients, subject, formatting, files and the encryption choice. Several new emails can be open as drafts at once, and a discarded draft can be brought back.
+- Ferripost asks before it sends a mail without text or subject, a mail that mentions a missing attachment, or a mail with an unused note to Ferris. A half-typed address stops the send.
+- A mail that was still waiting when Ferripost closed or the Mac slept shows its countdown again before it goes out. If it is unclear whether a mail arrived, it is never sent again on its own: you decide in the Sent list.
+- A safety copy of the encrypted storage every day, without what the mail server has anyway. A damaged storage is repaired from it at the next start, and the damaged file is kept. If Ferripost can't start, a window says why.
+
 ### Changed
 
+- Every saved change is on the disk before Ferripost reports it as saved, also after a power cut (`synchronous=FULL` with `fullfsync`).
 - The windows, dialogs, settings and welcome steps follow Noctua in layout, wording and keyboard shortcuts, in all five themes.
 - AI servers without encryption are only allowed on this device. The check for updates is off until you turn it on.
 - Building downloads ONNX Runtime with a hash check. Set `ORT_LIB_PATH` to use your own copy.
