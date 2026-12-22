@@ -59,7 +59,7 @@ x509-cert = { version = "0.3", features = ["std", "pem"] }
 pgp = { version = "0.22", default-features = false, features = ["pqc"] }
 mail-parser = { version = "=0.11.1", features = ["full_encoding"] }
 psl = "=2.1.140"
-reqwest = { version = "=0.12.24", default-features = false, features = ["blocking", "rustls-tls"] }
+reqwest = { version = "=0.12.28", default-features = false, features = ["blocking", "rustls-tls"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
