@@ -429,3 +429,38 @@ fn a_draft_that_cannot_be_stored_is_not_replaced(cx: &mut TestAppContext) {
     let stored = stored.expect("read").expect("draft").draft;
     assert_eq!(stored.subject, "Kept, changed");
 }
+
+/// Mail enters the outbox in two places: the send button and an answer or
+/// invitation from the calendar. A third one has to be added here on purpose.
+#[test]
+fn nothing_else_puts_mail_into_the_outbox() {
+    fn sources(folder: &std::path::Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(folder).expect("folder") {
+            let path = entry.expect("entry").path();
+            let name = path.file_name().expect("name").to_string_lossy();
+            if path.is_dir() && name != "target" && name != "tests" {
+                sources(&path, found);
+            } else if name.ends_with(".rs") && !name.ends_with("_tests.rs") {
+                let source = std::fs::read_to_string(&path).expect("source");
+                let calls = ["enqueue_outbox(tx", ".enqueue(tx", "INTO outbox"]
+                    .iter()
+                    .map(|call| source.matches(call).count())
+                    .sum();
+                found.extend(std::iter::repeat_n(name.into_owned(), calls));
+            }
+        }
+    }
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut found = Vec::new();
+    sources(&crates, &mut found);
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "calendar_organizer.rs",
+            "outbox.rs", // the statement itself
+            "outbox.rs", // the worker's function that both callers use
+            "sending.rs",
+        ]
+    );
+}

@@ -266,3 +266,34 @@ fn closing_leaves_one_complete_file() {
     drop(db);
     assert!(!beside(&path, "-wal").exists());
 }
+
+/// A full disk refuses the new text and keeps the old one.
+#[test]
+fn a_full_disk_loses_nothing_that_was_saved() {
+    let (_dir, path, db) = seeded();
+    let limit = |db: &DbHandle, extra: Option<i64>| {
+        db.write(|tx| {
+            let pages: i64 = tx.query_row("PRAGMA page_count", [], |row| row.get(0))?;
+            let limit = extra.map_or(1_000_000_000, |extra| pages + extra);
+            tx.query_row(&format!("PRAGMA max_page_count = {limit}"), [], |_| Ok(()))
+        })
+        .expect("limit");
+    };
+    limit(&db, Some(20));
+    let long = |number: usize| format!("{number} {}", "x".repeat(number * 5_000));
+    let save = |number| {
+        db.write_err(|tx| repos::upsert_draft(tx, "new", &long(number), "", 1).map(|_| ()))
+    };
+    let mut saved = 0;
+    while save(saved + 1).is_ok() {
+        saved += 1;
+        assert!(saved < 100, "the limit has no effect");
+    }
+    assert!(saved > 0);
+    assert_eq!(draft(&db), Some(long(saved)));
+    drop(db);
+    let (db, restored) = open(&path);
+    assert_eq!(restored, None, "a full disk is no damage");
+    assert_eq!(draft(&db), Some(long(saved)));
+    db.save_safety_copy().expect("sound");
+}
