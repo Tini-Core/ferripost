@@ -150,7 +150,7 @@ impl FerrisView {
                     .child(ferris_animated(
                         "ferris-chat-empty",
                         FerrisPose::Awake,
-                        56.,
+                        64.,
                         rgb(p.ferris),
                     )),
             )
@@ -256,7 +256,7 @@ impl FerrisView {
                         el.child(ferris_animated(
                             "ferris-ask-asleep",
                             FerrisPose::Asleep,
-                            18.,
+                            24.,
                             rgb(p.ferris),
                         ))
                     })
@@ -468,7 +468,7 @@ impl FerrisView {
                         el.child(ferris_animated(
                             "ferris-chat-answering",
                             FerrisPose::Scan,
-                            18.,
+                            24.,
                             rgb(p.ferris),
                         ))
                     })

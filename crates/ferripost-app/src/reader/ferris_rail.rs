@@ -287,7 +287,7 @@ impl FerrisRail {
                     FerrisPose::Scan => crate::icons::FerrisPose::Scan,
                     FerrisPose::Asleep => crate::icons::FerrisPose::Asleep,
                 },
-                22.,
+                24.,
                 rgb(p.ferris),
             ))
             .child(

@@ -681,7 +681,7 @@ impl CalendarSheet {
             .flex_col()
             .items_center()
             .justify_center()
-            .child(ferris_static(FerrisPose::Asleep, 30., rgb(p.text)))
+            .child(ferris_static(FerrisPose::Asleep, 32., rgb(p.text)))
             .child(
                 div()
                     .mt(px(10.))

@@ -1,10 +1,12 @@
 //! Pixel-art animated Ferris mascot for Ferripost.
 //!
-//! Drawn directly on a GPUI [`canvas`] as razor-sharp pixel quads on a 16×12
-//! retro sprite grid so Ferris stays crisp at every size (16 px inline badges
-//! up to 64 px onboarding hero). Idle and active poses animate gently via
-//! GPUI's declarative [`AnimationExt::with_animation`], using zero background
-//! timers when unmounted.
+//! Drawn directly on a GPUI [`canvas`] as pixel quads. There are two drawings:
+//! 32×24 for heroes and empty states and 24×18 for badges next to text. A pixel
+//! always covers a whole number of device pixels, so Ferris stays crisp at every
+//! size and scale factor. Poses animate via GPUI's declarative
+//! [`AnimationExt::with_animation`], without timers when unmounted.
+
+mod frames;
 
 use std::time::Duration;
 
@@ -13,9 +15,22 @@ use gpui::{
     div, fill, point, prelude::*, px, rgb, size,
 };
 
-/// Sprite dimensions in logical pixels (16 wide × 12 tall).
-pub const SPRITE_W: usize = 16;
-pub const SPRITE_H: usize = 12;
+/// Below this width the drawing with fewer, larger pixels is used.
+const LARGE_FROM_WIDTH: f32 = 32.;
+
+/// One drawing of Ferris in all poses, `W`×`H` pixels per frame.
+struct Sprite<const W: usize, const H: usize> {
+    idle: [&'static [u8; W]; H],
+    snip_left: [&'static [u8; W]; H],
+    snip_right: [&'static [u8; W]; H],
+    blink: [&'static [u8; W]; H],
+    scan_left: [&'static [u8; W]; H],
+    scan_right: [&'static [u8; W]; H],
+    listen_a: [&'static [u8; W]; H],
+    listen_b: [&'static [u8; W]; H],
+    sleep_a: [&'static [u8; W]; H],
+    sleep_b: [&'static [u8; W]; H],
+}
 
 /// Ferris's expressive poses across the app.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -33,212 +48,62 @@ pub enum FerrisPose {
     Listen,
 }
 
-type Frame = [&'static str; SPRITE_H];
-
-/// Idle neutral frame: open V-pincers, glossy pixel eyes, rosy cheeks, 6 legs.
-const FRAME_IDLE: Frame = [
-    ".OO..........OO.",
-    "OR.O..OOOO..O.RO",
-    "ORROOHHHHHHOORRO",
-    ".OORHRRRRRRHRRO.",
-    ".ORRRWKRRWKRRRO.",
-    "ORRRRKKRRKKRRRRO",
-    "ORRRCRRRRRRCRRRO",
-    ".OSSSSSKKSSSSSO.",
-    "..OOSSSSSSSSOO..",
-    ".O.O.O....O.O.O.",
-    "O..O..O..O..O..O",
-    "................",
-];
-
-/// Idle gentle bob + left claw snip + alternate leg step.
-const FRAME_IDLE_LEFT: Frame = [
-    "................",
-    ".OO..........OO.",
-    "ORRO..OOOO..O.RO",
-    "ORROOHHHHHHOORRO",
-    ".OORHRRRRRRHRRO.",
-    ".ORRRWKRRWKRRRO.",
-    "ORRRRKKRRKKRRRRO",
-    "ORRRCRRRRRRCRRRO",
-    ".OSSSSSKKSSSSSO.",
-    "..OOSSSSSSSSOO..",
-    ".O..O.O..O.O..O.",
-    "O..O........O..O",
-];
-
-/// Idle gentle bob + right claw snip + alternate leg step.
-const FRAME_IDLE_RIGHT: Frame = [
-    "................",
-    ".OO..........OO.",
-    "OR.O..OOOO..ORRO",
-    "ORROOHHHHHHOORRO",
-    ".OORHRRRRRRHRRO.",
-    ".ORRRWKRRWKRRRO.",
-    "ORRRRKKRRKKRRRRO",
-    "ORRRCRRRRRRCRRRO",
-    ".OSSSSSKKSSSSSO.",
-    "..OOSSSSSSSSOO..",
-    "O.O..O....O..O.O",
-    ".O..O......O..O.",
-];
-
-/// Cute horizontal blink frame.
-const FRAME_BLINK: Frame = [
-    ".OO..........OO.",
-    "OR.O..OOOO..O.RO",
-    "ORROOHHHHHHOORRO",
-    ".OORHRRRRRRHRRO.",
-    ".ORRRRRRRRRRRRO.",
-    "ORRRRKKRRKKRRRRO",
-    "ORRRCRRRRRRCRRRO",
-    ".OSSSSSKKSSSSSO.",
-    "..OOSSSSSSSSOO..",
-    ".O.O.O....O.O.O.",
-    "O..O..O..O..O..O",
-    "................",
-];
-
-/// Scanning left: pupils glance left, left claw snaps.
-const FRAME_SCAN_LEFT: Frame = [
-    ".OO..........OO.",
-    "ORRO..OOOO..O.RO",
-    "ORROOHHHHHHOORRO",
-    ".OORHRRRRRRHRRO.",
-    ".ORRRKWRRKWRRRO.",
-    "ORRRRKKRRKKRRRRO",
-    "ORRRCRRRRRRCRRRO",
-    ".OSSSSSKKSSSSSO.",
-    "..OOSSSSSSSSOO..",
-    ".O..O.O..O.O..O.",
-    "O..O........O..O",
-    "................",
-];
-
-/// Scanning right: pupils glance right, right claw snaps, 1 px upbeat bob.
-const FRAME_SCAN_RIGHT: Frame = [
-    "................",
-    ".OO..........OO.",
-    "OR.O..OOOO..ORRO",
-    "ORROOHHHHHHOORRO",
-    ".OORHRRRRRRHRRO.",
-    ".ORRRWKRRWKRRRO.",
-    "ORRRRKKRRKKRRRRO",
-    "ORRRCRRRRRRCRRRO",
-    ".OSSSSSKKSSSSSO.",
-    "..OOSSSSSSSSOO..",
-    "O.O..O....O..O.O",
-    ".O..O......O..O.",
-];
-
-/// Listening frame A: wide bright eyes, claws raised attentively.
-const FRAME_LISTEN_A: Frame = [
-    "OO............OO",
-    "OR.O..OOOO..O.RO",
-    "ORROOHHHHHHOORRO",
-    ".OORHRRRRRRHRRO.",
-    ".ORRRWWRRWWRRRO.",
-    "ORRRRKKRRKKRRRRO",
-    "ORRRCRRRRRRCRRRO",
-    ".OSSSSSKKSSSSSO.",
-    "..OOSSSSSSSSOO..",
-    ".O.O.O....O.O.O.",
-    "O..O..O..O..O..O",
-    "................",
-];
-
-/// Listening frame B: subtle attentive bounce.
-const FRAME_LISTEN_B: Frame = [
-    "................",
-    "OO............OO",
-    "OR.O..OOOO..O.RO",
-    "ORROOHHHHHHOORRO",
-    ".OORHRRRRRRHRRO.",
-    ".ORRRWWRRWWRRRO.",
-    "ORRRRKKRRKKRRRRO",
-    "ORRRCRRRRRRCRRRO",
-    ".OSSSSSKKSSSSSO.",
-    "..OOSSSSSSSSOO..",
-    ".O.O.O....O.O.O.",
-    "................",
-];
-
-/// Sleeping frame A: tucked-in crab, peaceful closed eyes, low floating 'z'.
-const FRAME_SLEEP_A: Frame = [
-    "................",
-    ".............ZZ.",
-    "......OOOO....Z.",
-    "...OOHHHHHHOO...",
-    ".OORHRRRRRRHRRO.",
-    ".ORRRRRRRRRRRRO.",
-    "ORRRRKKRRKKRRRRO",
-    "ORRRCRRRRRRCRRRO",
-    ".OSSSSSSSSSSSSO.",
-    "..OOSSSSSSSSOO..",
-    "..O.O......O.O..",
-    "................",
-];
-
-/// Sleeping frame B: gentle exhale bob + floating 'z' drifting up.
-const FRAME_SLEEP_B: Frame = [
-    ".............ZZ.",
-    "..............Z.",
-    "................",
-    "......OOOO......",
-    "...OOHHHHHHOO...",
-    ".OORHRRRRRRHRRO.",
-    ".ORRRRRRRRRRRRO.",
-    "ORRRRKKRRKKRRRRO",
-    "ORRRCRRRRRRCRRRO",
-    ".OSSSSSSSSSSSSO.",
-    "..OOSSSSSSSSOO..",
-    "..O.O......O.O..",
-];
-
-/// Selects the sprite frame for `pose` at normalized animation progress `delta` (0.0..=1.0).
-pub fn frame_for_pose(pose: FerrisPose, delta: f32) -> &'static Frame {
-    let t = delta.rem_euclid(1.0);
-    match pose {
-        FerrisPose::Awake => {
-            if t < 0.30 {
-                &FRAME_IDLE
-            } else if t < 0.40 {
-                &FRAME_IDLE_LEFT
-            } else if t < 0.60 {
-                &FRAME_IDLE
-            } else if t < 0.66 {
-                &FRAME_BLINK
-            } else if t < 0.78 {
-                &FRAME_IDLE
-            } else if t < 0.88 {
-                &FRAME_IDLE_RIGHT
-            } else {
-                &FRAME_IDLE
-            }
+impl<const W: usize, const H: usize> Sprite<W, H> {
+    /// The frame for `pose` at animation progress `delta` (0.0..=1.0).
+    fn frame(&self, pose: FerrisPose, delta: f32) -> &[&'static [u8; W]; H] {
+        let t = delta.rem_euclid(1.0);
+        match pose {
+            FerrisPose::Awake if (0.30..0.40).contains(&t) => &self.snip_left,
+            FerrisPose::Awake if (0.60..0.64).contains(&t) => &self.blink,
+            FerrisPose::Awake if (0.78..0.88).contains(&t) => &self.snip_right,
+            FerrisPose::Awake => &self.idle,
+            FerrisPose::Blink => &self.blink,
+            FerrisPose::Scan if t < 0.50 => &self.scan_left,
+            FerrisPose::Scan => &self.scan_right,
+            FerrisPose::Listen if t < 0.50 => &self.listen_a,
+            FerrisPose::Listen => &self.listen_b,
+            FerrisPose::Asleep if t < 0.50 => &self.sleep_a,
+            FerrisPose::Asleep => &self.sleep_b,
         }
-        FerrisPose::Blink => &FRAME_BLINK,
-        FerrisPose::Scan => {
-            if t < 0.50 {
-                &FRAME_SCAN_LEFT
-            } else {
-                &FRAME_SCAN_RIGHT
-            }
-        }
-        FerrisPose::Listen => {
-            if t < 0.50 {
-                &FRAME_LISTEN_A
-            } else {
-                &FRAME_LISTEN_B
-            }
-        }
-        FerrisPose::Asleep => {
-            if t < 0.50 {
-                &FRAME_SLEEP_A
-            } else {
-                &FRAME_SLEEP_B
+    }
+
+    /// Paints one frame centered in `bounds`.
+    fn paint(
+        &self,
+        pose: FerrisPose,
+        delta: f32,
+        accent: Hsla,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+    ) {
+        let scale = window.scale_factor();
+        let cell = cell_size(f32::from(bounds.size.width), W, scale);
+        let snap = |v: f32| (v * scale).round() / scale;
+        let left = snap(f32::from(bounds.center().x) - cell * W as f32 / 2.);
+        let top = snap(f32::from(bounds.center().y) - cell * H as f32 / 2.);
+        for (row, pixels) in self.frame(pose, delta).iter().enumerate() {
+            let mut col = 0;
+            // One quad per run of equal pixels.
+            for run in pixels.chunk_by(|a, b| a == b) {
+                if let Some(color) = pixel_color(run[0], accent) {
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(px(left + col as f32 * cell), px(top + row as f32 * cell)),
+                            size(px(run.len() as f32 * cell), px(cell)),
+                        ),
+                        color,
+                    ));
+                }
+                col += run.len();
             }
         }
     }
+}
+
+/// Side of one sprite pixel: the largest whole number of device pixels with
+/// which `columns` fit into `width`, at least one.
+fn cell_size(width: f32, columns: usize, scale: f32) -> f32 {
+    (width * scale / columns as f32 + 0.01).floor().max(1.) / scale
 }
 
 /// Duration of one animation cycle for each pose.
@@ -252,75 +117,36 @@ pub fn cycle_duration(pose: FerrisPose) -> Duration {
     }
 }
 
-/// Resolves one pixel glyph character into its display color.
-fn pixel_color(ch: u8, asleep: bool, accent: Hsla) -> Option<Hsla> {
-    if asleep {
-        return match ch {
-            b'O' => Some(rgb(0x6e5a54).into()),
-            b'R' => Some(rgb(0xa3786b).into()),
-            b'H' => Some(rgb(0xbd9588).into()),
-            b'S' => Some(rgb(0x88645a).into()),
-            b'C' => Some(rgb(0xb88b7f).into()),
-            b'W' => Some(rgb(0xf4efe9).into()),
-            b'K' => Some(rgb(0x3a302c).into()),
-            b'Z' => Some(accent),
-            _ => None,
-        };
-    }
-    match ch {
-        b'O' => Some(rgb(0x8f2510).into()),
-        b'R' => Some(rgb(0xe8592c).into()),
-        b'H' => Some(rgb(0xff8e4f).into()),
-        b'S' => Some(rgb(0xc63f1a).into()),
-        b'C' => Some(rgb(0xffaa80).into()),
-        b'W' => Some(rgb(0xfffaf5).into()),
-        b'K' => Some(rgb(0x1b1512).into()),
-        b'Z' => Some(accent),
-        _ => None,
-    }
+/// Resolves one pixel character into its display color.
+fn pixel_color(ch: u8, accent: Hsla) -> Option<Hsla> {
+    let color = match ch {
+        b'O' => 0x6e1c14,
+        b'o' => 0xa5331a,
+        b'R' => 0xe8592c,
+        b'H' => 0xff8747,
+        b'L' => 0xffb37c,
+        b'S' => 0xc4401f,
+        b'D' => 0x9c2f19,
+        b'C' => 0xff9a80,
+        b'W' => 0xfff8ef,
+        b'K' => 0x2a1016,
+        b'M' => 0x7d1c1a,
+        b'Z' => return Some(accent),
+        _ => return None,
+    };
+    Some(rgb(color).into())
 }
 
-/// Renders one static pixel-art frame of Ferris into a `width × height` canvas.
-fn paint_frame(frame: &'static Frame, width: f32, asleep: bool, accent: Hsla) -> impl IntoElement {
-    let height = width * (SPRITE_H as f32) / (SPRITE_W as f32);
-    div().w(px(width)).h(px(height)).flex_none().child(
+/// Renders Ferris at one moment of the animation into a `width` wide canvas.
+fn paint_frame(pose: FerrisPose, delta: f32, width: f32, accent: Hsla) -> impl IntoElement {
+    div().w(px(width)).h(px(width * 0.75)).flex_none().child(
         canvas(
-            move |bounds: Bounds<Pixels>, _: &mut Window, _: &mut App| bounds,
-            move |bounds: Bounds<Pixels>, _: Bounds<Pixels>, window: &mut Window, _: &mut App| {
-                let w = f32::from(bounds.size.width);
-                let h = f32::from(bounds.size.height);
-                if w <= 0. || h <= 0. {
-                    return;
-                }
-                let cell_w = w / (SPRITE_W as f32);
-                let cell_h = h / (SPRITE_H as f32);
-                let ox = f32::from(bounds.origin.x);
-                let oy = f32::from(bounds.origin.y);
-                for (row_idx, row) in frame.iter().enumerate() {
-                    let bytes = row.as_bytes();
-                    let y0 = (oy + (row_idx as f32) * cell_h).floor();
-                    let y1 = (oy + ((row_idx + 1) as f32) * cell_h).ceil();
-                    let ph = (y1 - y0).max(1.);
-                    let mut col = 0;
-                    while col < SPRITE_W {
-                        let Some(color) = pixel_color(bytes[col], asleep, accent) else {
-                            col += 1;
-                            continue;
-                        };
-                        // Coalesce horizontal runs of identical pixels into one quad.
-                        let start = col;
-                        let ch = bytes[col];
-                        while col < SPRITE_W && bytes[col] == ch {
-                            col += 1;
-                        }
-                        let x0 = (ox + (start as f32) * cell_w).floor();
-                        let x1 = (ox + (col as f32) * cell_w).ceil();
-                        let pw = (x1 - x0).max(1.);
-                        window.paint_quad(fill(
-                            Bounds::new(point(px(x0), px(y0)), size(px(pw), px(ph))),
-                            color,
-                        ));
-                    }
+            |_, _: &mut Window, _: &mut App| {},
+            move |bounds, _, window, _| {
+                if width < LARGE_FROM_WIDTH {
+                    frames::SMALL.paint(pose, delta, accent, bounds, window);
+                } else {
+                    frames::LARGE.paint(pose, delta, accent, bounds, window);
                 }
             },
         )
@@ -331,9 +157,7 @@ fn paint_frame(frame: &'static Frame, width: f32, asleep: bool, accent: Hsla) ->
 /// Static pixel-art Ferris element (no animation — used in sidebars, idle bars,
 /// and inline banners).
 pub fn ferris_static(pose: FerrisPose, width: f32, accent: impl Into<Hsla>) -> impl IntoElement {
-    let accent = accent.into();
-    let asleep = pose == FerrisPose::Asleep;
-    paint_frame(frame_for_pose(pose, 0.0), width, asleep, accent)
+    paint_frame(pose, 0.0, width, accent.into())
 }
 
 /// Animated pixel-art Ferris element (`width` px wide, 4:3 crab proportion).
@@ -348,20 +172,13 @@ pub fn ferris_animated(
     accent: impl Into<Hsla>,
 ) -> impl IntoElement {
     let accent = accent.into();
-    let asleep = pose == FerrisPose::Asleep;
-    let height = width * (SPRITE_H as f32) / (SPRITE_W as f32);
     let anim = Animation::new(cycle_duration(pose)).repeat();
     div()
         .w(px(width))
-        .h(px(height))
+        .h(px(width * 0.75))
         .flex_none()
         .with_animation(id, anim, move |el, delta| {
-            el.child(paint_frame(
-                frame_for_pose(pose, delta),
-                width,
-                asleep,
-                accent,
-            ))
+            el.child(paint_frame(pose, delta, width, accent))
         })
 }
 
@@ -380,89 +197,77 @@ pub fn ferris_when_working(
     }
 }
 
-/// Compatibility helper matching the previous mascot signature: renders static
-/// pixel-art Ferris unless actively working (`Scan` / `Listen`).
-pub fn ferris_glyph(
-    pose: FerrisPose,
-    size_px: f32,
-    _color: impl Into<Hsla>,
-    _accent_left_eye: bool,
-    accent: impl Into<Hsla>,
-) -> impl IntoElement {
-    let id = match pose {
-        FerrisPose::Awake => "ferris-awake",
-        FerrisPose::Blink => "ferris-blink",
-        FerrisPose::Asleep => "ferris-asleep",
-        FerrisPose::Scan => "ferris-scan",
-        FerrisPose::Listen => "ferris-listen",
-    };
-    ferris_when_working((id, size_px.round() as u64), pose, size_px, accent)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const ALL_FRAMES: [(&str, &Frame); 10] = [
-        ("idle", &FRAME_IDLE),
-        ("idle_left", &FRAME_IDLE_LEFT),
-        ("idle_right", &FRAME_IDLE_RIGHT),
-        ("blink", &FRAME_BLINK),
-        ("scan_left", &FRAME_SCAN_LEFT),
-        ("scan_right", &FRAME_SCAN_RIGHT),
-        ("listen_a", &FRAME_LISTEN_A),
-        ("listen_b", &FRAME_LISTEN_B),
-        ("sleep_a", &FRAME_SLEEP_A),
-        ("sleep_b", &FRAME_SLEEP_B),
-    ];
+    fn all_frames<const W: usize, const H: usize>(
+        sprite: &Sprite<W, H>,
+    ) -> [&[&'static [u8; W]; H]; 10] {
+        [
+            &sprite.idle,
+            &sprite.snip_left,
+            &sprite.snip_right,
+            &sprite.blink,
+            &sprite.scan_left,
+            &sprite.scan_right,
+            &sprite.listen_a,
+            &sprite.listen_b,
+            &sprite.sleep_a,
+            &sprite.sleep_b,
+        ]
+    }
 
-    #[test]
-    fn every_ferris_sprite_frame_is_16x12_valid_palette() {
-        for (name, frame) in ALL_FRAMES {
-            assert_eq!(frame.len(), SPRITE_H, "{name} height");
-            for (r, row) in frame.iter().enumerate() {
-                assert_eq!(
-                    row.len(),
-                    SPRITE_W,
-                    "{name} row {r} width must be {SPRITE_W}, got {}",
-                    row.len()
+    fn assert_known_colors<const W: usize, const H: usize>(sprite: &Sprite<W, H>) {
+        for frame in all_frames(sprite) {
+            for ch in frame.iter().flat_map(|row| row.iter()) {
+                assert!(
+                    *ch == b'.' || pixel_color(*ch, Hsla::default()).is_some(),
+                    "unknown pixel {:?}",
+                    *ch as char
                 );
-                for ch in row.bytes() {
-                    assert!(
-                        matches!(
-                            ch,
-                            b'.' | b'O' | b'R' | b'H' | b'S' | b'C' | b'W' | b'K' | b'Z'
-                        ),
-                        "{name} row {r} unexpected pixel {:?}",
-                        ch as char
-                    );
-                }
             }
         }
     }
 
     #[test]
-    fn idle_cycle_includes_rest_steps_and_blink() {
-        assert_eq!(frame_for_pose(FerrisPose::Awake, 0.10), &FRAME_IDLE);
-        assert_eq!(frame_for_pose(FerrisPose::Awake, 0.35), &FRAME_IDLE_LEFT);
-        assert_eq!(frame_for_pose(FerrisPose::Awake, 0.63), &FRAME_BLINK);
-        assert_eq!(frame_for_pose(FerrisPose::Awake, 0.82), &FRAME_IDLE_RIGHT);
-        assert_eq!(frame_for_pose(FerrisPose::Scan, 0.25), &FRAME_SCAN_LEFT);
-        assert_eq!(frame_for_pose(FerrisPose::Scan, 0.75), &FRAME_SCAN_RIGHT);
-        assert_eq!(frame_for_pose(FerrisPose::Listen, 0.20), &FRAME_LISTEN_A);
-        assert_eq!(frame_for_pose(FerrisPose::Listen, 0.70), &FRAME_LISTEN_B);
-        assert_eq!(frame_for_pose(FerrisPose::Asleep, 0.20), &FRAME_SLEEP_A);
-        assert_eq!(frame_for_pose(FerrisPose::Asleep, 0.70), &FRAME_SLEEP_B);
+    fn every_pixel_has_a_color() {
+        assert_known_colors(&frames::LARGE);
+        assert_known_colors(&frames::SMALL);
     }
 
     #[test]
-    fn pixel_colors_map_awake_and_asleep_palettes() {
-        let accent: Hsla = rgb(0x1f56d1).into();
-        for ch in [b'O', b'R', b'H', b'S', b'C', b'W', b'K', b'Z'] {
-            assert!(pixel_color(ch, false, accent).is_some());
-            assert!(pixel_color(ch, true, accent).is_some());
+    fn each_pose_shows_its_frames() {
+        let s = &frames::LARGE;
+        for (pose, delta, frame) in [
+            (FerrisPose::Awake, 0.10, &s.idle),
+            (FerrisPose::Awake, 0.35, &s.snip_left),
+            (FerrisPose::Awake, 0.62, &s.blink),
+            (FerrisPose::Awake, 0.82, &s.snip_right),
+            (FerrisPose::Blink, 0.0, &s.blink),
+            (FerrisPose::Scan, 0.25, &s.scan_left),
+            (FerrisPose::Scan, 0.75, &s.scan_right),
+            (FerrisPose::Listen, 0.20, &s.listen_a),
+            (FerrisPose::Listen, 0.70, &s.listen_b),
+            (FerrisPose::Asleep, 0.20, &s.sleep_a),
+            (FerrisPose::Asleep, 0.70, &s.sleep_b),
+        ] {
+            assert_eq!(s.frame(pose, delta), frame, "{pose:?} at {delta}");
         }
-        assert!(pixel_color(b'.', false, accent).is_none());
-        assert!(pixel_color(b'.', true, accent).is_none());
+    }
+
+    #[test]
+    fn a_sprite_pixel_is_always_a_whole_number_of_device_pixels() {
+        assert_eq!(cell_size(24., 24, 1.), 1.);
+        assert_eq!(cell_size(24., 24, 2.), 1.);
+        assert_eq!(cell_size(64., 32, 1.), 2.);
+        assert_eq!(cell_size(96., 32, 2.), 3.);
+        // An odd width shrinks to the next crisp size, never to nothing.
+        assert_eq!(cell_size(70., 32, 1.), 2.);
+        assert_eq!(cell_size(10., 24, 1.), 1.);
+        for scale in [1., 1.25, 1.5, 2., 3.] {
+            let device = cell_size(64., 32, scale) * scale;
+            assert!((device - device.round()).abs() < 1e-4);
+        }
     }
 }

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" shape-rendering="crispEdges">
+  <title>Ferripost, 16 pixel drawing</title>
+    <path fill="#17646f" d="M3 1h10v1h-10ZM2 2h12v1h-12ZM1 3h14v1h-14ZM1 4h1v1h-1ZM3 4h1v1h-1ZM5 4h6v1h-6ZM12 4h1v1h-1ZM14 4h1v1h-1ZM1 5h1v1h-1ZM5 5h1v1h-1ZM10 5h1v1h-1ZM14 5h1v1h-1ZM1 6h2v1h-2ZM13 6h2v1h-2ZM1 7h2v1h-2ZM13 7h2v1h-2ZM1 8h2v1h-2ZM13 8h2v1h-2ZM2 9h1v1h-1ZM13 9h1v1h-1Z"/>
+    <path fill="#e8592c" d="M2 4h1v1h-1ZM4 4h1v1h-1ZM11 4h1v1h-1ZM13 4h1v1h-1ZM2 5h3v1h-3ZM11 5h3v1h-3ZM3 6h2v1h-2ZM6 6h4v1h-4ZM11 6h2v1h-2ZM3 7h2v1h-2ZM6 7h4v1h-4ZM11 7h2v1h-2ZM4 8h1v1h-1ZM6 8h4v1h-4ZM11 8h1v1h-1ZM5 9h6v1h-6ZM7 10h2v1h-2Z"/>
+    <path fill="#ff8747" d="M6 5h4v1h-4ZM5 6h1v1h-1ZM10 6h1v1h-1Z"/>
+    <path fill="#2a1016" d="M5 7h1v1h-1ZM10 7h1v1h-1ZM5 8h1v1h-1ZM10 8h1v1h-1Z"/>
+    <path fill="#fff8ef" d="M3 8h1v1h-1ZM12 8h1v1h-1ZM3 9h2v1h-2ZM11 9h2v1h-2ZM3 10h4v1h-4ZM9 10h4v1h-4ZM3 11h10v1h-10ZM3 12h10v1h-10Z"/>
+    <path fill="#0e4550" d="M1 9h1v1h-1ZM14 9h1v1h-1ZM1 10h2v1h-2ZM13 10h2v1h-2ZM1 11h2v1h-2ZM13 11h2v1h-2ZM1 12h2v1h-2ZM13 12h2v1h-2ZM2 13h12v1h-12ZM3 14h10v1h-10Z"/>
+</svg>

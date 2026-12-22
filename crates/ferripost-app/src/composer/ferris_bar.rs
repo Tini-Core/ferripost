@@ -531,7 +531,7 @@ impl gpui::Render for FerrisBar {
                                 } else {
                                     crate::icons::FerrisPose::Awake
                                 },
-                                18.,
+                                24.,
                                 rgb(p.ferris),
                             )),
                     )

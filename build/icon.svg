@@ -1,29 +1,27 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <title>Ferripost</title>
   <defs>
-    <linearGradient id="blue" x2="0" y2="1">
-      <stop stop-color="#5285ff"/>
-      <stop offset="1" stop-color="#123ebc"/>
-    </linearGradient>
-    <linearGradient id="paper" x2="0" y2="1">
-      <stop stop-color="#fff"/>
-      <stop offset="1" stop-color="#dce8ff"/>
+    <linearGradient id="petrol" x2="0" y2="1">
+      <stop stop-color="#176472"/>
+      <stop offset="1" stop-color="#0b3f4b"/>
     </linearGradient>
   </defs>
-  <rect x="98" y="106" width="828" height="828" rx="188" fill="#102f85"/>
-  <rect x="98" y="94" width="828" height="828" rx="188" fill="url(#blue)"/>
-  <path d="M190 440L467 239Q512 206 557 239L834 440V727Q834 786 775 786H249Q190 786 190 727Z" fill="#123793"/>
-  <!-- Ferris uses the idle frame and colors from ferris_sprite.rs. -->
-  <g transform="translate(224 282) scale(36)">
-    <path fill="#8f2510" d="M1 0h2v1h-2ZM13 0h2v1h-2ZM0 1h1v1h-1ZM3 1h1v1h-1ZM6 1h4v1h-4ZM12 1h1v1h-1ZM15 1h1v1h-1ZM0 2h1v1h-1ZM3 2h2v1h-2ZM11 2h2v1h-2ZM15 2h1v1h-1ZM1 3h2v1h-2ZM14 3h1v1h-1ZM1 4h1v1h-1ZM14 4h1v1h-1ZM0 5h1v1h-1ZM15 5h1v1h-1ZM0 6h1v1h-1ZM15 6h1v1h-1ZM1 7h1v1h-1ZM14 7h1v1h-1ZM2 8h2v1h-2ZM12 8h2v1h-2ZM1 9h1v1h-1ZM3 9h1v1h-1ZM5 9h1v1h-1ZM10 9h1v1h-1ZM12 9h1v1h-1ZM14 9h1v1h-1ZM0 10h1v1h-1ZM3 10h1v1h-1ZM6 10h1v1h-1ZM9 10h1v1h-1ZM12 10h1v1h-1ZM15 10h1v1h-1Z"/>
-    <path fill="#e8592c" d="M1 1h1v1h-1ZM14 1h1v1h-1ZM1 2h2v1h-2ZM13 2h2v1h-2ZM3 3h1v1h-1ZM5 3h6v1h-6ZM12 3h2v1h-2ZM2 4h3v1h-3ZM7 4h2v1h-2ZM11 4h3v1h-3ZM1 5h4v1h-4ZM7 5h2v1h-2ZM11 5h4v1h-4ZM1 6h3v1h-3ZM5 6h6v1h-6ZM12 6h3v1h-3Z"/>
-    <path fill="#ff8e4f" d="M5 2h6v1h-6ZM4 3h1v1h-1ZM11 3h1v1h-1Z"/>
-    <path fill="#c63f1a" d="M2 7h5v1h-5ZM9 7h5v1h-5ZM4 8h8v1h-8Z"/>
-    <path fill="#ffaa80" d="M4 6h1v1h-1ZM11 6h1v1h-1Z"/>
-    <path fill="#fffaf5" d="M5 4h1v1h-1ZM9 4h1v1h-1Z"/>
-    <path fill="#1b1512" d="M6 4h1v1h-1ZM10 4h1v1h-1ZM5 5h2v1h-2ZM9 5h2v1h-2ZM7 7h2v1h-2Z"/>
+  <rect x="98" y="106" width="828" height="828" rx="188" fill="#062a33"/>
+  <rect x="98" y="94" width="828" height="828" rx="188" fill="url(#petrol)"/>
+  <!-- Ferris uses the shapes and colors from ferris_sprite.rs. -->
+  <g transform="translate(206 205) scale(18)" shape-rendering="crispEdges">
+    <path fill="#c2a583" d="M16 0h2v1h-2ZM15 1h4v1h-4ZM14 2h2v1h-2ZM18 2h2v1h-2ZM12 3h2v1h-2ZM20 3h2v1h-2ZM11 4h2v1h-2ZM21 4h2v1h-2ZM10 5h2v1h-2ZM22 5h2v1h-2ZM9 6h2v1h-2ZM23 6h2v1h-2ZM8 7h1v1h-1ZM25 7h1v1h-1ZM1 12h1v1h-1ZM32 12h1v1h-1ZM0 13h2v1h-2ZM32 13h2v1h-2ZM0 14h5v1h-5ZM29 14h5v1h-5ZM1 15h4v1h-4ZM29 15h4v1h-4ZM3 16h2v1h-2ZM29 16h2v1h-2ZM0 17h1v1h-1ZM33 17h1v1h-1ZM0 18h1v1h-1ZM33 18h1v1h-1ZM0 19h1v1h-1ZM33 19h1v1h-1ZM0 20h1v1h-1ZM33 20h1v1h-1ZM0 21h1v1h-1ZM33 21h1v1h-1ZM0 22h1v1h-1ZM33 22h1v1h-1ZM0 23h1v1h-1ZM33 23h1v1h-1ZM0 24h1v1h-1ZM33 24h1v1h-1ZM0 25h1v1h-1ZM33 25h1v1h-1ZM0 26h1v1h-1ZM33 26h1v1h-1ZM0 27h1v1h-1ZM33 27h1v1h-1ZM0 28h1v1h-1ZM33 28h1v1h-1ZM0 29h1v1h-1ZM33 29h1v1h-1ZM0 30h1v1h-1ZM33 30h1v1h-1ZM0 31h1v1h-1ZM33 31h1v1h-1ZM1 32h32v1h-32Z"/>
+    <path fill="#e9d6bb" d="M16 2h2v1h-2ZM14 3h6v1h-6ZM13 4h8v1h-8ZM12 5h10v1h-10ZM11 6h12v1h-12ZM9 7h3v1h-3ZM22 7h3v1h-3ZM8 8h1v1h-1ZM25 8h1v1h-1ZM2 13h1v1h-1ZM31 13h1v1h-1ZM13 22h2v1h-2ZM19 22h2v1h-2ZM12 23h1v1h-1ZM21 23h1v1h-1ZM10 24h2v1h-2ZM22 24h2v1h-2ZM9 25h2v1h-2ZM23 25h2v1h-2ZM8 26h1v1h-1ZM25 26h1v1h-1ZM6 27h2v1h-2ZM26 27h2v1h-2ZM5 28h2v1h-2ZM27 28h2v1h-2ZM4 29h1v1h-1ZM29 29h1v1h-1ZM2 30h2v1h-2ZM30 30h2v1h-2ZM1 31h2v1h-2ZM31 31h2v1h-2Z"/>
+    <path fill="#a5331a" d="M2 5h2v1h-2ZM30 5h2v1h-2ZM1 6h1v1h-1ZM4 6h1v1h-1ZM6 6h2v1h-2ZM26 6h2v1h-2ZM29 6h1v1h-1ZM32 6h1v1h-1ZM0 7h1v1h-1ZM4 7h1v1h-1ZM6 7h2v1h-2ZM12 7h10v1h-10ZM26 7h2v1h-2ZM29 7h1v1h-1ZM33 7h1v1h-1ZM0 8h1v1h-1ZM4 8h2v1h-2ZM7 8h1v1h-1ZM9 8h3v1h-3ZM22 8h3v1h-3ZM26 8h1v1h-1ZM28 8h2v1h-2ZM33 8h1v1h-1ZM0 9h1v1h-1ZM7 9h2v1h-2ZM25 9h2v1h-2ZM33 9h1v1h-1ZM0 10h1v1h-1ZM33 10h1v1h-1ZM5 14h1v1h-1ZM28 14h1v1h-1ZM5 15h1v1h-1ZM28 15h1v1h-1ZM5 16h1v1h-1ZM28 16h1v1h-1Z"/>
+    <path fill="#ff8747" d="M2 6h1v1h-1ZM31 6h1v1h-1ZM1 7h1v1h-1ZM32 7h1v1h-1ZM1 8h1v1h-1ZM12 8h1v1h-1ZM15 8h7v1h-7ZM32 8h1v1h-1ZM9 9h8v1h-8ZM22 9h3v1h-3ZM8 10h3v1h-3ZM25 10h1v1h-1ZM7 11h2v1h-2ZM6 12h1v1h-1ZM27 12h1v1h-1ZM6 13h1v1h-1Z"/>
+    <path fill="#e8592c" d="M3 6h1v1h-1ZM30 6h1v1h-1ZM2 7h2v1h-2ZM30 7h2v1h-2ZM2 8h2v1h-2ZM6 8h1v1h-1ZM27 8h1v1h-1ZM30 8h2v1h-2ZM1 9h6v1h-6ZM17 9h5v1h-5ZM27 9h6v1h-6ZM1 10h5v1h-5ZM13 10h8v1h-8ZM23 10h2v1h-2ZM28 10h5v1h-5ZM2 11h3v1h-3ZM9 11h1v1h-1ZM14 11h6v1h-6ZM24 11h3v1h-3ZM29 11h3v1h-3ZM7 12h3v1h-3ZM14 12h6v1h-6ZM24 12h3v1h-3ZM7 13h3v1h-3ZM14 13h6v1h-6ZM24 13h4v1h-4ZM6 14h4v1h-4ZM14 14h1v1h-1ZM16 14h2v1h-2ZM19 14h1v1h-1ZM24 14h3v1h-3ZM6 15h5v1h-5ZM13 15h3v1h-3ZM18 15h3v1h-3ZM23 15h4v1h-4ZM6 16h3v1h-3ZM11 16h12v1h-12ZM25 16h2v1h-2ZM6 17h21v1h-21ZM7 18h20v1h-20ZM9 19h16v1h-16ZM11 20h12v1h-12Z"/>
+    <path fill="#ffb37c" d="M13 8h2v1h-2Z"/>
+    <path fill="#c4401f" d="M6 10h1v1h-1ZM27 10h1v1h-1ZM5 11h1v1h-1ZM28 11h1v1h-1ZM3 12h2v1h-2ZM29 12h2v1h-2ZM4 13h1v1h-1ZM29 13h1v1h-1ZM27 14h1v1h-1ZM27 15h1v1h-1ZM27 16h1v1h-1ZM27 17h1v1h-1ZM13 21h8v1h-8Z"/>
+    <path fill="#6e1c14" d="M7 10h1v1h-1ZM26 10h1v1h-1ZM1 11h1v1h-1ZM6 11h1v1h-1ZM27 11h1v1h-1ZM32 11h1v1h-1ZM2 12h1v1h-1ZM5 12h1v1h-1ZM28 12h1v1h-1ZM31 12h1v1h-1ZM3 13h1v1h-1ZM5 13h1v1h-1ZM28 13h1v1h-1ZM30 13h1v1h-1ZM5 17h1v1h-1ZM28 17h1v1h-1Z"/>
+    <path fill="#2a1016" d="M11 10h2v1h-2ZM21 10h2v1h-2ZM12 11h2v1h-2ZM22 11h2v1h-2ZM12 12h2v1h-2ZM22 12h2v1h-2ZM10 13h4v1h-4ZM20 13h4v1h-4ZM10 14h2v1h-2ZM13 14h1v1h-1ZM15 14h1v1h-1ZM18 14h1v1h-1ZM20 14h2v1h-2ZM23 14h1v1h-1ZM11 15h2v1h-2ZM16 15h2v1h-2ZM21 15h2v1h-2Z"/>
+    <path fill="#fff8ef" d="M10 11h2v1h-2ZM20 11h2v1h-2ZM10 12h2v1h-2ZM20 12h2v1h-2ZM12 14h1v1h-1ZM22 14h1v1h-1ZM0 16h1v1h-1ZM33 16h1v1h-1ZM1 17h2v1h-2ZM31 17h2v1h-2ZM1 18h4v1h-4ZM29 18h4v1h-4ZM1 19h6v1h-6ZM27 19h6v1h-6ZM1 20h8v1h-8ZM25 20h8v1h-8ZM1 21h10v1h-10ZM23 21h10v1h-10ZM1 22h12v1h-12ZM21 22h12v1h-12ZM1 23h11v1h-11ZM13 23h2v1h-2ZM19 23h2v1h-2ZM22 23h11v1h-11ZM1 24h9v1h-9ZM12 24h10v1h-10ZM24 24h9v1h-9ZM1 25h8v1h-8ZM11 25h12v1h-12ZM25 25h8v1h-8ZM1 26h7v1h-7ZM9 26h16v1h-16ZM26 26h7v1h-7ZM1 27h5v1h-5ZM8 27h18v1h-18ZM28 27h5v1h-5ZM1 28h4v1h-4ZM7 28h20v1h-20ZM29 28h4v1h-4ZM1 29h3v1h-3ZM5 29h24v1h-24ZM30 29h3v1h-3ZM1 30h1v1h-1ZM4 30h26v1h-26ZM32 30h1v1h-1ZM3 31h28v1h-28Z"/>
+    <path fill="#fff6e6" d="M0 15h1v1h-1ZM33 15h1v1h-1ZM1 16h2v1h-2ZM31 16h2v1h-2ZM3 17h2v1h-2ZM29 17h2v1h-2ZM5 18h2v1h-2ZM27 18h2v1h-2ZM7 19h2v1h-2ZM25 19h2v1h-2ZM9 20h2v1h-2ZM23 20h2v1h-2ZM11 21h2v1h-2ZM21 21h2v1h-2ZM15 23h4v1h-4Z"/>
+    <path fill="#ff9a80" d="M9 16h2v1h-2ZM23 16h2v1h-2Z"/>
+    <path fill="#9c2f19" d="M15 22h4v1h-4Z"/>
   </g>
-  <path fill="url(#paper)" d="M190 440L512 652L834 440V715Q834 774 775 774H249Q190 774 190 715Z"/>
-  <path fill="#b9cff8" d="M206 756L466 602Q512 574 558 602L818 756Q805 774 775 774H249Q219 774 206 756Z"/>
-  <path fill="#fff" d="M206 756L466 620Q512 595 558 620L818 756Q805 774 775 774H249Q219 774 206 756Z"/>
 </svg>
