@@ -746,6 +746,7 @@ impl Shell {
             self.read_failed(cx);
             return;
         }
+        super::caldav::sync_tasks_soon(&self.services);
         self.load_tasks(cx);
     }
 

@@ -224,6 +224,17 @@ impl Shell {
 
     #[track_caller]
     pub(crate) fn read_failed(&mut self, cx: &mut Context<Self>) {
+        self.failed(StringKey::SyncFailed, cx);
+    }
+
+    /// Something the user changed could not be stored.
+    #[track_caller]
+    pub(crate) fn save_failed(&mut self, cx: &mut Context<Self>) {
+        self.failed(StringKey::ToastNotSaved, cx);
+    }
+
+    #[track_caller]
+    fn failed(&mut self, notice: StringKey, cx: &mut Context<Self>) {
         let place = std::panic::Location::caller();
         self.services
             .record_error(ferripost_core::ErrorRecordInput {
@@ -234,7 +245,7 @@ impl Shell {
                 stack: None,
                 component_stack: None,
             });
-        self.toast_key(StringKey::SyncFailed, cx);
+        self.toast_key(notice, cx);
     }
 
     /// The reason the user can act on, otherwise the general notice.

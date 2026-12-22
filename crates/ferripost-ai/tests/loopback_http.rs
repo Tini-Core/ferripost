@@ -10,7 +10,7 @@ use common::{CapturedRequest, ScriptedResponse, spawn_server};
 use ferripost_ai::providers::systemone::{Answer, Question, SystemOneClient};
 use ferripost_ai::providers::{
     AiProfile, ApiStyle, ChatCompletionsProvider, LlmRequest, LocalOnlyGate, ProfilePreset,
-    ProviderError,
+    ProviderError, ResponsesProvider,
 };
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
@@ -235,6 +235,47 @@ async fn reasoning_effort_400_retries_once_without() {
     let second: serde_json::Value = serde_json::from_str(&requests[1].body).expect("json");
     assert_eq!(first["reasoning_effort"], "none");
     assert!(second.get("reasoning_effort").is_none());
+}
+
+/// A local model that only thinks is asked once more without thinking, also
+/// when the whole answer is fetched at once.
+#[tokio::test]
+async fn responses_ask_again_when_the_model_only_thinks() {
+    let handler = Arc::new(|req: &CapturedRequest| {
+        let body: serde_json::Value = serde_json::from_str(&req.body).expect("json");
+        if body["reasoning"]["effort"] == "none" {
+            ScriptedResponse::json(
+                200,
+                "{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"answer\"}]}],\"usage\":{\"input_tokens\":3,\"output_tokens\":2}}",
+            )
+        } else {
+            ScriptedResponse::json(
+                200,
+                "{\"status\":\"completed\",\"output\":[{\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"hmm\"}]}],\"usage\":{\"input_tokens\":3,\"output_tokens\":5}}",
+            )
+        }
+    });
+    let (base, captured) = spawn_server(handler).await;
+    let provider = ResponsesProvider::new(
+        profile(&base, ProfilePreset::Custom, true),
+        None,
+        test_gate(),
+    )
+    .expect("provider");
+    let mut req = LlmRequest::single("local-model", "sys", "user");
+    req.allow_thinking = true;
+    let result = provider
+        .complete_request(
+            &req,
+            ferripost_core::DispatchContext::plain(ferripost_core::TargetLocality::Local),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("complete");
+    assert_eq!(result.text, "answer");
+    assert_eq!(result.usage.output_tokens, 7, "both requests are counted");
+    let requests = captured.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(requests.len(), 2);
 }
 
 /// System One `decide_each`: one request per question, merged answers, and

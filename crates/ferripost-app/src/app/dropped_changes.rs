@@ -51,14 +51,18 @@ impl DroppedChanges {
             .collect();
 
         let mut rows = conn.prepare(
-            "SELECT id, coalesce(last_error, ''), coalesce(summary, '')
+            "SELECT id, coalesce(last_error, ''), coalesce(summary, ''),
+                    kind <> 'delete' AND coalesce(ics, '') LIKE '%BEGIN:VTODO%'
              FROM cal_pending_ops WHERE status = 'dead' ORDER BY id",
         )?;
         let mut rows = rows.query([])?;
         while let Some(row) = rows.next()? {
             if self.calendar.insert(row.get(0)?) {
                 let error: String = row.get(1)?;
+                let edited_task: bool = row.get(3)?;
                 let key = match error.split(':').next() {
+                    // The edit of a task is not lost: see `report_kept_aside`.
+                    Some("conflict" | "deleted-on-server") if edited_task => continue,
                     Some("conflict") => StringKey::CalConflictConflict,
                     Some("deleted-on-server") => StringKey::CalConflictGone,
                     Some("forbidden") => StringKey::CalConflictForbidden,
@@ -77,6 +81,18 @@ impl Shell {
         let Ok(notices) = db.read(|conn| self.dropped_changes.take_new(conn)) else {
             return;
         };
+        self.show_notices(notices, cx);
+    }
+
+    /// Names the tasks that changed here and on the server.
+    pub(super) fn report_kept_aside(&mut self, titles: &[String], cx: &mut Context<Self>) {
+        let notices = titles
+            .iter()
+            .map(|title| (StringKey::TaskKeptAside, "title", title.clone()));
+        self.show_notices(notices.collect(), cx);
+    }
+
+    fn show_notices(&mut self, notices: Vec<Notice>, cx: &mut Context<Self>) {
         let lang = self.state.read(cx).language;
         let now = chrono::Local::now().timestamp_millis();
         for (key, name, value) in notices {

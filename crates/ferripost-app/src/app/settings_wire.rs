@@ -13,18 +13,22 @@ use ferripost_core::i18n::{self, StringKey, t};
 use ferripost_core::{AppError, encode_data_uri};
 use ferripost_dav::calendar::repo as cal_repo;
 use ferripost_dav::contacts as card_repo;
+use ferripost_dav::vtodo;
 use ferripost_db::repos::{self, AccountUpdate};
+use ferripost_db::{DbError, DbHandle, aux_tables};
 use gpui::Context;
+use rusqlite::Transaction;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-use crate::settings_ui::{DraftRulePreview, SettingsAction, WritingStyleView};
+use crate::settings_ui::{DraftRulePreview, FerrisMode, SettingsAction, WritingStyleView};
 use crate::shell::Shell;
 
 use super::accounts::{publish_account_changed, reload_accounts};
 use super::ai_setup::apply_task_assignment;
 use super::background::updates::{UpdateCheckOutcome, check_updates_now};
 use super::diagnostics;
+use super::services::dav_sq;
 
 impl Shell {
     /// Subscribes to `SettingsAction` and hydrates all live Settings panels.
@@ -78,7 +82,7 @@ impl Shell {
             SettingsAction::RenameAccount { account_id, name } => {
                 let res = self.services.db().write(|tx| {
                     let taken = repos::account_name_taken(tx, &name, Some(account_id))
-                        .map_err(ferripost_db::DbError::into_rusqlite)?;
+                        .map_err(DbError::into_rusqlite)?;
                     if taken {
                         return Err(rusqlite::Error::InvalidQuery);
                     }
@@ -90,7 +94,7 @@ impl Shell {
                             ..Default::default()
                         },
                     )
-                    .map_err(ferripost_db::DbError::into_rusqlite)
+                    .map_err(DbError::into_rusqlite)
                 });
                 if res.is_ok() {
                     reload_accounts(self, cx);
@@ -102,7 +106,7 @@ impl Shell {
 
             SettingsAction::SetAccountColor { account_id, color } => {
                 let hex = format!("#{color:06x}");
-                let _ = self.services.db().write(|tx| {
+                let saved = self.save_setting(cx, |tx| {
                     repos::update_account(
                         tx,
                         account_id,
@@ -111,16 +115,19 @@ impl Shell {
                             ..Default::default()
                         },
                     )
-                    .map_err(ferripost_db::DbError::into_rusqlite)
                 });
-                publish_account_changed(self, account_id);
+                if saved {
+                    publish_account_changed(self, account_id);
+                } else {
+                    reload_accounts(self, cx);
+                }
             }
 
             SettingsAction::SetAccountSyncDays {
                 account_id,
                 sync_days,
             } => {
-                let _ = self.services.db().write(|tx| {
+                let saved = self.save_setting(cx, |tx| {
                     repos::update_account(
                         tx,
                         account_id,
@@ -129,8 +136,11 @@ impl Shell {
                             ..Default::default()
                         },
                     )
-                    .map_err(ferripost_db::DbError::into_rusqlite)
                 });
+                if !saved {
+                    reload_accounts(self, cx);
+                    return;
+                }
                 publish_account_changed(self, account_id);
                 let msg = t(self.state.read(cx).language, StringKey::ToastSyncRange).to_owned();
                 self.push_info_toast(msg, now_ms, cx);
@@ -142,9 +152,9 @@ impl Shell {
                 plaintext,
             } => {
                 let key = format!("sig.{account_id}");
-                let _ = self.services.db().write(|tx| {
-                    repos::set_setting(tx, &key, &config_json)
-                        .map_err(ferripost_db::DbError::into_rusqlite)?;
+                // What was typed stays in the editor when it can't be stored.
+                self.save_setting(cx, |tx| {
+                    repos::set_setting(tx, &key, &config_json)?;
                     repos::update_account(
                         tx,
                         account_id,
@@ -153,8 +163,6 @@ impl Shell {
                             ..Default::default()
                         },
                     )
-                    .map_err(ferripost_db::DbError::into_rusqlite)?;
-                    Ok(())
                 });
                 self.load_active_compose_signature(cx);
             }
@@ -199,9 +207,7 @@ impl Shell {
             } => {
                 let key = format!("ai.style.learn.{account_id}");
                 let val = if enabled { "1" } else { "0" };
-                let _ = self.services.db().write(|tx| {
-                    repos::set_setting(tx, &key, val).map_err(ferripost_db::DbError::into_rusqlite)
-                });
+                self.save_switch(cx, |tx| repos::set_setting(tx, &key, val));
             }
 
             SettingsAction::SaveStyleInstructions {
@@ -209,10 +215,12 @@ impl Shell {
                 instructions,
             } => {
                 let key = format!("ai.styleInstructions.{account_id}");
-                let _ = self.services.db().write(|tx| {
-                    repos::set_setting(tx, &key, &instructions)
-                        .map_err(ferripost_db::DbError::into_rusqlite)
-                });
+                if !self.save_setting(cx, |tx| repos::set_setting(tx, &key, &instructions)) {
+                    self.settings.update(cx, |view, cx| {
+                        view.rules_saved = None;
+                        cx.notify();
+                    });
+                }
             }
 
             SettingsAction::RelearnStyle { account_id } => {
@@ -277,68 +285,9 @@ impl Shell {
             }
 
             SettingsAction::SwitchFerrisMode(mode) => {
-                let db = self.services.db().clone();
-                let reg = self.settings.read(cx).registry.clone();
-                match mode {
-                    crate::settings_ui::FerrisMode::Off => {
-                        let _ = db.write(|tx| {
-                            repos::set_setting(tx, "ai.enabled", "0")
-                                .map_err(ferripost_db::DbError::into_rusqlite)
-                        });
-                    }
-                    crate::settings_ui::FerrisMode::Local => {
-                        let _ = db.write(|tx| {
-                            repos::set_setting(tx, "ai.enabled", "1")
-                                .map_err(ferripost_db::DbError::into_rusqlite)
-                        });
-                        if let Some(reg) = reg {
-                            let local_id = reg
-                                .list_profiles()
-                                .ok()
-                                .and_then(|list| {
-                                    list.into_iter().find(|p| p.is_local).map(|p| p.id)
-                                })
-                                .or_else(|| {
-                                    reg.create_profile(&ProfileInput {
-                                        name: "Ollama".to_owned(),
-                                        base_url: "http://127.0.0.1:11434/v1".to_owned(),
-                                        api_style: ferripost_ai::providers::ApiStyle::Chat,
-                                        is_local: true,
-                                    })
-                                    .ok()
-                                    .map(|p| p.id)
-                                });
-                            if let Some(pid) = local_id {
-                                let (triage_model, draft_model) = db
-                                    .read(|conn| {
-                                        let tm = repos::get_setting(conn, "ai.triageModel")
-                                            .ok()
-                                            .flatten()
-                                            .unwrap_or_default();
-                                        let dm = repos::get_setting(conn, "ai.draftModel")
-                                            .ok()
-                                            .flatten()
-                                            .unwrap_or_default();
-                                        Ok((tm, dm))
-                                    })
-                                    .unwrap_or_default();
-                                let _ =
-                                    apply_task_assignment(&reg, &db, "triage", &pid, &triage_model);
-                                let _ =
-                                    apply_task_assignment(&reg, &db, "draft", &pid, &draft_model);
-                            }
-                        }
-                    }
-                    crate::settings_ui::FerrisMode::Cloud => {
-                        let _ = db.write(|tx| {
-                            repos::set_setting(tx, "ai.enabled", "1")
-                                .map_err(ferripost_db::DbError::into_rusqlite)
-                        });
-                        if let Some(reg) = reg {
-                            let _ = apply_task_assignment(&reg, &db, "triage", "openrouter", "");
-                            let _ = apply_task_assignment(&reg, &db, "draft", "openrouter", "");
-                        }
-                    }
+                let registry = self.settings.read(cx).registry.clone();
+                if switch_ferris_mode(self.services.db(), registry.as_deref(), mode).is_err() {
+                    self.save_failed(cx);
                 }
                 self.hydrate_settings_panels(cx);
                 self.refresh_ai_status(cx);
@@ -381,8 +330,12 @@ impl Shell {
                         .map(|p| p.id),
                 };
                 if let Ok(pid) = saved_id {
-                    if let Some(key) = api_key {
-                        let _ = reg.set_profile_key(&pid, key.as_str());
+                    if let Some(key) = api_key
+                        && reg.set_profile_key(&pid, key.as_str()).is_err()
+                    {
+                        self.save_failed(cx);
+                        self.hydrate_settings_panels(cx);
+                        return;
                     }
                     let msg = i18n::fmt(
                         self.state.read(cx).language,
@@ -398,14 +351,18 @@ impl Shell {
 
             SettingsAction::DeleteAiProfile { id } => {
                 if let Some(reg) = self.settings.read(cx).registry.clone() {
-                    let _ = reg.delete_profile(&id);
+                    if reg.delete_profile(&id).is_err() {
+                        self.save_failed(cx);
+                    }
                     self.hydrate_settings_panels(cx);
                 }
             }
 
             SettingsAction::ClearAiProfileKey { id } => {
                 if let Some(reg) = self.settings.read(cx).registry.clone() {
-                    let _ = reg.clear_profile_key(&id);
+                    if reg.clear_profile_key(&id).is_err() {
+                        self.save_failed(cx);
+                    }
                     self.hydrate_settings_panels(cx);
                 }
             }
@@ -486,7 +443,7 @@ impl Shell {
                 rule_json,
             } => {
                 let needs_ai = rule_json.contains("aiCondition");
-                let _ = self.services.db().write(|tx| {
+                self.save_setting(cx, |tx| {
                     repos::insert_rule(
                         tx,
                         &name,
@@ -495,31 +452,24 @@ impl Shell {
                         &rule_json,
                         needs_ai,
                     )
-                    .map_err(ferripost_db::DbError::into_rusqlite)
                 });
                 self.hydrate_settings_panels(cx);
             }
 
             SettingsAction::ToggleRule { id, enabled } => {
-                let _ = self.services.db().write(|tx| {
-                    repos::set_rule_enabled(tx, id, enabled)
-                        .map_err(ferripost_db::DbError::into_rusqlite)
-                });
+                self.save_switch(cx, |tx| repos::set_rule_enabled(tx, id, enabled));
             }
 
             SettingsAction::DeleteRule { id } => {
-                let _ = self.services.db().write(|tx| {
-                    repos::delete_rule(tx, id).map_err(ferripost_db::DbError::into_rusqlite)
-                });
+                self.save_switch(cx, |tx| repos::delete_rule(tx, id));
             }
 
             SettingsAction::SetCalendarVisible {
                 calendar_id,
                 visible,
             } => {
-                let _ = self.services.db().write(|tx| {
-                    cal_repo::set_calendar_visible(tx, calendar_id, visible)
-                        .map_err(super::services::dav_sq)
+                self.save_switch(cx, |tx| {
+                    Ok(cal_repo::set_calendar_visible(tx, calendar_id, visible).map_err(dav_sq)?)
                 });
                 self.reload_calendars(cx);
             }
@@ -616,7 +566,7 @@ impl Shell {
                         .db()
                         .write(|tx| {
                             cal_repo::set_account_state(tx, account_id, "idle", None)
-                                .map_err(super::services::dav_sq)
+                                .map_err(dav_sq)
                         })
                         .is_ok();
                 if !saved {
@@ -629,13 +579,22 @@ impl Shell {
             }
 
             SettingsAction::RemoveCalAccount { account_id } => {
-                let _ = self
-                    .services
-                    .vault()
-                    .remove(&super::caldav::password_label(account_id));
-                let _ = self.services.db().write(|tx| {
-                    cal_repo::delete_cal_account(tx, account_id).map_err(super::services::dav_sq)
+                // The password goes last, and is queued for that: an account
+                // that could not be removed still needs it.
+                let label = super::caldav::password_label(account_id);
+                let removed = self.save_setting(cx, |tx| {
+                    cal_repo::delete_cal_account(tx, account_id).map_err(dav_sq)?;
+                    aux_tables::record_pending_vault_delete(tx, &label)
                 });
+                if removed {
+                    let vault = self.services.vault().clone();
+                    let swept = self.services.db().write_err(|tx| {
+                        aux_tables::sweep_pending_vault_deletes(tx, vault.as_ref())
+                    });
+                    if let Err(error) = swept {
+                        eprintln!("ferripost: an old password is still in the Keychain: {error}");
+                    }
+                }
                 self.reload_calendars(cx);
                 self.hydrate_settings_panels(cx);
             }
@@ -661,17 +620,17 @@ impl Shell {
             }
 
             SettingsAction::SetTasksSyncCalendar { calendar_id } => {
-                let val = calendar_id.map(|id| id.to_string()).unwrap_or_default();
-                let _ = self.services.db().write(|tx| {
-                    repos::set_setting(tx, "tasks.caldavCalendar", &val)
-                        .map_err(ferripost_db::DbError::into_rusqlite)
-                });
+                self.save_switch(cx, |tx| vtodo::set_tasks_calendar(tx, calendar_id));
+                super::caldav::sync_tasks_soon(&self.services);
+                self.load_tasks(cx);
             }
 
             SettingsAction::SetInvitationSender { account_id, sender } => {
-                let _ = self.services.db().write(|tx| {
-                    cal_repo::set_invitation_sender(tx, account_id, Some(&sender))
-                        .map_err(super::services::dav_sq)
+                self.save_switch(cx, |tx| {
+                    Ok(
+                        cal_repo::set_invitation_sender(tx, account_id, Some(&sender))
+                            .map_err(dav_sq)?,
+                    )
                 });
                 self.reload_calendars(cx);
             }
@@ -681,16 +640,14 @@ impl Shell {
                 jitsi_server,
                 rooms_json,
             } => {
-                let _ = self.services.db().write(|tx| {
-                    repos::set_setting(tx, "calendar.guestUpdates", &guest_updates)
-                        .map_err(ferripost_db::DbError::into_rusqlite)?;
+                self.save_setting(cx, |tx| {
+                    repos::set_setting(tx, "calendar.guestUpdates", &guest_updates)?;
                     for (key, value) in [
                         ("meetings.jitsiServer", &jitsi_server),
                         ("meetings.rooms", &rooms_json),
                     ] {
                         if let Some(value) = value {
-                            repos::set_setting(tx, key, value)
-                                .map_err(ferripost_db::DbError::into_rusqlite)?;
+                            repos::set_setting(tx, key, value)?;
                         }
                     }
                     Ok(())
@@ -717,6 +674,33 @@ impl Shell {
             }
 
             SettingsAction::DiagnosticsExport => self.export_diagnostics(cx),
+        }
+    }
+
+    /// Stores a change of the settings. Tells the user when that fails.
+    #[track_caller]
+    fn save_setting<T>(
+        &mut self,
+        cx: &mut Context<Self>,
+        write: impl FnOnce(&Transaction<'_>) -> Result<T, DbError>,
+    ) -> bool {
+        let saved = self.services.db().write_err(write).is_ok();
+        if !saved {
+            self.save_failed(cx);
+        }
+        saved
+    }
+
+    /// Like [`Self::save_setting`] for what the page already shows as done. It
+    /// shows the stored state again when that is not so.
+    #[track_caller]
+    fn save_switch<T>(
+        &mut self,
+        cx: &mut Context<Self>,
+        write: impl FnOnce(&Transaction<'_>) -> Result<T, DbError>,
+    ) {
+        if !self.save_setting(cx, write) {
+            self.hydrate_settings_panels(cx);
         }
     }
 
@@ -857,6 +841,44 @@ impl Shell {
         })
         .detach();
     }
+}
+
+/// Gives sorting and writing to the models of the chosen mode. Ferris is
+/// turned on last, so that it never starts with the models of another mode.
+fn switch_ferris_mode(
+    db: &DbHandle,
+    registry: Option<&ProfileRegistry>,
+    mode: FerrisMode,
+) -> Result<(), AppError> {
+    if let Some(registry) = registry {
+        match mode {
+            FerrisMode::Off => {}
+            FerrisMode::Local => {
+                let local = registry.list_profiles()?.into_iter().find(|p| p.is_local);
+                let profile = match local {
+                    Some(profile) => profile,
+                    None => registry.create_profile(&ProfileInput {
+                        name: "Ollama".to_owned(),
+                        base_url: "http://127.0.0.1:11434/v1".to_owned(),
+                        api_style: ferripost_ai::providers::ApiStyle::Chat,
+                        is_local: true,
+                    })?,
+                };
+                for (task, key) in [("triage", "ai.triageModel"), ("draft", "ai.draftModel")] {
+                    let model = db.read_err(|conn| repos::get_setting(conn, key))?;
+                    let model = model.unwrap_or_default();
+                    apply_task_assignment(registry, db, task, &profile.id, &model)?;
+                }
+            }
+            FerrisMode::Cloud => {
+                apply_task_assignment(registry, db, "triage", "openrouter", "")?;
+                apply_task_assignment(registry, db, "draft", "openrouter", "")?;
+            }
+        }
+    }
+    let enabled = if mode == FerrisMode::Off { "0" } else { "1" };
+    db.write_err(|tx| repos::set_setting(tx, "ai.enabled", enabled))?;
+    Ok(())
 }
 
 /// Counts the models of a provider and how long the answer took.

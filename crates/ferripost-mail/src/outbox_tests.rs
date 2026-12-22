@@ -113,13 +113,17 @@ impl Courier for TestCourier {
         &self,
         tx: &Connection,
         row: &OutboxRecord,
-        _payload: &OutboxPayload,
+        payload: &OutboxPayload,
         _outcome: &SendOutcome,
     ) -> rusqlite::Result<()> {
         tx.execute(
             "INSERT INTO drafts(thread_key,display_name,subject,text,html,updated_at)
-             VALUES(?1,'','','','',0)",
-            [format!("booked-{}", row.id)],
+             VALUES(?1,'',?2,?3,'',0)",
+            [
+                format!("booked-{}", row.id),
+                payload.subject.clone(),
+                payload.text_body.clone(),
+            ],
         )?;
         if self.booking_fails {
             return Err(rusqlite::Error::InvalidQuery);
@@ -205,6 +209,84 @@ async fn a_mail_stays_sent_when_booking_the_result_fails() {
     drain(&db, &courier).await;
     assert_eq!(row(&db, id).state, outbox_repo::OutboxState::Sent);
     assert_eq!(booked(&db), 0, "half a booking must not stay");
+}
+
+/// The Sent list keeps a mail of unknown fate and can make it a draft later.
+#[tokio::test]
+async fn a_failed_mail_without_a_draft_stays_within_reach() {
+    let (db, account) = seed_db(465);
+    let id = enqueue(&db, &EventDrivenOutboxWorker::new(), account, 0);
+    let mut courier = TestCourier::new(Err(SendFailureKind::Permanent));
+    Arc::get_mut(&mut courier).expect("own").booking_fails = true;
+    drain(&db, &courier).await;
+    drain(&db, &courier).await;
+    assert_eq!(row(&db, id).state, outbox_repo::OutboxState::Unknown);
+    assert_eq!(courier.sent.lock().expect("sent").len(), 1);
+    assert_eq!(
+        *courier.told.lock().expect("told"),
+        [format!("{id} unknown")]
+    );
+}
+
+fn damage(db: &DbHandle, json: &str) {
+    db.write(|tx| tx.execute("UPDATE outbox SET payload_json = ?1", [json]))
+        .expect("damage");
+}
+
+#[tokio::test]
+async fn a_damaged_mail_is_never_sent_but_reported_and_kept() {
+    let cut = r#"{"encrypt":true,"to":["bob@example.invalid"],"subject":"Hi","textBody":"Hel"#;
+    let odd = r#"{"to":["bob@example.invalid"],"subject":"Hi","textBody":"Hello","cc":7}"#;
+    for (json, subject, text) in [(cut, "", cut), (odd, "Hi", "Hello")] {
+        let (db, account) = seed_db(465);
+        let id = enqueue(&db, &EventDrivenOutboxWorker::new(), account, 0);
+        damage(&db, json);
+        let courier = TestCourier::new(Ok(()));
+        drain(&db, &courier).await;
+        assert!(courier.sent.lock().expect("sent").is_empty());
+        assert_eq!(row(&db, id).state, outbox_repo::OutboxState::Error);
+        assert_eq!(
+            *courier.told.lock().expect("told"),
+            [format!("{id} failed")]
+        );
+        let kept: (String, String) = db
+            .read(|conn| {
+                conn.query_row("SELECT subject, text FROM drafts", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+            })
+            .expect("draft");
+        assert_eq!(kept, (subject.to_owned(), text.to_owned()));
+    }
+}
+
+#[tokio::test]
+async fn a_damaged_mail_that_was_being_sent_is_reported_as_unknown() {
+    let (db, account) = seed_db(465);
+    let id = enqueue(&db, &EventDrivenOutboxWorker::new(), account, 0);
+    db.write_err(|tx| outbox_repo::claim_due_outbox(tx, now_ms(), 1))
+        .expect("claim");
+    damage(&db, "{");
+    let courier = TestCourier::new(Ok(()));
+    drain(&db, &courier).await;
+    assert!(courier.sent.lock().expect("sent").is_empty());
+    assert_eq!(
+        *courier.told.lock().expect("told"),
+        [format!("{id} unknown")]
+    );
+}
+
+#[test]
+fn what_is_left_of_a_damaged_mail_keeps_its_encryption() {
+    let whole = serde_json::to_string(&OutboxPayload {
+        encrypt: Some(true),
+        ..payload()
+    })
+    .expect("json");
+    assert!(OutboxPayload::read(&whole).is_ok());
+    let rescued = OutboxPayload::read(&whole[..whole.len() - 1]).expect_err("damaged");
+    assert_eq!(rescued.encrypt, Some(true));
+    assert_eq!(rescued.text_body, whole[..whole.len() - 1]);
 }
 
 #[tokio::test]

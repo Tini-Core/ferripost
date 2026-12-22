@@ -25,6 +25,7 @@
 - Ferripost asks before it sends a mail without text or subject, a mail that mentions a missing attachment, or a mail with an unused note to Ferris. A half-typed address stops the send.
 - A mail that was still waiting when Ferripost closed or the Mac slept shows its countdown again before it goes out. If it is unclear whether a mail arrived, it is never sent again on its own: you decide in the Sent list.
 - A safety copy of the encrypted storage every day, without what the mail server has anyway. A damaged storage is repaired from it at the next start, and the damaged file is kept. If Ferripost can't start, a window says why.
+- Tasks sync with the calendar chosen in the settings, in both directions. A task that was changed here and on the server is kept in both versions.
 
 ### Changed
 
@@ -32,6 +33,8 @@
 - Background AI waits for a pause in your typing, rests between mails while you use the Mac, and slows down on battery or when the Mac is hot.
 - Every saved change is on the disk before Ferripost reports it as saved, also after a power cut (`synchronous=FULL` with `fullfsync`).
 - The windows, dialogs, settings and welcome steps follow Noctua in layout, wording and keyboard shortcuts, in all five themes.
+- Ferripost says so when a changed setting could not be saved. A calendar account keeps its password until it is really removed.
+- A waiting mail that can no longer be read comes back as a draft with a notice, and never goes out.
 - AI servers without encryption are only allowed on this device. The check for updates is off until you turn it on.
 - Ferris is redrawn with more pixels and stays sharp at every size. The app icon shows the new Ferris in an open envelope on petrol.
 - Building downloads ONNX Runtime with a hash check. Set `ORT_LIB_PATH` to use your own copy.

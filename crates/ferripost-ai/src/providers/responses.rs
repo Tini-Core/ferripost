@@ -212,6 +212,34 @@ impl ResponsesProvider {
         let today = today_key(chrono::Local::now());
         let reservation = reserve_dispatch(self.budget.as_ref(), &self.profile, &today)?;
         let effort = self.effort_for(req);
+        let (first, first_saw_usage) = self.complete_once(req, effort, ctx, cancel).await?;
+        let (result, saw_usage) = if self.needs_retry_without_thinking(effort, &first) {
+            let (second, second_saw_usage) = self
+                .complete_once(req, Some(ReasoningEffort::None), ctx, cancel)
+                .await?;
+            (
+                LlmResult {
+                    usage: first.usage.combined(second.usage),
+                    ..second
+                },
+                first_saw_usage || second_saw_usage,
+            )
+        } else {
+            (first, first_saw_usage)
+        };
+        if let Some(reservation) = reservation {
+            reservation.reconcile(saw_usage.then_some(result.usage), &req.model, &today)?;
+        }
+        Ok(result)
+    }
+
+    async fn complete_once(
+        &self,
+        req: &LlmRequest,
+        effort: Option<ReasoningEffort>,
+        ctx: DispatchContext,
+        cancel: &CancellationToken,
+    ) -> Result<(LlmResult, bool), ProviderError> {
         let mut response = self
             .post(self.request_body(req, effort, false), ctx, cancel)
             .await?;
@@ -231,12 +259,7 @@ impl ResponsesProvider {
             .map_err(|e| map_reqwest_error(e, cancel))?;
         let parsed: Value = serde_json::from_str(&text)
             .map_err(|e| ProviderError::InvalidResponse(format!("bad JSON: {e}")))?;
-        let saw_usage = parsed.get("usage").is_some();
-        let result = parse_response(&parsed);
-        if let Some(reservation) = reservation {
-            reservation.reconcile(saw_usage.then_some(result.usage), &req.model, &today)?;
-        }
-        Ok(result)
+        Ok((parse_response(&parsed), parsed.get("usage").is_some()))
     }
 
     /// Streaming response; `on_delta` receives each `output_text` delta.

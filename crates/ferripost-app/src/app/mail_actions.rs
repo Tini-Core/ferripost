@@ -298,6 +298,9 @@ impl Shell {
             self.read_failed(cx);
             return;
         }
+        if accept {
+            super::caldav::sync_tasks_soon(&self.services);
+        }
         self.email_sheet.update(cx, |sheet, cx| {
             if accept {
                 if let Some(mut task) = sheet.suggested_task().cloned() {

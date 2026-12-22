@@ -330,7 +330,7 @@ fn p0_08_vtodo_mirrored_task_with_newer_local_edit_survives_remote_delete() {
     let task_id: i64 = db.conn.last_insert_rowid();
 
     // Mirror it to a VTODO (enqueue create + mapping).
-    let uid = ferripost_dav::vtodo::task_uid(task_id);
+    let uid = format!("ferripost-task-{task_id}@ferripost");
     let fields = ferripost_dav::vtodo::TaskFields {
         title: "Original".to_owned(),
         notes: None,

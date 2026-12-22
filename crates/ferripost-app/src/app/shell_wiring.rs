@@ -55,6 +55,10 @@ impl Shell {
                         shell.refresh_mail_cards(cx);
                         shell.report_dropped_changes(cx);
                     }
+                    AppEvent::TasksSynced { kept_aside } => {
+                        shell.load_tasks(cx);
+                        shell.report_kept_aside(&kept_aside, cx);
+                    }
                     AppEvent::CalendarChanged(_) => {
                         shell.load_calendar(cx);
                         shell.refresh_mail_cards(cx);
