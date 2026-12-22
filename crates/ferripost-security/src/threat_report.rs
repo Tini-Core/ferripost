@@ -134,7 +134,7 @@ mod tests {
     use crate::ThreatLevel;
 
     fn conn() -> Connection {
-        let conn = ferripost_db::open_in_memory().unwrap();
+        let conn = ferripost_db::open_in_memory().expect("database");
         conn.execute_batch(
             "INSERT INTO accounts(id, provider, credential_type, email, account_name, imap_host,
                                   imap_port, smtp_host, smtp_port, created_at)
@@ -150,7 +150,7 @@ mod tests {
              INSERT INTO attachments(message_id, part_id, filename, mime_type)
                VALUES (1, '2', 'rechnung.pdf.exe', 'application/octet-stream');",
         )
-        .unwrap();
+        .expect("database");
         conn
     }
 
@@ -166,8 +166,10 @@ X-Spam-Flag: YES
              INSERT INTO contact_stats(account_id, addr, sent_count)
                VALUES (1, 'service@paypa1.com', 2);",
         )
-        .unwrap();
-        let input = load_threat_input(&conn, 1).unwrap().unwrap();
+        .expect("database");
+        let input = load_threat_input(&conn, 1)
+            .expect("database")
+            .expect("a row");
         assert_eq!(input.text, "Hallo Welt");
         assert_eq!(input.reply_to, ["a@elsewhere.example"]);
         assert_eq!(input.attachment_names, ["rechnung.pdf.exe"]);
@@ -176,13 +178,15 @@ X-Spam-Flag: YES
         assert_eq!(input.dmarc, AuthResult::Fail);
         assert!(input.server_spam_flag);
         assert!(input.known_sender);
-        assert!(load_threat_input(&conn, 99).unwrap().is_none());
+        assert!(load_threat_input(&conn, 99).expect("database").is_none());
     }
 
     #[test]
     fn a_separate_check_fills_in_a_missing_spam_score() {
         let conn = conn();
-        let before = threat_assessment(&conn, 1).unwrap().unwrap();
+        let before = threat_assessment(&conn, 1)
+            .expect("database")
+            .expect("a row");
         assert_eq!(before.model, None);
         assert_ne!(before.phishing.level, ThreatLevel::Clear);
         conn.execute_batch(
@@ -192,8 +196,10 @@ X-Spam-Flag: YES
                VALUES (1, 'check', 0.1, 1.8, 1);
              UPDATE messages SET folder_id = 2;",
         )
-        .unwrap();
-        let after = threat_assessment(&conn, 1).unwrap().unwrap();
+        .expect("database");
+        let after = threat_assessment(&conn, 1)
+            .expect("database")
+            .expect("a row");
         assert_eq!(after.model.as_deref(), Some("triage"));
         assert_eq!(after.phishing.model_score, Some(1.9));
         assert_eq!(after.spam.model_score, Some(1.8));
