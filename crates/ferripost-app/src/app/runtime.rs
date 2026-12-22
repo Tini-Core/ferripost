@@ -330,7 +330,13 @@ fn boot_foundation(
     lock.add_guard(Arc::new(EventBusLockGuard {
         events: Arc::clone(&events),
     }));
-    Ok(Arc::new(LiveAppServices::new(db, events, vault, lock)?))
+    Ok(Arc::new(LiveAppServices::new(
+        db,
+        events,
+        vault,
+        lock,
+        &dirs.root().join("models"),
+    )?))
 }
 
 impl AppRuntime {

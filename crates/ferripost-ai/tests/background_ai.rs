@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use common::{CapturedRequest, ScriptedResponse, spawn_server};
+use ferripost_ai::apple_fm::AppleFmSidecar;
 use ferripost_ai::events::run_event_extraction;
 use ferripost_ai::followups::{FollowupModels, scan};
 use ferripost_ai::providers::ApiStyle;
@@ -533,6 +534,45 @@ async fn jobs_wait_for_a_model_and_survive_a_crash() {
     let queue = fixture.queue();
     let report = queue.run_next(MAIL_DATE, &cancel).await.expect("run");
     assert!(report.is_some_and(|report| report.annotated));
+}
+
+/// Stands in for the helper of Apple's on-device model.
+#[cfg(unix)]
+fn apple_helper(dir: &std::path::Path) -> Arc<AppleFmSidecar> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("ferripost-fm");
+    let script = r#"#!/bin/sh
+if [ "$1" = check ]; then echo '{"ok":true,"state":"available"}'; exit 0; fi
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  echo "{\"id\":$id,\"ok\":true,\"result\":{\"category\":\"personal\",\"priority\":3,\"summary\":\"From Apple\",\"action_items\":[],\"needs_reply\":true,\"addressed_to_me\":true,\"confidence\":0.9}}"
+done
+"#;
+    std::fs::write(&path, script).expect("helper");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("executable");
+    Arc::new(AppleFmSidecar::new(path))
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_model_of_the_mac_helps_out_while_no_local_server_runs() {
+    let fixture = Fixture::new(&[FULL_ANSWER]).await;
+    let dir = tempfile::tempdir().expect("folder");
+    fixture.set("ai.triageModel", "");
+    fixture.execute("UPDATE ai_profiles SET base_url = 'http://127.0.0.1:1/v1'");
+    let queue = AiQueue::new(
+        Arc::clone(&fixture.db),
+        Arc::clone(&fixture.registry),
+        Some(apple_helper(dir.path())),
+    );
+    queue.discover(MAIL_DATE).expect("discover");
+    let cancel = CancellationToken::new();
+    let report = queue.run_next(MAIL_DATE, &cancel).await.expect("run");
+    assert!(report.is_some_and(|report| report.annotated));
+    assert!(fixture.sent_to("/chat/completions").is_empty());
+    // It stays a stopgap: nothing is chosen for good.
+    let model: String = fixture.text("SELECT value FROM settings WHERE key = 'ai.triageModel'");
+    assert_eq!(model, "");
 }
 
 #[tokio::test]

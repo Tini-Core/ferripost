@@ -16,15 +16,15 @@ use ferripost_security::threat_assessment;
 use rusqlite::{OptionalExtension, Transaction, params};
 use tokio_util::sync::CancellationToken;
 
-use crate::apple_fm::AppleFmSidecar;
+use crate::apple_fm::{AppleFmSidecar, AppleFmState};
 use crate::events::{EVENT_CATEGORIES, run_event_extraction};
 use crate::followups::{self, FollowupModels};
 use crate::providers::registry::ProfileRegistry;
 use crate::providers::systemone::{Answer, Question, is_decision_config_error};
 use crate::rules::RulesEngine;
 use crate::tasks::{
-    AiTask, choose_missing_local_models, log_local_usage, resolve_decision, resolve_task,
-    triage_uses_apple,
+    AiTask, BlockReason, choose_missing_local_models, log_local_usage, resolve_decision,
+    resolve_task, triage_uses_apple,
 };
 use crate::triage::decision::{full_state, question_state, threat_questions, threat_score};
 use crate::triage::{
@@ -245,6 +245,9 @@ impl AiQueue {
         {
             engine = resolve()?;
         }
+        if engine.is_none() {
+            engine = self.apple_for_now().await?;
+        }
         let Some(engine) = engine else {
             return Ok(Done::NoModel);
         };
@@ -255,6 +258,21 @@ impl AiQueue {
                 TriageOutcome::NoModel => Done::NoModel,
             },
         )
+    }
+
+    /// Nobody has chosen a model and no local server runs: Apple's model on this
+    /// Mac sorts the mail until one does.
+    async fn apple_for_now(&self) -> Result<Option<TriageEngine>, AppError> {
+        let Some(apple) = &self.apple else {
+            return Ok(None);
+        };
+        let nothing_chosen = matches!(
+            resolve_task(&self.registry, AiTask::Triage, Lane::Background)?,
+            Err(BlockReason::NoModel)
+        );
+        let ready =
+            nothing_chosen && apple.check_cached(false).await.state == AppleFmState::Available;
+        Ok(ready.then(|| TriageEngine::Apple(Arc::clone(apple))))
     }
 
     async fn run_events(

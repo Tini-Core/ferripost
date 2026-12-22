@@ -98,6 +98,7 @@ impl Shell {
                         shell.jump_to_thread(&key, cx);
                     }
                     AppEvent::SettingsChanged(_) => shell.reload_settings(cx),
+                    AppEvent::SearchIndexChanged => shell.show_search_index(cx),
                     AppEvent::UpdateAvailable(version) => {
                         shell.show_update_banner(&version, cx);
                     }
@@ -173,6 +174,16 @@ impl Shell {
     /// prevents feedback loops (run_search updates hits, not the query).
     pub(crate) fn connect_search(&mut self, cx: &mut Context<Self>) {
         self.connect_palette(cx);
+        let mut searching = false;
+        cx.observe(&self.state, move |shell, state, cx| {
+            let state = state.read(cx);
+            let before = searching;
+            searching = state.palette_open || state.view == crate::shell::ShellView::Ferris;
+            if searching && !before {
+                shell.services.search_index.model().warm_up();
+            }
+        })
+        .detach();
         let mut last_palette = String::new();
         let mut last_ferris = String::new();
         cx.observe(&self.palette, move |shell, palette, cx| {

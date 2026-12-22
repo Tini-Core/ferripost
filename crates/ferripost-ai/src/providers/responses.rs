@@ -80,6 +80,8 @@ impl ResponsesProvider {
         local_only: LocalOnlyGate,
     ) -> Result<Self, ProviderError> {
         super::validate_base_url(&profile.base_url, local_only.is_active())?;
+        let client = ai_http_client(&profile.base_url, COMPLETION_TIMEOUT)?;
+        let catalog_client = ai_http_client(&profile.base_url, CATALOG_TIMEOUT)?;
         Ok(Self {
             profile,
             api_key,
@@ -87,8 +89,8 @@ impl ResponsesProvider {
             ai_policy: AiPolicyGate::new(AiPolicy::Local),
             budget: None,
             default_model: String::new(),
-            client: ai_http_client(COMPLETION_TIMEOUT)?,
-            catalog_client: ai_http_client(CATALOG_TIMEOUT)?,
+            client,
+            catalog_client,
         })
     }
 

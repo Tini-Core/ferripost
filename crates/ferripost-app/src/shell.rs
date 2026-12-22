@@ -316,6 +316,8 @@ pub struct Shell {
     /// The active search task; replacing it cancels stale result delivery.
     /// Read by the wiring tests; the drop-on-replace is the cancel mechanism.
     pub(crate) search_task: Option<gpui::Task<()>>,
+    /// Counts how far the index is.
+    pub(crate) index_status_task: Option<gpui::Task<()>>,
     pub(crate) dictation_task: Option<gpui::Task<()>>,
     pub(crate) dictation_stop: Option<tokio::sync::oneshot::Sender<()>>,
     /// Shows the running dictation.
@@ -491,6 +493,7 @@ impl Shell {
             sidebar_task: None,
             thread_task: None,
             search_task: None,
+            index_status_task: None,
             dictation_task: None,
             dictation_stop: None,
             dictation_strip: None,

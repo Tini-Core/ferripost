@@ -364,15 +364,38 @@ impl Shell {
         }
     }
 
-    /// Pushes the live ask readiness and the search index status into the
-    /// Ferris view (footer + sleeping question row).
+    /// Tells the Ferris view whether questions can be answered and how far the
+    /// index is.
     pub(crate) fn push_ferris_status(&mut self, cx: &mut Context<Self>) {
         let readiness = Some(ferris_readiness(self.services.ai_registry()));
-        let index_status = ferris_index_status(self.services.db());
-        self.ferris_view.update(cx, |view, cx| {
-            view.set_ask_readiness(readiness, cx);
-            view.set_index_status(index_status, cx);
-        });
+        self.ferris_view
+            .update(cx, |view, cx| view.set_ask_readiness(readiness, cx));
+        self.show_search_index(cx);
+    }
+
+    /// Shows in the settings and below the search how far the index is.
+    pub(crate) fn show_search_index(&mut self, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        let count = cx
+            .background_executor()
+            .spawn(async move { super::background::search_index::status(&services) });
+        self.index_status_task = Some(cx.spawn(async move |shell, cx| {
+            let status = count.await;
+            let _ = shell.update(cx, |shell, cx| {
+                shell.settings.update(cx, |view, cx| {
+                    view.search_model = status;
+                    cx.notify();
+                });
+                let coverage = (status.indexed * 100).checked_div(status.eligible);
+                let footer = crate::views::FerrisIndexStatus {
+                    searchable_messages: u64::try_from(status.eligible).unwrap_or(0),
+                    coverage_percent: coverage.and_then(|n| u8::try_from(n).ok()).unwrap_or(100),
+                };
+                shell.ferris_view.update(cx, |view, cx| {
+                    view.set_index_status(Some(footer), cx);
+                });
+            });
+        }));
     }
 
     /// Drives the streaming caret blink: one process-lifetime timer that
@@ -494,6 +517,7 @@ impl Shell {
             &task.model,
         )
         .with_target_locality(locality)
+        .with_embedder(std::sync::Arc::clone(self.services.search_index.model()) as _)
         .with_history(history);
         let seq = view.read(cx).store().ask_seq();
         let chat_id = seq.to_string();
@@ -623,35 +647,6 @@ fn drafting(registry: &ProfileRegistry) -> Result<ResolvedTask, DraftBlock> {
 
 fn ferris_readiness(registry: &ProfileRegistry) -> FerrisReadiness {
     drafting(registry).map_or_else(FerrisReadiness::Blocked, |_| FerrisReadiness::Ready)
-}
-
-/// The footer index status: searchable messages (with a plain-text body) and
-/// their coverage of all messages.
-fn ferris_index_status(db: &DbHandle) -> Option<crate::views::FerrisIndexStatus> {
-    db.read(|conn| {
-        let total = conn.query_row("SELECT COUNT(*) FROM messages", [], |row| {
-            row.get::<_, i64>(0)
-        })?;
-        let searchable = conn.query_row(
-            "SELECT COUNT(*) FROM messages m WHERE EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id AND length(trim(b.text_plain)) > 0)",
-            [],
-            |row| row.get::<_, i64>(0),
-        )?;
-        Ok((total, searchable))
-    })
-    .ok()
-    .map(|(total, searchable)| {
-        let total = u64::try_from(total).unwrap_or(0);
-        let searchable = u64::try_from(searchable).unwrap_or(0);
-        crate::views::FerrisIndexStatus {
-            searchable_messages: searchable,
-            coverage_percent: if total == 0 {
-                100
-            } else {
-                u8::try_from((searchable.saturating_mul(100)) / total.max(1)).unwrap_or(100)
-            },
-        }
-    })
 }
 
 #[cfg(test)]

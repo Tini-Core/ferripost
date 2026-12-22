@@ -4,6 +4,7 @@
 use ferripost_core::{AppError, HybridSearchQuery, SearchHit, SearchService, ServiceFuture};
 use ferripost_db::DbHandle;
 use rusqlite::Connection;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
@@ -147,6 +148,18 @@ impl HybridSearchEngine {
         &self.diagnostics
     }
 
+    /// The question as a vector. `None` without a working model: the search
+    /// then answers with words and senders alone.
+    pub async fn embed_query(&self, text: &str) -> Option<Vec<f32>> {
+        match self.embedder.as_ref()?.embed_query(text).await {
+            Ok(vector) => Some(vector),
+            Err(_) => {
+                self.diagnostics.record(DegradationEvent::EmbedderFailed);
+                None
+            }
+        }
+    }
+
     /// Synchronous search for blocking callers: validates the embedding and
     /// runs the whole hybrid search on the caller's thread. Async callers must
     /// use [`SearchService::search`], which moves this work off the polling
@@ -247,6 +260,8 @@ pub fn search_with_conn(
         sender_cache,
     )?;
 
+    let by_words: HashSet<_> = fts.iter().map(|(id, _)| *id).collect();
+    let by_meaning: HashSet<_> = vector.iter().map(|(id, _)| *id).collect();
     let fused = reciprocal_rank_fusion(&[
         ChannelList {
             weight: FTS_WEIGHT,
@@ -261,13 +276,17 @@ pub fn search_with_conn(
             hits: sender.into_iter().map(|(id, _)| id).collect(),
         },
     ]);
-    dedupe_by_thread(conn, &fused, limit)
+    let mut hits = dedupe_by_thread(conn, &fused, limit)?;
+    for hit in &mut hits {
+        hit.by_words = by_words.contains(&hit.message);
+        hit.by_meaning = by_meaning.contains(&hit.message);
+    }
+    Ok(hits)
 }
 
 impl SearchService for HybridSearchEngine {
     fn search(&self, query: HybridSearchQuery) -> ServiceFuture<'_, Vec<SearchHit>> {
         let db = Arc::clone(&self.db);
-        let embedder = self.embedder.clone();
         let diagnostics = Arc::clone(&self.diagnostics);
         let sender_cache = Arc::clone(&self.sender_cache);
         Box::pin(async move {
@@ -280,16 +299,7 @@ impl SearchService for HybridSearchEngine {
             // the lexical channels. A failing embedder degrades to FTS + fuzzy
             // sender instead of failing the whole search; invalid vectors are
             // caught in `run_blocking`.
-            let embedding = match &embedder {
-                Some(embedder) => match embedder.embed_query(&query.text).await {
-                    Ok(vector) => Some(vector),
-                    Err(_) => {
-                        diagnostics.record(DegradationEvent::EmbedderFailed);
-                        None
-                    }
-                },
-                None => None,
-            };
+            let embedding = self.embed_query(&query.text).await;
             // DbHandle::read blocks; run it on a background OS thread so
             // polling this future never blocks the executor's thread (GPUI
             // foreground). The oneshot needs no Tokio runtime, so this future

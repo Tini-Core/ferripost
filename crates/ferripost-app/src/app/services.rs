@@ -11,9 +11,11 @@
 //! `ferripost_dav::DbCalendarService` uses; the heavy hybrid search moves its
 //! work off the polling thread inside `ferripost_search` itself.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use super::background::search_index::SearchIndex;
 use ferripost_ai::apple_fm::AppleFmSidecar;
 use ferripost_ai::providers::registry::ProfileRegistry;
 use ferripost_ai::queue::AiQueue;
@@ -28,7 +30,7 @@ use ferripost_macos::file_picker::{FilePicker, MacOsFilePicker};
 use ferripost_macos::notifications::{MacOsNotificationSink, NativeNotification, NotificationSink};
 use ferripost_mail::loopback_tls::SqlitePinStore;
 use ferripost_mail::{JwzThreadingEngine, RichMimeParser};
-use ferripost_search::HybridSearchEngine;
+use ferripost_search::{HybridSearchEngine, QueryEmbedder};
 use ferripost_security::AppLockManager;
 use ferripost_security::pgp::keystore::SqlitePgpKeyStore;
 use ferripost_security::smime::certstore::SqliteCertStore;
@@ -214,6 +216,7 @@ pub struct LiveAppServices {
     pgp_key_store: Arc<SqlitePgpKeyStore>,
     cert_store: Arc<SqliteCertStore>,
     search: Arc<HybridSearchEngine>,
+    pub(crate) search_index: Arc<SearchIndex>,
     mime: RichMimeParser,
     threading: JwzThreadingEngine,
     mail: DbMailService,
@@ -244,12 +247,14 @@ impl LiveAppServices {
         events: Arc<EventBus>,
         vault: Arc<dyn SecretVault>,
         lock: Arc<AppLockManager>,
+        models: &Path,
     ) -> Result<Self, AppError> {
         Self::with_platform(
             db,
             events,
             vault,
             lock,
+            models,
             Arc::new(MacOsNotificationSink::new()),
             Arc::new(MacOsFilePicker::new()),
         )
@@ -263,6 +268,7 @@ impl LiveAppServices {
         events: Arc<EventBus>,
         vault: Arc<dyn SecretVault>,
         lock: Arc<AppLockManager>,
+        models: &Path,
         notification_sink: Arc<dyn NotificationSink>,
         file_picker: Arc<dyn FilePicker>,
     ) -> Result<Self, AppError> {
@@ -285,6 +291,8 @@ impl LiveAppServices {
             Arc::clone(&ai_registry),
             apple.clone(),
         ));
+        let search_index = Arc::new(SearchIndex::new(models));
+        let question_model: Arc<dyn QueryEmbedder> = Arc::clone(search_index.model()) as _;
         Ok(Self {
             ai_registry,
             ai_queue,
@@ -309,7 +317,11 @@ impl LiveAppServices {
             pin_store,
             pgp_key_store,
             cert_store,
-            search: Arc::new(HybridSearchEngine::new(Arc::clone(&db), None)),
+            search: Arc::new(HybridSearchEngine::new(
+                Arc::clone(&db),
+                Some(question_model),
+            )),
+            search_index,
             db,
             events,
             vault,

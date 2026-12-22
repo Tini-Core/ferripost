@@ -5,7 +5,9 @@
 //! is write-only: it stores into [`Zeroizing`] and never echoes a saved key.
 
 use crate::type_scale::TypeScale as _;
-use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*, px, rgb};
+use gpui::{
+    AnyElement, Context, FontWeight, IntoElement, SharedString, Window, div, prelude::*, px, rgb,
+};
 
 use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, fmt, t};
@@ -14,9 +16,11 @@ use crate::chrome::ai_status::AiHealthState;
 use crate::theme::Palette;
 use crate::views::DraftBlock;
 
+use super::events::{ModelState, SettingsAction};
 use super::rows::{
-    NoteTone, StatusTone, link_text, note_line, org_locked_badge, page_head, section_header,
-    segment, segmented_track, setting_row, status_line, sub_row, switch_track,
+    NoteTone, StatusTone, block_help, block_label, block_row, link_text, note_line,
+    org_locked_badge, page_head, section_header, segment, segmented_track, setting_row,
+    status_line, sub_row, switch_track,
 };
 use super::task_models::{ModelTask, task_model_row};
 use super::text_field::Edit;
@@ -606,36 +610,99 @@ pub fn render(
             |view| view.state.local_thinking = !view.state.local_thinking,
             cx,
         ));
-        let search_status = if view.task_models.embeddings_ready {
-            "ONNX ready"
-        } else if s.local_only {
-            "Local only"
-        } else {
-            "On demand"
-        };
-        page = page.child(
-            setting_row(
-                p,
-                lang,
-                "searchModel",
-                t(lang, StringKey::SetSearchModel),
-                None,
-                true,
-                s.focused_setting == "searchModel",
-                Some(
-                    div()
-                        .id("search-model")
-                        .fs_sm()
-                        .text_color(rgb(p.text2))
-                        .child(search_status)
-                        .into_any_element(),
-                ),
-                None,
-            )
-            .into_any_element(),
-        );
+        page = page.child(block_row(
+            p,
+            "searchModel",
+            s.focused_setting == "searchModel",
+            search_model_block(view, p, lang, cx),
+        ));
     }
 
     let _ = Edit::Ignored;
     page.into_any_element()
+}
+
+/// The search model: whether it is there, how far the index is, and the
+/// button that fetches it.
+fn search_model_block(
+    view: &SettingsView,
+    p: &'static Palette,
+    lang: Language,
+    cx: &mut Context<SettingsView>,
+) -> AnyElement {
+    let local_only = view.state.local_only;
+    let model = view.search_model;
+    let line = match model.state {
+        ModelState::Ready => fmt(
+            lang,
+            StringKey::EmbedReady,
+            &[
+                ("n", &model.indexed.to_string()),
+                ("total", &model.eligible.to_string()),
+            ],
+        ),
+        ModelState::Broken => format!("✗ {}", t(lang, StringKey::EmbedBroken)),
+        ModelState::DownloadFailed => format!("✗ {}", t(lang, StringKey::EmbedFailed)),
+        _ if local_only => t(lang, StringKey::EmbedMissingLocal).to_owned(),
+        _ => t(lang, StringKey::EmbedMissing).to_owned(),
+    };
+    let loading = model.state == ModelState::Downloading;
+    let missing = !matches!(model.state, ModelState::Ready | ModelState::Broken);
+    let label = t(
+        lang,
+        if loading {
+            StringKey::EmbedDownloading
+        } else {
+            StringKey::EmbedDownload
+        },
+    );
+    let filled = local_only && !loading;
+    let button = div()
+        .id("download-search-model")
+        .debug_selector(|| "download-search-model".into())
+        .flex_none()
+        .py(px(6.))
+        .fs_md()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(p.accent))
+        .when(filled, |el| {
+            el.px(px(14.))
+                .rounded(crate::ui_kit::Look::new(view.state.theme, p).control())
+                .bg(rgb(p.accent))
+                .text_color(rgb(p.on_accent))
+        })
+        .when(loading, |el| el.opacity(0.6))
+        .when(!loading, |el| {
+            el.cursor_pointer().on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(SettingsAction::DownloadSearchModel);
+            }))
+        })
+        .child(label);
+    div()
+        .flex()
+        .flex_col()
+        .child(block_label(p, t(lang, StringKey::OnDemandHead)).text_color(rgb(p.accent)))
+        .child(div().mt(px(6.)).child(block_help(
+            p,
+            t(
+                lang,
+                if local_only {
+                    StringKey::OnDemandNoteLocal
+                } else {
+                    StringKey::OnDemandNote
+                },
+            ),
+        )))
+        .child(
+            div()
+                .mt(px(10.))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(10.))
+                .child(block_label(p, t(lang, StringKey::EmbedHead)).text_color(rgb(p.text2)))
+                .child(div().fs_xs().text_color(rgb(p.text2)).child(line))
+                .when(missing, |el| el.child(button)),
+        )
+        .into_any_element()
 }

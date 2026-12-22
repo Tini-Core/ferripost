@@ -21,6 +21,10 @@ jobs:
           shared-key: visual
       - run: cargo test --locked -p ferripost-macos --test webview_main_thread
         continue-on-error: true
+      - run: cargo test --locked -p ferripost-ai --lib -- --ignored --nocapture the_real_model
+        continue-on-error: true
+        env:
+          FERRIPOST_MODEL_DIR: ${{ runner.temp }}/models
       - run: cargo build --locked -p ferripost-app --example visual-review
       - run: brew install cliclick
       - name: Screenshots

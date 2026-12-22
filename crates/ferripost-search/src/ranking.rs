@@ -143,6 +143,8 @@ pub fn dedupe_by_thread(
             Some(SearchHit {
                 message: *id,
                 score: *score,
+                by_words: false,
+                by_meaning: false,
             })
         })
         .collect())

@@ -32,9 +32,6 @@ pub trait LocalResourceGate: Send + Sync {
     fn acquire(&self) -> ServiceFuture<'_, Box<dyn ResourcePermit>>;
 }
 pub trait ResourcePermit: Send {}
-pub trait EmbeddingService: Send + Sync {
-    fn embed(&self, text: String) -> ServiceFuture<'_, Box<[f32; 768]>>;
-}
 pub trait AppleFmClient: AiProvider {
     fn available(&self) -> ServiceFuture<'_, bool>;
 }

@@ -67,6 +67,8 @@ pub enum AppEvent {
         /// A calendar message, not a mail the user wrote.
         invitation: bool,
     },
+    /// The search model was fetched or failed, or the index has grown.
+    SearchIndexChanged,
     /// A newer release is available; carries the latest version string.
     UpdateAvailable(String),
 }

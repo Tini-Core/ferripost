@@ -303,6 +303,7 @@ impl SystemOneClient {
         let root = ollama_root(base_url);
         // SEC: validate up front (loopback HTTP allowed, everything else HTTPS).
         super::validate_base_url(&root, local_only.is_active())?;
+        let client = ai_http_client(&root, COMPLETION_TIMEOUT)?;
         Ok(Self {
             root,
             api_key,
@@ -310,7 +311,7 @@ impl SystemOneClient {
             local_only,
             ai_policy: AiPolicyGate::new(AiPolicy::Local),
             lane: Lane::Background,
-            client: ai_http_client(COMPLETION_TIMEOUT)?,
+            client,
             gate: gated.then(|| Arc::new(TwoLaneResourceGate::new(LOCAL_LLM_POLICY))),
         })
     }

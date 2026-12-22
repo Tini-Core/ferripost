@@ -400,14 +400,23 @@ pub fn secure_endpoint(
 
 /// Every AI HTTP client is built here: verifies the hybrid PQ TLS crypto
 /// provider (`aws_lc_rs` + `X25519MLKEM768`), disables redirects (so an API
-/// key can never leak via a 30x) and sets an explicit timeout.
-pub fn ai_http_client(timeout: Duration) -> Result<reqwest::Client, ProviderError> {
+/// key can never leak via a 30x) and sets an explicit timeout. Requests to a
+/// server on this computer never go through a proxy of the system.
+pub fn ai_http_client(base_url: &str, timeout: Duration) -> Result<reqwest::Client, ProviderError> {
     ferripost_core::ensure_hybrid_tls_provider().map_err(|_| {
         ProviderError::PolicyDenied("hybrid PQ TLS provider unavailable".to_owned())
     })?;
-    reqwest::Client::builder()
+    let mut client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout)
+        .timeout(timeout);
+    let on_this_computer = url::Url::parse(base_url)
+        .ok()
+        .and_then(|url| url.host_str().map(ferripost_core::is_loopback_host))
+        .unwrap_or(false);
+    if on_this_computer {
+        client = client.no_proxy();
+    }
+    client
         .build()
         .map_err(|e| ProviderError::Unavailable(format!("HTTP client build failed: {e}")))
 }

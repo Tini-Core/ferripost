@@ -226,7 +226,7 @@ pub async fn detect_with_probes(
     probes: &[Probe],
     cancel: &CancellationToken,
 ) -> Vec<DetectedLocalServer> {
-    let Ok(client) = ai_http_client(LOCAL_PROBE_TIMEOUT) else {
+    let Ok(client) = ai_http_client("http://127.0.0.1", LOCAL_PROBE_TIMEOUT) else {
         return Vec::new();
     };
     let futures = probes.iter().map(|probe| probe_one(&client, probe, cancel));

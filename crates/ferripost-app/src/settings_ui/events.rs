@@ -111,6 +111,7 @@ pub enum SettingsAction {
     RefreshCalAccount {
         account_id: i64,
     },
+    DownloadSearchModel,
     TestCalAccount {
         account_id: i64,
     },
@@ -239,7 +240,25 @@ pub struct TaskModelAssignments {
     pub decision_model: String,
     pub stt_profile: String,
     pub stt_model: String,
-    pub embeddings_ready: bool,
+}
+
+/// The model for the search by meaning and how far its index is.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SearchModelView {
+    pub state: ModelState,
+    pub eligible: i64,
+    pub indexed: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ModelState {
+    #[default]
+    Missing,
+    Downloading,
+    DownloadFailed,
+    Ready,
+    /// The files are there, but the model does not start.
+    Broken,
 }
 
 impl TaskModelAssignments {

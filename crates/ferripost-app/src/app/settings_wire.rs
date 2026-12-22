@@ -547,6 +547,25 @@ impl Shell {
                 self.sync_now(cx);
             }
 
+            SettingsAction::DownloadSearchModel => {
+                let Some(runtime) = self.services.tokio() else {
+                    return;
+                };
+                let services = self.services.clone();
+                let work = runtime.spawn(async move {
+                    super::background::search_index::fetch_model(&services).await
+                });
+                cx.spawn(async move |shell, cx| {
+                    // The line beside the button tells about a failure.
+                    if let Ok(Ok(())) = work.await {
+                        let _ = shell.update(cx, |shell, cx| {
+                            shell.toast_key(StringKey::ToastEmbedReady, cx);
+                        });
+                    }
+                })
+                .detach();
+            }
+
             SettingsAction::TestCalAccount { account_id } => {
                 let Some(runtime) = self.services.tokio() else {
                     return;

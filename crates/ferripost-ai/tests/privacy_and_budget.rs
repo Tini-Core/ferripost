@@ -15,7 +15,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use ferripost_ai::budget::{BudgetEnforcer, DAILY_BUDGET_KEY, today_key, usage_summary};
 use ferripost_ai::chat::ChatEngine;
 use ferripost_ai::drafts::{DraftEngine, DraftRequest, DraftTask};
-use ferripost_ai::embeddings::{EMBEDDING_DIMENSIONS, EmbeddingBackend, EmbeddingIndexer};
+use ferripost_ai::embeddings::{
+    EMBEDDING_DIMENSIONS, Embedder, EmbeddingIndexer, TextKind, Vector,
+};
 use ferripost_ai::providers::registry::{ProfileInput, ProfilePatch, ProfileRegistry};
 use ferripost_ai::providers::{
     AiPolicy, AiPolicyGate, AiProfile, ApiStyle, ChatCompletionsProvider, DispatchContext,
@@ -98,48 +100,15 @@ impl ChatComplete for RecordingChat {
     }
 }
 
-/// Recording embedding backend that counts passage batches sent to it.
-struct RecordingEmbedder {
-    batches: AtomicUsize,
-    passages: AtomicUsize,
-}
+/// Counts the batches it is asked to embed.
+#[derive(Clone, Default)]
+struct RecordingEmbedder(Arc<AtomicUsize>);
 
-impl RecordingEmbedder {
-    fn new() -> Self {
-        Self {
-            batches: AtomicUsize::new(0),
-            passages: AtomicUsize::new(0),
-        }
-    }
-
-    fn batch_count(&self) -> usize {
-        self.batches.load(Ordering::SeqCst)
-    }
-}
-
-#[derive(Clone)]
-struct RecordingEmbedderHandle(Arc<RecordingEmbedder>);
-
-impl EmbeddingBackend for RecordingEmbedderHandle {
-    fn embed_passages<'a>(
-        &'a self,
-        texts: &'a [String],
-    ) -> ServiceFuture<'a, Vec<Box<[f32; EMBEDDING_DIMENSIONS]>>> {
-        self.0.batches.fetch_add(1, Ordering::SeqCst);
-        self.0.passages.fetch_add(texts.len(), Ordering::SeqCst);
-        let n = texts.len();
-        Box::pin(async move {
-            Ok((0..n)
-                .map(|_| Box::new([0.0f32; EMBEDDING_DIMENSIONS]))
-                .collect())
-        })
-    }
-
-    fn embed_query<'a>(
-        &'a self,
-        _text: &'a str,
-    ) -> ServiceFuture<'a, Box<[f32; EMBEDDING_DIMENSIONS]>> {
-        Box::pin(async move { Ok(Box::new([0.0f32; EMBEDDING_DIMENSIONS])) })
+impl Embedder for RecordingEmbedder {
+    fn embed(&self, _: TextKind, texts: Vec<String>) -> ServiceFuture<'_, Vec<Vector>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        let vectors = vec![Box::new([0.0_f32; EMBEDDING_DIMENSIONS]); texts.len()];
+        Box::pin(async move { Ok(vectors) })
     }
 }
 
@@ -274,24 +243,6 @@ async fn p0_1_chat_drafts_triage_embeddings_never_dispatch_protected_mail_to_rem
                 "triage must deny policy={policy} encrypted={encrypted} sig={signature:?}"
             );
             assert_eq!(triage_backend.call_count(), 0, "triage sent 0 calls");
-
-            // 4. Embeddings (remote target): MUST filter protected row out → 0 batches!
-            let embed_backend = Arc::new(RecordingEmbedder::new());
-            let indexer = EmbeddingIndexer::new(
-                Arc::clone(&db),
-                RecordingEmbedderHandle(Arc::clone(&embed_backend)),
-            )
-            .with_target_locality(TargetLocality::Remote);
-            let written = indexer.run_pending(10, &cancel).await.expect("run_pending");
-            assert_eq!(
-                written, 0,
-                "protected message must not be embedded remotely"
-            );
-            assert_eq!(
-                embed_backend.batch_count(),
-                0,
-                "embedding backend must receive 0 calls for disallowed protected mail"
-            );
         }
     }
 }
@@ -302,15 +253,10 @@ async fn p0_1_off_policy_blocks_local_embeddings_and_provider_dispatch_too() {
     let cancel = CancellationToken::new();
 
     // Local embedder with AiPolicy::Off: 0 batches!
-    let embed_backend = Arc::new(RecordingEmbedder::new());
-    let indexer = EmbeddingIndexer::new(
-        Arc::clone(&db),
-        RecordingEmbedderHandle(Arc::clone(&embed_backend)),
-    )
-    .with_target_locality(TargetLocality::Local);
-    let written = indexer.run_pending(10, &cancel).await.expect("run_pending");
-    assert_eq!(written, 0);
-    assert_eq!(embed_backend.batch_count(), 0);
+    let embedder = RecordingEmbedder::default();
+    let indexer = EmbeddingIndexer::new(Arc::clone(&db), embedder.clone());
+    assert_eq!(indexer.run_batch().await.expect("batch"), 0);
+    assert_eq!(embedder.0.load(Ordering::SeqCst), 0);
 
     // Direct provider dispatch enforces AiPolicyGate inside secure_endpoint
     // even if a caller passes TargetLocality::Local for a remote HTTPS host.

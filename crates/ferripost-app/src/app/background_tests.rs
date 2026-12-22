@@ -64,6 +64,7 @@ fn test_services_with_platform(
         event_bus(),
         vault,
         lock.clone(),
+        &dirs.root().join("models"),
         sink,
         picker,
     )?);

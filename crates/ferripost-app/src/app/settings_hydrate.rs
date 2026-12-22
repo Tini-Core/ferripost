@@ -100,7 +100,6 @@ impl Shell {
                     decision_model: get("ai.decisionModel"),
                     stt_profile: get("ai.sttProfile"),
                     stt_model: get("ai.sttModel"),
-                    embeddings_ready: false,
                 };
 
                 let rules: Vec<RuleItemView> = repos::list_rules(conn)
@@ -304,7 +303,7 @@ impl Shell {
                 )),
                 _ => None,
             },
-            embeddings_cached: task_models.embeddings_ready,
+            embeddings_cached: self.services.search_index.is_cached(),
             pgp_key_lookup: match st.state.pgp_key_lookup {
                 0 => "off".into(),
                 1 => "wkd".into(),

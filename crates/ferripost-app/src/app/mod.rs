@@ -62,6 +62,8 @@ mod invitations_tests;
 #[cfg(test)]
 mod recipients_tests;
 #[cfg(test)]
+mod search_index_tests;
+#[cfg(test)]
 mod wiring_tests;
 #[cfg(test)]
 mod work_wire_tests;

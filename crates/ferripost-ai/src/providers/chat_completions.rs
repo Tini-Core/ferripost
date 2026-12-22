@@ -72,6 +72,8 @@ impl ChatCompletionsProvider {
     ) -> Result<Self, ProviderError> {
         // SEC: validate the base URL up front, before any client exists.
         super::validate_base_url(&Self::base_of(&profile), local_only.is_active())?;
+        let client = ai_http_client(&Self::base_of(&profile), COMPLETION_TIMEOUT)?;
+        let catalog_client = ai_http_client(&Self::base_of(&profile), CATALOG_TIMEOUT)?;
         Ok(Self {
             profile,
             api_key,
@@ -79,8 +81,8 @@ impl ChatCompletionsProvider {
             ai_policy: AiPolicyGate::new(AiPolicy::Local),
             budget: None,
             default_model: String::new(),
-            client: ai_http_client(COMPLETION_TIMEOUT)?,
-            catalog_client: ai_http_client(CATALOG_TIMEOUT)?,
+            client,
+            catalog_client,
         })
     }
 

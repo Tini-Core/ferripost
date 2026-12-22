@@ -26,6 +26,10 @@ pub struct HybridSearchQuery {
 pub struct SearchHit {
     pub message: MessageId,
     pub score: f32,
+    /// The words of the question stand in the mail.
+    pub by_words: bool,
+    /// The mail is about the same as the question.
+    pub by_meaning: bool,
 }
 pub trait SearchService: Send + Sync {
     fn search(&self, query: HybridSearchQuery) -> ServiceFuture<'_, Vec<SearchHit>>;

@@ -17,6 +17,8 @@ use gpui::Context;
 use crate::chrome::ai_status::{AiHealth, AiHealthState, AiProvider};
 use crate::shell::Shell;
 
+const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+
 impl Shell {
     /// Pushes fresh `local_only` + health into the top bar and re-probes the
     /// actively assigned AI profiles. Called at startup and on `SettingsChanged`.
@@ -179,30 +181,10 @@ async fn probe_profiles_and_models(
             Vec::new(),
         );
     }
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(4))
-        .build();
-    let Ok(client) = client else {
-        return (
-            AiHealth {
-                state: AiHealthState::Unreachable,
-                remote: profiles.iter().any(|profile| !profile.is_local),
-                providers: profiles
-                    .iter()
-                    .map(|profile| AiProvider {
-                        name: profile.name.clone(),
-                        local: profile.is_local,
-                        ok: false,
-                    })
-                    .collect(),
-            },
-            Vec::new(),
-        );
-    };
     let mut providers = Vec::with_capacity(profiles.len());
     let mut local_models = Vec::new();
     for profile in profiles {
-        let (ok, models) = probe_one_profile(&client, vault, profile).await;
+        let (ok, models) = probe_one_profile(vault, profile).await;
         if ok && profile.is_local && !models.is_empty() {
             local_models.push((profile.id.clone(), models));
         }
@@ -229,7 +211,6 @@ async fn probe_profiles_and_models(
 }
 
 async fn probe_one_profile(
-    client: &reqwest::Client,
     vault: &Arc<dyn ferripost_db::vault::SecretVault>,
     profile: &ferripost_ai::providers::AiProfile,
 ) -> (bool, Vec<String>) {
@@ -243,6 +224,9 @@ async fn probe_one_profile(
         return (false, Vec::new());
     }
     let url = format!("{}/models", base.as_str().trim_end_matches('/'));
+    let Ok(client) = ferripost_ai::providers::ai_http_client(&url, PROBE_TIMEOUT) else {
+        return (false, Vec::new());
+    };
     let mut request = client.get(&url).header("Accept", "application/json");
     if !profile.is_local {
         // A remote profile without its stored key cannot answer honestly.

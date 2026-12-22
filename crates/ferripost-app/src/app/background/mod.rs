@@ -1,8 +1,8 @@
 //! Live Tokio background stages (Wave 5D, Review 4 fixes): the real engines
 //! behind the four canonical [`BackgroundStageId`]s — `Network` (IMAP sync +
 //! folder discovery + op-queue drain + body backfill + event-driven outbox
-//! over the Wave 5A wire clients), `Ai` (the sorting queue and the search
-//! for mail without an answer),
+//! over the Wave 5A wire clients), `Ai` (the sorting queue, the search for mail
+//! without an answer and the index for the search by meaning),
 //! `Calendar` (reminder ticks + CalDAV sync through the lock-gated
 //! notification sink) and `Updates` (bounded, policy-gated release check
 //! surfacing `AppEvent::UpdateAvailable`).
@@ -34,6 +34,7 @@ mod calendar;
 pub(crate) mod network;
 pub(crate) mod notify;
 pub(crate) mod outbox;
+pub(crate) mod search_index;
 pub(crate) mod updates;
 
 pub use network::{build_smtp_config, resolve_imap_config};
@@ -233,6 +234,17 @@ pub fn live_stages(
                         });
                     }
                     BackgroundStageId::Ai => {
+                        let index_services = Arc::clone(&services);
+                        let index_cancel = cancel.clone();
+                        handle.spawn(async move {
+                            supervise_stage(
+                                "search index",
+                                index_services,
+                                index_cancel,
+                                search_index::run_search_index_loop,
+                            )
+                            .await;
+                        });
                         handle.spawn(async move {
                             supervise_stage("ai", services, cancel, ai::run_ai_loop).await;
                         });

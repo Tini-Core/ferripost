@@ -19,8 +19,9 @@ pub(crate) use accounts_page::{grouped, short_time};
 pub(crate) use caldav::{CalDavInput, CalDavRequest};
 pub use events::{
     AddressBookView, AiProfileView, BenchmarkRowView, CalAccountCardView, CalItemView,
-    DiagnosticsSnapshot, DraftRulePreview, KeyAction, OwnPgpKeyView, PeerPgpKeyView, RuleItemView,
-    SettingsAction, SmimeCertView, TaskModelAssignments, VtodoCalendarChoice, WritingStyleView,
+    DiagnosticsSnapshot, DraftRulePreview, KeyAction, ModelState, OwnPgpKeyView, PeerPgpKeyView,
+    RuleItemView, SearchModelView, SettingsAction, SmimeCertView, TaskModelAssignments,
+    VtodoCalendarChoice, WritingStyleView,
 };
 pub mod ferris_page;
 pub mod mail_calendar_pages;
@@ -87,6 +88,7 @@ pub struct SettingsView {
     pub(crate) writing_styles: std::collections::HashMap<u64, WritingStyleView>,
     pub(crate) ai_profiles: Vec<AiProfileView>,
     pub(crate) task_models: TaskModelAssignments,
+    pub(crate) search_model: SearchModelView,
     pub(crate) apple_available: bool,
     pub(crate) rules: Vec<RuleItemView>,
     pub(crate) rule_prompt: String,
@@ -193,6 +195,7 @@ impl SettingsView {
             writing_styles: std::collections::HashMap::new(),
             ai_profiles: Vec::new(),
             task_models: TaskModelAssignments::default(),
+            search_model: SearchModelView::default(),
             apple_available: false,
             rules: Vec::new(),
             rule_prompt: String::new(),
