@@ -252,6 +252,8 @@ mod tests {
             assert!(stored.draft == draft());
             assert_eq!(stored.answers.as_deref(), Some("thread-1"));
             assert!(stored.addressed);
+            let record = repos::get_draft(tx, "new")?.expect("draft");
+            assert_eq!(answers(&record).as_deref(), Some("thread-1"));
 
             let mut other = draft();
             other.attachments.pop();
@@ -259,6 +261,8 @@ mod tests {
             save(tx, "new", &other, None, 3)?;
             assert_eq!(changed_at(tx), 3);
             assert!(load(tx, "new")?.expect("stored").draft == other);
+            let record = repos::get_draft(tx, "new")?.expect("draft");
+            assert_eq!(answers(&record), None);
             Ok::<_, DbError>(())
         })
         .expect("stored");

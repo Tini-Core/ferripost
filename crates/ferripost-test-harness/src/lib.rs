@@ -69,12 +69,12 @@ pub trait LlmServer: LoopbackServer {}
 mod tests {
     use super::*;
     #[test]
-    fn all_58_migrations_support_fts_and_vector_search() -> ferripost_db::Result<()> {
+    fn all_migrations_support_fts_and_vector_search() -> ferripost_db::Result<()> {
         let mut db = TestDb::open_in_memory()?;
         assert_eq!(
             db.conn
                 .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?,
-            58
+            ferripost_db::LATEST_VERSION
         );
         let account = db.seed_account("synthetic")?;
         let folder = db.seed_folder(account, "INBOX")?;
