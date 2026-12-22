@@ -414,6 +414,57 @@ fn parse_auth_results(tokens: &[AuthToken]) -> (Option<String>, Vec<AuthClause>)
     (authserv_id, clauses)
 }
 
+/// Results the receiving server recorded, as written in the headers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReceivedChecks {
+    /// Lowercase result words such as `pass` or `softfail`.
+    pub spf: Option<String>,
+    pub dkim: Option<String>,
+    pub dmarc: Option<String>,
+    /// `X-Spam-Flag` or `X-Spam-Status` says yes.
+    pub spam_flag: bool,
+}
+
+/// Reads SPF, DKIM and DMARC from the topmost `Authentication-Results` header
+/// and the spam filter's verdict. These are hints for warnings; decisions that
+/// need a verified sender use [`is_sender_domain_verified`].
+pub fn received_checks(raw_headers: &str) -> ReceivedChecks {
+    let fields = parse_header_fields(raw_headers);
+    let mut checks = ReceivedChecks {
+        spam_flag: fields.iter().any(|field| {
+            let name = field.name.to_ascii_lowercase();
+            let value = field.value.to_ascii_lowercase();
+            matches!(name.as_str(), "x-spam-flag" | "x-spam-status")
+                && value
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .next()
+                    .is_some_and(|word| word == "yes")
+        }),
+        ..ReceivedChecks::default()
+    };
+    let Some(results) = fields
+        .iter()
+        .find(|field| field.name.eq_ignore_ascii_case("authentication-results"))
+    else {
+        return checks;
+    };
+    let (tokens, _) = tokenize_auth_results(&results.value);
+    let (_, clauses) = parse_auth_results(&tokens);
+    for clause in clauses {
+        let slot = match clause.method.as_str() {
+            "spf" => &mut checks.spf,
+            "dkim" => &mut checks.dkim,
+            "dmarc" => &mut checks.dmarc,
+            _ => continue,
+        };
+        // Several DKIM signatures: one that passes is enough.
+        if slot.is_none() || clause.result == "pass" {
+            *slot = Some(clause.result);
+        }
+    }
+    checks
+}
+
 /// Was the From domain of this message authenticated by the receiving
 /// server?
 ///

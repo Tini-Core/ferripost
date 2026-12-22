@@ -35,6 +35,8 @@ pub enum MessageBoxEvent {
     AttachmentOpen(i64),
     /// An attachment Save/Retry button was clicked.
     AttachmentSave(i64),
+    /// "Move to junk" was chosen on the security banner.
+    MoveToJunk,
 }
 
 impl gpui::EventEmitter<MessageBoxEvent> for MessageBox {}
@@ -73,6 +75,8 @@ pub struct MessageData {
     pub attachments: Vec<AttachmentInfo>,
     pub encryption: Option<EncryptionInfo>,
     pub threat: Option<ThreatAssessment>,
+    /// The message lies in the inbox (the banner offers "Move to junk").
+    pub in_inbox: bool,
     pub details: Option<MessageDetails>,
     pub remote_images_allowed: bool,
     pub sender_domain_verified: bool,
@@ -99,6 +103,7 @@ impl Default for MessageData {
             attachments: Vec::new(),
             encryption: None,
             threat: None,
+            in_inbox: false,
             details: None,
             remote_images_allowed: false,
             sender_domain_verified: false,
@@ -162,7 +167,8 @@ impl MessageBox {
                 cx,
             )
         });
-        let banner = cx.new(|cx| MailSecurityBanner::new(env.clone(), data.threat.clone(), cx));
+        let banner = cx
+            .new(|cx| MailSecurityBanner::new(env.clone(), data.threat.clone(), data.in_inbox, cx));
         let (html_frame, text_body, quoted_body) = match &data.body_html {
             Some(html) => {
                 let (visible, quoted) = split_html_quote(html);
@@ -223,6 +229,14 @@ impl MessageBox {
     /// after construction, once the entity exists.
     pub fn wire_events(&mut self, cx: &mut Context<Self>) {
         let weak = cx.weak_entity();
+        {
+            let weak = weak.clone();
+            self.banner.update(cx, |banner, _| {
+                banner.set_on_move_to_junk(move |_, cx| {
+                    let _ = weak.update(cx, |_, cx| cx.emit(MessageBoxEvent::MoveToJunk));
+                });
+            });
+        }
         if let Some(frame) = &self.html_frame {
             let weak_link = weak.clone();
             let weak_allow = weak.clone();

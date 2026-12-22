@@ -329,9 +329,9 @@ fn recipients_for_search(to_json: Option<&str>, cc_json: Option<&str>) -> String
         .join(" ")
 }
 
-/// Minimal HTML-to-text for search indexing (strips tags, collapses
-/// whitespace). Not a sanitizer — rendering sanitizes separately.
-fn html_to_text(html: &str) -> String {
+/// Minimal HTML-to-text for search indexing and prompts (strips tags,
+/// collapses whitespace). Not a sanitizer — rendering sanitizes separately.
+pub fn html_to_text(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut in_tag = false;
     for c in html.chars() {

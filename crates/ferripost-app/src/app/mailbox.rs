@@ -279,7 +279,14 @@ impl Shell {
                             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                         )
                         .optional()?;
-                    hydrated.push((row, attachments, header_row, meta));
+                    let threat = ferripost_security::threat_assessment(conn, row.id)?;
+                    let in_inbox = conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id
+                                       WHERE m.id = ?1 AND f.special_use = '\\Inbox')",
+                        [row.id],
+                        |r| r.get(0),
+                    )?;
+                    hydrated.push((row, attachments, header_row, meta, threat, in_inbox));
                 }
                 let suggestion = repos::get_thread_task_suggestion(conn, &key_for_read)?;
                 let has_saved_draft = repos::get_draft(conn, &key_for_read)?
@@ -304,7 +311,7 @@ impl Shell {
                 let text_scale = shell.state.read(cx).text_scale;
                 let messages = rows
                     .into_iter()
-                    .map(|(row, attachments, header_row, meta)| {
+                    .map(|(row, attachments, header_row, meta, threat, in_inbox)| {
                         let to: Vec<Recipient> = row.to.into_iter().map(recipient).collect();
                         let cc: Vec<Recipient> = row.cc.into_iter().map(recipient).collect();
                         let reply_to: Vec<Recipient> =
@@ -351,6 +358,8 @@ impl Shell {
                             strip_tracking,
                             overlay_active,
                             text_scale,
+                            threat,
+                            in_inbox,
                             ..Default::default()
                         }
                     })
@@ -678,6 +687,11 @@ impl Shell {
                     });
                     if let Some(selected) = shell.inbox_list.read(cx).selected_key.clone() {
                         shell.open_thread(selected, cx);
+                    }
+                }
+                EmailSheetEvent::Message(_, MessageBoxEvent::MoveToJunk) => {
+                    if let Some(selected) = shell.inbox_list.read(cx).selected_key.clone() {
+                        shell.spam_thread(&selected, cx);
                     }
                 }
                 EmailSheetEvent::NotSpam => {

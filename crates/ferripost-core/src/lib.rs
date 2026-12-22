@@ -6,6 +6,7 @@ mod diagnostics;
 mod domain;
 pub mod i18n;
 mod link_check;
+pub mod mail_request;
 mod network_connections;
 mod org;
 mod priority_gate;

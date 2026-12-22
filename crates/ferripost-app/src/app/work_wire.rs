@@ -478,8 +478,13 @@ impl Shell {
                 .map(|dt| dt.with_timezone(&chrono::Local).date_naive() == today)
                 .unwrap_or(false)
         });
+        let threat = self
+            .services
+            .db()
+            .read_err(|conn| ferripost_security::threat_assessment(conn, id));
         let mut source = crate::reader::MessageData {
             id,
+            threat: threat.ok().flatten(),
             from_name,
             from_addr,
             date,
@@ -779,6 +784,12 @@ impl Shell {
                 Some(tk),
                 Some(crate::reader::MessageData {
                     id,
+                    threat: self
+                        .services
+                        .db()
+                        .read_err(|conn| ferripost_security::threat_assessment(conn, id))
+                        .ok()
+                        .flatten(),
                     from_name,
                     from_addr,
                     date,
