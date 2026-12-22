@@ -4,6 +4,7 @@ mod engine;
 mod found;
 mod fts;
 mod fuzzy_sender;
+mod operators;
 mod query;
 mod ranking;
 mod searchable;
@@ -15,16 +16,18 @@ mod probe;
 mod test_util;
 
 // The app and indexer share a single object-safe contract.
-pub use engine::{DegradationEvent, HybridSearchEngine, SearchDiagnostics, search_with_conn};
+pub use engine::{
+    DegradationEvent, HybridSearchEngine, SearchCaches, SearchDiagnostics, SearchStop, StopSignal,
+    search_with_conn,
+};
 pub use ferripost_core::{HybridSearchQuery, SearchHit, SearchService};
 pub use found::{FoundMail, describe_hits};
-pub use fuzzy_sender::SenderIndexCache;
 pub use query::{
     build_fts_match, fold_for_search, fts_terms, query_terms, quote_fts5, short_terms,
 };
+pub use vector::{EMBEDDING_DIMENSIONS, NoopEmbedder, QueryEmbedder, encode_vector};
 #[cfg(any(test, feature = "test-util"))]
-pub use vector::MockEmbedder;
-pub use vector::{EMBEDDING_DIMENSIONS, NoopEmbedder, QueryEmbedder};
+pub use vector::{MockEmbedder, outline_place};
 
 use ferripost_core::AppError;
 

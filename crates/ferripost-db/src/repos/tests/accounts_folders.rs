@@ -102,13 +102,9 @@ fn delete_account_cleans_fts_vectors_and_embedding_state() {
         },
     )
     .expect("store body");
-    let mut bytes = Vec::with_capacity(768 * 4);
-    for i in 0..768u32 {
-        bytes.extend_from_slice(&(i as f32).to_le_bytes());
-    }
     db.execute(
-        "INSERT INTO message_vecs (rowid, embedding) VALUES (?1, ?2)",
-        params![mid, bytes],
+        "INSERT INTO message_vectors (message_id, vector) VALUES (?1, zeroblob(768))",
+        params![mid],
     )
     .expect("insert vector");
 
@@ -159,26 +155,25 @@ fn delete_account_cleans_fts_vectors_and_embedding_state() {
         "deleted account mail must be unsearchable in FTS5"
     );
 
-    let fts_orphans: i64 = db
-        .query_row(
-            "SELECT count(*) FROM messages_fts WHERE rowid = ?1",
-            params![mid],
-            |r| r.get(0),
-        )
-        .expect("fts orphans");
-    assert_eq!(fts_orphans, 0);
+    for table in ["messages_fts", "message_words"] {
+        let orphans: i64 = db
+            .query_row(
+                &format!("SELECT count(*) FROM {table} WHERE rowid = ?1"),
+                params![mid],
+                |r| r.get(0),
+            )
+            .expect("fts orphans");
+        assert_eq!(orphans, 0, "{table}");
+    }
 
     let vec_orphans: i64 = db
         .query_row(
-            "SELECT count(*) FROM message_vecs WHERE rowid = ?1",
+            "SELECT count(*) FROM message_vectors WHERE message_id = ?1",
             params![mid],
             |r| r.get(0),
         )
         .expect("vec orphans");
-    assert_eq!(
-        vec_orphans, 0,
-        "deleted account mail must leave no vec0 rows"
-    );
+    assert_eq!(vec_orphans, 0, "deleted account mail must leave no vectors");
 
     let state_orphans: i64 = db
         .query_row(

@@ -323,6 +323,12 @@ fn thread_task_suggestion_accept_and_dismiss_roundtrip() {
     assert_eq!(s1.label, "Send Q4 invoice");
     assert_eq!(s1.due.as_deref(), Some("2026-12-31"));
     assert!(!s1.accepted);
+    let open = |db: &rusqlite::Connection, limit| -> Vec<String> {
+        let open = open_task_suggestions(db, 0, limit).expect("open suggestions");
+        open.into_iter().map(|open| open.task.label).collect()
+    };
+    assert_eq!(open(&db, 50).len(), 2);
+    assert_eq!(open(&db, 1).len(), 1);
 
     // The same mail to somebody else suggests nothing.
     db.execute(

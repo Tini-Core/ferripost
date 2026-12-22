@@ -146,6 +146,23 @@ impl AiQueue {
             .map_err(AppError::from)
     }
 
+    /// Whether a job is due now.
+    pub fn has_work(&self, now: i64) -> Result<bool, AppError> {
+        if now < self.breaker().paused_until {
+            return Ok(false);
+        }
+        self.db
+            .read(|conn| {
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM ai_jobs WHERE status = 'pending'
+                     AND (next_attempt_at IS NULL OR next_attempt_at <= ?1))",
+                    [now],
+                    |row| row.get(0),
+                )
+            })
+            .map_err(|_| AppError::Unavailable)
+    }
+
     /// Runs the next job that is due. `None` means that there is nothing to
     /// do right now.
     pub async fn run_next(
@@ -204,7 +221,8 @@ impl AiQueue {
         };
         self.db
             .write_err::<_, DbError>(|tx| finish_ai_job(tx, job.id, result))?;
-        if job.kind == AiJobKind::Triage && report.annotated {
+        let old = job.requested && !self.is_recent(job.message_id, now)?;
+        if job.kind == AiJobKind::Triage && report.annotated && !old {
             // The sorting is stored. A failing rule must not repeat it.
             match self.after_triage(job.message_id, cancel).await {
                 Ok(moved) => {
@@ -215,6 +233,21 @@ impl AiQueue {
             }
         }
         Ok(Some(report))
+    }
+
+    /// A scan reads old mail only for its tasks: rules and the spam filter are
+    /// for mail that would have been sorted anyway.
+    fn is_recent(&self, message_id: i64, now: i64) -> Result<bool, AppError> {
+        self.db
+            .read(|conn| {
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM messages
+                     WHERE id = ?1 AND coalesce(date, internal_date) >= ?2)",
+                    [message_id, now - WINDOW_MS],
+                    |row| row.get(0),
+                )
+            })
+            .map_err(|_| AppError::Unavailable)
     }
 
     /// The wait after an outage; several in a row pause the whole queue.
@@ -229,11 +262,15 @@ impl AiQueue {
         wait
     }
 
-    async fn run_triage(
+    /// Whether a model is there that can sort mail.
+    pub async fn has_model(&self, cancel: &CancellationToken) -> Result<bool, AppError> {
+        Ok(self.triage_engine(cancel).await?.is_some())
+    }
+
+    async fn triage_engine(
         &self,
-        job: &AiJobRecord,
         cancel: &CancellationToken,
-    ) -> Result<Done, AppError> {
+    ) -> Result<Option<TriageEngine>, AppError> {
         let resolve =
             || TriageEngine::resolve(&self.registry, self.apple.as_ref(), Lane::Background);
         let mut engine = resolve()?;
@@ -248,7 +285,15 @@ impl AiQueue {
         if engine.is_none() {
             engine = self.apple_for_now().await?;
         }
-        let Some(engine) = engine else {
+        Ok(engine)
+    }
+
+    async fn run_triage(
+        &self,
+        job: &AiJobRecord,
+        cancel: &CancellationToken,
+    ) -> Result<Done, AppError> {
+        let Some(engine) = self.triage_engine(cancel).await? else {
             return Ok(Done::NoModel);
         };
         Ok(

@@ -9,7 +9,7 @@ macro_rules! sql {
 }
 
 // The array position plus one is the schema version. Only append migrations.
-const MIGRATIONS: [&str; 59] = [
+const MIGRATIONS: [&str; 60] = [
     sql!("001_init.sql"),
     sql!("002_list_unsubscribe.sql"),
     sql!("003_tasks.sql"),
@@ -69,6 +69,7 @@ const MIGRATIONS: [&str; 59] = [
     sql!("057_local_ollama_defaults.sql"),
     sql!("058_contact_stats_triggers.sql"),
     sql!("059_whole_drafts.sql"),
+    sql!("060_faster_search.sql"),
 ];
 
 /// The version of a database that has every migration.

@@ -2,7 +2,7 @@
 //! similar vector is found without sharing a word.
 //!
 //! [`SearchModel`] runs multilingual-e5-base on this device, [`ModelFiles`]
-//! fetches it once, and [`EmbeddingIndexer`] keeps `message_vecs` up to date.
+//! fetches it once, and [`EmbeddingIndexer`] keeps `message_vectors` up to date.
 
 mod files;
 mod indexer;

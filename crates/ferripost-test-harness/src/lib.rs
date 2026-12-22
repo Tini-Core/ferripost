@@ -47,10 +47,12 @@ impl TestDb {
             ],
             |row| row.get(0).map(MessageId),
         )?;
-        tx.execute(
-            "INSERT INTO messages_fts(rowid,subject) VALUES(?1,?2)",
-            params![id.0, subject],
-        )?;
+        for table in ["message_words", "messages_fts"] {
+            tx.execute(
+                &format!("INSERT INTO {table}(rowid,subject) VALUES(?1,?2)"),
+                params![id.0, subject],
+            )?;
+        }
         tx.commit()?;
         Ok(id)
     }
@@ -85,17 +87,6 @@ mod tests {
             |r| r.get(0),
         )?;
         assert_eq!(hit, message.0.get());
-        let embedding = vec![0_u8; 768 * size_of::<f32>()];
-        db.conn.execute(
-            "INSERT INTO message_vecs(rowid,embedding) VALUES(?1,?2)",
-            params![message.0, embedding],
-        )?;
-        let nearest: i64 = db.conn.query_row(
-            "SELECT rowid FROM message_vecs WHERE embedding MATCH ?1 AND k=1",
-            [&embedding],
-            |r| r.get(0),
-        )?;
-        assert_eq!(nearest, hit);
         Ok(())
     }
 }

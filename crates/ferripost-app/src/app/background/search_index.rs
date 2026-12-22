@@ -11,6 +11,7 @@ use ferripost_ai::embeddings::{
 };
 use ferripost_core::{AppError, AppEvent};
 use tokio::sync::Notify;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::super::services::LiveAppServices;
@@ -19,8 +20,6 @@ use crate::settings_ui::{ModelState, SearchModelView};
 /// Showing and fetching mail come first after the start.
 const FIRST_RUN: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_secs(60);
-/// On battery the index is not worth hurrying for.
-const BATTERY_PAUSE: Duration = Duration::from_secs(2);
 /// A download that failed is tried again, less and less often.
 const FIRST_RETRY: Duration = Duration::from_secs(60);
 const LAST_RETRY: Duration = Duration::from_secs(3_600);
@@ -121,16 +120,22 @@ pub(crate) async fn fill_index<E: Embedder>(
 ) -> Result<(), AppError> {
     let indexer = EmbeddingIndexer::new(services.db().clone(), embedder);
     let mut batches = 0;
-    while !cancel.is_cancelled() && indexer.run_batch().await? > 0 {
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = services.index_pace.wait_for_pause() => {}
+        }
+        let started = Instant::now();
+        if indexer.run_batch().await? == 0 {
+            break;
+        }
         batches += 1;
         if batches % BATCHES_PER_NOTICE == 0 {
             services.events().publish(AppEvent::SearchIndexChanged);
         }
-        if ferripost_macos::power::on_battery() {
-            tokio::select! {
-                _ = cancel.cancelled() => return Ok(()),
-                _ = tokio::time::sleep(BATTERY_PAUSE) => {}
-            }
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = services.index_pace.rest(started.elapsed()) => {}
         }
     }
     if batches > 0 {

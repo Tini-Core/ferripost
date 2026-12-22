@@ -49,9 +49,15 @@ Use the workspace libraries and native frameworks for cryptography, TLS, MIME, X
 
 ## Storage and policy
 
-Use one shared `DbHandle` per file. `read` borrows one of two read-only WAL connections. `write` serializes a transaction, commits on success and rolls back on error. Keep callbacks synchronous, bounded and non-recursive. Bind every SQL value. Disk opens require `Zeroizing<[u8; 32]>`. The driver uses a scrubbed raw-hex buffer with `sqlite3_key_v2` and `cipher_compatibility=4`. No plaintext fallback. The vault contract distinguishes absent entries from failures. `MemoryVault` is for fixtures only.
+Use one shared `DbHandle` per file. `read` borrows whichever of two read-only WAL connections is free. `write` serializes a transaction, commits on success and rolls back on error. Keep callbacks synchronous, bounded and non-recursive. Bind every SQL value. Disk opens require `Zeroizing<[u8; 32]>`. The driver uses a scrubbed raw-hex buffer with `sqlite3_key_v2` and `cipher_compatibility=4`. No plaintext fallback. The vault contract distinguishes absent entries from failures. `MemoryVault` is for fixtures only.
 
-[Migrations](ferripost-db/src/migrate.rs) embed 001–057 SQL in index order from `crates/ferripost-db/migrations/`. Append only. Reject downgrades before WAL setup. Existing versioned databases get an encrypted, reopened and verified `.bak-vN` via `VACUUM INTO` before upgrades. Foreign key enforcement pauses for table rebuilds. Each transaction checks foreign keys before advancing `user_version`. Backups currently remain per source version.
+[Migrations](ferripost-db/src/migrate.rs) embed 001–060 SQL in index order from `crates/ferripost-db/migrations/`. Append only. Reject downgrades before WAL setup. Existing versioned databases get an encrypted, reopened and verified `.bak-vN` via `VACUUM INTO` before upgrades. Foreign key enforcement pauses for table rebuilds. Each transaction checks foreign keys before advancing `user_version`. Backups currently remain per source version.
+
+Search uses `message_words` (whole words and their beginnings), `messages_fts` (three-letter pieces, for parts of words) and `message_vectors` (meaning, one byte per number). Both text indexes are contentless. The meaning search keeps a one-bit outline of every vector in memory, picks about 1,000 mails with it and compares only their stored vectors. Searches carrying an operator, quotes or an exclusion use words only.
+
+Background AI asks [`Pace`](ferripost-app/src/app/background/pace.rs) before and after each piece of work, so it stays out of the user's way. Jobs with `ai_jobs.requested = 1` come from "Scan for tasks", run without pauses, and never apply rules or the spam filter to mail older than 30 days.
+
+`cargo run --release -p ferripost-ai --example performance -- search 100000` measures the search with made-up mail; `-- ai` measures the search model and the local language model on this computer.
 
 See [organization builds](../docs/ORG-CONFIG.md) for embedded configuration and policy enforcement.
 

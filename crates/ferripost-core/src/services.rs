@@ -18,6 +18,7 @@ pub trait SecurityService: Send + Sync {
     fn is_locked(&self) -> bool;
     fn lock(&self) -> ServiceFuture<'_, ()>;
 }
+#[derive(Clone, Debug)]
 pub struct HybridSearchQuery {
     pub text: String,
     pub account: Option<AccountId>,

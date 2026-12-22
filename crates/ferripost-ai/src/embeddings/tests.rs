@@ -177,9 +177,9 @@ async fn new_and_changed_mail_gets_a_vector() {
     assert_eq!((counts().eligible, counts().indexed), (1, 1));
     let bytes: Vec<u8> = fixture
         .db
-        .read(|conn| conn.query_row("SELECT embedding FROM message_vecs", [], |row| row.get(0)))
+        .read(|conn| conn.query_row("SELECT vector FROM message_vectors", [], |row| row.get(0)))
         .expect("vector");
-    assert_eq!(bytes.len(), EMBEDDING_DIMENSIONS * 4);
+    assert_eq!(bytes.len(), EMBEDDING_DIMENSIONS);
 
     fixture
         .db
@@ -203,11 +203,7 @@ async fn new_and_changed_mail_gets_a_vector() {
 async fn small_batches_with_the_newest_mail_first() {
     let fixture = Fixture::new();
     for day in 0..10 {
-        let id = fixture.seed_message(&format!("Tag {day}"), "Text");
-        let date = |tx: &rusqlite::Connection| {
-            tx.execute("UPDATE messages SET date = ?1 WHERE id = ?2", [day, id])
-        };
-        fixture.db.write(|tx| date(tx)).expect("date");
+        fixture.seed_message(&format!("Tag {day}"), "Text");
     }
     let (done, texts) = index_all(&fixture).await;
     assert_eq!(done, 10);

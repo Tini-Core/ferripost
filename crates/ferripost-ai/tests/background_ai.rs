@@ -14,6 +14,7 @@ use ferripost_ai::providers::ApiStyle;
 use ferripost_ai::providers::registry::{ProfileInput, ProfileRegistry};
 use ferripost_ai::queue::{AiQueue, JobReport};
 use ferripost_ai::resource_gate::Lane;
+use ferripost_ai::task_scan;
 use ferripost_ai::tasks::{
     AiTask, BlockReason, choose_missing_local_models, resolve_decision, resolve_task,
 };
@@ -657,6 +658,33 @@ async fn confirmed_phishing_is_filed_as_spam_only_when_allowed() {
             i64::from(moved)
         );
     }
+}
+
+#[tokio::test]
+async fn a_scan_finds_tasks_in_old_mail_and_leaves_it_where_it_is() {
+    let half_a_year_later = MAIL_DATE + 180 * 24 * 3_600_000;
+    let fixture = Fixture::new(&[FULL_ANSWER]).await;
+    fixture.use_decision_model("clef-flash");
+    fixture.set("security.autoJunk", "1");
+    fixture.execute(
+        "UPDATE messages SET from_name = 'PayPal', from_addr = 'service@paypa1.com',
+           reply_to = '[{\"address\":\"x@elsewhere.example\"}]' WHERE id = 1",
+    );
+    let queue = AiQueue::new(Arc::clone(&fixture.db), Arc::clone(&fixture.registry), None);
+    queue.discover(half_a_year_later).expect("discover");
+    assert!(!queue.has_work(half_a_year_later).expect("work"), "too old");
+    let found = fixture
+        .db
+        .write_err(|tx| task_scan::start(tx, half_a_year_later))
+        .expect("scan");
+    assert_eq!(found, 1);
+    let report = queue
+        .run_next(half_a_year_later, &CancellationToken::new())
+        .await
+        .expect("run")
+        .expect("job");
+    assert!(report.annotated && !report.moved && !report.announce);
+    assert_eq!(fixture.text::<i64>("SELECT count(*) FROM op_queue"), 0);
 }
 
 #[tokio::test]

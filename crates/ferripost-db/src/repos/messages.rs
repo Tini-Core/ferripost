@@ -157,7 +157,10 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// Rebuild the FTS5 row and the `message_embedding_state` content hash from
+/// Everything the search looks through: whole words, and parts of words.
+pub(crate) const FULL_TEXT_TABLES: [&str; 2] = ["message_words", "messages_fts"];
+
+/// Rebuild the full-text rows and the `message_embedding_state` content hash from
 /// the current local snapshot. When the hash is unchanged the existing FTS
 /// row and vector are kept; otherwise the vector is invalidated.
 pub fn refresh_message_search_index(db: &Connection, message_id: i64) -> Result<()> {
@@ -262,27 +265,29 @@ pub fn refresh_message_search_index(db: &Connection, message_id: i64) -> Result<
 
     let unchanged = previous.as_deref() == Some(hash.as_str()) && fts_exists;
     if !unchanged {
-        db.execute(
-            "DELETE FROM messages_fts WHERE rowid = ?1",
-            params![message_id],
-        )?;
-        db.execute(
-            "INSERT INTO messages_fts (rowid, subject, sender, recipients, body)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                message_id,
-                fold_sharp_s(subject.as_deref().unwrap_or("")),
-                fold_sharp_s(&sender),
-                fold_sharp_s(&recipients),
-                fold_sharp_s(&searchable_body),
-            ],
-        )?;
+        let columns = [
+            subject.as_deref().unwrap_or(""),
+            &sender,
+            &recipients,
+            &searchable_body,
+        ]
+        .map(fold_sharp_s);
+        let [subject, sender, recipients, body] = &columns;
+        for table in FULL_TEXT_TABLES {
+            db.prepare_cached(&format!("DELETE FROM {table} WHERE rowid = ?1"))?
+                .execute([message_id])?;
+            db.prepare_cached(&format!(
+                "INSERT INTO {table} (rowid, subject, sender, recipients, body)
+                 VALUES (?1, ?2, ?3, ?4, ?5)"
+            ))?
+            .execute(params![message_id, subject, sender, recipients, body])?;
+        }
     }
 
     if previous.as_deref() != Some(hash.as_str()) {
         // An old vector must not produce wrong hits during the rebuild.
         db.execute(
-            "DELETE FROM message_vecs WHERE rowid = ?1",
+            "DELETE FROM message_vectors WHERE message_id = ?1",
             params![message_id],
         )?;
     }
@@ -688,21 +693,19 @@ pub fn apply_flag_updates(
     Ok(changed.into_iter().collect())
 }
 
-/// Atomically delete messages along with their FTS5, vec0 and embedding-state
-/// entries. Uses `json_each` so large batches never hit the parameter limit.
+/// Atomically delete messages along with their full-text and embedding-state
+/// entries. Vectors go with the message. Uses `json_each` so large batches never hit the parameter limit.
 pub fn delete_messages_by_ids(tx: &Transaction<'_>, ids: &[i64]) -> Result<()> {
     if ids.is_empty() {
         return Ok(());
     }
     let ids_json = serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_string());
-    tx.execute(
-        "DELETE FROM messages_fts WHERE rowid IN (SELECT value FROM json_each(?1))",
-        params![ids_json],
-    )?;
-    tx.execute(
-        "DELETE FROM message_vecs WHERE rowid IN (SELECT value FROM json_each(?1))",
-        params![ids_json],
-    )?;
+    for table in FULL_TEXT_TABLES {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE rowid IN (SELECT value FROM json_each(?1))"),
+            params![ids_json],
+        )?;
+    }
     tx.execute(
         "DELETE FROM message_embedding_state WHERE message_id IN (SELECT value FROM json_each(?1))",
         params![ids_json],

@@ -14,6 +14,8 @@ workspace = true
 ferripost-core.workspace = true
 ferripost-db.workspace = true
 rusqlite.workspace = true
+serde_json.workspace = true
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 tokio.workspace = true
 
 [dev-dependencies]

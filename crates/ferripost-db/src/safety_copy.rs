@@ -19,11 +19,12 @@ use crate::{DbError, DbHandle, DbKey, DbPool, Result, cipher, migrate};
 
 /// Tables that are filled again from the server. Any other table is copied, so
 /// that a new one is safe without a change here.
-const REFETCHED: [&str; 5] = [
+const REFETCHED: [&str; 6] = [
     "message_bodies",
     "message_header_details",
     "message_security",
     "message_embedding_state",
+    "message_vectors",
     "mail_threat_checks",
 ];
 

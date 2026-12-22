@@ -1,16 +1,18 @@
 //! Keeps a vector for every mail that search covers.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use ferripost_core::{AppError, ProtectedMailClass, TargetLocality, is_ai_dispatch_allowed};
 use ferripost_db::DbHandle;
 use ferripost_db::repos::html_to_text;
+use ferripost_search::encode_vector;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{EMBEDDING_MODEL, Embedder, TextKind, Vector};
 use crate::triage::pgp_ai_policy;
 
-/// Small enough that a search in between does not wait for long.
+/// Mails that are read and stored together.
 const BATCH: usize = 8;
 /// Passage body cap (chars) before embedding.
 const MAX_PASSAGE_CHARS: usize = 1200;
@@ -93,12 +95,14 @@ struct Pending {
     content_hash: String,
 }
 
-/// The newest mail first. Encrypted and signed mail counts only where the
-/// user's AI policy allows it.
-fn select_pending(conn: &Connection) -> rusqlite::Result<Vec<Pending>> {
+/// The mail that was stored last comes first, starting below `before`. Encrypted
+/// and signed mail counts only where the user's AI policy allows it.
+fn select_pending(conn: &Connection, before: i64) -> rusqlite::Result<Vec<Pending>> {
     let policy = pgp_ai_policy(conn);
     let allowed = |class| is_ai_dispatch_allowed(policy, class, TargetLocality::Local);
-    // The first condition repeats the partial index of migration 040.
+    // The first condition repeats the partial index of migration 040, which
+    // also gives the order: sorting by date would read all waiting mail again
+    // for each batch.
     let sql = format!(
         "SELECT m.id, m.subject, m.from_name, m.from_addr, b.text_plain, b.html_raw,
                 (SELECT group_concat(coalesce(a.filename, ''), ' ')
@@ -113,12 +117,13 @@ fn select_pending(conn: &Connection) -> rusqlite::Result<Vec<Pending>> {
                 OR s.embedded_hash != s.content_hash
                 OR s.embedding_model IS NULL
                 OR s.embedding_model != '{EMBEDDING_MODEL}')
+           AND s.message_id < ?4
            AND m.body_state = 'full'
            AND f.special_use IN ('\\Inbox', '\\Sent', '\\Archive')
            AND (?1 OR coalesce(sec.encrypted, 0) = 0)
            AND (?2 OR coalesce(sec.encrypted, 0) != 0
                 OR lower(coalesce(sec.signature, '')) IN ('', 'none'))
-         ORDER BY m.date DESC
+         ORDER BY s.message_id DESC
          LIMIT ?3"
     );
     conn.prepare(&sql)?
@@ -126,7 +131,8 @@ fn select_pending(conn: &Connection) -> rusqlite::Result<Vec<Pending>> {
             params![
                 allowed(ProtectedMailClass::Encrypted),
                 allowed(ProtectedMailClass::SignedOnly),
-                BATCH as i64
+                BATCH as i64,
+                before
             ],
             |row| {
                 let text = |index| row.get::<_, Option<String>>(index);
@@ -151,34 +157,34 @@ fn select_pending(conn: &Connection) -> rusqlite::Result<Vec<Pending>> {
         .collect()
 }
 
-/// Little-endian floats, the format of sqlite-vec.
-fn vector_bytes(vector: &Vector) -> Vec<u8> {
-    vector
-        .iter()
-        .flat_map(|value| value.to_le_bytes())
-        .collect()
-}
-
+/// One pass over the mail without a vector, a batch at a time.
 pub struct EmbeddingIndexer<E> {
     db: Arc<DbHandle>,
     embedder: E,
+    /// The pass is done down to this mail.
+    before: AtomicI64,
 }
 
 impl<E: Embedder> EmbeddingIndexer<E> {
     pub fn new(db: Arc<DbHandle>, embedder: E) -> Self {
-        Self { db, embedder }
+        Self {
+            db,
+            embedder,
+            before: AtomicI64::new(i64::MAX),
+        }
     }
 
     /// Adds the next few mails and says how many it looked at. 0 means that the
-    /// index is complete.
+    /// pass is over; mail that arrived in the meantime needs a new one.
     pub async fn run_batch(&self) -> Result<usize, AppError> {
         let batch = self
             .db
-            .read(select_pending)
+            .read(|conn| select_pending(conn, self.before.load(Ordering::Relaxed)))
             .map_err(|_| AppError::Unavailable)?;
-        if batch.is_empty() {
+        let Some(last) = batch.last() else {
             return Ok(0);
-        }
+        };
+        let last = last.id;
         let texts = batch.iter().map(|mail| mail.passage.clone()).collect();
         let vectors = self.embedder.embed(TextKind::Passage, texts).await?;
         if vectors.len() != batch.len() {
@@ -192,6 +198,7 @@ impl<E: Embedder> EmbeddingIndexer<E> {
                 Ok(())
             })
             .map_err(|_| AppError::Unavailable)?;
+        self.before.store(last, Ordering::Relaxed);
         Ok(batch.len())
     }
 }
@@ -215,10 +222,9 @@ fn store(tx: &Connection, mail: &Pending, vector: &Vector) -> rusqlite::Result<(
         )
         .optional()?;
     if marked.is_some() {
-        tx.execute("DELETE FROM message_vecs WHERE rowid = ?1", [mail.id])?;
         tx.execute(
-            "INSERT INTO message_vecs(rowid, embedding) VALUES (?1, ?2)",
-            params![mail.id, vector_bytes(vector)],
+            "INSERT OR REPLACE INTO message_vectors(message_id, vector) VALUES (?1, ?2)",
+            params![mail.id, encode_vector(&vector[..])],
         )?;
     }
     Ok(())

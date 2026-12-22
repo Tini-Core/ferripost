@@ -1,5 +1,6 @@
 //! Runs the search model on a thread of its own.
 
+use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -22,7 +23,48 @@ const UNLOAD_AFTER: Duration = Duration::from_secs(300);
 
 struct Job {
     texts: Vec<String>,
+    /// A search waits for it.
+    urgent: bool,
+    /// The vectors of the first texts.
+    done: Vec<Vector>,
     answer: oneshot::Sender<Result<Vec<Vector>, AppError>>,
+}
+
+/// The jobs in the order they are worked on.
+#[derive(Default)]
+struct Waiting(VecDeque<Job>);
+
+impl Waiting {
+    /// Works on the most urgent job: all of a question, one text of the index.
+    /// So a search waits for one text at most, however long the queue is.
+    fn work(&mut self, mut embed: impl FnMut(&[String]) -> Result<Vec<Vector>, AppError>) {
+        let urgent = self.0.iter().position(|job| job.urgent);
+        let Some(mut job) = self.0.remove(urgent.unwrap_or(0)) else {
+            return;
+        };
+        let rest = job.texts.get(job.done.len()..).unwrap_or_default();
+        let piece = if job.urgent {
+            rest.len()
+        } else {
+            rest.len().min(1)
+        };
+        match embed(&rest[..piece]) {
+            Ok(vectors) if piece > 0 && vectors.is_empty() => {
+                let _ = job.answer.send(Err(AppError::Unavailable));
+            }
+            Ok(vectors) => {
+                job.done.extend(vectors);
+                if job.done.len() < job.texts.len() {
+                    self.0.push_front(job);
+                } else {
+                    let _ = job.answer.send(Ok(job.done));
+                }
+            }
+            Err(error) => {
+                let _ = job.answer.send(Err(error));
+            }
+        }
+    }
 }
 
 /// The search model. It loads with the first text and only from disk.
@@ -46,19 +88,25 @@ impl SearchModel {
     /// Loads the model ahead of a search, so that the first one is quick.
     pub fn warm_up(&self) {
         if self.files.is_cached() {
-            let _ = self.submit(Vec::new());
+            let _ = self.submit(Vec::new(), true);
         }
     }
 
     fn submit(
         &self,
         texts: Vec<String>,
+        urgent: bool,
     ) -> Result<oneshot::Receiver<Result<Vec<Vector>, AppError>>, AppError> {
         if !self.files.is_cached() {
             return Err(AppError::Unavailable);
         }
         let (answer, result) = oneshot::channel();
-        let mut job = Job { texts, answer };
+        let mut job = Job {
+            texts,
+            urgent,
+            done: Vec::new(),
+            answer,
+        };
         let mut worker = self.worker.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(sender) = worker.as_ref() {
             match sender.send(job) {
@@ -85,7 +133,7 @@ impl Embedder for SearchModel {
             .into_iter()
             .map(|text| format!("{}{text}", kind.prefix()))
             .collect();
-        let result = self.submit(texts);
+        let result = self.submit(texts, matches!(kind, TextKind::Query));
         Box::pin(async move { result?.await.map_err(|_| AppError::Unavailable)? })
     }
 }
@@ -105,31 +153,33 @@ impl ferripost_search::QueryEmbedder for SearchModel {
     }
 }
 
-/// Answers one request after the other. The index hands in small batches, so a
-/// search never waits for long.
+/// Works on what is asked until the model is dropped.
 fn work(files: &ModelFiles, jobs: &Receiver<Job>) {
     let mut loaded = None;
+    let mut waiting = Waiting::default();
     loop {
-        let job = if loaded.is_some() {
-            match jobs.recv_timeout(UNLOAD_AFTER) {
-                Ok(job) => job,
+        if waiting.0.is_empty() {
+            let job = if loaded.is_some() {
+                jobs.recv_timeout(UNLOAD_AFTER)
+            } else {
+                jobs.recv().map_err(RecvTimeoutError::from)
+            };
+            match job {
+                Ok(job) => waiting.0.push_back(job),
                 Err(RecvTimeoutError::Timeout) => {
                     loaded = None;
                     continue;
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
             }
-        } else {
-            match jobs.recv() {
-                Ok(job) => job,
-                Err(_) => return,
-            }
-        };
-        let result = run(files, &mut loaded, &job.texts).map_err(|error| {
-            eprintln!("ferripost: the search model failed: {}", error.0);
-            AppError::Unavailable
+        }
+        waiting.0.extend(jobs.try_iter());
+        waiting.work(|texts| {
+            run(files, &mut loaded, texts).map_err(|error| {
+                eprintln!("ferripost: the search model failed: {}", error.0);
+                AppError::Unavailable
+            })
         });
-        let _ = job.answer.send(result);
     }
 }
 
@@ -240,4 +290,62 @@ pub(super) fn mean(states: &[f32], mask: &[i64]) -> Vector {
         sum.iter_mut().for_each(|value| *value /= length);
     }
     sum
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(
+        texts: &[&str],
+        urgent: bool,
+    ) -> (Job, oneshot::Receiver<Result<Vec<Vector>, AppError>>) {
+        let (answer, result) = oneshot::channel();
+        let job = Job {
+            texts: texts.iter().map(|text| (*text).to_owned()).collect(),
+            urgent,
+            done: Vec::new(),
+            answer,
+        };
+        (job, result)
+    }
+
+    #[test]
+    fn a_search_waits_for_one_text_of_the_index_at_most() {
+        let mut waiting = Waiting::default();
+        let mut order = Vec::new();
+        let mut step = |waiting: &mut Waiting| {
+            waiting.work(|texts| {
+                order.push(texts.join("+"));
+                Ok(texts
+                    .iter()
+                    .map(|_| Box::new([0.0; EMBEDDING_DIMENSIONS]))
+                    .collect())
+            });
+        };
+        let (index, mut indexed) = job(&["a", "b", "c"], false);
+        waiting.0.push_back(index);
+        step(&mut waiting);
+        let (question, mut answered) = job(&["question"], true);
+        waiting.0.push_back(question);
+        step(&mut waiting);
+        assert!(answered.try_recv().is_ok_and(|answer| answer.is_ok()));
+        assert!(indexed.try_recv().is_err(), "the index goes on after it");
+        step(&mut waiting);
+        step(&mut waiting);
+        let vectors = indexed.try_recv().expect("answer").expect("vectors");
+        assert_eq!(vectors.len(), 3);
+        assert_eq!(order, ["a", "question", "b", "c"]);
+    }
+
+    #[test]
+    fn a_failure_ends_only_its_own_job() {
+        let mut waiting = Waiting::default();
+        let (first, mut failed) = job(&["a", "b"], false);
+        let (second, _result) = job(&["c"], false);
+        waiting.0.extend([first, second]);
+        waiting.work(|_| Err(AppError::Unavailable));
+        assert!(failed.try_recv().is_ok_and(|answer| answer.is_err()));
+        assert_eq!(waiting.0.len(), 1);
+    }
 }

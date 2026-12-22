@@ -256,6 +256,8 @@ pub struct AiJobRecord {
     pub attempts: i64,
     pub next_attempt_at: Option<i64>,
     pub last_error: Option<String>,
+    /// Part of a scan that the user asked for, not of the sorting of new mail.
+    pub requested: bool,
 }
 
 fn row_to_ai_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiJobRecord> {
@@ -273,6 +275,7 @@ fn row_to_ai_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiJobRecord> {
         attempts: row.get("attempts")?,
         next_attempt_at: row.get("next_attempt_at")?,
         last_error: row.get("last_error")?,
+        requested: row.get("requested")?,
     })
 }
 
@@ -305,10 +308,10 @@ pub fn enqueue_ai_job(db: &Connection, message_id: i64, kind: AiJobKind) -> Resu
 pub fn claim_next_ai_job(db: &Connection, now: i64) -> Result<Option<AiJobRecord>> {
     let job: Option<AiJobRecord> = db
         .query_row(
-            "SELECT id, message_id, kind, status, attempts, next_attempt_at, last_error
+            "SELECT id, message_id, kind, status, attempts, next_attempt_at, last_error, requested
              FROM ai_jobs
              WHERE status = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?1)
-             ORDER BY (kind = 'events'), id
+             ORDER BY (kind = 'events'), requested, id
              LIMIT 1",
             params![now],
             row_to_ai_job,

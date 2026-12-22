@@ -14,6 +14,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+use super::messages::FULL_TEXT_TABLES;
 use crate::Result;
 
 fn now_ms() -> i64 {
@@ -220,22 +221,20 @@ pub fn update_sync_cursors(db: &Connection, id: i64, cursors: &SyncCursors) -> R
     Ok(changed > 0)
 }
 
-/// Remove FTS5 / vec0 / embedding-state rows whose message no longer exists.
+/// Remove full-text and embedding-state rows whose message no longer exists.
 /// Virtual tables do not cascade via foreign keys, so this runs explicitly
 /// after message deletes.
 pub fn cleanup_search_orphans(db: &Connection) -> Result<()> {
-    db.execute(
-        "DELETE FROM messages_fts WHERE rowid IN (
-           SELECT ft.rowid FROM messages_fts ft
-           LEFT JOIN messages m ON m.id = ft.rowid WHERE m.id IS NULL)",
-        [],
-    )?;
-    db.execute(
-        "DELETE FROM message_vecs WHERE rowid IN (
-           SELECT v.rowid FROM message_vecs v
-           LEFT JOIN messages m ON m.id = v.rowid WHERE m.id IS NULL)",
-        [],
-    )?;
+    for table in FULL_TEXT_TABLES {
+        db.execute(
+            &format!(
+                "DELETE FROM {table} WHERE rowid IN (
+                   SELECT ft.rowid FROM {table} ft
+                   LEFT JOIN messages m ON m.id = ft.rowid WHERE m.id IS NULL)"
+            ),
+            [],
+        )?;
+    }
     db.execute(
         "DELETE FROM message_embedding_state WHERE message_id IN (
            SELECT s.message_id FROM message_embedding_state s

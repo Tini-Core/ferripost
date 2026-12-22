@@ -518,6 +518,9 @@ impl Shell {
         )
         .with_target_locality(locality)
         .with_embedder(std::sync::Arc::clone(self.services.search_index.model()) as _)
+        .with_search_caches(std::sync::Arc::clone(
+            self.services.search_engine().caches(),
+        ))
         .with_history(history);
         let seq = view.read(cx).store().ask_seq();
         let chat_id = seq.to_string();

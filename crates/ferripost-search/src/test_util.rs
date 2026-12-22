@@ -63,32 +63,31 @@ pub fn seed_message(
         from_name.unwrap_or(""),
         from_addr.unwrap_or("")
     ));
-    conn.execute(
-        "INSERT INTO messages_fts(rowid,subject,sender,recipients,body) VALUES(?1,?2,?3,'',?4)",
-        params![
-            id.0.get(),
-            fold_index(subject),
-            sender.trim(),
-            fold_index(body)
-        ],
-    )?;
+    for table in ["message_words", "messages_fts"] {
+        conn.execute(
+            &format!(
+                "INSERT INTO {table}(rowid,subject,sender,recipients,body) VALUES(?1,?2,?3,'',?4)"
+            ),
+            params![
+                id.0.get(),
+                fold_index(subject),
+                sender.trim(),
+                fold_index(body)
+            ],
+        )?;
+    }
     Ok(id)
 }
 
-/// Seed a 768-dimensional vector for a message (little-endian f32 bytes,
-/// exactly what `vector_candidates` binds for the KNN query).
+/// Seed the vector of a message in its stored form.
 pub fn seed_vector(
     conn: &Connection,
     message: MessageId,
     embedding: &[f32; 768],
 ) -> Result<(), rusqlite::Error> {
-    let mut bytes = Vec::with_capacity(768 * 4);
-    for value in embedding {
-        bytes.extend_from_slice(&value.to_le_bytes());
-    }
     conn.execute(
-        "INSERT INTO message_vecs(rowid,embedding) VALUES(?1,?2)",
-        params![message.0.get(), bytes],
+        "INSERT INTO message_vectors(message_id, vector) VALUES(?1, ?2)",
+        params![message.0.get(), crate::encode_vector(embedding)],
     )?;
     Ok(())
 }
