@@ -2,6 +2,7 @@
 //! toggle, Today/Prev/Next buttons, formatted date range, New Event CTA) plus
 //! switching between `TimeGrid`, `MonthGrid` and `DeclinedList`.
 
+use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
@@ -666,12 +667,11 @@ impl CalendarSheet {
             .child(
                 div()
                     .debug_selector(|| "cal-title".into())
-                    .min_w(px(0.))
-                    .one_line()
+                    .min_w_0()
                     .fs_lg()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(p.text))
-                    .child(title),
+                    .child(one_line(title)),
             )
             .when(state.mode == CalendarViewMode::Week, |el| {
                 el.child(

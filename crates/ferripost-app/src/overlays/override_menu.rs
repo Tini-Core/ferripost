@@ -1,5 +1,6 @@
 //! Category override menu for the selected thread.
 
+use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use gpui::{
     Context, FocusHandle, IntoElement, Render, SharedString, Window, div, prelude::*, px, rgb,
@@ -9,6 +10,7 @@ use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, t};
 
 use crate::keyboard::EscapeCascade;
+use crate::overlays::card::{card, footer, group_label, option_row, scrim};
 use crate::theme::{Mode, Palette, Theme};
 use crate::ui_kit::Look;
 
@@ -181,132 +183,61 @@ impl OverrideMenu {
 
 impl Render for OverrideMenu {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette();
-        let radius = crate::chrome::card_radius(self.theme);
-        let control = crate::chrome::control_radius(self.theme);
-
-        let mut card = div()
-            .id("override-card")
+        let look = Look::new(self.theme, self.palette());
+        let p = look.palette;
+        let subject = if self.subject.is_empty() {
+            t(self.lang, StringKey::NoSubject).to_owned()
+        } else {
+            self.subject.clone()
+        };
+        let head = div()
             .flex()
             .flex_col()
-            .w(px(380.))
-            .rounded(px(radius))
-            .border_1()
-            .border_color(rgb(palette.border_strong))
-            .bg(rgb(palette.raised))
-            .shadow_lg()
-            .overflow_hidden()
-            // Clicks inside the card never reach the scrim's close.
-            .on_click(|_, _, cx: &mut gpui::App| cx.stop_propagation());
-
-        // Header: the accent label over the thread subject.
-        card = card.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .w_full()
-                .px_3()
-                .py_2()
-                .border_b_1()
-                .border_color(rgb(palette.border))
-                .child(
-                    div()
-                        .fs_xs()
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(rgb(palette.accent))
-                        .child(t(self.lang, StringKey::OverrideTitle)),
-                )
-                .child(
-                    div()
-                        .fs_md()
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(rgb(palette.text))
-                        .one_line()
-                        .child(if self.subject.is_empty() {
-                            t(self.lang, StringKey::NoSubject).to_owned()
-                        } else {
-                            self.subject.clone()
-                        }),
-                ),
-        );
-
-        // The options with their key chips; the reset row is separated.
-        let rows: Vec<gpui::AnyElement> = OVERRIDE_OPTIONS
-            .iter()
-            .enumerate()
-            .map(|(index, option)| {
-                let active = index == self.selected;
-                let selector = format!("override-{}", option.key);
+            .px(px(14.))
+            .pt(px(16.))
+            .pb(px(9.))
+            .gap(px(6.))
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .child(
+                group_label(t(self.lang, StringKey::OverrideTitle), look)
+                    .fs_sm()
+                    .text_color(rgb(p.accent)),
+            )
+            .child(
                 div()
-                    .id(SharedString::from(format!("override-{}", option.key)))
-                    .debug_selector(move || selector)
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .w_full()
-                    .px_2()
-                    .py_1()
-                    .rounded(px(control.min(6.)))
-                    .cursor_pointer()
-                    .when(option.category.is_none(), |el| {
-                        el.border_t_1().border_color(rgb(palette.border))
-                    })
-                    .when(active, |el| el.bg(rgb(palette.selected)))
-                    .when(!active, |el| el.hover(|el| el.bg(rgb(palette.hover))))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = index;
-                        this.apply_selected();
-                        this.emit_pick(cx);
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .fs_md()
-                            .when(option.category.is_none(), |el| {
-                                el.text_color(rgb(palette.text3))
-                            })
-                            .when(option.category.is_some(), |el| {
-                                el.text_color(rgb(palette.text))
-                            })
-                            .child(t(self.lang, option.label)),
-                    )
-                    .child(Look::new(self.theme, palette).kbd(option.key))
-                    .into_any_element()
-            })
-            .collect();
-        card = card.child(
-            div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .p_1()
-                .gap_1()
-                .children(rows),
-        );
+                    .min_w_0()
+                    .fs_md()
+                    .line_tight()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(rgb(p.text))
+                    .child(one_line(subject)),
+            );
+        let rows = OVERRIDE_OPTIONS.iter().enumerate().map(|(index, option)| {
+            let reset = option.category.is_none();
+            let id = format!("override-{}", option.key);
+            let selector = id.clone();
+            option_row(index == self.selected, look)
+                .id(SharedString::from(id))
+                .debug_selector(move || selector)
+                .pl(px(14.))
+                .when(reset, |el| {
+                    el.border_t_1()
+                        .border_color(rgb(p.border))
+                        .text_color(rgb(p.text2))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected = index;
+                    this.apply_selected();
+                    this.emit_pick(cx);
+                    cx.notify();
+                }))
+                .child(div().flex_1().child(t(self.lang, option.label)))
+                .child(look.kbd(option.key))
+        });
+        let rows: Vec<_> = rows.collect();
 
-        // The footer like the command palette.
-        card = card.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .w_full()
-                .px_3()
-                .py_2()
-                .border_t_1()
-                .border_color(rgb(palette.border))
-                .fs_xs()
-                .text_color(rgb(palette.text3))
-                .child(t(self.lang, StringKey::OverrideFooterSet))
-                .child(t(self.lang, StringKey::PalChoose))
-                .child(t(self.lang, StringKey::OverrideFooterClose)),
-        );
-
-        div()
-            .debug_selector(|| "override-menu".into())
-            .id("override-scrim")
+        scrim("override-menu", 128.)
             .when_some(self.focus.clone(), |el, focus| el.track_focus(&focus))
             .on_action(cx.listener(|this, _: &EscapeCascade, _, cx| {
                 this.close(cx);
@@ -332,23 +263,18 @@ impl Render for OverrideMenu {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.close(cx);
-                // The shell owns the overlay state; route the close through
-                // its escape cascade.
-                window.dispatch_action(Box::new(EscapeCascade), cx);
-            }))
-            .absolute()
-            .top(px(0.))
-            .left(px(0.))
-            .right(px(0.))
-            .bottom(px(0.))
-            .flex()
-            .justify_center()
-            .items_start()
-            .pt(px(160.))
-            .bg(gpui::black().opacity(0.32))
-            .child(card)
+            .child(
+                card("override-card", 380., look)
+                    .overflow_hidden()
+                    .child(head)
+                    .children(rows)
+                    .child(
+                        footer(look)
+                            .child(t(self.lang, StringKey::OverrideFooterSet))
+                            .child(t(self.lang, StringKey::PalChoose))
+                            .child(t(self.lang, StringKey::OverrideFooterClose)),
+                    ),
+            )
     }
 }
 

@@ -5,14 +5,14 @@
 //! collapsible quoted text and attachments — no box around it, hairline
 //! separation happens in the sheet.
 
-use crate::type_scale::TypeScale as _;
+use crate::type_scale::{TypeScale as _, reading_font};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use ferripost_core::i18n::StringKey;
 use ferripost_security::{InlineImage, ThreatAssessment};
 use gpui::prelude::*;
-use gpui::{Entity, Window, div, rgb};
+use gpui::{Entity, Window, div, px, rgb};
 
 use crate::reader::ReaderEnv;
 use crate::reader::attachments::{AttachmentInfo, AttachmentSaveState, MessageAttachments};
@@ -335,8 +335,10 @@ impl MessageBox {
             .id("message-quote-toggle")
             .debug_selector(|| "message-quote-toggle".into())
             .cursor_pointer()
-            .fs_md()
-            .text_color(rgb(p.text3))
+            .fs_xs()
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(rgb(p.text2))
+            .hover(|el| el.text_color(rgb(p.text)))
             .border_b_1()
             .border_color(rgb(p.border))
             .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.toggle_quote(cx)))
@@ -358,8 +360,10 @@ impl Render for MessageBox {
             .debug_selector(|| "message-box".into())
             .flex()
             .flex_col()
-            .gap_2()
+            .pt(px(20.))
+            .pb(px(12.))
             .child(self.header.clone())
+            .child(div().h(px(14.)))
             .child(self.banner.clone())
             .when_some(invitation, |el, invitation| {
                 el.child(render_invitation_summary(&env, &invitation))
@@ -368,17 +372,28 @@ impl Render for MessageBox {
                 el.child(render_event_suggestion(&env, &suggestion))
             })
             .when_some(self.html_frame.clone(), |el, frame| el.child(frame))
-            .when_some(self.text_body.clone(), |el, body| el.child(body))
+            .when_some(self.text_body.clone(), |el, body| {
+                el.child(
+                    div()
+                        .fs_base()
+                        .line_height(gpui::relative(1.7))
+                        .font_family(reading_font(self.env.theme))
+                        .child(body),
+                )
+            })
             .child(self.attachments.clone())
-            .when(has_quoted_text, |el| el.child(self.quote_toggle(cx)))
+            .when(has_quoted_text, |el| {
+                el.child(div().flex().mt(px(10.)).child(self.quote_toggle(cx)))
+            })
             .when(show_quote, move |el| {
                 el.when_some(quoted_body, |el, quoted| {
                     el.child(
                         div()
                             .debug_selector(|| "message-quoted-text".into())
-                            .mt_1()
-                            .fs_md()
-                            .text_color(rgb(p.text3))
+                            .mt(px(8.))
+                            .fs_sm()
+                            .line_height(gpui::relative(1.6))
+                            .text_color(rgb(p.text2))
                             .child(quoted),
                     )
                 })

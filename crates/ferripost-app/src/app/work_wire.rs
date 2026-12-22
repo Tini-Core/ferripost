@@ -18,10 +18,10 @@ use crate::composer::{ReplyMode, RichDocument};
 use crate::lists::Mbox;
 use crate::lists::account_filter::AccountFilterEvent;
 use crate::lists::inbox_list::{InboxActionEvent, RowAction};
-use crate::lists::tasks_list::{TaskFilter, TaskRow, TasksListEvent};
+use crate::lists::tasks_list::{TaskRow, TasksListEvent};
 use crate::lists::waiting_list::WaitingListEvent;
 use crate::overlays::override_menu::{AiCategory, OverrideEvent};
-use crate::reader::{TaskItem, TaskSyncState, WaitingItem, WaitingSheetEvent};
+use crate::reader::{TaskItem, WaitingItem, WaitingSheetEvent};
 use crate::settings_ui::rows::SettingsPageId;
 use crate::shell::{LIST, RAIL, Shell, ShellView};
 use crate::views::ReportProblemEvent;
@@ -603,69 +603,32 @@ impl Shell {
     }
 
     pub(crate) fn load_tasks(&mut self, cx: &mut Context<Self>) {
-        let filter = {
-            let list = self.tasks_list.read(cx);
-            TaskFilter::from_flags(list.show_open, list.show_completed)
-        };
         let db = self.services.db().clone();
+        let now_ms = chrono::Utc::now().timestamp_millis();
         let read = db.read(|conn| {
             let mut records = Vec::new();
-            if matches!(filter, TaskFilter::Open | TaskFilter::All) {
-                records.extend(
-                    repos::list_tasks(conn, repos::TaskStatus::Open, 500)
-                        .map_err(DbError::into_rusqlite)?,
-                );
+            for status in [repos::TaskStatus::Open, repos::TaskStatus::Done] {
+                let listed = repos::list_tasks(conn, status, 500);
+                records.extend(listed.map_err(DbError::into_rusqlite)?);
             }
-            if matches!(filter, TaskFilter::Completed | TaskFilter::All) {
-                records.extend(
-                    repos::list_tasks(conn, repos::TaskStatus::Done, 500)
-                        .map_err(DbError::into_rusqlite)?,
-                );
-            }
+            let sync = ferripost_dav::vtodo::task_sync_states(conn, now_ms)?;
+            let mut subject = conn.prepare_cached("SELECT subject FROM messages WHERE id = ?1")?;
             let mut rows = Vec::with_capacity(records.len());
             for task in records {
                 let source_subject = match task.source_id {
-                    Some(msg_id) => conn
-                        .query_row(
-                            "SELECT from_name, subject FROM messages WHERE id = ?1",
-                            [msg_id],
-                            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)),
-                        )
+                    Some(id) => subject
+                        .query_row([id], |row| row.get::<_, Option<String>>(0))
                         .optional()?
-                        .map(|(from, subj)| match (from, subj) {
-                            (Some(f), Some(s)) if !f.is_empty() => format!("{f} — {s}"),
-                            (_, Some(s)) => s,
-                            (Some(f), None) => f,
-                            _ => String::new(),
-                        })
-                        .filter(|s| !s.is_empty()),
+                        .flatten()
+                        .filter(|subject| !subject.is_empty()),
                     None => None,
                 };
-                let sync_state = conn
-                    .query_row(
-                        "SELECT o.pending_op, tc.synced_etag
-                         FROM task_caldav tc
-                         LEFT JOIN cal_objects o ON o.calendar_id = tc.calendar_id AND o.uid = tc.uid
-                         WHERE tc.task_id = ?1 LIMIT 1",
-                        [task.id],
-                        |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)),
-                    )
-                    .optional()?
-                    .map(|(pending, etag)| {
-                        if pending.is_some() {
-                            TaskSyncState::Pending
-                        } else if etag.is_some() {
-                            TaskSyncState::Synced
-                        } else {
-                            TaskSyncState::Pending
-                        }
-                    });
                 rows.push(TaskRow {
                     id: task.id.unsigned_abs(),
                     title: task.title,
                     done: task.status != repos::TaskStatus::Open,
                     due_date: task.due_date,
-                    sync_state,
+                    sync_state: sync.get(&task.id).copied(),
                     source_subject,
                 });
             }

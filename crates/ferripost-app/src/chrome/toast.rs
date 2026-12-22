@@ -7,6 +7,7 @@
 //! countdown progress rail, ferris eyes for model-origin text, and
 //! primary/secondary/dismiss buttons.
 
+use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
@@ -324,11 +325,10 @@ pub fn toast_host(
         .child(dot)
         .child(
             div()
-                .min_w(px(0.))
-                .one_line()
+                .min_w_0()
                 .fs_md()
                 .text_color(colors.on_ink)
-                .child(text),
+                .child(one_line(text)),
         );
 
     if let Some(secondary) = &current.secondary {

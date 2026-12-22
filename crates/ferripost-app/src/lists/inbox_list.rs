@@ -7,6 +7,7 @@
 //! reload and thread selection stay on the original [`InboxEvent`] so existing
 //! subscribers keep compiling unchanged.
 
+use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use std::sync::Arc;
 use std::time::Duration;
@@ -346,11 +347,10 @@ impl InboxList {
                     .child(
                         div()
                             .min_w_0()
-                            .one_line()
                             .fs_lg()
                             .line_tight()
                             .font_weight(gpui::FontWeight(650.))
-                            .child(title),
+                            .child(one_line(title)),
                     )
                     .child(
                         div()

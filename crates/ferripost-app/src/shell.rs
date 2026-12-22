@@ -564,7 +564,7 @@ impl Shell {
             rail_agenda: cx.new(|cx| {
                 RailAgenda::new(reader_env.clone(), &calendars, &[], &Default::default(), cx)
             }),
-            palette: cx.new(|cx| PaperPalette::new(theme, mode, language).with_focus(cx)),
+            palette: cx.new(|cx| PaperPalette::new(theme, mode, language, cx).with_focus(cx)),
             help: cx.new(|cx| HelpOverlay::new(theme, mode, language).with_focus(cx)),
             override_menu: cx
                 .new(|cx| OverrideMenu::new(theme, mode, language, String::new()).with_focus(cx)),
@@ -779,6 +779,7 @@ impl Shell {
                     palette.closed = true;
                     cx.notify();
                 });
+                self.cancel_dictation(cx);
                 self.change(cx, |state| state.palette_open = false);
             }
             EscapeTarget::CloseHelp => {
@@ -1140,22 +1141,17 @@ impl gpui::Render for Shell {
                 });
             }))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
+                let commands = this.palette_commands(cx);
                 this.palette
-                    .update(cx, |palette, cx| palette.open(window, cx));
+                    .update(cx, |palette, cx| palette.open(commands, window, cx));
                 this.change(cx, |state| state.palette_open = true);
                 this.sync_overlay_active(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenHelp, window, cx| {
-                let focus = this.help.update(cx, |help, cx| {
-                    help.closed = false;
-                    cx.notify();
-                    help.focus_handle()
-                });
-                if let Some(focus) = focus {
+                this.open_help(cx);
+                if let Some(focus) = this.help.read(cx).focus_handle() {
                     window.focus(&focus);
                 }
-                this.change(cx, |state| state.help_open = true);
-                this.sync_overlay_active(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenOverrideMenu, window, cx| {
                 let subject = this
@@ -1204,11 +1200,7 @@ impl gpui::Render for Shell {
             .on_action(
                 cx.listener(|this, _: &crate::chrome::top_bar::OpenAiSettings, _, cx| {
                     // The AI status pill opens Ferris settings.
-                    this.set_view(ShellView::Settings, cx);
-                    this.settings.update(cx, |settings, cx| {
-                        settings.page = crate::settings_ui::rows::SettingsPageId::Ferris;
-                        cx.notify();
-                    });
+                    this.open_settings_page(crate::settings_ui::rows::SettingsPageId::Ferris, cx);
                 }),
             )
             .on_action(cx.listener(|this, _: &SettingsBack, _, cx| {
@@ -1250,22 +1242,11 @@ impl gpui::Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &GoInbox, _, cx| {
-                this.active_folder_id = None;
-                this.inbox_list.update(cx, |list, cx| {
-                    list.mbox = crate::lists::Mbox::Inbox;
+                this.inbox_list.update(cx, |list, _| {
                     list.account_filter.filter = None;
-                    list.show_folders = false;
-                    list.folder_label = None;
                     list.needs_you_only = false;
-                    cx.notify();
                 });
-                this.sidebar.update(cx, |sidebar, cx| {
-                    sidebar.folder_tree.active_folder = None;
-                    sidebar.folder_tree.active_unified = None;
-                    cx.notify();
-                });
-                this.set_view(ShellView::Inbox, cx);
-                this.load_mailbox(cx);
+                this.show_mailbox(crate::lists::Mbox::Inbox, cx);
             }))
             .on_action(cx.listener(|this, _: &GoWaiting, _, cx| {
                 this.set_view(ShellView::Waiting, cx);

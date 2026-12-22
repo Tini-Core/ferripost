@@ -3,6 +3,7 @@
 //! lights (84 px), with the sidebar toggle, Ferris brand, the centered
 //! Spotlight search trigger (`/` and `⌘K`) and the right-aligned AI status.
 
+use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
@@ -98,9 +99,8 @@ impl TopBar {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .one_line()
                     .fs_md()
-                    .child(t(self.lang, StringKey::FrameSearch)),
+                    .child(one_line(t(self.lang, StringKey::FrameSearch))),
             )
             .child(look.kbd("/"))
             .child(look.kbd("⌘K"))

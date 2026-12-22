@@ -6,6 +6,7 @@
 //! Each entry shows the account's color swatch and its `1..9` hotkey;
 //! ArrowUp/ArrowDown move the active entry, Enter selects, Escape closes.
 
+use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use gpui::{Context, FocusHandle, Window, actions, div, hsla, prelude::*, px, rgb};
 
@@ -347,10 +348,9 @@ impl gpui::Render for FromAccountPicker {
                     .child(
                         div()
                             .min_w_0()
-                            .one_line()
                             .fs_xs()
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(label),
+                            .child(one_line(label)),
                     )
                     .child(crate::icons::icon(
                         crate::icons::IconKind::Down,
@@ -413,15 +413,15 @@ impl FromAccountPicker {
                         .fs_xs()
                         .child(
                             div()
-                                .one_line()
+                                .min_w_0()
                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(account.name.clone()),
+                                .child(one_line(account.name.clone())),
                         )
                         .child(
                             div()
-                                .one_line()
+                                .min_w_0()
                                 .text_color(rgb(p.text2))
-                                .child(account.email.clone()),
+                                .child(one_line(account.email.clone())),
                         ),
                 )
                 .when(checked, |el| {

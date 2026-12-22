@@ -129,8 +129,7 @@ impl Shell {
             self.ferris_view
                 .update(cx, |view, cx| view.set_hits(Vec::new(), false, false, cx));
             self.palette.update(cx, |palette, cx| {
-                palette.hits.clear();
-                cx.notify();
+                palette.show_hits(Vec::new(), cx);
             });
             return;
         }
@@ -194,11 +193,13 @@ impl Shell {
                             })
                             .collect();
                         shell.palette.update(cx, |palette, cx| {
-                            palette.hits = palette_hits;
-                            cx.notify();
+                            palette.show_hits(palette_hits, cx);
                         });
                     }
                     Err(_) => {
+                        shell
+                            .palette
+                            .update(cx, |palette, cx| palette.show_hits(Vec::new(), cx));
                         shell.ferris_view.update(cx, |view, cx| {
                             view.set_hits(Vec::new(), false, true, cx);
                         });

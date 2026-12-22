@@ -5,6 +5,7 @@
 //! Save button stores it — both go through callbacks the composition root
 //! wires to the storage service.
 
+use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
@@ -406,11 +407,10 @@ impl Render for MessageAttachments {
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.))
-                            .one_line()
+                            .min_w_0()
                             .fs_md()
                             .text_color(rgb(p.text))
-                            .child(filename),
+                            .child(one_line(filename)),
                     )
                     .when_some(size, |el, size| {
                         el.child(

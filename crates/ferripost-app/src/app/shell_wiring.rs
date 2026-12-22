@@ -128,58 +128,7 @@ impl Shell {
     /// text and runs the hybrid search on change. The last-query guard
     /// prevents feedback loops (run_search updates hits, not the query).
     pub(crate) fn connect_search(&mut self, cx: &mut Context<Self>) {
-        use crate::overlays::PaletteAction;
-        use crate::shell::ShellView;
-        cx.subscribe(&self.palette, |shell, _, event, cx| {
-            shell.change(cx, |s| s.palette_open = false);
-            shell.sync_overlay_active(cx);
-            match event {
-                PaletteAction::OpenThread(key) => shell.jump_to_thread(key, cx),
-                PaletteAction::Ask(question) => {
-                    shell.set_view(ShellView::Ferris, cx);
-                    shell.ferris_view.update(cx, |view, cx| {
-                        view.set_query(question, cx);
-                        view.ask(cx);
-                    });
-                }
-                PaletteAction::Command(id) => match id.as_str() {
-                    "compose" => shell.new_compose(cx),
-                    "inbox" => shell.set_view(ShellView::Inbox, cx),
-                    "waiting" => shell.set_view(ShellView::Waiting, cx),
-                    "tasks" => shell.set_view(ShellView::Tasks, cx),
-                    "go-calendar" => shell.set_view(ShellView::Calendar, cx),
-                    "settings" => shell.set_view(ShellView::Settings, cx),
-                    "style" | "signature" | "add-account" => {
-                        if id == "add-account" {
-                            shell.add_account.update(cx, |d, cx| d.open(cx));
-                            shell.sync_overlay_active(cx);
-                        } else {
-                            shell.open_settings_page(
-                                crate::settings_ui::rows::SettingsPageId::Accounts,
-                                cx,
-                            );
-                        }
-                    }
-                    "shortcuts" => {
-                        shell.help.update(cx, |help, cx| {
-                            help.closed = false;
-                            cx.notify();
-                        });
-                        shell.change(cx, |s| s.help_open = true);
-                        shell.sync_overlay_active(cx);
-                    }
-                    "refresh" => {
-                        shell.load_mailbox(cx);
-                        shell.reload_calendars(cx);
-                    }
-                    "schedule-meeting" => shell.schedule_meeting_from_thread(cx),
-                    "dictate" => shell.toggle_dictation(cx),
-                    "language" => shell.toggle_language(cx),
-                    _ => {}
-                },
-            }
-        })
-        .detach();
+        self.connect_palette(cx);
         let mut last_palette = String::new();
         let mut last_ferris = String::new();
         cx.observe(&self.palette, move |shell, palette, cx| {

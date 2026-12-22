@@ -2,6 +2,7 @@
 //! month for navigation and the calendar legend with visibility and color
 //! choice, plus the Declined Vault link.
 
+use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
@@ -282,12 +283,11 @@ impl CalendarSidebar {
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.))
-                            .one_line()
+                            .min_w_0()
                             .fs_md()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.text))
-                            .child(month_year(env.lang, month_date)),
+                            .child(one_line(month_year(env.lang, month_date))),
                     )
                     .child(
                         div()
@@ -444,11 +444,10 @@ impl CalendarSidebar {
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.))
-                            .one_line()
+                            .min_w_0()
                             .fs_md()
                             .text_color(rgb(if visible { p.text } else { p.text3 }))
-                            .child(cal.display_name.clone()),
+                            .child(one_line(cal.display_name.clone())),
                     )
                     .when(cal.read_only, |el| {
                         el.child(

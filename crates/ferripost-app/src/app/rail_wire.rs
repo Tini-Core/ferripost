@@ -144,6 +144,21 @@ fn epoch_ms(time: SystemTime) -> i64 {
         .unwrap_or(0)
 }
 
+/// Whose style Ferris writes in, with what is known about it.
+fn voice_note(account: &str, style: Option<&ferripost_ai::drafts::StyleProfile>) -> String {
+    let known = style.map(|style| {
+        let mut parts: Vec<String> = style.style_notes.iter().take(2).cloned().collect();
+        let languages = &style.languages[..style.languages.len().min(2)];
+        parts.push(languages.join("/"));
+        parts.retain(|part| !part.is_empty());
+        parts.join(" · ")
+    });
+    match known {
+        Some(known) if !known.is_empty() => format!("{account} — {known}"),
+        _ => account.to_owned(),
+    }
+}
+
 impl Shell {
     /// Wires Ferris rail and its agenda: callbacks, the initial data load
     /// and the live-refresh subscription.
@@ -323,6 +338,23 @@ impl Shell {
         let composing = !matches!(phase, ComposerPhase::Idle | ComposerPhase::Sending);
         let live_key = (composing && !live_text.trim().is_empty()).then_some(draft_key);
 
+        // The style belongs to the account of the open conversation.
+        let account = {
+            let list = self.inbox_list.read(cx);
+            let selected = |row: &&crate::lists::MailRowData| {
+                list.selected_key.as_ref() == Some(&row.thread_key)
+            };
+            let open = list.rows.iter().find(selected).map(|row| row.account_id);
+            let accounts = &self.accounts;
+            let found = accounts
+                .iter()
+                .find(|account| Some(account.id.unsigned_abs()) == open);
+            found.or(accounts.first()).map(|account| {
+                let name = Some(&account.account_name).filter(|name| !name.is_empty());
+                (account.id, name.unwrap_or(&account.email).clone())
+            })
+        };
+        let account_id = account.as_ref().map(|(id, _)| *id);
         let db = self.services.db().clone();
         let live_key_read = live_key.clone();
         let read = db.read(|conn| {
@@ -363,9 +395,10 @@ impl Shell {
                     .ok(),
                 None => None,
             };
-            Ok((drafts, tasks, waiting, live_name))
+            let style = account_id.and_then(|id| ferripost_ai::drafts::stored_profile(conn, id));
+            Ok((drafts, tasks, waiting, live_name, style))
         });
-        let (drafts, tasks, waiting, live_name) = match read {
+        let (drafts, tasks, waiting, live_name, style) = match read {
             Ok(tuple) => tuple,
             Err(_) => {
                 self.read_failed(cx);
@@ -474,10 +507,8 @@ impl Shell {
             task_count,
             waiting: rail_waiting,
             waiting_count,
-            voice_note: self
-                .accounts
-                .first()
-                .map(|account| account.email.clone())
+            voice_note: account
+                .map(|(_, name)| voice_note(&name, style.as_ref()))
                 .unwrap_or_default(),
         };
         self.rail_draft_keys = draft_keys;
@@ -878,5 +909,24 @@ impl Shell {
     /// and the last probed health, then (re)runs the probe.
     pub(crate) fn connect_ai_status(&mut self, cx: &mut Context<Self>) {
         self.refresh_ai_status(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::voice_note;
+    use ferripost_ai::drafts::StyleProfile;
+
+    #[test]
+    fn voice_note_names_the_account_and_its_learned_style() {
+        assert_eq!(voice_note("Work", None), "Work");
+        assert_eq!(voice_note("Work", Some(&StyleProfile::default())), "Work");
+        let style = StyleProfile {
+            languages: ["de", "en", "fr"].map(str::to_owned).to_vec(),
+            style_notes: ["short", "warm", "no emoji"].map(str::to_owned).to_vec(),
+            ..Default::default()
+        };
+        let note = voice_note("Work", Some(&style));
+        assert_eq!(note, "Work — short · warm · de/en");
     }
 }

@@ -10,6 +10,7 @@
 //! GPUI owns the native host for exactly the consecutive frames in which
 //! its keyed element is present. Dropping that state detaches the NSView.
 
+use crate::icons::{IconKind, icon_with_stroke};
 use crate::type_scale::TypeScale as _;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -234,48 +235,36 @@ impl MailFrameView {
         // sender domain, not end-to-end encrypted, banner actually showing).
         // Building it from `from_addr` alone would offer a permanent allow
         // for spoofed or encrypted mail.
-        let always_allow =
-            self.always_allow_visible().then(|| {
-                let addr = self.input.from_addr.clone().unwrap_or_default();
-                let label = self
-                    .env
-                    .fmt(StringKey::RemoteImagesAllowSender, &[("addr", &addr)]);
-                div()
-                    .id("always-allow-sender")
-                    .debug_selector(|| "always-allow-sender".into())
-                    .cursor_pointer()
-                    .text_color(rgb(p.accent))
-                    .underline()
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.set_allow_sender(window, cx)
-                    }))
-                    .child(label)
-            });
+        let always_allow = self.always_allow_visible().then(|| {
+            let addr = self.input.from_addr.clone().unwrap_or_default();
+            let label = self
+                .env
+                .fmt(StringKey::RemoteImagesAllowSender, &[("addr", &addr)]);
+            banner_link("always-allow-sender", label, p).on_click(
+                cx.listener(|this, _: &ClickEvent, window, cx| this.set_allow_sender(window, cx)),
+            )
+        });
         div()
             .debug_selector(|| "remote-images-banner".into())
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(p.border))
-            .bg(rgb(p.warning_subtle))
-            .fs_md()
-            .text_color(rgb(p.warning))
-            .child(div().child("▦"))
-            .child(div().flex_1().child(text))
+            .gap_x(px(12.))
+            .gap_y(px(4.))
+            .mb(px(12.))
+            .fs_sm()
+            .text_color(rgb(p.text2))
+            .child(icon_with_stroke(IconKind::Image, 16., 1.75, rgb(p.text2)))
+            .child(div().child(text))
             .child(
-                div()
-                    .id("show-remote-images")
-                    .cursor_pointer()
-                    .text_color(rgb(p.accent))
-                    .underline()
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_show_remote(cx)))
-                    .child(self.env.t(StringKey::RemoteImagesShow)),
+                banner_link(
+                    "show-remote-images",
+                    self.env.t(StringKey::RemoteImagesShow),
+                    p,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_show_remote(cx))),
             )
-            .when_some(always_allow, |el, button| el.child(button))
+            .children(always_allow)
     }
 
     fn quote_toggle(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -288,8 +277,10 @@ impl MailFrameView {
             .id("quote-toggle")
             .debug_selector(|| "quote-toggle".into())
             .cursor_pointer()
-            .fs_md()
-            .text_color(rgb(p.text3))
+            .fs_xs()
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(rgb(p.text2))
+            .hover(|el| el.text_color(rgb(p.text)))
             .border_b_1()
             .border_color(rgb(p.border))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_quote(cx)))
@@ -431,6 +422,22 @@ impl NativeSurface {
     }
 }
 
+/// A text button in the row above mail with blocked images.
+fn banner_link(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    p: &Palette,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .cursor_pointer()
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(rgb(p.accent))
+        .hover(|el| el.underline())
+        .child(label.into())
+}
+
 impl Render for MailFrameView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Route link clicks the native web view delegate forwarded through
@@ -460,7 +467,9 @@ impl Render for MailFrameView {
             .when(!overlay_active, |el| {
                 el.child(self.host_bounds(false, window, cx))
             })
-            .when(has_quote, |el| el.child(self.quote_toggle(p, cx)))
+            .when(has_quote, |el| {
+                el.child(div().flex().child(self.quote_toggle(p, cx)))
+            })
             .when(show_quote && !overlay_active, |el| {
                 el.child(self.host_bounds(true, window, cx))
             })

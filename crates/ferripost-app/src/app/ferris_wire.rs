@@ -25,7 +25,8 @@ use ferripost_core::{AccountId, Lane, ProtectedMailClass};
 use ferripost_db::DbHandle;
 use gpui::Context;
 
-use crate::shell::{Shell, ShellView};
+use crate::settings_ui::rows::SettingsPageId;
+use crate::shell::Shell;
 use crate::views::{
     DraftBlock, FerrisConversationRow, FerrisConversationsEvent, FerrisHistoryTurn, FerrisMessage,
     FerrisPhase, FerrisReadiness, FerrisRole, FerrisSource, FerrisViewEvent, Mailbox,
@@ -284,7 +285,7 @@ impl Shell {
                 shell.jump_to_thread(thread_key, cx);
             }
             FerrisViewEvent::OpenIntelSettings => {
-                shell.set_view(ShellView::Settings, cx);
+                shell.open_settings_page(SettingsPageId::Ferris, cx);
             }
             FerrisViewEvent::Ask { question, history } => {
                 // Readiness is evaluated FRESH at ask time — the pushed
@@ -295,7 +296,7 @@ impl Shell {
                 if blocked {
                     shell.push_ferris_status(cx);
                     view.update(cx, |v, cx| v.cancel_ask(cx));
-                    shell.set_view(ShellView::Settings, cx);
+                    shell.open_settings_page(SettingsPageId::Ferris, cx);
                 } else {
                     shell.dispatch_ask(view, question.clone(), history.clone(), cx);
                 }

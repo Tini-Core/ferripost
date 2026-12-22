@@ -8,6 +8,7 @@
 //! [`forward_subject`]/[`forward_body`].
 
 use crate::chrome::sidebar::tooltip_for;
+use crate::one_line::one_line;
 use crate::text_edit::TextField;
 use crate::type_scale::TypeScale as _;
 use crate::ui_kit::ListenerAction as _;
@@ -859,7 +860,7 @@ impl ReplyComposerCard {
                                     |card, text, cx| card.edit_subject(text, cx),
                                 ))
                         } else {
-                            el.one_line()
+                            el.min_w_0()
                                 .on_click(cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
                                     this.toggle_subject_editing(cx);
                                     window.focus(&this.subject_focus);
@@ -869,7 +870,7 @@ impl ReplyComposerCard {
                                     None,
                                     self.env.language,
                                 ))
-                                .child(self.subject.clone())
+                                .child(one_line(self.subject.clone()))
                         }
                     }),
             )
@@ -933,6 +934,7 @@ impl ReplyComposerCard {
             busy: sending
                 || dictation == DictationState::Transcribing
                 || self.ferris_bar.read(cx).is_busy(),
+            attach: true,
             format_open: self.editor.read(cx).is_format_bar_visible(),
             note: None,
             leave: Some(env.t(if has_text || !self.attachments().is_empty() {

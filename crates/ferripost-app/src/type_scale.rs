@@ -79,16 +79,6 @@ pub trait TypeScale: Styled + Sized {
         self.line_height(gpui::relative(1.21))
     }
 
-    /// One line that ends in "…" when it does not fit. GPUI measures text with
-    /// `whitespace_nowrap` only once, before the width is known, so its own
-    /// `truncate` cuts the text without the dots.
-    fn one_line(self) -> Self {
-        self.overflow_hidden()
-            .whitespace_normal()
-            .line_clamp(1)
-            .text_ellipsis()
-    }
-
     /// 12 px: labels, meta information, chips.
     fn fs_xs(self) -> Self {
         self.text_size(rems(12. / ROOT_FONT_SIZE))

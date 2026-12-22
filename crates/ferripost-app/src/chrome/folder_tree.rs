@@ -2,6 +2,7 @@
 //! them the folders per account. Spam is always last and dimmed — it never
 //! belongs to the shared inbox; only those who open it deliberately see it.
 
+use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use gpui::{AnyElement, App, Entity, IntoElement, SharedString, div, prelude::*, px, rgb};
 
@@ -192,10 +193,9 @@ fn folder_button(
         .child(
             div()
                 .flex_1()
-                .min_w(px(0.))
-                .one_line()
+                .min_w_0()
                 .fs_md()
-                .child(label.to_owned()),
+                .child(one_line(label.to_owned())),
         )
         .when_some(count.filter(|&c| c > 0), |el, count| {
             el.child(
@@ -324,12 +324,12 @@ impl FolderTree {
                             .fs_xs()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(rgb(palette.text2))
-                            .one_line()
-                            .child(if account.account_name.is_empty() {
+                            .min_w_0()
+                            .child(one_line(if account.account_name.is_empty() {
                                 account.email.clone()
                             } else {
                                 account.account_name.clone()
-                            }),
+                            })),
                     )
                     .into_any_element(),
             );

@@ -22,7 +22,7 @@
 
 mod attachments;
 mod email_sheet;
-mod ferris_rail;
+pub(crate) mod ferris_rail;
 mod header_details;
 mod mail_frame_view;
 mod message_box;
@@ -30,6 +30,7 @@ mod message_header;
 mod plain_text;
 mod quotes;
 mod security_banner;
+mod sheet_parts;
 mod task_sheet;
 mod waiting_sheet;
 mod webview_bridge;

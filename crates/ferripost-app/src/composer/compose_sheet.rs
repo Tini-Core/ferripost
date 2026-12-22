@@ -864,6 +864,7 @@ impl ComposeSheet {
             busy: sending
                 || dictation == DictationState::Transcribing
                 || self.ferris_bar.read(cx).is_busy(),
+            attach: true,
             format_open: self.is_format_bar_visible(cx),
             note: if half_typed {
                 Some(env.t(StringKey::ComposeCheckAddress))

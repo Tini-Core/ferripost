@@ -4,6 +4,7 @@
 //! renderer, the optimistic sent-echo renderer and the shared
 //! quick-action/chip widgets. The list view itself lives in `inbox_list.rs`.
 
+use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use gpui::{AnyElement, App, Entity, IntoElement, SharedString, div, prelude::*, px, rgb};
 
@@ -118,14 +119,13 @@ impl InboxList {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .one_line()
                             .fs_md()
                             .text_color(rgb(palette.text2))
-                            .child(fmt(
+                            .child(one_line(fmt(
                                 self.lang,
                                 StringKey::ToName,
                                 &[("name", &echo.to_name)],
-                            )),
+                            ))),
                     )
                     .child(
                         div()
@@ -146,10 +146,10 @@ impl InboxList {
             .when(!echo.subject.trim().is_empty(), |el| {
                 el.child(
                     div()
-                        .one_line()
+                        .min_w_0()
                         .fs_sm()
                         .text_color(rgb(palette.text3))
-                        .child(echo.subject.clone()),
+                        .child(one_line(echo.subject.clone())),
                 )
             })
             .into_any_element()
@@ -297,12 +297,11 @@ impl InboxList {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .one_line()
                                     .fs_md()
                                     .line_tight()
                                     .font_weight(weight(650., 500.))
                                     .text_color(rgb(palette.text))
-                                    .child(row.sender.clone()),
+                                    .child(one_line(row.sender.clone())),
                             )
                             .child(
                                 div()
@@ -326,16 +325,15 @@ impl InboxList {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .one_line()
                                     .fs_sm()
                                     .line_tight()
                                     .font_weight(weight(600., 400.))
                                     .text_color(rgb(palette.text))
-                                    .child(if row.subject.is_empty() {
+                                    .child(one_line(if row.subject.is_empty() {
                                         "—".to_owned()
                                     } else {
                                         row.subject.clone()
-                                    }),
+                                    })),
                             )
                             .when(row.flagged, |el| {
                                 el.child(icon_with_stroke(
@@ -367,7 +365,7 @@ impl InboxList {
                                 2.,
                                 rgb(palette.accent),
                             ))
-                            .child(div().flex_1().min_w_0().one_line().child(summary))
+                            .child(div().flex_1().min_w_0().child(one_line(summary)))
                     }))
                     .when(row.task_chip.is_some() || row.draft_chip, |el| {
                         el.child(

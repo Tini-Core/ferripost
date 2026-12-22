@@ -3,6 +3,7 @@
 //! and key hints when open (`99+` pills when collapsed to the 64 px icon
 //! rail), the expandable folder tree, and Settings at the bottom.
 
+use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use gpui::{
     AnyElement, App, Context, FocusHandle, IntoElement, Render, SharedString, Window, div,
@@ -276,7 +277,7 @@ impl Sidebar {
                     return el
                         .gap(px(12.))
                         .px(px(10.))
-                        .child(div().flex_1().min_w_0().one_line().child(label))
+                        .child(div().flex_1().min_w_0().child(one_line(label)))
                         .when_some(count, |el, count| {
                             el.child(
                                 div()

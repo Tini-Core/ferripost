@@ -5,17 +5,21 @@
 //! and selection logic lives in [`super::palette_router`] (pure, unit-tested);
 //! this module renders the sections with roving selection.
 
+use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use chrono::{DateTime, Local};
 use gpui::{
-    AnyElement, Context, FocusHandle, IntoElement, Render, Window, div, prelude::*, px, rgb,
+    Context, Div, Entity, FocusHandle, FontWeight, IntoElement, Render, SharedString, Stateful,
+    Window, div, prelude::*, px, rgb,
 };
 
 use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, fmt, format_row_time, t};
 
+use crate::composer::{ComposerEnv, DictationState, DictationStrip};
 use crate::icons::{IconKind, icon};
 use crate::keyboard::EscapeCascade;
+use crate::overlays::card::{card, footer, group_label, option_row, scrim};
 use crate::overlays::palette_router::{
     MailboxKind, PaletteCommand, PaletteQueryRoute, PaletteSelection, reconcile_palette_selection,
     route_palette_query,
@@ -65,6 +69,10 @@ pub(crate) enum PaletteAction {
     OpenThread(String),
     Ask(String),
     Command(String),
+    /// Listen, or end what is running.
+    Dictate,
+    /// Stop listening and drop what was said.
+    CancelDictation,
 }
 
 impl gpui::EventEmitter<PaletteAction> for PaperPalette {}
@@ -87,13 +95,13 @@ pub struct PaperPalette {
     /// A search is in flight for the current query (the host clears it when
     /// the hits arrive); shows "Searching…" in the empty mail section.
     pub search_pending: bool,
-    /// Dictation is armed in the palette (⌘D); the host runs the engine.
-    pub dictating: bool,
+    dictation: Entity<DictationStrip>,
     focus: Option<FocusHandle>,
 }
 
 impl PaperPalette {
-    pub fn new(theme: Theme, mode: Mode, lang: Language) -> Self {
+    pub fn new(theme: Theme, mode: Mode, lang: Language, cx: &mut Context<Self>) -> Self {
+        let env = ComposerEnv::new(theme, mode, lang);
         Self {
             theme,
             mode,
@@ -109,7 +117,7 @@ impl PaperPalette {
             last_run: None,
             closed: false,
             search_pending: false,
-            dictating: false,
+            dictation: cx.new(|cx| DictationStrip::new(env, cx)),
             focus: None,
         }
     }
@@ -120,46 +128,36 @@ impl PaperPalette {
         self
     }
 
-    pub(crate) fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Every open starts fresh: no stale query, hits or selection.
+    /// Every open starts fresh: no stale query, hits or selection.
+    pub(crate) fn open(
+        &mut self,
+        commands: Vec<PaletteCommand>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.closed = false;
-        self.query.clear();
-        self.hits.clear();
-        self.selection = PaletteSelection {
-            id: None,
-            manual: false,
-        };
-        self.search_pending = false;
-        self.dictating = false;
-        self.commands = [
-            ("compose", StringKey::ComposeHead, None),
-            ("inbox", StringKey::CmdGoInbox, Some("⌘1")),
-            ("waiting", StringKey::CmdGoWaiting, Some("⌘2")),
-            ("tasks", StringKey::CmdGoTasks, Some("⌘3")),
-            ("go-calendar", StringKey::CmdGoCalendar, Some("⌘4")),
-            ("dictate", StringKey::BarDictate, Some("⌘D")),
-            ("schedule-meeting", StringKey::OtSchedule, None),
-            ("summarize", StringKey::CmdSummarize, Some("⇧S")),
-            ("task-accept", StringKey::CmdAcceptTask, Some("t")),
-            ("style", StringKey::CmdYourStyle, None),
-            ("signature", StringKey::CmdSig, None),
-            ("refresh", StringKey::CmdRefresh, None),
-            ("settings", StringKey::CmdOpenSettings, Some("⌘,")),
-            ("add-account", StringKey::CmdAddAddress, None),
-            ("shortcuts", StringKey::CmdShortcuts, Some("?")),
-            ("language", StringKey::CmdLanguage, None),
-        ]
-        .into_iter()
-        .map(|(id, label, key)| PaletteCommand {
-            id: id.into(),
-            label: t(self.lang, label).into(),
-            note: String::new(),
-            key: key.map(Into::into),
-        })
-        .collect();
+        self.commands = commands;
+        self.type_query("");
         if let Some(focus) = &self.focus {
             window.focus(focus);
         }
+        cx.notify();
+    }
+
+    pub(crate) fn dictation(&self) -> Entity<DictationStrip> {
+        self.dictation.clone()
+    }
+
+    /// The spoken words become the query.
+    pub(crate) fn insert_spoken(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.type_query(text);
+        cx.notify();
+    }
+
+    /// The search for the current query is over.
+    pub(crate) fn show_hits(&mut self, hits: Vec<SearchHit>, cx: &mut Context<Self>) {
+        self.hits = hits;
+        self.search_pending = false;
         cx.notify();
     }
 
@@ -189,7 +187,7 @@ impl PaperPalette {
             id: None,
             manual: false,
         };
-        self.search_pending = !self.query.trim().is_empty();
+        self.search_pending = self.query.trim().chars().count() >= 2;
     }
 
     /// The route of the current query.
@@ -325,390 +323,260 @@ impl PaperPalette {
         Some(question)
     }
 
-    fn render_entry(
-        &self,
-        entry: &PaletteEntry,
-        active: bool,
-        palette: &'static Palette,
-    ) -> AnyElement {
-        let radius = crate::chrome::control_radius(self.theme);
-        let mut row = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .w_full()
-            .px_3()
-            .py_1()
-            .rounded(px(radius.min(6.)))
-            .cursor_pointer()
-            .when(active, |el| el.bg(rgb(palette.selected)))
-            .when(!active, |el| el.hover(|el| el.bg(rgb(palette.hover))));
+    fn look(&self) -> Look {
+        Look::new(self.theme, self.palette())
+    }
 
+    fn render_entry(&self, entry: &PaletteEntry, active: bool) -> Div {
+        let look = self.look();
+        let p = look.palette;
+        let row = option_row(active, look);
+        let label = |text: String| div().min_w_0().child(one_line(text));
+        let note = |text: String| div().fs_sm().text_color(rgb(p.text2)).child(one_line(text));
         match entry {
             PaletteEntry::Command(index) => {
                 let command = &self.commands[*index];
-                row = row
-                    .child(icon(IconKind::Command, 16., rgb(palette.text3)))
-                    .child(
-                        div()
-                            .fs_md()
-                            .text_color(rgb(palette.text))
-                            .child(command.label.clone()),
-                    )
-                    .when(!command.note.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .one_line()
-                                .fs_xs()
-                                .text_color(rgb(palette.text3))
-                                .child(command.note.clone()),
-                        )
-                    })
-                    .when_some(command.key.clone(), |el, key| {
-                        el.child(Look::new(self.theme, palette).kbd(&key))
-                    });
+                row.child(icon(IconKind::Command, 16., rgb(p.text2)))
+                    .child(label(command.label.clone()))
+                    .child(note(command.note.clone()).flex_1().min_w_0())
+                    .children(command.key.clone().map(|key| look.kbd(key)))
             }
             PaletteEntry::Hit(index) => {
                 let hit = &self.hits[*index];
+                let when = hit
+                    .date_ms
+                    .map(|ms| format_row_time(self.lang, Some(ms), self.now));
                 let meta = [
                     hit.from_name.clone(),
-                    hit.date_ms
-                        .map(|ms| format_row_time(self.lang, Some(ms), self.now))
-                        .unwrap_or_default(),
+                    when.unwrap_or_default(),
                     hit.account_name.clone(),
                 ]
                 .into_iter()
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()
                 .join(" · ");
-                row = row
-                    .child(icon(IconKind::Inbox, 16., rgb(palette.text3)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .child(
-                                div()
-                                    .fs_md()
-                                    .text_color(rgb(palette.text))
-                                    .one_line()
-                                    .child(if hit.subject.is_empty() {
-                                        "—".to_owned()
-                                    } else {
-                                        hit.subject.clone()
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .fs_xs()
-                                    .text_color(rgb(palette.text3))
-                                    .one_line()
-                                    .child(meta),
-                            ),
-                    );
+                let subject = if hit.subject.is_empty() {
+                    "—".to_owned()
+                } else {
+                    hit.subject.clone()
+                };
+                row.child(icon(IconKind::Inbox, 16., rgb(p.text2))).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(label(subject))
+                        .child(note(meta).min_w_0()),
+                )
             }
             PaletteEntry::Ask => {
-                row = row
-                    .child(icon(IconKind::Ferris, 16., rgb(palette.ferris)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .fs_md()
-                            .text_color(rgb(palette.text))
-                            .one_line()
-                            .child(fmt(
-                                self.lang,
-                                StringKey::SearchAskRow,
-                                &[("q", self.question())],
-                            )),
-                    )
-                    .child(Look::new(self.theme, palette).kbd("⌘↵"));
+                let text = fmt(
+                    self.lang,
+                    StringKey::SearchAskRow,
+                    &[("q", self.question())],
+                );
+                row.child(icon(IconKind::Ferris, 16., rgb(p.ferris)))
+                    .child(label(text).flex_1().text_color(rgb(p.ferris)))
+                    .child(look.kbd("⌘↵"))
             }
         }
-        row.into_any_element()
     }
-}
 
-impl Render for PaperPalette {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette();
-        let radius = crate::chrome::card_radius(self.theme);
-        let control = crate::chrome::control_radius(self.theme);
-        let route = self.route();
-        let selection = self.visible_selection();
-        let sections = self.sections();
-        let entries = self.entries();
-        let active_id = selection.id.clone();
-
-        let mut card = div()
-            .id("palette-card")
+    fn input_row(&self, cx: &mut Context<Self>) -> Div {
+        let look = self.look();
+        let p = look.palette;
+        let listening = self.dictation.read(cx).state() == DictationState::Listening;
+        div()
             .flex()
-            .flex_col()
-            .w(px(640.))
-            .max_w(px(640.))
-            .rounded(px(radius))
-            .border_1()
-            .border_color(rgb(palette.border_strong))
-            .bg(rgb(palette.raised))
-            .shadow_lg()
-            .overflow_hidden()
-            // Clicks inside the card never reach the scrim's close.
-            .on_click(|_, _, cx: &mut gpui::App| cx.stop_propagation());
-
-        // Input row: prompt icon, the query, the command-mode badge, Esc.
-        card = card.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .w_full()
-                .px_3()
-                .py_2()
-                .border_b_1()
-                .border_color(rgb(palette.border))
-                .child(icon(IconKind::Search, 18., rgb(palette.text3)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .fs_md()
-                        .children(self.focus.as_ref().map(|focus| {
-                            TextField::bound(focus, &self.query, palette, cx, |view, text, _| {
-                                view.type_query(text);
-                            })
-                            .placeholder(t(self.lang, StringKey::FrameSearch))
-                        })),
-                )
-                .when(route.forced_commands, |el| {
-                    el.child(
-                        div()
-                            .fs_xs()
-                            .text_color(rgb(palette.accent))
-                            .child(t(self.lang, StringKey::PalCommandMode)),
-                    )
-                })
-                // The dictation trigger (⌘D), accent while listening.
-                .child(
-                    div()
-                        .id("palette-dictate")
-                        .debug_selector(|| "palette-dictate".into())
-                        .p_1()
-                        .rounded(px(control))
-                        .cursor_pointer()
-                        .hover(|el| el.bg(rgb(palette.hover)))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.dictating = !this.dictating;
-                            cx.notify();
-                        }))
-                        .child(icon(
-                            IconKind::Mic,
-                            18.,
-                            rgb(if self.dictating {
-                                palette.accent
-                            } else {
-                                palette.text3
-                            }),
-                        )),
-                )
-                .child(Look::new(self.theme, palette).kbd("Esc")),
-        );
-
-        // The dictation strip under the input row (`DictationStrip`).
-        if self.dictating {
-            card = card.child(
+            .flex_none()
+            .items_center()
+            .gap(px(12.))
+            .min_h(px(54.))
+            .pl(px(16.))
+            .pr(px(12.))
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .child(icon(IconKind::Search, 18., rgb(p.text2)))
+            .child(
                 div()
-                    .debug_selector(|| "palette-dictation-strip".into())
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .w_full()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(rgb(palette.border))
-                    .child(
-                        div()
-                            .w(px(8.))
-                            .h(px(8.))
-                            .rounded_full()
-                            .bg(rgb(palette.accent)),
-                    )
-                    .child(
-                        div()
-                            .fs_xs()
-                            .text_color(rgb(palette.accent))
-                            .child(t(self.lang, StringKey::VoiceQueryStart)),
-                    )
-                    .child(div().flex_1())
-                    .child(Look::new(self.theme, palette).kbd("⌘D")),
-            );
-        }
+                    .flex_1()
+                    .min_w_0()
+                    .fs_lg()
+                    .children(self.focus.as_ref().map(|focus| {
+                        TextField::bound(focus, &self.query, p, cx, |view, text, _| {
+                            view.type_query(text);
+                        })
+                        .placeholder(t(self.lang, StringKey::FrameSearch))
+                        .placeholder_color(p.text2)
+                    })),
+            )
+            .when(self.route().forced_commands, |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .px(px(7.))
+                        .py(px(5.))
+                        .border_1()
+                        .border_color(rgb(p.accent))
+                        .fs_xs()
+                        .line_height(gpui::relative(1.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.accent))
+                        .child(t(self.lang, StringKey::PalCommandMode)),
+                )
+            })
+            .child(
+                look.icon_button("palette-dictate", IconKind::Mic, 18., 32., listening)
+                    .debug_selector(|| "palette-dictate".into())
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PaletteAction::Dictate))),
+            )
+            .child(look.kbd("Esc"))
+    }
 
-        // Results.
-        let searching = !route.forced_commands && self.question().chars().count() >= 2;
-        let show_searching = searching && self.search_pending && self.hits.is_empty();
+    fn results(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let look = self.look();
+        let p = look.palette;
+        let sections = self.sections();
+        let active = self.visible_selection().id;
+        let empty = |key: StringKey| {
+            div()
+                .px(px(16.))
+                .pt(px(6.))
+                .pb(px(10.))
+                .fs_sm()
+                .line_tight()
+                .text_color(rgb(p.text2))
+                .child(t(self.lang, key))
+        };
         let mut results = div()
             .id("palette-results")
             .flex()
             .flex_col()
-            .w_full()
-            .p_2()
-            .gap_1()
-            .max_h(px(420.))
+            .min_h_0()
             .overflow_y_scroll();
-        for section in &sections {
+        if sections.is_empty() {
+            results = results.child(empty(StringKey::PalNoCommands));
+        }
+        for (index, section) in sections.into_iter().enumerate() {
+            let rows: Vec<_> = section
+                .entries
+                .into_iter()
+                .map(|entry| {
+                    let id = entry.id(self);
+                    let hovered = id.clone();
+                    self.render_entry(&entry, active.as_ref() == Some(&id))
+                        .id(SharedString::from(id))
+                        .on_hover(cx.listener(move |view, inside: &bool, _, cx| {
+                            if *inside {
+                                view.selection = PaletteSelection {
+                                    id: Some(hovered.clone()),
+                                    manual: true,
+                                };
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.activate(entry.clone(), cx);
+                        }))
+                })
+                .collect();
             results = results.child(
                 div()
-                    .px_2()
-                    .pt_1()
-                    .fs_xs()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(rgb(palette.text3))
-                    .child(t(self.lang, section.label)),
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .when(index > 0, |el| el.border_t_1().border_color(rgb(p.border)))
+                    .child(
+                        group_label(t(self.lang, section.label), look)
+                            .px(px(16.))
+                            .pt(px(10.))
+                            .pb(px(4.)),
+                    )
+                    .when(rows.is_empty(), |el| {
+                        el.child(empty(if self.search_pending {
+                            StringKey::SearchSearching
+                        } else {
+                            StringKey::SearchNoMail
+                        }))
+                    })
+                    .children(rows),
             );
-            if section.entries.is_empty() {
-                results = results.child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .fs_xs()
-                        .text_color(rgb(palette.text3))
-                        .child(t(
-                            self.lang,
-                            if show_searching && section.label == StringKey::SearchMailSection {
-                                StringKey::SearchSearching
-                            } else {
-                                StringKey::SearchNoMail
-                            },
-                        )),
-                );
-            }
-            for entry in &section.entries {
-                let entry_id = entry.id(self);
-                let active = active_id.as_deref() == Some(entry_id.as_str());
-                let entry = entry.clone();
-                let row = self.render_entry(&entry, active, palette);
-                results = results.child(
-                    div()
-                        .id(gpui::SharedString::from(entry_id))
-                        .child(row)
-                        .on_click(
-                            cx.listener(move |view, _, _, cx| view.activate(entry.clone(), cx)),
-                        ),
-                );
-            }
         }
-        if entries.is_empty() && self.question().is_empty() {
-            results = results.child(
+        results
+    }
+
+    fn footer(&self) -> Div {
+        let look = self.look();
+        footer(look).children(
+            [
+                ("↑↓", StringKey::SearchFooterMove),
+                ("↵", StringKey::SearchFooterOpen),
+                ("⌘↵", StringKey::SearchFooterAsk),
+                ("⌘D", StringKey::SearchFooterDictate),
+            ]
+            .map(|(key, label)| {
                 div()
-                    .px_2()
-                    .py_1()
-                    .fs_xs()
-                    .text_color(rgb(palette.text3))
-                    .child(t(self.lang, StringKey::PalNoCommands)),
-            );
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(look.kbd(key))
+                    .child(t(self.lang, label))
+            }),
+        )
+    }
+
+    fn key_down(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        let stroke = &event.keystroke;
+        let command = stroke.modifiers.platform;
+        let listening = self.dictation.read(cx).state() == DictationState::Listening;
+        match stroke.key.as_str() {
+            "d" if command => cx.emit(PaletteAction::Dictate),
+            "enter" if listening => cx.emit(PaletteAction::Dictate),
+            _ if listening => return,
+            "down" => self.move_selection(1),
+            "up" => self.move_selection(-1),
+            "enter" if command => self.activate(PaletteEntry::Ask, cx),
+            "enter" => {
+                if let Some(entry) = self.run_active() {
+                    self.activate(entry, cx);
+                }
+            }
+            _ => return,
         }
-        card = card.child(results);
+        cx.stop_propagation();
+        cx.notify();
+    }
+}
 
-        // Footer hints.
-        card = card.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .w_full()
-                .px_3()
-                .py_2()
-                .border_t_1()
-                .border_color(rgb(palette.border))
-                .fs_xs()
-                .text_color(rgb(palette.text3))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(Look::new(self.theme, palette).kbd("↑↓"))
-                        .child(t(self.lang, StringKey::SearchFooterMove)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(Look::new(self.theme, palette).kbd("↵"))
-                        .child(t(self.lang, StringKey::SearchFooterOpen)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(Look::new(self.theme, palette).kbd("⌘↵"))
-                        .child(t(self.lang, StringKey::SearchFooterAsk)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(Look::new(self.theme, palette).kbd("⌘D"))
-                        .child(t(self.lang, StringKey::SearchFooterDictate)),
-                ),
-        );
-
-        // The scrim behind the card.
-        div()
-            .debug_selector(|| "palette".into())
-            .id("palette-scrim")
+impl Render for PaperPalette {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = self.look();
+        let env = ComposerEnv::new(self.theme, self.mode, self.lang);
+        self.dictation.update(cx, |strip, _| strip.env = env);
+        let window_height = window.viewport_size().height;
+        scrim("palette", 64.)
             .on_action(cx.listener(|this, _: &EscapeCascade, _, cx| {
+                // Esc first drops a running dictation, then closes.
+                if this.dictation.read(cx).state() != DictationState::Idle {
+                    cx.emit(PaletteAction::CancelDictation);
+                    return;
+                }
                 this.closed = true;
                 cx.notify();
                 cx.propagate();
             }))
-            .on_click(cx.listener(|_, _, window, cx| {
-                // The shell owns the overlay state; route the scrim close
-                // through its escape cascade.
-                window.dispatch_action(Box::new(EscapeCascade), cx);
-            }))
-            .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
-                let stroke = &event.keystroke;
-                match stroke.key.as_str() {
-                    "down" => view.move_selection(1),
-                    "up" => view.move_selection(-1),
-                    // ⌘D arms dictation in the palette.
-                    "d" if stroke.modifiers.platform => {
-                        view.dictating = !view.dictating;
-                    }
-                    "enter" if stroke.modifiers.platform => view.activate(PaletteEntry::Ask, cx),
-                    "enter" => {
-                        // Enter runs whatever is active — including the Ask
-                        // row when it is the automatic first entry.
-                        if let Some(entry) = view.run_active() {
-                            view.activate(entry, cx);
-                        }
-                    }
-                    _ => return,
-                }
-                cx.stop_propagation();
-                cx.notify();
-            }))
-            .absolute()
-            .top(px(0.))
-            .left(px(0.))
-            .right(px(0.))
-            .bottom(px(0.))
-            .flex()
-            .justify_center()
-            .items_start()
-            .pt(px(120.))
-            .bg(gpui::black().opacity(0.32))
-            .child(card)
+            .on_key_down(cx.listener(|view, event, _, cx| view.key_down(event, cx)))
+            .child(
+                card("palette-card", 680., look)
+                    .max_w(gpui::relative(0.96))
+                    .max_h(window_height - px(110.))
+                    .overflow_hidden()
+                    .child(self.input_row(cx))
+                    .child(self.dictation.clone())
+                    .child(self.results(cx))
+                    .child(self.footer()),
+            )
     }
 }
 
@@ -736,46 +604,52 @@ mod tests {
         ]
     }
 
-    #[test]
-    fn ask_entry_appears_for_questions_unless_forced() {
-        let mut palette = PaperPalette::new(Theme::Ferripost, Mode::Light, Language::En);
-        palette.commands = commands();
-        palette.query = "hello".to_owned();
-        let entries = palette.entries();
-        assert!(entries.contains(&PaletteEntry::Ask));
-        palette.query = ">hello".to_owned();
-        let entries = palette.entries();
-        assert!(!entries.contains(&PaletteEntry::Ask));
+    #[gpui::test]
+    fn ask_entry_appears_for_questions_unless_forced(cx: &mut gpui::TestAppContext) {
+        let palette =
+            cx.new(|cx| PaperPalette::new(Theme::Ferripost, Mode::Light, Language::En, cx));
+        palette.update(cx, |palette, _| {
+            palette.commands = commands();
+            palette.query = "hello".to_owned();
+            let entries = palette.entries();
+            assert!(entries.contains(&PaletteEntry::Ask));
+            palette.query = ">hello".to_owned();
+            let entries = palette.entries();
+            assert!(!entries.contains(&PaletteEntry::Ask));
+        });
     }
 
-    #[test]
-    fn command_named_query_puts_commands_first() {
-        let mut palette = PaperPalette::new(Theme::Ferripost, Mode::Light, Language::En);
-        palette.commands = commands();
-        palette.hits = vec![SearchHit {
-            message_id: "m1".to_owned(),
-            thread_key: "t1".to_owned(),
-            subject: "Hello".to_owned(),
-            from_name: "Ada".to_owned(),
-            account_name: "Private".to_owned(),
-            mailbox: MailboxKind::Inbox,
-            date_ms: None,
-        }];
-        // A query that prefixes a command label runs commands first.
-        palette.query = "new".to_owned();
-        let sections = palette.sections();
-        assert_eq!(sections[0].label, StringKey::PalCommandSection);
-        // A query that names no command looks for mail first.
-        palette.query = "hello".to_owned();
-        let sections = palette.sections();
-        assert_eq!(sections[0].label, StringKey::SearchMailSection);
+    #[gpui::test]
+    fn command_named_query_puts_commands_first(cx: &mut gpui::TestAppContext) {
+        let palette =
+            cx.new(|cx| PaperPalette::new(Theme::Ferripost, Mode::Light, Language::En, cx));
+        palette.update(cx, |palette, _| {
+            palette.commands = commands();
+            palette.hits = vec![SearchHit {
+                message_id: "m1".to_owned(),
+                thread_key: "t1".to_owned(),
+                subject: "Hello".to_owned(),
+                from_name: "Ada".to_owned(),
+                account_name: "Private".to_owned(),
+                mailbox: MailboxKind::Inbox,
+                date_ms: None,
+            }];
+            // A query that prefixes a command label runs commands first.
+            palette.query = "new".to_owned();
+            let sections = palette.sections();
+            assert_eq!(sections[0].label, StringKey::PalCommandSection);
+            // A query that names no command looks for mail first.
+            palette.query = "hello".to_owned();
+            let sections = palette.sections();
+            assert_eq!(sections[0].label, StringKey::SearchMailSection);
+        });
     }
 
     #[gpui::test]
     fn open_resets_query_hits_and_selection(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut palette =
-                PaperPalette::new(Theme::Ferripost, Mode::Light, Language::En).with_focus(cx);
+                PaperPalette::new(Theme::Ferripost, Mode::Light, Language::En, cx).with_focus(cx);
             palette.query = "stale query".to_owned();
             palette.hits = vec![SearchHit {
                 message_id: "m1".to_owned(),
@@ -791,14 +665,15 @@ mod tests {
                 manual: true,
             };
             palette.search_pending = true;
-            palette.dictating = true;
             window.focus(palette.focus.as_ref().expect("focus handle"));
             palette
         });
         cx.simulate_resize(gpui::size(px(1440.), px(900.)));
         cx.run_until_parked();
         cx.update(|window, cx| {
-            view.update(cx, |palette, view_cx| palette.open(window, view_cx));
+            view.update(cx, |palette, view_cx| {
+                palette.open(commands(), window, view_cx)
+            });
         });
         cx.run_until_parked();
         view.read_with(cx, |palette, _| {
@@ -807,26 +682,8 @@ mod tests {
             assert_eq!(palette.selection.id, None);
             assert!(!palette.selection.manual);
             assert!(!palette.search_pending);
-            assert!(!palette.dictating);
             assert!(!palette.closed);
-            // The expanded command list is present.
-            let ids: Vec<&str> = palette.commands.iter().map(|c| c.id.as_str()).collect();
-            for id in [
-                "compose",
-                "go-calendar",
-                "dictate",
-                "schedule-meeting",
-                "summarize",
-                "task-accept",
-                "style",
-                "signature",
-                "refresh",
-                "add-account",
-                "shortcuts",
-                "language",
-            ] {
-                assert!(ids.contains(&id), "missing command {id}");
-            }
+            assert_eq!(palette.commands, commands());
         });
     }
 
@@ -834,7 +691,7 @@ mod tests {
     fn enter_runs_the_ask_row_without_arrowing_to_it(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut palette =
-                PaperPalette::new(Theme::Ferripost, Mode::Light, Language::En).with_focus(cx);
+                PaperPalette::new(Theme::Ferripost, Mode::Light, Language::En, cx).with_focus(cx);
             palette.commands = commands();
             palette.query = "hello".to_owned();
             window.focus(palette.focus.as_ref().expect("focus handle"));
@@ -848,6 +705,7 @@ mod tests {
                     PaletteAction::OpenThread(key) => format!("thread:{key}"),
                     PaletteAction::Ask(q) => format!("ask:{q}"),
                     PaletteAction::Command(id) => format!("cmd:{id}"),
+                    PaletteAction::Dictate | PaletteAction::CancelDictation => return,
                 });
             })
         });
@@ -868,20 +726,44 @@ mod tests {
     fn scrim_click_and_dictate_button_work(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut palette =
-                PaperPalette::new(Theme::Ferripost, Mode::Light, Language::En).with_focus(cx);
+                PaperPalette::new(Theme::Ferripost, Mode::Light, Language::En, cx).with_focus(cx);
             palette.commands = commands();
             window.focus(palette.focus.as_ref().expect("focus handle"));
             palette
         });
+        let asked = Rc::new(std::cell::Cell::new(0));
+        let count = asked.clone();
+        let _subscription = view.update(cx, |_, cx| {
+            cx.subscribe_self(move |_, event: &PaletteAction, _| {
+                if matches!(event, PaletteAction::Dictate) {
+                    count.set(count.get() + 1);
+                }
+            })
+        });
         cx.simulate_resize(gpui::size(px(1440.), px(900.)));
         cx.run_until_parked();
 
-        // The dictate button arms the strip.
+        // The dictate button asks the shell to listen.
         let mic = cx.debug_bounds("palette-dictate").expect("dictate button");
         cx.simulate_click(mic.center(), gpui::Modifiers::default());
         cx.run_until_parked();
-        assert!(view.read_with(cx, |palette, _| palette.dictating));
-        assert!(cx.debug_bounds("palette-dictation-strip").is_some());
+        assert_eq!(asked.get(), 1);
+
+        // Esc drops the dictation and keeps the palette.
+        view.update(cx, |palette, cx| {
+            palette.dictation.update(cx, |strip, cx| {
+                strip.set_state(DictationState::Listening, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("dictation-recording").is_some());
+        cx.dispatch_action(EscapeCascade);
+        assert!(!view.read_with(cx, |palette, _| palette.closed));
+        view.update(cx, |palette, cx| {
+            palette.dictation.update(cx, |strip, cx| {
+                strip.set_state(DictationState::Idle, cx);
+            });
+        });
 
         // A click on the scrim (away from the card) closes the palette.
         let scrim = cx.debug_bounds("palette").expect("scrim");
@@ -896,7 +778,7 @@ mod tests {
         for theme in [Theme::Ferripost, Theme::Paper] {
             let (view, cx) = cx.add_window_view(|window, cx| {
                 let mut palette =
-                    PaperPalette::new(theme, Mode::Light, Language::En).with_focus(cx);
+                    PaperPalette::new(theme, Mode::Light, Language::En, cx).with_focus(cx);
                 palette.commands = commands();
                 palette.query = ">".to_owned();
                 window.focus(palette.focus.as_ref().expect("focus handle"));

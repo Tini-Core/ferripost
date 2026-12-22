@@ -6,6 +6,7 @@
 //! silently keeping Send off. The autocomplete dropdown is a slot the parent
 //! fills from the contact history.
 
+use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -516,7 +517,7 @@ impl RecipientInput {
                 .when(chip.doubtful, |el| {
                     el.tooltip(tooltip_for(label, None, self.env.language))
                 })
-                .child(div().min_w_0().one_line().child(address))
+                .child(div().min_w_0().child(one_line(address)))
                 .child(
                     div()
                         .debug_selector(|| "recipient-chip-remove".into())
@@ -595,20 +596,18 @@ impl RecipientInput {
                         .child(
                             div()
                                 .min_w_0()
-                                .one_line()
                                 .fs_md()
                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(name),
+                                .child(one_line(name)),
                         )
                         .child(
                             div()
                                 .min_w_0()
-                                .one_line()
                                 .fs_sm()
                                 .text_color(rgb(p.text2))
-                                .child(address),
+                                .child(one_line(address)),
                         ),
-                    None => el.child(div().min_w_0().one_line().fs_md().child(address)),
+                    None => el.child(div().min_w_0().fs_md().child(one_line(address))),
                 })
         });
         div()

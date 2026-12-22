@@ -9,6 +9,7 @@ pub mod ferris_sprite;
 pub mod icons;
 pub mod keyboard;
 pub mod lists;
+mod one_line;
 pub mod overlays;
 pub mod reader;
 pub mod settings_ui;

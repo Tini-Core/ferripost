@@ -8,7 +8,11 @@
 //! the [`MessageBoxEvent`]s of its messages into [`EmailSheetEvent`] so the
 //! shell subscribes to one stream.
 
-use crate::type_scale::TypeScale as _;
+use crate::chrome::sidebar::tooltip_for;
+use crate::icons::{IconKind, icon_with_stroke};
+use crate::lists::tasks_list::due_badge;
+use crate::type_scale::{TypeScale as _, reading_font};
+use crate::ui_kit::{Button, ButtonKind, Look};
 use ferripost_core::i18n::StringKey;
 use gpui::prelude::*;
 use gpui::{Entity, FontWeight, Window, div, px, rgb};
@@ -215,10 +219,11 @@ impl Render for EmailSheet {
                 div()
                     .flex()
                     .flex_col()
-                    .max_w(px(SHEET_MAX_WIDTH))
-                    .pt_5()
-                    .px_7()
-                    .pb_7()
+                    // The page margins are outside the measure of the text.
+                    .max_w(px(SHEET_MAX_WIDTH + 2. * 28.))
+                    .pt(px(20.))
+                    .px(px(28.))
+                    .pb(px(28.))
                     .when(empty, |el| {
                         el.child(
                             div()
@@ -247,6 +252,8 @@ impl Render for EmailSheet {
                             div()
                                 .debug_selector(|| "email-sheet-subject".into())
                                 .fs_xl()
+                                .line_height(gpui::relative(1.3))
+                                .font_family(reading_font(env.theme))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.text))
                                 .child(subject),
@@ -266,17 +273,15 @@ impl Render for EmailSheet {
                             el.child(
                                 div()
                                     .debug_selector(|| "email-sheet-thread-below".into())
-                                    .mt_4()
+                                    .mt(px(16.))
                                     .fs_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.text3))
+                                    .text_color(rgb(p.text2))
                                     .child(env.t(StringKey::ReplyThreadBelow)),
                             )
                         })
                         // Newest message first.
-                        .when(!messages.is_empty(), |el| {
-                            el.child(div().mt_4().child(messages[0].clone()))
-                        })
+                        .when(!messages.is_empty(), |el| el.child(messages[0].clone()))
                         // Ferris task suggestion banner.
                         .when_some(suggested_task.clone(), |el, task| {
                             if task.accepted {
@@ -294,8 +299,6 @@ impl Render for EmailSheet {
                             div()
                                 .border_t_1()
                                 .border_color(rgb(p.border))
-                                .pt_4()
-                                .mt_4()
                                 .child(message.clone())
                         }))
                     }),
@@ -303,166 +306,117 @@ impl Render for EmailSheet {
     }
 }
 
-/// Ferris task-suggestion banner: "Ferris found a task" + label + due +
-/// Add / Dismiss actions.
+/// A quiet line between two messages: what this thread is about for the user.
+fn thread_note(selector: &'static str, env: &ReaderEnv) -> gpui::Div {
+    let p = env.palette();
+    div()
+        .debug_selector(move || selector.into())
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(10.))
+        .gap_y(px(6.))
+        .mt(px(4.))
+        .mb(px(12.))
+        .py(px(4.))
+        .fs_sm()
+        .text_color(rgb(p.text2))
+}
+
+fn note_label(label: &'static str, env: &ReaderEnv) -> impl IntoElement {
+    div()
+        .flex_none()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(env.palette().text))
+        .child(label)
+}
+
+fn note_text(text: impl Into<gpui::SharedString>, env: &ReaderEnv) -> impl IntoElement {
+    div()
+        .flex_1()
+        .min_w(px(200.))
+        .text_color(rgb(env.palette().text))
+        .child(text.into())
+}
+
+fn note_due(task: &SuggestedTask, env: &ReaderEnv) -> Option<gpui::AnyElement> {
+    let due = task.due.as_deref()?;
+    Some(due_badge(env.lang, due, false, &env.now, env.palette()))
+}
+
+/// "Ferris found a task": keep it or dismiss it.
 fn render_task_suggestion_banner(
     env: &ReaderEnv,
     task: &SuggestedTask,
     cx: &mut Context<EmailSheet>,
 ) -> impl IntoElement {
     let p = env.palette();
-    let label = task.label.clone();
-    let due = task.due.clone();
-    div()
-        .debug_selector(|| "email-sheet-task-suggestion".into())
-        .mt_4()
-        .flex()
-        .items_center()
-        .gap_2()
-        .px_3()
-        .py_2()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(p.ferris_line))
-        .bg(rgb(p.ferris_bg))
-        .child(crate::icons::ferris_static(
-            crate::icons::FerrisPose::Awake,
-            18.,
-            rgb(p.ferris),
-        ))
+    let look = Look::new(env.theme, p);
+    let sheet = cx.weak_entity();
+    let add = Button::new(
+        look,
+        ButtonKind::Primary,
+        "email-sheet-task-add",
+        env.t(StringKey::TAdd),
+    )
+    .on_click(move |_, cx| {
+        let _ = sheet.update(cx, |_, cx| cx.emit(EmailSheetEvent::AddTask));
+    });
+    thread_note("email-sheet-task-suggestion", env)
+        .child(icon_with_stroke(IconKind::Tasks, 16., 1.75, rgb(p.ferris)))
+        .child(note_label(env.t(StringKey::FerrisFoundTask), env))
+        .child(note_text(task.label.clone(), env))
+        .children(note_due(task, env))
+        .child(add.h(px(28.)).px(px(12.)))
         .child(
-            div()
-                .flex_none()
-                .fs_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(p.text2))
-                .child(env.t(StringKey::FerrisFoundTask)),
-        )
-        .child(div().flex_1().min_w(px(0.)).fs_md().child(label))
-        .when_some(due, |el, due| {
-            el.child(div().fs_xs().text_color(rgb(p.text3)).child(due))
-        })
-        .child(
-            div()
-                .debug_selector(|| "email-sheet-task-add".into())
-                .id("email-sheet-task-add")
-                .cursor_pointer()
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .bg(rgb(p.accent))
-                .fs_xs()
-                .text_color(rgb(p.on_accent))
-                .on_click(cx.listener(|_, _, _, cx| {
-                    cx.emit(EmailSheetEvent::AddTask);
-                }))
-                .child(env.t(StringKey::EventSuggestAdd)),
-        )
-        .child(
-            div()
+            look.icon_button("email-sheet-task-dismiss", IconKind::X, 16., 28., false)
                 .debug_selector(|| "email-sheet-task-dismiss".into())
-                .id("email-sheet-task-dismiss")
-                .cursor_pointer()
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .fs_xs()
-                .text_color(rgb(p.text3))
-                .hover(|el| el.text_color(rgb(p.danger)))
+                .tooltip(tooltip_for(
+                    env.t(StringKey::ToastTaskDismissed).to_owned(),
+                    None,
+                    env.lang,
+                ))
                 .on_click(cx.listener(|_, _, _, cx| {
                     cx.emit(EmailSheetEvent::DismissTask);
-                }))
-                .child("×"),
+                })),
         )
 }
 
-/// The accepted task banner: "In your tasks" + label + due.
+/// "In your tasks": the thread's task is on the list.
 fn render_task_accepted_banner(env: &ReaderEnv, task: &SuggestedTask) -> impl IntoElement {
     let p = env.palette();
-    let label = task.label.clone();
-    let due = task.due.clone();
-    div()
-        .debug_selector(|| "email-sheet-task-accepted".into())
-        .mt_4()
-        .flex()
-        .items_center()
-        .gap_2()
-        .px_3()
-        .py_2()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(p.border))
-        .child(div().text_color(rgb(p.success)).child("✓"))
-        .child(
-            div()
-                .flex_none()
-                .fs_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(p.text2))
-                .child(env.t(StringKey::InYourTasks)),
-        )
-        .child(div().flex_1().min_w(px(0.)).fs_md().child(label))
-        .when_some(due, |el, due| {
-            el.child(div().fs_xs().text_color(rgb(p.text3)).child(due))
-        })
+    thread_note("email-sheet-task-accepted", env)
+        .child(icon_with_stroke(IconKind::Check, 16., 1.75, rgb(p.success)))
+        .child(note_label(env.t(StringKey::InYourTasks), env))
+        .child(note_text(task.label.clone(), env))
+        .children(note_due(task, env))
 }
 
-/// The mailbox context banner: spam ("Not spam → inbox") or sent note.
+/// What is special about the mailbox: spam with the way back, or sent mail.
 fn render_mailbox_banner(
     env: &ReaderEnv,
     mbox: MailboxKind,
     cx: &mut Context<EmailSheet>,
 ) -> impl IntoElement {
-    let p = env.palette();
     let (label, note) = match mbox {
         MailboxKind::Spam => (env.t(StringKey::MboxSpam), env.t(StringKey::MboxSpamNote)),
         MailboxKind::Sent => (env.t(StringKey::MboxSent), env.t(StringKey::MboxSentNote)),
         MailboxKind::Inbox => ("", ""),
     };
-    div()
-        .debug_selector(|| "email-sheet-mailbox-banner".into())
-        .mt_4()
-        .flex()
-        .items_center()
-        .gap_2()
-        .px_3()
-        .py_2()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(p.border))
-        .child(
-            div()
-                .flex_none()
-                .fs_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(p.text2))
-                .child(label),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .fs_md()
-                .italic()
-                .text_color(rgb(p.text3))
-                .child(note),
-        )
+    let sheet = cx.weak_entity();
+    thread_note("email-sheet-mailbox-banner", env)
+        .child(note_label(label, env))
+        .child(note_text(note, env))
         .when(mbox == MailboxKind::Spam, |el| {
+            let look = Look::new(env.theme, env.palette());
+            let label = env.t(StringKey::NotSpamBtn);
             el.child(
-                div()
-                    .debug_selector(|| "email-sheet-not-spam".into())
-                    .id("email-sheet-not-spam")
-                    .cursor_pointer()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .bg(rgb(p.accent))
-                    .fs_xs()
-                    .text_color(rgb(p.on_accent))
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(EmailSheetEvent::NotSpam);
-                    }))
-                    .child(env.t(StringKey::NotSpamBtn)),
+                Button::new(look, ButtonKind::Primary, "email-sheet-not-spam", label)
+                    .on_click(move |_, cx| {
+                        let _ = sheet.update(cx, |_, cx| cx.emit(EmailSheetEvent::NotSpam));
+                    })
+                    .h(px(28.))
+                    .px(px(12.)),
             )
         })
 }

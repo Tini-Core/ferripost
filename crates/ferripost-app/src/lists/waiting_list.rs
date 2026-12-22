@@ -1,5 +1,6 @@
 //! Waiting list for outstanding replies and follow-up suggestions.
 
+use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, IntoElement, Render, Window, div, prelude::*,
@@ -100,16 +101,15 @@ impl WaitingList {
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.))
-                            .one_line()
+                            .min_w_0()
                             .fs_md()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(palette.text))
-                            .child(if row.to_addr.is_empty() {
+                            .child(one_line(if row.to_addr.is_empty() {
                                 "—".to_owned()
                             } else {
                                 row.to_addr.clone()
-                            }),
+                            })),
                     )
                     .child(
                         div()
@@ -123,12 +123,15 @@ impl WaitingList {
             .child(
                 div()
                     .mt(px(2.))
-                    .one_line()
+                    .min_w_0()
                     .italic()
                     .fs_sm()
                     .line_tight()
                     .text_color(rgb(palette.text2))
-                    .child(format!("↳ {}", row.subject.as_deref().unwrap_or("—"))),
+                    .child(one_line(format!(
+                        "↳ {}",
+                        row.subject.as_deref().unwrap_or("—")
+                    ))),
             )
             .when(row.nudged_today, |el| {
                 el.child(

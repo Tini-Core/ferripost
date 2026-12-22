@@ -2,6 +2,7 @@
 //! editor share: actions, attachments, signature, messages.
 
 use crate::icons::{IconKind, icon_with_stroke};
+use crate::one_line::one_line;
 use crate::type_scale::{LETTER_FONT, TypeScale as _};
 use crate::ui_kit::{Button, ButtonKind};
 use gpui::{
@@ -40,6 +41,8 @@ pub struct ActionRow {
     pub can_send: bool,
     pub listening: bool,
     pub busy: bool,
+    /// Offers to attach files.
+    pub attach: bool,
     pub format_open: bool,
     /// A hint next to the tools, such as "No subject".
     pub note: Option<&'static str>,
@@ -135,10 +138,12 @@ impl ActionRow {
                     .flex()
                     .items_center()
                     .gap(px(2.))
-                    .child(
-                        tool("attach", false, idle, ComposerAction::Attach)
-                            .child(icon_with_stroke(IconKind::Clip, 18., 1.75, rgb(p.text2))),
-                    )
+                    .when(self.attach, |el| {
+                        el.child(
+                            tool("attach", false, idle, ComposerAction::Attach)
+                                .child(icon_with_stroke(IconKind::Clip, 18., 1.75, rgb(p.text2))),
+                        )
+                    })
                     .child(
                         tool(
                             "format-toggle",
@@ -260,12 +265,7 @@ pub fn attachment_list(
                             &attachment.filename,
                         )),
                 )
-                .child(
-                    div()
-                        .min_w_0()
-                        .one_line()
-                        .child(attachment.filename.clone()),
-                )
+                .child(div().min_w_0().child(one_line(attachment.filename.clone())))
                 .child(
                     div()
                         .flex_none()

@@ -3,10 +3,11 @@
 //! left edge, ↻ for series, ● for "not yet synced", struck through for
 //! cancelled events.
 
+use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::StringKey;
 use gpui::prelude::*;
-use gpui::{Div, FontWeight, SharedString, div, px, rgb};
+use gpui::{Div, FontWeight, SharedString, div, rgb};
 
 use crate::calendar_ui::format::{day_time_label, hhmm};
 use crate::calendar_ui::types::CalendarInstance;
@@ -106,13 +107,12 @@ pub fn timed_block(
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.))
-                        .one_line()
+                        .min_w_0()
                         .fs_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(p.text))
                         .when(cancelled, |el| el.line_through())
-                        .child(title),
+                        .child(one_line(title)),
                 )
                 .when_some(glyphs(env, event, p), |el, g| el.child(g)),
         );
@@ -121,8 +121,8 @@ pub fn timed_block(
             div()
                 .fs_xs()
                 .text_color(rgb(p.text3))
-                .one_line()
-                .child(meta),
+                .min_w_0()
+                .child(one_line(meta)),
         );
     }
     if declined {
@@ -174,13 +174,12 @@ pub fn banner_bar(
         .child(
             div()
                 .flex_1()
-                .min_w(px(0.))
-                .one_line()
+                .min_w_0()
                 .fs_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(0xffffff))
                 .when(cancelled || declined, |el| el.line_through())
-                .child(title),
+                .child(one_line(title)),
         )
         .when_some(declined_word(env, event, p), |el, w| {
             el.child(w.text_color(rgb(0xffffff)))
@@ -238,12 +237,11 @@ pub fn month_chip(
         .child(
             div()
                 .flex_1()
-                .min_w(px(0.))
-                .one_line()
+                .min_w_0()
                 .fs_xs()
                 .text_color(rgb(fg))
                 .when(cancelled, |el| el.line_through())
-                .child(title),
+                .child(one_line(title)),
         )
         .when_some(declined_word(env, event, p), |el, w| {
             el.child(w.text_color(rgb(if banner { 0xffffff } else { p.danger })))

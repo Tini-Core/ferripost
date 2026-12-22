@@ -2,13 +2,14 @@
 
 use crate::type_scale::TypeScale as _;
 use gpui::{
-    AnyElement, Context, FocusHandle, IntoElement, Render, Window, div, prelude::*, px, rgb,
+    Context, Div, FocusHandle, FontWeight, IntoElement, Render, Window, div, prelude::*, px, rgb,
 };
 
 use ferripost_core::Language;
-use ferripost_core::i18n::t;
+use ferripost_core::i18n::{StringKey, t};
 
 use crate::keyboard::{EscapeCascade, SHORTCUTS, ShortcutGroup, format_chord, visible_chords};
+use crate::overlays::card::{card, group_label, scrim};
 use crate::theme::{Mode, Palette, Theme};
 use crate::ui_kit::Look;
 
@@ -23,7 +24,6 @@ pub struct HelpRow {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HelpGroup {
     pub group: ShortcutGroup,
-    pub label: String,
     pub rows: Vec<HelpRow>,
 }
 
@@ -46,11 +46,7 @@ pub fn help_groups(lang: Language, single_keys: bool) -> Vec<HelpGroup> {
                 })
                 .filter(|row| !row.keys.is_empty())
                 .collect();
-            HelpGroup {
-                group,
-                label: t(lang, group.label()).to_owned(),
-                rows,
-            }
+            HelpGroup { group, rows }
         })
         .filter(|group| !group.rows.is_empty())
         .collect()
@@ -94,167 +90,146 @@ impl HelpOverlay {
     }
 }
 
-impl Render for HelpOverlay {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette();
-        let radius = crate::chrome::card_radius(self.theme);
-        let groups = help_groups(self.lang, self.single_keys);
+impl HelpOverlay {
+    fn title(&self, look: Look) -> Div {
+        let p = look.palette;
+        div()
+            .flex()
+            .items_baseline()
+            .gap(px(10.))
+            .child(
+                div()
+                    .fs_xl()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(p.text))
+                    .child(t(self.lang, StringKey::HelpTitle)),
+            )
+            .child(
+                div()
+                    .fs_xs()
+                    .text_color(rgb(p.text3))
+                    .child(t(self.lang, StringKey::HelpSub)),
+            )
+    }
 
-        let mut card = div()
-            .id("help-card")
+    fn group(&self, group: HelpGroup, look: Look) -> Div {
+        let p = look.palette;
+        div()
             .flex()
             .flex_col()
-            .w(px(660.))
-            .max_h(px(720.))
-            .overflow_y_scroll()
-            .rounded(px(radius))
-            .border_1()
-            .border_color(rgb(palette.border_strong))
-            .bg(rgb(palette.raised))
-            .shadow_lg()
-            .px_6()
-            .py_5()
-            // Clicks inside the card never reach the scrim's close.
-            .on_click(|_, _, cx: &mut gpui::App| cx.stop_propagation());
-
-        // Title and sub.
-        card = card.child(
-            div()
-                .flex()
-                .items_baseline()
-                .gap_2()
-                .child(
-                    div()
-                        .fs_xl()
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(rgb(palette.text))
-                        .child(t(self.lang, ferripost_core::i18n::StringKey::HelpTitle)),
-                )
-                .child(
-                    div()
-                        .fs_xs()
-                        .text_color(rgb(palette.text3))
-                        .child(t(self.lang, ferripost_core::i18n::StringKey::HelpSub)),
-                ),
-        );
-
-        // The WCAG note when single keys are off.
-        if !self.single_keys {
-            card = card.child(div().mt_2().fs_md().text_color(rgb(palette.text2)).child(t(
-                self.lang,
-                ferripost_core::i18n::StringKey::HelpSingleKeysOff,
-            )));
-        }
-
-        // The two-column group grid.
-        let mut grid = div().flex().flex_wrap().w_full().mt_4().gap_x_8().gap_y_2();
-        for group in &groups {
-            let mut section = div().flex().flex_col().w(px(280.)).mb_2().child(
+            .flex_none()
+            .w(px(287.))
+            .mb(px(10.))
+            .child(group_label(t(self.lang, group.group.label()), look).py(px(4.)))
+            .children(group.rows.into_iter().map(|row| {
                 div()
-                    .py_1()
-                    .fs_xs()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(rgb(palette.text3))
-                    .child(group.label.clone()),
-            );
-            for row in &group.rows {
-                section = section.child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .gap_2()
-                        .w_full()
-                        .py_1()
-                        .border_b_1()
-                        .border_color(rgb(palette.border))
-                        .child(
-                            div()
-                                .flex_none()
-                                .child(Look::new(self.theme, palette).kbd(&row.keys)),
-                        )
-                        .child(
-                            div()
-                                .fs_md()
-                                .text_color(rgb(palette.text2))
-                                .child(row.label.clone()),
-                        ),
-                );
-            }
-            grid = grid.child(section);
-        }
-        card = card.child(grid);
+                    .flex()
+                    // Not on the baseline: a second line would push the key down.
+                    .items_start()
+                    .gap(px(10.))
+                    .py(px(5.))
+                    .border_b_1()
+                    .border_color(rgb(p.border))
+                    .child(look.kbd(row.keys))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .pt(px(1.))
+                            .fs_md()
+                            .line_tight()
+                            .text_color(rgb(p.text2))
+                            .child(row.label),
+                    )
+            }))
+    }
 
-        // The 5a legend: what the rank ticks in the list mean.
-        card = card.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_x_8()
-                .mt_2()
-                .child(legend_row(
-                    palette.accent,
-                    t(self.lang, ferripost_core::i18n::StringKey::HelpPrio5),
-                    palette,
-                ))
-                .child(legend_row(
-                    palette.text,
-                    t(self.lang, ferripost_core::i18n::StringKey::HelpPrio4),
-                    palette,
-                )),
-        );
-
-        // The italic signoff.
-        card = card.child(
-            div()
-                .mt_3()
-                .italic()
-                .fs_xs()
-                .text_color(rgb(palette.text3))
-                .child(t(self.lang, ferripost_core::i18n::StringKey::HelpSignoff)),
-        );
-
+    /// What the bars before a sender in the mail list mean.
+    fn legend_row(&self, color: u32, label: StringKey, look: Look) -> Div {
         div()
-            .debug_selector(|| "help-overlay".into())
-            .id("help-scrim")
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .py(px(2.))
+            .fs_xs()
+            .text_color(rgb(look.palette.text2))
+            .child(div().w(px(3.)).h(px(9.)).flex_none().bg(rgb(color)))
+            .child(t(self.lang, label))
+    }
+}
+
+impl Render for HelpOverlay {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = Look::new(self.theme, self.palette());
+        let p = look.palette;
+        let window_height = window.viewport_size().height;
+        // Two columns, filled row by row.
+        let mut groups = help_groups(self.lang, self.single_keys).into_iter();
+        let mut rows = Vec::new();
+        while let Some(left) = groups.next() {
+            rows.push(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(34.))
+                    .child(self.group(left, look))
+                    .children(groups.next().map(|right| self.group(right, look))),
+            );
+        }
+        scrim("help-overlay", 56.)
             .when_some(self.focus.clone(), |el, focus| el.track_focus(&focus))
             .on_action(cx.listener(|this, _: &EscapeCascade, _, cx| {
                 this.closed = true;
                 cx.notify();
                 cx.propagate();
             }))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.closed = true;
-                cx.notify();
-                // The shell owns the overlay state; route the scrim close
-                // through its escape cascade.
-                window.dispatch_action(Box::new(EscapeCascade), cx);
-            }))
-            .absolute()
-            .top(px(0.))
-            .left(px(0.))
-            .right(px(0.))
-            .bottom(px(0.))
-            .flex()
-            .justify_center()
-            .items_start()
-            .pt(px(56.))
-            .bg(gpui::black().opacity(0.32))
-            .child(card)
+            .child(
+                card("help-card", 660., look)
+                    .max_h(window_height - px(96.))
+                    .overflow_y_scroll()
+                    .px(px(25.))
+                    .py(px(22.))
+                    .child(self.title(look))
+                    .when(!self.single_keys, |el| {
+                        el.child(
+                            div()
+                                .mt(px(10.))
+                                .fs_sm()
+                                .text_color(rgb(p.text2))
+                                .child(t(self.lang, StringKey::HelpSingleKeysOff)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .gap(px(4.))
+                            .mt(px(16.))
+                            .children(rows),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .flex_wrap()
+                            .gap_x(px(34.))
+                            .gap_y(px(4.))
+                            .mt(px(6.))
+                            .child(self.legend_row(p.accent, StringKey::HelpPrio5, look))
+                            .child(self.legend_row(p.text, StringKey::HelpPrio4, look)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .mt(px(14.))
+                            .italic()
+                            .fs_xs()
+                            .text_color(rgb(p.text3))
+                            .child(t(self.lang, StringKey::HelpSignoff)),
+                    ),
+            )
     }
-}
-
-/// One legend row: a 3 × 9 px tick and its label.
-fn legend_row(color: u32, label: &str, palette: &Palette) -> AnyElement {
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .py_1()
-        .fs_xs()
-        .text_color(rgb(palette.text3))
-        .child(div().w(px(3.)).h(px(9.)).flex_none().bg(rgb(color)))
-        .child(label.to_owned())
-        .into_any_element()
 }
 
 #[cfg(test)]
@@ -316,7 +291,7 @@ mod tests {
         let new_mail = write
             .rows
             .iter()
-            .find(|row| row.label == t(Language::En, ferripost_core::i18n::StringKey::HelpNewMail))
+            .find(|row| row.label == t(Language::En, StringKey::HelpNewMail))
             .expect("new mail row");
         assert_eq!(new_mail.keys, "⌘N");
     }

@@ -280,9 +280,9 @@ fn collect_eligible(
             continue;
         }
         if query.needs_you_only
-            && !ai
+            && ai
                 .get(&key)
-                .is_some_and(|(_, priority, _, _)| *priority >= Some(NEEDS_YOU_PRIORITY))
+                .is_none_or(|(_, priority, _, _)| *priority < Some(NEEDS_YOU_PRIORITY))
         {
             continue;
         }

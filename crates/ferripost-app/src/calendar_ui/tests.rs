@@ -463,6 +463,7 @@ fn rail_agenda_renders_today_and_tomorrow(cx: &mut TestAppContext) {
                     .unwrap_or_else(chrono::Local::now);
                 let _ = now;
                 RailAgenda::new(env, &sample_calendars(), &events, &join_links, cx)
+                    .on_open_calendar(|_, _| {})
             });
             cx.run_until_parked();
             assert!(

@@ -28,6 +28,7 @@ pub(crate) mod mailbox;
 pub mod menus;
 mod oauth;
 pub(crate) mod open_thread;
+mod palette_wire;
 mod preferences;
 pub(crate) mod rail_wire;
 pub(crate) mod recipients;

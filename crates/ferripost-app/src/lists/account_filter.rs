@@ -1,5 +1,6 @@
 //! Account selector above the message list.
 
+use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use gpui::{AnyElement, App, Entity, IntoElement, SharedString, div, prelude::*, px, rgb};
 
@@ -147,7 +148,7 @@ impl AccountFilter {
                     .min_w_0()
                     .text_color(rgb(palette.text))
                     .child(filter_mark(&self.accounts, self.display_account(), palette))
-                    .child(div().one_line().child(self.active_label(lang))),
+                    .child(div().min_w_0().child(one_line(self.active_label(lang)))),
             )
             .child(
                 funnel_button(
@@ -261,17 +262,17 @@ impl AccountFilter {
                     .gap(px(3.))
                     .child(
                         div()
-                            .one_line()
+                            .min_w_0()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(rgb(palette.text))
-                            .child(row.title),
+                            .child(one_line(row.title)),
                     )
                     .child(
                         div()
-                            .one_line()
+                            .min_w_0()
                             .font_weight(gpui::FontWeight::NORMAL)
                             .text_color(rgb(palette.text2))
-                            .child(row.subtitle),
+                            .child(one_line(row.subtitle)),
                     ),
             )
             .children(row.key.map(|key| look.kbd(key)))

@@ -1,5 +1,6 @@
 //! Task rows show completion, title, sync status and due date.
 
+use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use chrono::{DateTime, Local};
 use gpui::{
@@ -15,9 +16,9 @@ use crate::lists::filter_controls::{
     FilterOption, filter_label, filter_legend, filter_popup, funnel_button,
 };
 use crate::lists::{empty_state, list_header, plain_row};
-use crate::reader::TaskSyncState;
 use crate::theme::{Mode, Palette, Theme};
 use crate::ui_kit::Look;
+use ferripost_dav::vtodo::TaskSync;
 
 /// One task row.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,7 +29,7 @@ pub struct TaskRow {
     /// The due date as an ISO date (YYYY-MM-DD), when set.
     pub due_date: Option<String>,
     /// The CalDAV sync state (`TaskSyncGlyph`); unassigned tasks show nothing.
-    pub sync_state: Option<TaskSyncState>,
+    pub sync_state: Option<TaskSync>,
     /// The subject of the mail the task came from.
     pub source_subject: Option<String>,
 }
@@ -93,8 +94,10 @@ pub fn due_badge(
         }
     };
     div()
+        .debug_selector(|| "due-badge".into())
         .flex_none()
-        .fs_md()
+        .fs_sm()
+        .line_height(gpui::relative(1.3))
         .font_weight(gpui::FontWeight::MEDIUM)
         .whitespace_nowrap()
         .text_color(rgb(color))
@@ -105,28 +108,37 @@ pub fn due_badge(
 
 /// The sync glyph of a task (`TaskSyncGlyph`): ○ pending, ● in sync, !
 /// conflict; unassigned tasks show nothing.
-fn sync_glyph(lang: Language, state: TaskSyncState, row_id: u64, palette: &Palette) -> AnyElement {
+pub fn sync_glyph(
+    lang: Language,
+    state: TaskSync,
+    place: impl std::fmt::Display,
+    palette: &Palette,
+) -> AnyElement {
     let label = t(
         lang,
         match state {
-            TaskSyncState::Pending => StringKey::TaskSyncPending,
-            TaskSyncState::Synced => StringKey::TaskSyncSynced,
-            TaskSyncState::Conflict => StringKey::TaskSyncConflict,
+            TaskSync::Pending => StringKey::TaskSyncPending,
+            TaskSync::Synced => StringKey::TaskSyncSynced,
+            TaskSync::Conflict => StringKey::TaskSyncConflict,
         },
     )
     .to_owned();
     div()
-        .id(SharedString::from(format!("task-sync-{row_id}")))
+        .id(SharedString::from(format!("task-sync-{place}")))
         .debug_selector(|| "task-sync-glyph".into())
         .flex_none()
         .fs_xs()
         .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(rgb(if state == TaskSyncState::Conflict {
+        .text_color(rgb(if state == TaskSync::Conflict {
             palette.accent
         } else {
             palette.text3
         }))
-        .child(state.glyph())
+        .child(match state {
+            TaskSync::Pending => "○",
+            TaskSync::Synced => "●",
+            TaskSync::Conflict => "!",
+        })
         .tooltip(move |_window, cx| {
             cx.new(|_| {
                 crate::chrome::sidebar::TooltipLabel::new(
@@ -167,7 +179,7 @@ impl TasksList {
             rows: Vec::new(),
             selected_id: None,
             show_open: true,
-            show_completed: true,
+            show_completed: false,
             now: Local::now(),
             status_menu_open: false,
             focus: None,
@@ -284,14 +296,14 @@ impl TasksList {
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.))
-                            .one_line()
+                            .min_w_0()
                             .fs_md()
+                            .line_tight()
                             .when(row.done, |el| {
                                 el.line_through().text_color(rgb(palette.text3))
                             })
                             .when(!row.done, |el| el.text_color(rgb(palette.text)))
-                            .child(row.title.clone()),
+                            .child(one_line(row.title.clone())),
                     )
                     .when_some(row.sync_state, |el, state| {
                         el.child(sync_glyph(self.lang, state, row.id, palette))
@@ -303,14 +315,18 @@ impl TasksList {
             .when_some(row.source_subject.clone(), |el, subject| {
                 el.child(
                     div()
-                        .one_line()
+                        .min_w_0()
                         .mt(px(3.))
                         .pl(px(22.))
                         .italic()
                         .fs_xs()
                         .line_tight()
                         .text_color(rgb(palette.text3))
-                        .child(fmt(self.lang, StringKey::TaskFrom, &[("src", &subject)])),
+                        .child(one_line(fmt(
+                            self.lang,
+                            StringKey::TaskFrom,
+                            &[("src", &subject)],
+                        ))),
                 )
             })
             .into_any_element()
@@ -635,7 +651,7 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("task-status-filter-popover").is_some());
 
-        // Unchecking "Completed" hides the done row and emits.
+        // Completed tasks are hidden until "Completed" is checked.
         let completed = cx
             .debug_bounds("task-filter-completed")
             .expect("completed option");
@@ -643,13 +659,13 @@ mod tests {
         cx.run_until_parked();
         view.read_with(cx, |list, _| {
             assert!(list.show_open);
-            assert!(!list.show_completed);
-            assert_eq!(list.visible_rows().len(), 1);
+            assert!(list.show_completed);
+            assert_eq!(list.visible_rows().len(), 2);
         });
         assert!(
             events
                 .borrow()
-                .contains(&TasksListEvent::FilterChanged(TaskFilter::Open))
+                .contains(&TasksListEvent::FilterChanged(TaskFilter::All))
         );
     }
 
@@ -659,7 +675,7 @@ mod tests {
             let mut list =
                 TasksList::new(Theme::Ferripost, Mode::Light, Language::En).with_focus(cx);
             let mut row = task(1, "Synced task", false, None);
-            row.sync_state = Some(TaskSyncState::Synced);
+            row.sync_state = Some(TaskSync::Synced);
             list.rows = vec![row];
             window.focus(list.focus.as_ref().expect("focus handle"));
             list
@@ -675,8 +691,6 @@ mod tests {
     fn status_filter_hides_rows() {
         let mut list = TasksList::new(Theme::Ferripost, Mode::Light, Language::En);
         list.rows = vec![task(1, "Open", false, None), task(2, "Done", true, None)];
-        assert_eq!(list.visible_rows().len(), 2);
-        list.show_completed = false;
         assert_eq!(list.visible_rows().len(), 1);
         assert_eq!(
             list.filter_label(),

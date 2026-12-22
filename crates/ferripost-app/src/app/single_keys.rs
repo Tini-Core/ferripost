@@ -65,6 +65,8 @@ impl Shell {
         {
             return;
         }
+        // A shortcut never also types: `/` opens a field that has the focus.
+        cx.stop_propagation();
         let key = key.as_str();
         let view = self.view(cx);
         if view == ShellView::Calendar && self.calendar_key(key, event.is_held, cx) {
@@ -145,7 +147,7 @@ impl Shell {
     }
 
     /// Shows what Ferris thinks the mail is about.
-    fn show_summary(&mut self, thread: &str, cx: &mut Context<Self>) {
+    pub(super) fn show_summary(&mut self, thread: &str, cx: &mut Context<Self>) {
         let rows = &self.inbox_list.read(cx).rows;
         let row = rows.iter().find(|row| row.thread_key == thread);
         let summary = row.and_then(|row| row.ai_summary.clone());
@@ -217,9 +219,14 @@ impl Shell {
             AccountHotkey::Account(index) => Some(self.accounts[index].id.unsigned_abs()),
             AccountHotkey::Other => return false,
         };
-        if held || self.inbox_list.read(cx).account_filter.filter == filter {
-            return true;
+        if !held && self.inbox_list.read(cx).account_filter.filter != filter {
+            self.show_account(filter, cx);
         }
+        true
+    }
+
+    /// Shows the mail of one account, or of all.
+    pub(super) fn show_account(&mut self, filter: Option<u64>, cx: &mut Context<Self>) {
         self.active_folder_id = None;
         self.inbox_list.update(cx, |list, cx| {
             list.account_filter.filter = filter;
@@ -228,7 +235,6 @@ impl Shell {
             cx.notify();
         });
         self.load_mailbox(cx);
-        true
     }
 }
 

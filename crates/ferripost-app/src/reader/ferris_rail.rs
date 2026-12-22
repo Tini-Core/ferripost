@@ -3,6 +3,7 @@
 //! Collapsible Ferris rail with drafts, tasks, today's agenda, follow-ups and
 //! writing style. The shell owns the open state.
 
+use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
@@ -10,10 +11,15 @@ use ferripost_core::i18n::StringKey;
 use gpui::prelude::*;
 use gpui::{App, Div, ElementId, Entity, FontWeight, SharedString, Window, div, px, rgb};
 
+use crate::chrome::sidebar::tooltip_for;
+use crate::icons::{IconKind, ferris_when_working};
+use crate::lists::tasks_list::due_badge;
+use crate::theme::Palette;
+use crate::ui_kit::Look;
+
 use crate::calendar_ui::RailAgenda;
 use crate::reader::ReaderEnv;
 use crate::reader::WindowHandler;
-use crate::reader::task_sheet::render_due_badge;
 
 /// A rail callback passing a row index (draft or waiting row).
 type RailIndexHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -195,209 +201,252 @@ impl FerrisRail {
     }
 }
 
-impl Render for FerrisRail {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.env.palette();
-        let data = self.data.clone();
-        let env = self.env.clone();
-        let on_toggle = self.on_toggle.clone();
-        let on_review_draft = self.on_review_draft.clone();
-        let on_delete_draft = self.on_delete_draft.clone();
-        let on_complete_task = self.on_complete_task.clone();
-        let on_nudge = self.on_nudge.clone();
-        let on_open_tasks = self.on_open_tasks.clone();
-        let on_open_waiting = self.on_open_waiting.clone();
+/// A section of the rail. A line separates it from the one above.
+pub(crate) fn rail_card(selector: &'static str, first: bool, p: &Palette) -> Div {
+    div()
+        .debug_selector(move || selector.into())
+        .flex_none()
+        .px(px(13.))
+        .py(px(11.))
+        .when(!first, |el| el.border_t_1().border_color(rgb(p.border)))
+}
 
-        let status_label = data.status.label(&env);
-        let task_count = data.task_count.to_string();
-        let waiting_count = data.waiting_count.to_string();
-        let more_drafts = data.drafts.len().saturating_sub(RAIL_DRAFT_LIMIT);
-        let more_label = env.fmt(StringKey::RailDraftMore, &[("n", &more_drafts.to_string())]);
-        let open_tasks_label = env.fmt(StringKey::RailOpenArrow, &[("n", &task_count)]);
-        let waiting_label = env.fmt(StringKey::RailWaitingArrow, &[("n", &waiting_count)]);
-        let voice_note = env.fmt(StringKey::RailVoiceNote, &[("addr", &data.voice_note)]);
-
-        // Drafts section (hidden when empty — the rail shows only what needs
-        // you).
-        let drafts_section = (!data.drafts.is_empty()).then(|| {
-            let rows: Vec<Div> = data
-                .drafts
-                .iter()
-                .take(RAIL_DRAFT_LIMIT)
-                .enumerate()
-                .map(|(index, draft)| {
-                    let name = env.fmt(StringKey::RailReplyTo, &[("name", &draft.name)]);
-                    let on_review = on_review_draft.clone();
-                    let on_delete = on_delete_draft.clone();
-                    div()
-                        .when(index > 0, |el| {
-                            el.border_t_1().border_color(rgb(p.border)).pt_2()
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .one_line()
-                                        .fs_md()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(p.text))
-                                        .child(name),
-                                )
-                                .child(
-                                    div()
-                                        .id(ElementId::NamedInteger(
-                                            SharedString::from("rail-draft-delete"),
-                                            index as u64,
-                                        ))
-                                        .cursor_pointer()
-                                        .fs_md()
-                                        .text_color(rgb(p.text3))
-                                        .on_click(cx.listener(
-                                            move |_, _: &gpui::ClickEvent, window, cx| {
-                                                if let Some(callback) = &on_delete {
-                                                    callback(index, window, cx);
-                                                }
-                                            },
-                                        ))
-                                        .child("×"),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .fs_xs()
-                                .italic()
-                                .text_color(rgb(p.text2))
-                                .child(format!("“{}”", draft.excerpt)),
-                        )
-                        .child(
-                            div().mt_1().flex().child(
-                                div()
-                                    .id(ElementId::NamedInteger(
-                                        SharedString::from("rail-draft-review"),
-                                        index as u64,
-                                    ))
-                                    .cursor_pointer()
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_md()
-                                    .bg(rgb(p.accent))
-                                    .fs_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(p.on_accent))
-                                    .on_click(cx.listener(
-                                        move |_, _: &gpui::ClickEvent, window, cx| {
-                                            if let Some(callback) = &on_review {
-                                                callback(index, window, cx);
-                                            }
-                                        },
-                                    ))
-                                    .child(env.t(StringKey::RailReview)),
-                            ),
-                        )
-                })
-                .collect();
+/// The heading of a section with its link to the full view.
+pub(crate) fn rail_head(
+    title: &'static str,
+    link: Option<(&'static str, String, WindowHandler)>,
+    p: &Palette,
+) -> Div {
+    div()
+        .flex()
+        .items_baseline()
+        .line_tight()
+        .child(
             div()
-                .debug_selector(|| "rail-drafts".into())
-                .flex()
-                .flex_col()
-                .gap_2()
-                .border_t_1()
-                .border_color(rgb(p.border))
-                .pt_3()
-                .child(
-                    div()
-                        .fs_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.accent))
-                        .child(env.t(StringKey::RailDrafts)),
-                )
-                .children(rows)
-                .when(more_drafts > 0, |el| {
-                    el.child(
-                        div()
-                            .fs_xs()
-                            .text_color(rgb(p.text3))
-                            .child(more_label.clone()),
-                    )
-                })
-        });
-
-        // Tasks section.
-        let task_rows: Vec<Div> = data
-            .open_tasks
-            .iter()
-            .take(3)
-            .map(|task| {
-                let id = task.id;
-                let on_complete = on_complete_task.clone();
-                let due = task.due_date.clone();
+                .fs_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.accent))
+                .child(title),
+        )
+        .children(link.map(|(id, label, open)| {
+            div().flex_1().flex().justify_end().child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id(ElementId::NamedInteger(
-                                SharedString::from("rail-task-checkbox"),
-                                id as u64,
-                            ))
-                            .flex_none()
-                            .w(px(11.))
-                            .h(px(11.))
-                            .border_1()
-                            .border_color(rgb(p.border_strong))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
-                                if let Some(callback) = &on_complete {
-                                    callback(id, window, cx);
-                                }
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .one_line()
-                            .fs_md()
-                            .text_color(rgb(p.text))
-                            .child(task.title.clone()),
-                    )
-                    .when_some(due, |el, due| el.child(render_due_badge(&env, &due, false)))
+                    .id(id)
+                    .debug_selector(move || id.into())
+                    .cursor_pointer()
+                    .fs_xs()
+                    .text_color(rgb(p.text2))
+                    .hover(|el| el.text_color(rgb(p.text)))
+                    .on_click(move |_, window, cx| open(window, cx))
+                    .child(label),
+            )
+        }))
+}
+
+/// The small filled or outlined button of a rail row.
+fn rail_button(
+    id: ElementId,
+    label: &'static str,
+    primary: bool,
+    p: &Palette,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .cursor_pointer()
+        .fs_xs()
+        .line_tight()
+        .font_weight(FontWeight::MEDIUM)
+        .map(|el| {
+            if primary {
+                el.bg(rgb(p.accent)).text_color(rgb(p.on_accent))
+            } else {
+                el.border_1()
+                    .border_color(rgb(p.border))
+                    .text_color(rgb(p.text2))
+            }
+        })
+        .child(label)
+}
+
+impl FerrisRail {
+    fn header(&self, p: &'static Palette) -> impl IntoElement {
+        let toggle = self.on_toggle.clone();
+        let look = Look::new(self.env.theme, p);
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .line_tight()
+            .child(ferris_when_working(
+                "ferris-rail-mascot",
+                match self.data.pose {
+                    FerrisPose::Awake => crate::icons::FerrisPose::Awake,
+                    FerrisPose::Listen => crate::icons::FerrisPose::Listen,
+                    FerrisPose::Scan => crate::icons::FerrisPose::Scan,
+                    FerrisPose::Asleep => crate::icons::FerrisPose::Asleep,
+                },
+                22.,
+                rgb(p.ferris),
+            ))
+            .child(
+                div()
+                    .fs_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.accent))
+                    .child(self.env.t(StringKey::TheFerris)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .fs_xs()
+                    .text_color(rgb(p.text2))
+                    .child(one_line(self.data.status.label(&self.env))),
+            )
+            .child(
+                look.icon_button("ferris-rail-collapse", IconKind::Right, 14., 24., false)
+                    .debug_selector(|| "ferris-rail-collapse".into())
+                    .tooltip(tooltip_for(
+                        self.env.t(StringKey::RailCollapse).to_owned(),
+                        None,
+                        self.env.lang,
+                    ))
+                    .on_click(move |_, window, cx| {
+                        if let Some(callback) = &toggle {
+                            callback(window, cx);
+                        }
+                    }),
+            )
+    }
+
+    fn draft_row(&self, index: usize, draft: &RailDraft, p: &'static Palette) -> Div {
+        let env = &self.env;
+        let review = self.on_review_draft.clone();
+        let delete = self.on_delete_draft.clone();
+        div()
+            .mt(px(if index > 0 { 10. } else { 8. }))
+            .when(index > 0, |el| {
+                el.border_t_1().border_color(rgb(p.border)).pt(px(9.))
             })
-            .collect();
-
-        // Waiting section.
-        let waiting_rows: Vec<Div> = data
-            .waiting
-            .iter()
-            .take(2)
-            .enumerate()
-            .map(|(index, waiting)| {
-                let days = if waiting.days_waiting == 0 {
-                    env.t(StringKey::Today).to_owned()
-                } else {
-                    format!("{}d", waiting.days_waiting)
-                };
-                let on_nudge_row = on_nudge.clone();
-                let primary = index == 0;
+            .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap_2()
+                    .items_baseline()
+                    .gap(px(8.))
+                    .line_tight()
+                    .fs_sm()
+                    .font_weight(FontWeight::MEDIUM)
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.))
-                            .one_line()
-                            .fs_md()
+                            .min_w_0()
                             .text_color(rgb(p.text))
-                            .child(waiting.to_addr.clone()),
+                            .child(one_line(
+                                env.fmt(StringKey::RailReplyTo, &[("name", &draft.name)]),
+                            )),
                     )
+                    .child(
+                        div()
+                            .id(("rail-draft-delete", index))
+                            .cursor_pointer()
+                            .px(px(4.))
+                            .text_color(rgb(p.text2))
+                            .hover(|el| el.text_color(rgb(p.text)))
+                            .tooltip(tooltip_for(
+                                env.t(StringKey::RailDraftDelete).to_owned(),
+                                None,
+                                env.lang,
+                            ))
+                            .on_click(move |_, window, cx| {
+                                if let Some(callback) = &delete {
+                                    callback(index, window, cx);
+                                }
+                            })
+                            .child("×"),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(3.))
+                    .fs_xs()
+                    .line_tight()
+                    .italic()
+                    .text_color(rgb(p.text2))
+                    .child(format!("“{}”", draft.excerpt)),
+            )
+            .child(
+                div().mt(px(8.)).flex().child(
+                    rail_button(
+                        ("rail-draft-review", index).into(),
+                        env.t(StringKey::RailReview),
+                        true,
+                        p,
+                    )
+                    .px(px(9.))
+                    .py(px(3.))
+                    .on_click(move |_, window, cx| {
+                        if let Some(callback) = &review {
+                            callback(index, window, cx);
+                        }
+                    }),
+                ),
+            )
+    }
+
+    fn task_row(&self, task: &RailTask, p: &'static Palette) -> Div {
+        let id = task.id;
+        let complete = self.on_complete_task.clone();
+        let env = &self.env;
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .mt(px(8.))
+            .child(
+                div()
+                    .id(("rail-task-checkbox", id.unsigned_abs()))
+                    .flex_none()
+                    .size(px(11.))
+                    .border(px(1.5))
+                    .border_color(rgb(p.border_strong))
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        if let Some(callback) = &complete {
+                            callback(id, window, cx);
+                        }
+                    }),
+            )
+            .child(rail_text(task.title.clone(), p))
+            .children(
+                task.due_date
+                    .as_deref()
+                    .map(|due| due_badge(env.lang, due, false, &env.now, p)),
+            )
+    }
+
+    fn waiting_row(&self, index: usize, waiting: &RailWaiting, p: &'static Palette) -> Div {
+        let days = if waiting.days_waiting == 0 {
+            self.env.t(StringKey::Today).to_owned()
+        } else {
+            format!("{}d", waiting.days_waiting)
+        };
+        let nudge = self.on_nudge.clone();
+        let (x, y) = if index == 0 { (8., 2.) } else { (7., 1.) };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .mt(px(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(4.))
+                    .child(rail_text(waiting.to_addr.clone(), p).flex_initial())
                     .child(
                         div()
                             .flex_none()
@@ -405,222 +454,133 @@ impl Render for FerrisRail {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.accent))
                             .child(days),
-                    )
-                    .child(
-                        div()
-                            .id(ElementId::NamedInteger(
-                                SharedString::from("rail-nudge"),
-                                index as u64,
-                            ))
-                            .flex_none()
-                            .cursor_pointer()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_md()
-                            .fs_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .when(primary, |el| {
-                                el.bg(rgb(p.accent)).text_color(rgb(p.on_accent))
-                            })
-                            .when(!primary, |el| {
-                                el.border_1()
-                                    .border_color(rgb(p.border))
-                                    .text_color(rgb(p.text3))
-                            })
-                            .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
-                                if let Some(callback) = &on_nudge_row {
-                                    callback(index, window, cx);
-                                }
-                            }))
-                            .child(env.t(StringKey::NudgeBtn)),
-                    )
-            })
-            .collect();
+                    ),
+            )
+            .child(
+                rail_button(
+                    ("rail-nudge", index).into(),
+                    self.env.t(StringKey::NudgeBtn),
+                    index == 0,
+                    p,
+                )
+                .px(px(x))
+                .py(px(y))
+                .on_click(move |_, window, cx| {
+                    if let Some(callback) = &nudge {
+                        callback(index, window, cx);
+                    }
+                }),
+            )
+    }
+
+    fn style_note(&self, p: &'static Palette) -> impl IntoElement {
+        let note = [("addr", self.data.voice_note.as_str())];
+        div()
+            .debug_selector(|| "rail-voice-footer".into())
+            .flex_none()
+            .px(px(2.))
+            .pt(px(9.))
+            .border_t_1()
+            .border_color(rgb(p.border))
+            .child(
+                div()
+                    .fs_sm()
+                    .line_tight()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.text2))
+                    .child(self.env.t(StringKey::YourStyle)),
+            )
+            .child(
+                div()
+                    .mt(px(4.))
+                    .fs_xs()
+                    .italic()
+                    .text_color(rgb(p.text2))
+                    .child(self.env.fmt(StringKey::RailVoiceNote, &note)),
+            )
+    }
+}
+
+/// The main text of a rail row, on one line.
+pub(crate) fn rail_text(text: String, p: &Palette) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .fs_sm()
+        .line_tight()
+        .text_color(rgb(p.text))
+        .child(one_line(text))
+}
+
+fn small_note(text: impl Into<SharedString>, p: &Palette) -> Div {
+    div()
+        .mt(px(9.))
+        .fs_xs()
+        .text_color(rgb(p.text3))
+        .child(text.into())
+}
+
+impl Render for FerrisRail {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.env.palette();
+        let env = &self.env;
+        let data = &self.data;
+        let more_drafts = data.drafts.len().saturating_sub(RAIL_DRAFT_LIMIT);
+        let count = |key, n: usize| env.fmt(key, &[("n", &n.to_string())]);
+
+        // The rail shows only what needs the user: sections without content
+        // stay away.
+        let drafts = (!data.drafts.is_empty()).then(|| {
+            let rows = data.drafts.iter().take(RAIL_DRAFT_LIMIT).enumerate();
+            rail_card("rail-drafts", true, p)
+                .child(rail_head(env.t(StringKey::RailDrafts), None, p))
+                .children(rows.map(|(index, draft)| self.draft_row(index, draft, p)))
+                .when(more_drafts > 0, |el| {
+                    el.child(small_note(count(StringKey::RailDraftMore, more_drafts), p))
+                })
+        });
+        let tasks_link = self.on_open_tasks.clone().map(|open| {
+            let label = count(StringKey::RailOpenArrow, data.task_count);
+            ("rail-open-tasks", label, open)
+        });
+        let tasks = rail_card("rail-tasks", data.drafts.is_empty(), p)
+            .child(rail_head(env.t(StringKey::RailTasksHead), tasks_link, p))
+            .children(data.open_tasks.iter().take(3).map(|t| self.task_row(t, p)));
+        let waiting = (!data.waiting.is_empty()).then(|| {
+            let link = self.on_open_waiting.clone().map(|open| {
+                let label = count(StringKey::RailWaitingArrow, data.waiting_count);
+                ("rail-open-waiting", label, open)
+            });
+            let rows = data.waiting.iter().take(2).enumerate();
+            rail_card("rail-waiting", false, p)
+                .child(rail_head(env.t(StringKey::RailWaitingHead), link, p))
+                .children(rows.map(|(index, waiting)| self.waiting_row(index, waiting, p)))
+                .child(small_note(env.t(StringKey::RailNudgeNote), p))
+        });
 
         div()
             .id("ferris-rail")
             .debug_selector(|| "ferris-rail".into())
             .flex_none()
-            .w_full()
-            .h_full()
+            .size_full()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(px(11.))
             .overflow_y_scroll()
             .border_l_1()
             .border_color(rgb(p.border))
             .bg(rgb(p.rail()))
-            .pt_3p5()
-            .px_4()
-            .pb_3()
-            // Header: pixel Ferris mascot, name, status, collapse button.
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(crate::icons::ferris_when_working(
-                        "ferris-rail-mascot",
-                        match self.data.pose {
-                            FerrisPose::Awake => crate::icons::FerrisPose::Awake,
-                            FerrisPose::Listen => crate::icons::FerrisPose::Listen,
-                            FerrisPose::Scan => crate::icons::FerrisPose::Scan,
-                            FerrisPose::Asleep => crate::icons::FerrisPose::Asleep,
-                        },
-                        22.,
-                        rgb(p.ferris),
-                    ))
-                    .child(
-                        div()
-                            .fs_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.accent))
-                            .child(env.t(StringKey::TheFerris)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .one_line()
-                            .fs_xs()
-                            .text_color(rgb(p.text3))
-                            .child(status_label),
-                    )
-                    .child(
-                        div()
-                            .id("ferris-rail-collapse")
-                            .debug_selector(|| "ferris-rail-collapse".into())
-                            .cursor_pointer()
-                            .fs_md()
-                            .text_color(rgb(p.text3))
-                            .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
-                                if let Some(callback) = &on_toggle {
-                                    callback(window, cx);
-                                }
-                            }))
-                            .child("›"),
-                    ),
-            )
-            .when_some(drafts_section, |el, section| el.child(section))
-            // Tasks section.
-            .child(
-                div()
-                    .debug_selector(|| "rail-tasks".into())
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .border_t_1()
-                    .border_color(rgb(p.border))
-                    .pt_3()
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .child(
-                                div()
-                                    .fs_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.accent))
-                                    .child(env.t(StringKey::RailTasksHead)),
-                            )
-                            .child(
-                                div().flex_1().flex().justify_end().child(
-                                    div()
-                                        .id("rail-open-tasks")
-                                        .cursor_pointer()
-                                        .fs_xs()
-                                        .text_color(rgb(p.text3))
-                                        .on_click(cx.listener(
-                                            move |_, _: &gpui::ClickEvent, window, cx| {
-                                                if let Some(callback) = &on_open_tasks {
-                                                    callback(window, cx);
-                                                }
-                                            },
-                                        ))
-                                        .child(open_tasks_label.clone()),
-                                ),
-                            ),
-                    )
-                    .children(task_rows),
-            )
-            // The calendar agenda, rendered INSIDE the rail between Tasks
-            // and Waiting so it scrolls
-            // with the rail instead of being pushed off the bottom.
-            .when_some(self.rail_agenda.clone(), |el, agenda| el.child(agenda))
-            // Waiting section (hidden when empty).
-            .when(!data.waiting.is_empty(), |el| {
-                el.child(
-                    div()
-                        .debug_selector(|| "rail-waiting".into())
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .border_t_1()
-                        .border_color(rgb(p.border))
-                        .pt_3()
-                        .child(
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .child(
-                                    div()
-                                        .fs_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(p.accent))
-                                        .child(env.t(StringKey::RailWaitingHead)),
-                                )
-                                .child(
-                                    div().flex_1().flex().justify_end().child(
-                                        div()
-                                            .id("rail-open-waiting")
-                                            .cursor_pointer()
-                                            .fs_xs()
-                                            .text_color(rgb(p.text3))
-                                            .on_click(cx.listener(
-                                                move |_, _: &gpui::ClickEvent, window, cx| {
-                                                    if let Some(callback) = &on_open_waiting {
-                                                        callback(window, cx);
-                                                    }
-                                                },
-                                            ))
-                                            .child(waiting_label.clone()),
-                                    ),
-                                ),
-                        )
-                        .children(waiting_rows)
-                        .child(
-                            div()
-                                .fs_xs()
-                                .text_color(rgb(p.text3))
-                                .child(env.t(StringKey::RailNudgeNote)),
-                        ),
-                )
-            })
-            // Only show a learned style when there is an account to attribute it to.
+            .pt(px(14.))
+            .px(px(15.))
+            .pb(px(12.))
+            .child(self.header(p))
+            .children(drafts)
+            .child(tasks)
+            .children(self.rail_agenda.clone())
+            .children(waiting)
+            // A learned style belongs to an account.
             .when(!data.voice_note.is_empty(), |el| {
-                el.child(
-                    div()
-                        .debug_selector(|| "rail-voice-footer".into())
-                        .mt_auto()
-                        .border_t_1()
-                        .border_color(rgb(p.border))
-                        .pt_2()
-                        .child(
-                            div()
-                                .fs_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.text3))
-                                .child(env.t(StringKey::YourStyle)),
-                        )
-                        .child(
-                            div()
-                                .mt_1()
-                                .fs_xs()
-                                .italic()
-                                .text_color(rgb(p.text2))
-                                .child(voice_note),
-                        ),
-                )
+                el.child(div().flex_1()).child(self.style_note(p))
             })
     }
 }

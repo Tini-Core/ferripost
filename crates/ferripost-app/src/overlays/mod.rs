@@ -1,5 +1,6 @@
 //! Search, command palette, keyboard help, category overrides and empty states.
 
+mod card;
 pub mod help_overlay;
 pub mod override_menu;
 pub mod palette;
