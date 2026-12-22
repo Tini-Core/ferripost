@@ -246,6 +246,49 @@ fn the_copy_of_a_sent_mail_is_never_given_up() {
     );
 }
 
+/// After a crash only the copy in the Sent folder tells whether a mail is out.
+#[test]
+fn a_mail_of_open_fate_is_looked_up_in_the_sent_folder() {
+    let db = open_in_memory().expect("open db");
+    let account = make_account(&db, "alice@example.com", "Personal");
+    let sent = make_folder(&db, account, "Sent", Some("\\Sent"));
+    let inbox = make_folder(&db, account, "INBOX", Some("\\Inbox"));
+    let states = [
+        "sending", "unknown", "sending", "unknown", "pending", "sent",
+    ];
+    for (number, state) in states.iter().enumerate() {
+        let id = enqueue_outbox(&db, account, "{}", 1, &format!("<m{number}@x>")).expect("queue");
+        db.execute(
+            "UPDATE outbox SET state = ?1 WHERE id = ?2",
+            params![state, id],
+        )
+        .expect("state");
+    }
+    // The first two arrived in Sent, the third only came back as a mail.
+    for (uid, folder, id) in [(1, sent, "<m0@x>"), (2, sent, "m1@x"), (3, inbox, "<m2@x>")] {
+        db.execute(
+            "INSERT INTO messages(account_id,folder_id,uid,thread_key,date,message_id)
+             VALUES(?1,?2,?3,'t',1,?4)",
+            params![account, folder, uid, id],
+        )
+        .expect("message");
+    }
+    let mut open: Vec<_> = interrupted_outbox(&db)
+        .expect("open")
+        .into_iter()
+        .map(|(row, in_sent)| (row.message_id.expect("id"), in_sent))
+        .collect();
+    open.sort();
+    let id = |number: usize| format!("<m{number}@x>");
+    assert_eq!(open, [(id(0), true), (id(1), true), (id(2), false)]);
+    let unknown = unknown_outbox(&db).expect("unknown");
+    let ids: Vec<_> = unknown
+        .into_iter()
+        .filter_map(|row| row.message_id)
+        .collect();
+    assert_eq!(ids, [id(3), id(1)]);
+}
+
 #[test]
 fn outbox_enqueue_and_cancel_atomic() {
     let db = open_in_memory().expect("open db");
