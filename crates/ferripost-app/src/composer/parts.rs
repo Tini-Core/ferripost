@@ -6,13 +6,13 @@ use crate::one_line::one_line;
 use crate::type_scale::{LETTER_FONT, TypeScale as _};
 use crate::ui_kit::{Button, ButtonKind};
 use gpui::{
-    App, Div, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    App, ClipboardEntry, Div, ExternalPaths, FontWeight, InteractiveElement, IntoElement as _,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px, rgb,
 };
 use std::rc::Rc;
 
-use super::{ComposerEnv, OutgoingAttachment, SignatureConfig, SignatureContent};
+use super::{ComposerEnv, OfferedFiles, OutgoingAttachment, SignatureConfig, SignatureContent};
 use ferripost_core::Language;
 use ferripost_core::i18n::StringKey;
 
@@ -217,6 +217,64 @@ pub fn attachment_size(bytes: u64, language: Language) -> String {
         size if size < 1024. * 1024. => decimal(size / 1024., "KB"),
         size => decimal(size / (1024. * 1024.), "MB"),
     }
+}
+
+/// The group whose drop area shows while files hover over it.
+const DROP_GROUP: &str = "composer-files";
+
+/// Takes files that are dropped on the composer and pictures pasted into it.
+pub fn takes_files<E: InteractiveElement>(
+    composer: E,
+    take: impl Fn(OfferedFiles, &mut Window, &mut App) + 'static,
+) -> E {
+    let take = Rc::new(take);
+    let paste = Rc::clone(&take);
+    composer
+        .group(DROP_GROUP)
+        .on_drop(move |files: &ExternalPaths, window, cx| {
+            take(OfferedFiles::Paths(files.paths().to_vec()), window, cx);
+        })
+        .capture_key_down(move |event, window, cx| {
+            let keys = &event.keystroke;
+            if !(keys.modifiers.platform && keys.key == "v") {
+                return;
+            }
+            let picture = cx.read_from_clipboard().and_then(|item| {
+                item.into_entries().find_map(|entry| match entry {
+                    ClipboardEntry::Image(image) => Some(image),
+                    ClipboardEntry::String(_) => None,
+                })
+            });
+            if let Some(image) = picture {
+                cx.stop_propagation();
+                let mime_type = image.format.mime_type().to_owned();
+                let bytes = image.bytes;
+                paste(OfferedFiles::Picture { mime_type, bytes }, window, cx);
+            }
+        })
+}
+
+/// Shows where files go while they hover over the composer.
+pub fn drop_area(env: ComposerEnv) -> Div {
+    let p = env.palette();
+    div()
+        .debug_selector(|| "composer-drop-area".into())
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .invisible()
+        .group_drag_over::<ExternalPaths>(DROP_GROUP, |el| el.visible())
+        .p(px(14.))
+        .border_2()
+        .border_dashed()
+        .border_color(rgb(p.accent))
+        .bg(rgb(p.content))
+        .text_center()
+        .fs_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(p.accent))
+        .child(env.t(StringKey::ComposeDropFiles))
 }
 
 /// The attached files, each with a remove button.

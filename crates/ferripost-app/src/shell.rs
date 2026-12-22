@@ -865,9 +865,14 @@ impl Shell {
                 self.calendar_state.selected_key = None;
                 self.sync_calendar_state(cx);
             }
-            EscapeTarget::ComposeEscape
-            | EscapeTarget::SettingsBack
-            | EscapeTarget::WaitingEscape => {
+            EscapeTarget::ComposeEscape => {
+                let draft = self.compose_sheet.read(cx).snapshot(cx);
+                self.set_view(ShellView::Inbox, cx);
+                if !draft.is_empty() {
+                    self.toast_key(ferripost_core::i18n::StringKey::ComposeDraftFiled, cx);
+                }
+            }
+            EscapeTarget::SettingsBack | EscapeTarget::WaitingEscape => {
                 self.set_view(ShellView::Inbox, cx);
             }
             EscapeTarget::InboxComposerClose => {

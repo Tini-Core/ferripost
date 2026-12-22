@@ -10,7 +10,10 @@ use super::compose_assist::PersistedComposeDraft;
 use super::ferris_writes::Desk;
 use super::sending::SendDesk;
 use crate::chrome::{Toast, ToastAction, ToastCommand, ToastKind};
-use crate::composer::{ComposeSheetEvent, ComposerPhase, NEW_MESSAGE_SLOT, RestoredDraft};
+use crate::composer::{
+    AddRejection, AttachProblem, ComposeSheetEvent, ComposerPhase, NEW_MESSAGE_SLOT, OfferedFiles,
+    RestoredDraft, read_offered,
+};
 use crate::shell::{Shell, ShellView};
 
 /// How long a mail that made room for another one is offered back.
@@ -30,6 +33,11 @@ impl Shell {
                 Ok(_) | Err(AppError::Cancelled) => {}
                 Err(_) => shell.toast_key(StringKey::ComposeAttachFailed, cx),
             },
+            ComposeSheetEvent::AttachFiles(files) => {
+                let existing = sheet.read(cx).attachments().to_vec();
+                let files = shell.read_files(&existing, files.clone(), cx);
+                sheet.update(cx, |sheet, cx| sheet.add_attachments(files, cx));
+            }
             ComposeSheetEvent::Send(draft) => {
                 shell.send_draft(SendDesk::Sheet(sheet), (**draft).clone(), cx)
             }
@@ -299,25 +307,43 @@ impl Shell {
         Ok(added)
     }
 
+    /// Reads files that were dropped or pasted and says which don't fit.
+    pub(crate) fn read_files(
+        &mut self,
+        existing: &[crate::composer::OutgoingAttachment],
+        files: OfferedFiles,
+        cx: &mut Context<Self>,
+    ) -> Vec<crate::composer::OutgoingAttachment> {
+        let (files, problem) = read_offered(existing, files, &next_attachment_key());
+        let notice = problem.map(|problem| match problem {
+            AttachProblem::Limit(AddRejection::TooMany) => StringKey::ComposeTooManyFiles,
+            AttachProblem::Limit(AddRejection::TooLarge) => StringKey::ComposeTooLarge,
+            AttachProblem::Unreadable => StringKey::ComposeAttachFailed,
+        });
+        if let Some(notice) = notice {
+            self.toast_key(notice, cx);
+        }
+        files
+    }
+
     /// Asks for files to add to the `existing` ones.
     pub(crate) fn pick_attachments(
         &self,
         existing: &[crate::composer::OutgoingAttachment],
     ) -> Result<Vec<crate::composer::OutgoingAttachment>, AppError> {
         use crate::composer::attachments::{OutgoingAttachment, total_bytes};
-        static PICK_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let cap = usize::try_from(total_bytes(existing)).map_err(|_| AppError::InvalidInput)?;
         let picked = self
             .services
             .file_picker()
             .pick_attachments(existing.len(), cap)?;
-        let stamp = PICK_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let key = next_attachment_key();
         Ok(picked
             .into_iter()
             .enumerate()
             .map(|(index, attachment)| {
                 OutgoingAttachment::in_memory(
-                    format!("picked-{stamp}-{index}"),
+                    format!("{key}-{index}"),
                     attachment.filename,
                     attachment.mime_type,
                     attachment.bytes,
@@ -372,6 +398,13 @@ impl Shell {
             })?;
         Some(signature_config_to_composer(&cfg))
     }
+}
+
+/// Tells the files of one mail apart.
+fn next_attachment_key() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("added-{number}")
 }
 
 pub(crate) fn signature_config_to_composer(

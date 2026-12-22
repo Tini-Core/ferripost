@@ -18,7 +18,7 @@ use std::rc::Rc;
 use ferripost_core::i18n::{StringKey, fmt};
 use gpui::{App, Context, Entity, FocusHandle, Window, actions, div, prelude::*, px, rgb};
 
-use super::attachments::{AttachmentSlots, OutgoingAttachment};
+use super::attachments::{AttachmentSlots, OfferedFiles, OutgoingAttachment};
 use super::dictation_strip::{DictationState, DictationStrip};
 use super::encryption_toggle::EncryptionToggle;
 use super::ferris_bar::{FerrisBar, FerrisNoteStore, FerrisVariant, reply_note_slot};
@@ -59,6 +59,8 @@ pub enum ReplyCardEvent {
     /// ⌘D or the Dictate button: start/stop dictating.
     DictateRequested,
     PickAttachments,
+    /// Files were dropped or pasted.
+    AttachFiles(OfferedFiles),
     Send(Box<OutgoingDraft>),
     Discard,
     /// ⌘⇧A toggled Reply vs Reply-All.
@@ -547,58 +549,66 @@ impl gpui::Render for ReplyComposerCard {
         let focused = self.editor.read(cx).focus_handle().is_focused(window);
         let has_recipients = !self.recipient_addresses(cx).is_empty();
         let card = cx.entity().downgrade();
-        div()
-            .debug_selector(|| "reply-card".into())
-            .track_focus(&self.focus)
-            .relative()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .mt(px(14.))
-            .text_color(rgb(p.text))
-            .on_action(cx.listener(|this, _: &ToggleReplyScope, _, cx| {
-                this.toggle_scope(cx);
-            }))
-            .on_action(cx.listener(|this, _: &ReplySend, _, cx| this.send(cx)))
-            .on_action(cx.listener(|this, _: &ReplyDiscard, _, cx| this.discard(cx)))
-            .on_action(cx.listener(|this, _: &ToggleSubjectEdit, _, cx| {
-                this.toggle_subject_editing(cx);
-            }))
-            .child(crate::ui_kit::measure_width(move |width, cx| {
-                let _ = card.update(cx, |card, cx| {
-                    if (card.width - width).abs() > 0.5 {
-                        card.width = width;
-                        cx.notify();
-                    }
-                });
-            }))
-            .child(self.render_recipients(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .border_b_1()
-                    .border_color(rgb(if focused { p.accent } else { p.border }))
-                    .when(has_recipients, |el| el.child(self.encryption.clone()))
-                    .child(self.ferris_bar.clone())
-                    .child(self.editor.clone())
-                    .child(self.dictation.clone())
-                    .children(self.render_notice(cx))
-                    .when_some(self.signature.as_ref(), |el, signature| {
-                        el.child(parts::signature_block(env, signature))
-                    })
-                    .when(!self.attachments().is_empty(), |el| {
-                        let card = cx.entity();
-                        el.child(parts::attachment_list(
-                            env,
-                            self.attachments(),
-                            move |key, _, cx| {
-                                card.update(cx, |card, cx| card.remove_attachment(key, cx));
-                            },
-                        ))
-                    })
-                    .child(self.render_actions(cx)),
-            )
+        let files = cx.entity().downgrade();
+        parts::takes_files(div(), move |offered, _, cx| {
+            let _ = files.update(cx, |_, cx| cx.emit(ReplyCardEvent::AttachFiles(offered)));
+        })
+        .debug_selector(|| "reply-card".into())
+        .track_focus(&self.focus)
+        .relative()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .mt(px(14.))
+        .text_color(rgb(p.text))
+        .on_action(cx.listener(|this, _: &ToggleReplyScope, _, cx| {
+            this.toggle_scope(cx);
+        }))
+        .on_action(cx.listener(|this, _: &ReplySend, _, cx| this.send(cx)))
+        .on_action(cx.listener(|this, _: &ReplyDiscard, _, cx| this.discard(cx)))
+        .on_action(cx.listener(|this, _: &ToggleSubjectEdit, _, cx| {
+            this.toggle_subject_editing(cx);
+        }))
+        .child(crate::ui_kit::measure_width(move |width, cx| {
+            let _ = card.update(cx, |card, cx| {
+                if (card.width - width).abs() > 0.5 {
+                    card.width = width;
+                    cx.notify();
+                }
+            });
+        }))
+        .child(self.render_recipients(cx))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .border_b_1()
+                .border_color(rgb(if focused { p.accent } else { p.border }))
+                .when(has_recipients, |el| el.child(self.encryption.clone()))
+                .child(self.ferris_bar.clone())
+                .child(self.editor.clone())
+                .child(self.dictation.clone())
+                .children(self.render_notice(cx))
+                .when_some(self.signature.as_ref(), |el, signature| {
+                    el.child(parts::signature_block(env, signature))
+                })
+                .when(!self.attachments().is_empty(), |el| {
+                    let card = cx.entity();
+                    el.child(parts::attachment_list(
+                        env,
+                        self.attachments(),
+                        move |key, _, cx| {
+                            card.update(cx, |card, cx| card.remove_attachment(key, cx));
+                        },
+                    ))
+                })
+                .child(
+                    div()
+                        .relative()
+                        .child(self.render_actions(cx))
+                        .child(parts::drop_area(env)),
+                ),
+        )
     }
 }
 

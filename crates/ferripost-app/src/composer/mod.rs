@@ -25,8 +25,9 @@ pub mod spell;
 mod compose_sheet_tests;
 
 pub use attachments::{
-    AddRejection, AttachmentSlots, AttachmentSource, FitResult, MAX_OUTGOING_ATTACHMENT_BYTES,
-    MAX_OUTGOING_ATTACHMENTS, NEW_MESSAGE_SLOT, OutgoingAttachment,
+    AddRejection, AttachProblem, AttachmentSlots, AttachmentSource, FitResult,
+    MAX_OUTGOING_ATTACHMENT_BYTES, MAX_OUTGOING_ATTACHMENTS, NEW_MESSAGE_SLOT, OfferedFiles,
+    OutgoingAttachment, read_offered,
 };
 pub use compose_sheet::{ComposeSheet, ComposeSheetEvent, RecipientField};
 pub use dictation_strip::{

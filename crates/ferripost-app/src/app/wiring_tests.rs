@@ -759,6 +759,38 @@ fn load_more_threads_expands_page_window(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn files_and_pictures_are_attached_to_a_new_mail(cx: &mut TestAppContext) {
+    use crate::composer::{ComposeSheetEvent, OfferedFiles};
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (services, _lock, _db) = test_services(&dir).expect("services");
+    seed_mail(services.db()).expect("seed");
+    let (shell, cx) = test_shell(cx, services);
+    cx.run_until_parked();
+    shell.update(cx, |shell, cx| shell.new_compose(cx));
+    cx.run_until_parked();
+    let sheet = shell.read_with(cx, |shell, _| shell.compose_sheet.clone());
+
+    let plan = dir.path().join("plan.pdf");
+    std::fs::write(&plan, b"plan").expect("file");
+    let missing = dir.path().join("missing.pdf");
+    sheet.update(cx, |_, cx| {
+        let files = OfferedFiles::Paths(vec![plan, missing]);
+        cx.emit(ComposeSheetEvent::AttachFiles(files));
+    });
+    cx.run_until_parked();
+    let picture = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1, 2, 3]);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&picture));
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+
+    let names = sheet.read_with(cx, |sheet, _| {
+        let names = sheet.attachments().iter();
+        names.map(|file| file.filename.clone()).collect::<Vec<_>>()
+    });
+    assert_eq!(names, ["plan.pdf", "image.png"]);
+}
+
 // ---------------------------------------------------------------------------
 // 5. Search: run_search returns FTS5 hits
 // ---------------------------------------------------------------------------

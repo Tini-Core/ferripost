@@ -16,7 +16,9 @@ use ferripost_core::i18n::{StringKey, fmt};
 use gpui::{App, Context, Entity, FocusHandle, Window, actions, div, prelude::*, px, rgb};
 
 use super::ComposerEnv;
-use super::attachments::{AddRejection, AttachmentSlots, NEW_MESSAGE_SLOT, OutgoingAttachment};
+use super::attachments::{
+    AddRejection, AttachmentSlots, NEW_MESSAGE_SLOT, OfferedFiles, OutgoingAttachment,
+};
 use super::dictation_strip::{DictationState, DictationStrip};
 use super::encryption_toggle::EncryptionToggle;
 use super::ferris_bar::{FerrisBar, FerrisBarEvent, FerrisNoteStore, FerrisVariant, NEW_NOTE_SLOT};
@@ -37,6 +39,8 @@ use crate::ui_kit::ListenerAction as _;
 #[derive(Clone, Debug)]
 pub enum ComposeSheetEvent {
     PickAttachments,
+    /// Files were dropped or pasted.
+    AttachFiles(OfferedFiles),
     /// Guards passed: enqueue this draft (the mail crate assigns the outbox ID).
     Send(Box<OutgoingDraft>),
     Discard,
@@ -506,86 +510,94 @@ impl gpui::Render for ComposeSheet {
             .update(cx, |editor, _| editor.set_min_height(editor_height));
         let sheet = cx.entity().downgrade();
         let focused = self.editor.read(cx).focus_handle().is_focused(window);
-        div()
-            .debug_selector(|| "compose-sheet".into())
-            .id("compose-sheet")
-            .track_focus(&self.focus)
-            .key_context("Compose")
-            .size_full()
-            .overflow_y_scroll()
-            .bg(rgb(p.content))
-            .text_color(rgb(p.text))
-            .on_action(cx.listener(|this, _: &ComposeSend, _, cx| this.send(cx)))
-            .on_action(cx.listener(|this, _: &ComposeDiscard, _, cx| this.discard(cx)))
-            .on_action(cx.listener(|this, _: &ToggleCc, window, cx| {
-                this.show_cc = true;
-                window.focus(&this.cc.read(cx).focus_handle());
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &ToggleBcc, window, cx| {
-                this.show_bcc = true;
-                window.focus(&this.bcc.read(cx).focus_handle());
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .relative()
-                    .min_h_full()
-                    .flex()
-                    .flex_col()
-                    .px(px(if self.width < 480. { 28. } else { 48. }))
-                    .pt(px(40.))
-                    .pb(px(40.))
-                    .child(crate::ui_kit::measure_width(move |width, cx| {
-                        let _ = sheet.update(cx, |sheet, cx| {
-                            if (sheet.width - width).abs() > 0.5 {
-                                sheet.width = width;
-                                cx.notify();
-                            }
-                        });
-                    }))
-                    .child(self.render_head())
-                    .when_some(self.auto_note.clone(), |el, note| {
-                        el.child(
-                            div()
-                                .debug_selector(|| "from-autopilot-note".into())
-                                .mt(px(10.))
-                                .fs_xs()
-                                .text_color(rgb(p.accent))
-                                .child(note),
-                        )
-                    })
-                    .child(self.render_fields(cx))
-                    .child(
+        let files = cx.entity().downgrade();
+        parts::takes_files(div(), move |offered, _, cx| {
+            let _ = files.update(cx, |_, cx| cx.emit(ComposeSheetEvent::AttachFiles(offered)));
+        })
+        .debug_selector(|| "compose-sheet".into())
+        .id("compose-sheet")
+        .track_focus(&self.focus)
+        .key_context("Compose")
+        .size_full()
+        .overflow_y_scroll()
+        .bg(rgb(p.content))
+        .text_color(rgb(p.text))
+        .on_action(cx.listener(|this, _: &ComposeSend, _, cx| this.send(cx)))
+        .on_action(cx.listener(|this, _: &ComposeDiscard, _, cx| this.discard(cx)))
+        .on_action(cx.listener(|this, _: &ToggleCc, window, cx| {
+            this.show_cc = true;
+            window.focus(&this.cc.read(cx).focus_handle());
+            cx.notify();
+        }))
+        .on_action(cx.listener(|this, _: &ToggleBcc, window, cx| {
+            this.show_bcc = true;
+            window.focus(&this.bcc.read(cx).focus_handle());
+            cx.notify();
+        }))
+        .child(
+            div()
+                .relative()
+                .min_h_full()
+                .flex()
+                .flex_col()
+                .px(px(if self.width < 480. { 28. } else { 48. }))
+                .pt(px(40.))
+                .pb(px(40.))
+                .child(crate::ui_kit::measure_width(move |width, cx| {
+                    let _ = sheet.update(cx, |sheet, cx| {
+                        if (sheet.width - width).abs() > 0.5 {
+                            sheet.width = width;
+                            cx.notify();
+                        }
+                    });
+                }))
+                .child(self.render_head())
+                .when_some(self.auto_note.clone(), |el, note| {
+                    el.child(
                         div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .border_b_1()
-                            .border_color(rgb(if focused { p.accent } else { p.border }))
-                            .when(has_recipients, |el| el.child(self.encryption.clone()))
-                            .child(self.ferris_bar.clone())
-                            .child(self.editor.clone())
-                            .child(self.dictation.clone())
-                            .children(self.render_notices(cx))
-                            .when_some(self.signature.as_ref(), |el, signature| {
-                                el.child(parts::signature_block(env, signature))
-                            })
-                            .when(!self.attachments().is_empty(), |el| {
-                                let sheet = cx.entity();
-                                el.child(parts::attachment_list(
-                                    env,
-                                    self.attachments(),
-                                    move |key, _, cx| {
-                                        sheet.update(cx, |sheet, cx| {
-                                            sheet.remove_attachment(key, cx);
-                                        });
-                                    },
-                                ))
-                            })
-                            .child(self.render_actions(cx)),
-                    ),
-            )
+                            .debug_selector(|| "from-autopilot-note".into())
+                            .mt(px(10.))
+                            .fs_xs()
+                            .text_color(rgb(p.accent))
+                            .child(note),
+                    )
+                })
+                .child(self.render_fields(cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .border_b_1()
+                        .border_color(rgb(if focused { p.accent } else { p.border }))
+                        .when(has_recipients, |el| el.child(self.encryption.clone()))
+                        .child(self.ferris_bar.clone())
+                        .child(self.editor.clone())
+                        .child(self.dictation.clone())
+                        .children(self.render_notices(cx))
+                        .when_some(self.signature.as_ref(), |el, signature| {
+                            el.child(parts::signature_block(env, signature))
+                        })
+                        .when(!self.attachments().is_empty(), |el| {
+                            let sheet = cx.entity();
+                            el.child(parts::attachment_list(
+                                env,
+                                self.attachments(),
+                                move |key, _, cx| {
+                                    sheet.update(cx, |sheet, cx| {
+                                        sheet.remove_attachment(key, cx);
+                                    });
+                                },
+                            ))
+                        })
+                        .child(
+                            div()
+                                .relative()
+                                .child(self.render_actions(cx))
+                                .child(parts::drop_area(env)),
+                        ),
+                ),
+        )
     }
 }
 

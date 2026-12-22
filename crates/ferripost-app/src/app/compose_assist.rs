@@ -391,6 +391,11 @@ impl Shell {
                         Err(_) => shell.toast_key(StringKey::ComposeAttachFailed, cx),
                     }
                 }
+                ReplyCardEvent::AttachFiles(files) => {
+                    let existing = card_ent.read(cx).attachments().to_vec();
+                    let files = shell.read_files(&existing, files.clone(), cx);
+                    card_ent.update(cx, |card, cx| card.add_attachments(files, cx));
+                }
                 ReplyCardEvent::ScopeChanged(_) => {}
             },
         );
