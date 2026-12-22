@@ -240,6 +240,9 @@ fn a_removed_account_leaves_no_copy_behind() {
         .expect("deleted");
     db.renew_safety_copies().expect("renewed");
     assert!(!previous(&path).exists());
+    db.renew_safety_copies().expect("nothing older to delete");
+    std::fs::remove_file(latest(&path)).expect("removed");
+    db.renew_safety_copies().expect("the first copy");
     let copy = DbHandle::open(&latest(&path), key()).expect("copy");
     let accounts =
         db.read(|c| c.query_row("SELECT count(*) FROM accounts", [], |r| r.get::<_, i64>(0)));

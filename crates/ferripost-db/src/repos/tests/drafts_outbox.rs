@@ -72,6 +72,14 @@ fn a_draft_keeps_its_files_wherever_it_goes() {
             .is_new_mail()
     );
 
+    assert!(take_draft_up(&db, &aside, NEW_MAIL_KEY).expect("up"));
+    assert_eq!(stored(NEW_MAIL_KEY), ["b", "c"]);
+    assert!(!take_draft_up(&db, &aside, NEW_MAIL_KEY).expect("gone"));
+    let aside = set_draft_aside(&db, NEW_MAIL_KEY)
+        .expect("aside")
+        .expect("key");
+    assert_eq!(discard_draft(&db, NEW_MAIL_KEY, 10).expect("empty"), None);
+
     // Another mail takes the place while the first one is thrown away.
     let trash = discard_draft(&db, &aside, 10)
         .expect("discard")
