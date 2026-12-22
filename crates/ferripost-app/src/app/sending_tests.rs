@@ -157,6 +157,37 @@ fn a_failed_reply_shows_its_thread_and_opens_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_damaged_mail_can_be_taken_back(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("dir");
+    let (services, _lock, db) = test_services(&dir).expect("services");
+    seed_mail(&db).expect("seed");
+    let (shell, cx) = test_shell(cx, services);
+    cx.run_until_parked();
+    send_reply(&shell, cx);
+    let id = queued(&db).id;
+    db.write(|tx| {
+        tx.execute(
+            "UPDATE outbox SET payload_json = '{\"to\":7,\"textBody\":\"what is left\"}'",
+            [],
+        )
+    })
+    .expect("damage");
+    shell.update(cx, |shell, cx| shell.undo_send(id, cx));
+    cx.run_until_parked();
+    assert_eq!(queued(&db).state, repos::OutboxState::Canceled);
+    let kept: i64 = db
+        .read(|conn| {
+            conn.query_row(
+                "SELECT count(*) FROM drafts WHERE text = 'what is left'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .expect("drafts");
+    assert_eq!(kept, 1);
+}
+
+#[gpui::test]
 fn an_unsent_mail_makes_room_and_comes_back(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().expect("dir");
     let (services, _lock, db) = test_services(&dir).expect("services");

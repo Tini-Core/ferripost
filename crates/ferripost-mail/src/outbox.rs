@@ -110,6 +110,51 @@ pub struct OutboxPayload {
     pub calendar: Option<CalendarMessage>,
 }
 
+/// How much of a damaged mail goes into its draft. The files come last in the
+/// stored text and could be many megabytes.
+const DAMAGED_TEXT_CHARS: usize = 100_000;
+
+impl OutboxPayload {
+    /// Reads a stored mail. One that is damaged must never go out. The error
+    /// holds what is left of it, so that the user can get it back as a draft.
+    pub fn read(json: &str) -> Result<Self, Box<Self>> {
+        serde_json::from_str(json).map_err(|_| Box::new(Self::rescue(json)))
+    }
+
+    fn rescue(json: &str) -> Self {
+        fn field<T: serde::de::DeserializeOwned>(
+            stored: &serde_json::Value,
+            name: &str,
+        ) -> Option<T> {
+            serde_json::from_value(stored.get(name)?.clone()).ok()
+        }
+        let stored: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+        let draft: Option<DraftCopy> = field(&stored, "draft");
+        let text_body: Option<String> = field(&stored, "textBody");
+        Self {
+            // A mail that was to be encrypted must not lose that on the way.
+            encrypt: field(&stored, "encrypt")
+                .or_else(|| json.contains("\"encrypt\":true").then_some(true)),
+            to: field(&stored, "to").unwrap_or_default(),
+            cc: field(&stored, "cc").unwrap_or_default(),
+            bcc: field(&stored, "bcc").unwrap_or_default(),
+            subject: field(&stored, "subject").unwrap_or_default(),
+            text_body: match (&draft, text_body) {
+                (_, Some(text)) => text,
+                (Some(_), None) => String::new(),
+                (None, None) => json.chars().take(DAMAGED_TEXT_CHARS).collect(),
+            },
+            html_body: field(&stored, "htmlBody"),
+            reply_to_message_id: field(&stored, "replyToMessageId"),
+            in_reply_to: field(&stored, "in_reply_to"),
+            references: field(&stored, "references").unwrap_or_default(),
+            attachments: field(&stored, "attachments").unwrap_or_default(),
+            draft,
+            calendar: field(&stored, "icalEvent"),
+        }
+    }
+}
+
 /// What the user typed. On an answer it goes back to the thread, otherwise to
 /// a new mail.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -240,7 +285,7 @@ impl EventDrivenOutboxWorker {
         let Some((account_id, payload)) = canceled else {
             return Ok(None);
         };
-        let payload = serde_json::from_str(&payload).map_err(|_| AppError::InvalidInput)?;
+        let payload = OutboxPayload::read(&payload).unwrap_or_else(|rescued| *rescued);
         Ok(Some((account_id, payload)))
     }
 
@@ -304,14 +349,12 @@ impl EventDrivenOutboxWorker {
         row: OutboxRecord,
     ) -> Result<(), AppError> {
         let id = row.id;
-        let Ok(payload) = serde_json::from_str::<OutboxPayload>(&row.payload_json) else {
-            return db
-                .write_with(move |tx| {
-                    outbox_repo::fail_outbox(tx, id, "malformed payload")
-                        .map(|_| ())
-                        .map_err(|_| AppError::Unavailable)
-                })
-                .await;
+        let payload = match OutboxPayload::read(&row.payload_json) {
+            Ok(payload) => payload,
+            Err(rescued) => {
+                let outcome = SendOutcome::Failed("malformed payload".to_owned());
+                return settle(db, courier, row, *rescued, outcome).await;
+            }
         };
         let outcome = match courier.send(&row, &payload).await {
             Ok(result) => SendOutcome::Sent(result),
@@ -348,13 +391,7 @@ impl EventDrivenOutboxWorker {
             .await
             .map_err(|_| AppError::Unavailable)?;
         for (row, in_sent) in open {
-            let Ok(payload) = serde_json::from_str(&row.payload_json) else {
-                let id = row.id;
-                db.write_with(move |tx| outbox_repo::mark_outbox_unknown(tx, id, "unreadable"))
-                    .await
-                    .map_err(|_| AppError::Unavailable)?;
-                continue;
-            };
+            let payload = OutboxPayload::read(&row.payload_json).unwrap_or_else(|rescued| *rescued);
             let outcome = if in_sent {
                 SendOutcome::Sent(SendResult::default())
             } else {
@@ -386,7 +423,9 @@ pub fn file_sent_copy(tx: &Connection, account_id: i64, raw: &[u8]) -> ferripost
 }
 
 /// Stores what became of a mail together with everything that follows from it.
-/// Nothing happens when that is already settled.
+/// Nothing happens when that is already settled. A mail that failed but could
+/// not be made a draft again becomes one of unknown fate: those stay in the Sent
+/// list until the user takes them back.
 async fn settle(
     db: &Arc<DbHandle>,
     courier: &Arc<dyn Courier>,
@@ -400,17 +439,22 @@ async fn settle(
         .write_with({
             let courier = Arc::clone(&courier);
             move |tx| {
-                let changed = match &outcome {
-                    SendOutcome::Sent(_) => outbox_repo::mark_outbox_sent(tx, id),
-                    SendOutcome::Unknown(why) => outbox_repo::mark_outbox_unknown(tx, id, why),
-                    SendOutcome::Failed(why) => outbox_repo::fail_outbox(tx, id, why),
-                }
-                .map_err(|_| AppError::Unavailable)?;
-                if !changed {
+                let mut outcome = outcome;
+                let batch = |sql| tx.execute_batch(sql).map_err(|_| AppError::Unavailable);
+                batch("SAVEPOINT settle")?;
+                if !mark(tx, id, &outcome)? {
                     return Ok(None);
                 }
-                book(tx, courier.as_ref(), &row, &payload, &outcome)
+                let booked = book(tx, courier.as_ref(), &row, &payload, &outcome)
                     .map_err(|_| AppError::Unavailable)?;
+                if let (false, SendOutcome::Failed(why)) = (booked, &outcome) {
+                    outcome = SendOutcome::Unknown(why.clone());
+                    batch("ROLLBACK TO settle")?;
+                    mark(tx, id, &outcome)?;
+                    book(tx, courier.as_ref(), &row, &payload, &outcome)
+                        .map_err(|_| AppError::Unavailable)?;
+                }
+                batch("RELEASE settle")?;
                 Ok::<_, AppError>(Some((payload, outcome)))
             }
         })
@@ -421,19 +465,31 @@ async fn settle(
     Ok(())
 }
 
+fn mark(tx: &Connection, id: i64, outcome: &SendOutcome) -> Result<bool, AppError> {
+    match outcome {
+        SendOutcome::Sent(_) => outbox_repo::mark_outbox_sent(tx, id),
+        SendOutcome::Unknown(why) => outbox_repo::mark_outbox_unknown(tx, id, why),
+        SendOutcome::Failed(why) => outbox_repo::fail_outbox(tx, id, why),
+    }
+    .map_err(|_| AppError::Unavailable)
+}
+
+/// `false` when nothing was booked.
 fn book(
     tx: &Connection,
     courier: &dyn Courier,
     row: &OutboxRecord,
     payload: &OutboxPayload,
     outcome: &SendOutcome,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<bool> {
     tx.execute_batch("SAVEPOINT book")?;
-    if let Err(error) = courier.book(tx, row, payload, outcome) {
+    let booked = courier.book(tx, row, payload, outcome);
+    if let Err(error) = &booked {
         eprintln!("ferripost: result of mail {} not booked: {error}", row.id);
         tx.execute_batch("ROLLBACK TO book")?;
     }
-    tx.execute_batch("RELEASE book")
+    tx.execute_batch("RELEASE book")?;
+    Ok(booked.is_ok())
 }
 
 fn now_ms() -> i64 {

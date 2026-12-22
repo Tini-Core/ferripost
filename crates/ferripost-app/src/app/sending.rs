@@ -496,7 +496,7 @@ impl Shell {
             return;
         }
         // It is already back in its thread.
-        let payload = serde_json::from_str::<OutboxPayload>(&row.payload_json).ok();
+        let payload = OutboxPayload::read(&row.payload_json).ok();
         match payload.and_then(|payload| payload.draft?.thread_key) {
             Some(thread) => self.show_reply(&thread, cx),
             None => self.new_compose(cx),
@@ -515,8 +515,9 @@ impl Shell {
             let mut resumed = Vec::new();
             let mut until = now;
             for row in repos::overdue_outbox(tx, now)? {
-                let payload = serde_json::from_str::<OutboxPayload>(&row.payload_json).ok();
-                // Calendar messages follow from the calendar.
+                let payload = OutboxPayload::read(&row.payload_json).ok();
+                // Calendar messages follow from the calendar. A damaged mail
+                // comes back as a draft at once.
                 let written =
                     payload.filter(|mail| mail.calendar.is_none() || mail.draft.is_some());
                 let Some(payload) = written else {
@@ -586,9 +587,7 @@ impl Shell {
             return;
         };
         for row in unknown {
-            let Ok(payload) = serde_json::from_str::<OutboxPayload>(&row.payload_json) else {
-                continue;
-            };
+            let payload = OutboxPayload::read(&row.payload_json).unwrap_or_else(|rescued| *rescued);
             if payload.calendar.is_none() || payload.draft.is_some() {
                 let mut mail = self.outgoing_mail(&row, &payload, 0, None);
                 mail.queued_at_ms = row.created_at;
@@ -613,7 +612,8 @@ impl Shell {
             let Some((_, payload)) = repos::take_unknown_outbox(tx, outbox_id)? else {
                 return Ok(None);
             };
-            draft_store::put_back(tx, &row, &serde_json::from_str(&payload)?, now)
+            let payload = OutboxPayload::read(&payload).unwrap_or_else(|rescued| *rescued);
+            draft_store::put_back(tx, &row, &payload, now)
         });
         match settled {
             Ok(draft) => {
