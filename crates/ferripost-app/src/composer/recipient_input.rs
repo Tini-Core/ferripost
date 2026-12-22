@@ -130,7 +130,7 @@ impl gpui::EventEmitter<RecipientEvent> for RecipientInput {}
 pub struct RecipientInput {
     pub(crate) env: ComposerEnv,
     focus: FocusHandle,
-    placeholder: gpui::SharedString,
+    placeholder: Option<StringKey>,
     /// Shows chips only, without a text field.
     fixed: bool,
     chips: Vec<RecipientChip>,
@@ -152,7 +152,7 @@ impl RecipientInput {
         Self {
             env,
             focus: cx.focus_handle(),
-            placeholder: gpui::SharedString::default(),
+            placeholder: None,
             fixed: false,
             chips: Vec::new(),
             text: String::new(),
@@ -165,8 +165,8 @@ impl RecipientInput {
         }
     }
 
-    pub fn placeholder(mut self, placeholder: &'static str) -> Self {
-        self.placeholder = placeholder.into();
+    pub fn placeholder(mut self, placeholder: StringKey) -> Self {
+        self.placeholder = Some(placeholder);
         self
     }
 
@@ -400,11 +400,10 @@ impl gpui::Render for RecipientInput {
         }
         let look = self.env.look();
         let p = look.palette;
-        let placeholder = if self.chips.is_empty() {
-            self.placeholder.clone()
-        } else {
-            gpui::SharedString::default()
-        };
+        let placeholder = self
+            .placeholder
+            .filter(|_| self.chips.is_empty())
+            .map_or("", |key| self.env.t(key));
         div()
             .debug_selector(|| "recipient-input".into())
             .relative()

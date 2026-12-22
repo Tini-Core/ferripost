@@ -15,7 +15,8 @@ use std::time::Duration;
 use chrono::{DateTime, Local};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, Entity, FocusHandle, IntoElement,
-    ListAlignment, ListState, Render, SharedString, Window, div, list, prelude::*, px, rgb,
+    ListAlignment, ListOffset, ListState, Render, SharedString, Window, div, list, prelude::*, px,
+    rgb,
 };
 
 use ferripost_core::Language;
@@ -302,8 +303,15 @@ impl InboxList {
             let below = rest.0.iter().rev().zip(rest.1.iter().rev());
             let below = below.take_while(|p| same(*p)).count();
             let offset = self.echoes.len() + above;
+            let place = self.scroll.logical_scroll_top();
+            let at_top = place.item_ix == 0 && place.offset_in_item == px(0.);
             self.scroll
                 .splice(offset..offset + rest.0.len() - below, rest.1.len() - below);
+            // The list keeps the rows on screen in place. At the top the newest
+            // mail is what the reader wants to see.
+            if at_top {
+                self.scroll.scroll_to(ListOffset::default());
+            }
             if self.drawn.len() != self.rows.len() {
                 self.load_more_armed = true;
             }
@@ -685,6 +693,34 @@ mod tests {
                 cx.run_until_parked();
             }
         }
+    }
+
+    #[gpui::test]
+    fn new_mail_shows_at_the_top_but_never_moves_a_scrolled_list(cx: &mut TestAppContext) {
+        let all = synthetic_rows(100);
+        let (view, cx) = cx.add_window_view(|_, _| {
+            let mut list = InboxList::new(Theme::Ferripost, Mode::Light, Language::En);
+            list.rows = Arc::new(all[10..].to_vec());
+            list
+        });
+        cx.simulate_resize(size(px(400.), px(700.)));
+        cx.run_until_parked();
+        let arrive = |from: usize, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |list, cx| {
+                list.rows = Arc::new(all[from..].to_vec());
+                cx.notify();
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |list, _| list.scroll.logical_scroll_top().item_ix)
+        };
+        assert_eq!(arrive(5, cx), 0);
+        view.read_with(cx, |list, _| {
+            list.scroll.scroll_to(ListOffset {
+                item_ix: 20,
+                offset_in_item: px(0.),
+            });
+        });
+        assert_eq!(arrive(0, cx), 25);
     }
 
     #[gpui::test]

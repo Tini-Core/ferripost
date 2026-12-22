@@ -623,40 +623,47 @@ impl CalendarSheet {
                         .child(week_label(env.lang, days[0])),
                 )
             })
-            .child(div().flex_1())
-            .when(self.any_declined || self.show_declined, |el| {
-                let on = self.show_declined;
-                el.child(
-                    div()
-                        .id("cal-show-declined")
-                        .debug_selector(|| "cal-show-declined".into())
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .fs_sm()
-                        .text_color(rgb(p.text2))
-                        .cursor_pointer()
-                        .on_click(run(&self.on_toggle_show_declined))
-                        .child(look.check_box(on))
-                        .child(env.t(StringKey::CvShowDeclined)),
-                )
-            })
+            // The right part stays right, also when it wraps to a second row.
             .child(
                 div()
-                    .debug_selector(|| "cal-seg".into())
+                    .ml_auto()
                     .flex()
-                    .flex_none()
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .fs_xs()
-                    .line_tight()
-                    .font_weight(FontWeight::MEDIUM)
-                    .children(modes.collect::<Vec<_>>()),
-            )
-            .child(
-                look.small_primary("cal-new", env.t(StringKey::CvNew), self.can_create)
-                    .child(div().opacity(0.6).child("n"))
-                    .when(self.can_create, |el| el.on_click(run(&self.on_new))),
+                    .items_center()
+                    .gap(px(12.))
+                    .when(self.any_declined || self.show_declined, |el| {
+                        let on = self.show_declined;
+                        el.child(
+                            div()
+                                .id("cal-show-declined")
+                                .debug_selector(|| "cal-show-declined".into())
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .fs_sm()
+                                .text_color(rgb(p.text2))
+                                .cursor_pointer()
+                                .on_click(run(&self.on_toggle_show_declined))
+                                .child(look.check_box(on))
+                                .child(env.t(StringKey::CvShowDeclined)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .debug_selector(|| "cal-seg".into())
+                            .flex()
+                            .flex_none()
+                            .border_1()
+                            .border_color(rgb(p.border))
+                            .fs_xs()
+                            .line_tight()
+                            .font_weight(FontWeight::MEDIUM)
+                            .children(modes.collect::<Vec<_>>()),
+                    )
+                    .child(
+                        look.small_primary("cal-new", env.t(StringKey::CvNew), self.can_create)
+                            .child(div().opacity(0.6).child("n"))
+                            .when(self.can_create, |el| el.on_click(run(&self.on_new))),
+                    ),
             )
     }
 

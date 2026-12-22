@@ -274,9 +274,10 @@ impl TimeGrid {
                     .flex_none()
                     .w(px(GUTTER))
                     .pt(px(7.))
-                    .pr(px(6.))
+                    .pr(px(4.))
                     .fs_xs()
                     .line_tight()
+                    .whitespace_nowrap()
                     .text_right()
                     .text_color(rgb(p.text3))
                     .child(env.t(StringKey::CvAllDayShort)),

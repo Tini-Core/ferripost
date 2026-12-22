@@ -99,8 +99,7 @@ impl ComposeSheet {
             gpui::KeyBinding::new("cmd-shift-b", ToggleBcc, Some("Compose")),
         ]);
         let from_picker = cx.new(|cx| FromAccountPicker::new(env, accounts, cx));
-        let to =
-            cx.new(|cx| RecipientInput::new(env, cx).placeholder(env.t(StringKey::ComposeToPh)));
+        let to = cx.new(|cx| RecipientInput::new(env, cx).placeholder(StringKey::ComposeToPh));
         let cc = cx.new(|cx| RecipientInput::new(env, cx));
         let bcc = cx.new(|cx| RecipientInput::new(env, cx));
         let ferris_notes = FerrisNoteStore::shared(cx);

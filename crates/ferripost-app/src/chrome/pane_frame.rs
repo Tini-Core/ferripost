@@ -6,9 +6,9 @@
 //! of space. [`layout_panes`] is a pure function, so it is unit-testable; the
 //! drag and keyboard geometry of the handle lives in [`PaneDrag`].
 
-use crate::type_scale::TypeScale as _;
 use gpui::{AnyElement, ElementId, IntoElement, SharedString, div, prelude::*, px, rgb};
 
+use super::turned_text::turned_text;
 use crate::icons::{IconKind, icon};
 use crate::theme::Palette;
 use crate::ui_kit::Look;
@@ -276,20 +276,9 @@ pub fn pane_strip(side: PaneSide, label: &str, palette: &Palette) -> AnyElement 
             PaneSide::Right => el.border_l_1(),
         })
         .cursor_pointer()
-        .fs_sm()
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(rgb(palette.text2))
-        .hover(|el| el.bg(rgb(palette.selected)).text_color(rgb(palette.text)))
+        .hover(|el| el.bg(rgb(palette.selected)))
         .child(icon(arrow, 14., rgb(palette.text2)))
-        // GPUI cannot turn text, so the letters stand on top of each other.
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .line_height(px(15.))
-                .children(label.chars().map(|letter| letter.to_string())),
-        )
+        .child(turned_text(label, rgb(palette.text2)))
         .into_any_element()
 }
 

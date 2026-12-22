@@ -167,33 +167,24 @@ pub fn period_title(
         CalendarViewMode::Week => {
             let first = days.first().copied().unwrap_or(anchor);
             let last = days.last().copied().unwrap_or(first);
-            let mon_first = month_short(lang, first.month());
-            let mon_last = month_short(lang, last.month());
+            let dot = if lang == Language::De { "." } else { "" };
+            let end = format!(
+                "{}{dot} {} {}",
+                last.day(),
+                month_short(lang, last.month()),
+                last.year()
+            );
+            let start = format!("{}{dot}", first.day());
+            if first.year() != last.year() {
+                let month = month_short(lang, first.month());
+                return format!("{start} {month} {} – {end}", first.year());
+            }
+            if first.month() != last.month() {
+                return format!("{start} {} – {end}", month_short(lang, first.month()));
+            }
             match lang {
-                Language::En if first.month() == last.month() => format!(
-                    "{} – {} {mon_last} {}",
-                    first.day(),
-                    last.day(),
-                    last.year()
-                ),
-                Language::En => format!(
-                    "{} {mon_first} – {} {mon_last} {}",
-                    first.day(),
-                    last.day(),
-                    last.year()
-                ),
-                Language::De if first.month() == last.month() => format!(
-                    "{}. – {}. {mon_last} {}",
-                    first.day(),
-                    last.day(),
-                    last.year()
-                ),
-                Language::De => format!(
-                    "{}. {mon_first} – {}. {mon_last} {}",
-                    first.day(),
-                    last.day(),
-                    last.year()
-                ),
+                Language::En => format!("{start} – {end}"),
+                Language::De => format!("{start}–{end}"),
             }
         }
     }
@@ -577,9 +568,20 @@ mod tests {
             period_title(Language::En, CalendarViewMode::Day, anchor, &[]),
             "Wednesday, 15 July 2026"
         );
-        let week = crate::calendar_ui::dates::view_days(CalendarViewMode::Week, anchor);
-        let title = period_title(Language::En, CalendarViewMode::Week, anchor, &week);
-        assert!(title.contains("2026"), "week title has year: {title}");
+        let title = |lang, from: NaiveDate| {
+            let week = crate::calendar_ui::dates::view_days(CalendarViewMode::Week, from);
+            period_title(lang, CalendarViewMode::Week, from, &week)
+        };
+        assert_eq!(title(Language::En, d(2026, 12, 22)), "21 – 27 Dec 2026");
+        assert_eq!(title(Language::De, d(2026, 12, 22)), "21.–27. Dez. 2026");
+        assert_eq!(
+            title(Language::De, d(2026, 10, 1)),
+            "28. Sept. – 4. Okt. 2026"
+        );
+        assert_eq!(
+            title(Language::De, d(2026, 12, 30)),
+            "28. Dez. 2026 – 3. Jan. 2027"
+        );
     }
 
     #[test]

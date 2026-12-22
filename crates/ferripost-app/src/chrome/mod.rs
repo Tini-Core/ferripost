@@ -10,6 +10,7 @@ pub mod pane_frame;
 pub mod sidebar;
 pub mod toast;
 pub mod top_bar;
+pub mod turned_text;
 
 pub use ai_status::{AiHealth, AiStatus, AiStatusTone, AiStatusView, ai_status_view};
 pub use command_bar::{CommandBar, CommandBarMode, Mbox};

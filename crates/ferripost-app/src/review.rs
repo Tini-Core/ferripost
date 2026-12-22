@@ -300,99 +300,105 @@ fn main() {
             None => seed_review_data(runtime.services.db()),
         }
     }
-    Application::new().run(move |cx| {
-        type_scale::load_fonts(cx);
-        cx.set_menus(app::menus::app_menus());
-        cx.bind_keys(app::menus::key_bindings());
-        cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.on_window_closed(|cx| cx.quit()).detach();
-        if arg.as_deref() == Some("locked") {
-            cx.open_window(window_options(cx), |_, cx| {
-                let env = views::ComposerEnv::new(
-                    theme::Theme::Ferripost,
-                    theme::Mode::Light,
-                    ferripost_core::Language::En,
-                );
-                let nothing = |cx: &mut gpui::App| cx.new(|_| gpui::EmptyView);
-                cx.new(|cx| views::AppLockGate::new(env, true, nothing, cx))
-            })
-            .expect("review window");
-            return cx.activate(true);
-        }
-        cx.open_window(window_options(cx), move |window, cx| {
-            let view =
-                cx.new(|cx| shell::Shell::with_services(cx, runtime.services, runtime.scheduler));
-            match arg.as_deref() {
-                Some("paper") => {
-                    view.update(cx, |v, cx| {
-                        v.settings.update(cx, |s, cx| {
-                            s.state.theme = theme::Theme::Paper;
+    Application::new()
+        .with_assets(chrome::turned_text::TurnedText)
+        .run(move |cx| {
+            type_scale::load_fonts(cx);
+            cx.set_menus(app::menus::app_menus());
+            cx.bind_keys(app::menus::key_bindings());
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.on_window_closed(|cx| cx.quit()).detach();
+            if arg.as_deref() == Some("locked") {
+                cx.open_window(window_options(cx), |_, cx| {
+                    let env = views::ComposerEnv::new(
+                        theme::Theme::Ferripost,
+                        theme::Mode::Light,
+                        ferripost_core::Language::En,
+                    );
+                    let nothing = |cx: &mut gpui::App| cx.new(|_| gpui::EmptyView);
+                    cx.new(|cx| views::AppLockGate::new(env, true, nothing, cx))
+                })
+                .expect("review window");
+                return cx.activate(true);
+            }
+            cx.open_window(window_options(cx), move |window, cx| {
+                let view = cx
+                    .new(|cx| shell::Shell::with_services(cx, runtime.services, runtime.scheduler));
+                match arg.as_deref() {
+                    Some("paper") => {
+                        view.update(cx, |v, cx| {
+                            v.settings.update(cx, |s, cx| {
+                                s.state.theme = theme::Theme::Paper;
+                                cx.notify();
+                            });
+                        });
+                    }
+                    Some("reply") => {
+                        view.update(cx, |v, cx| {
+                            v.open_inline_reply_for_thread(
+                                "thread-1",
+                                composer::ReplyMode::Reply,
+                                cx,
+                            );
+                        });
+                    }
+                    Some("compose") => {
+                        view.update(cx, |v, cx| v.new_compose(cx));
+                    }
+                    Some("waiting") => {
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Waiting, cx));
+                    }
+                    Some("tasks") => {
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Tasks, cx));
+                    }
+                    Some("calendar") => {
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Calendar, cx));
+                    }
+                    Some("ferris") => {
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Ferris, cx));
+                    }
+                    Some("accounts-settings") => {
+                        view.read(cx).settings.clone().update(cx, |v, cx| {
+                            v.state.expert = true;
+                            v.page = settings_ui::rows::SettingsPageId::Accounts;
+                            v.state.toggle_signature_editing(1);
                             cx.notify();
                         });
-                    });
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
+                    }
+                    Some("calendar-settings") => {
+                        view.read(cx).settings.clone().update(cx, |v, cx| {
+                            v.page = settings_ui::rows::SettingsPageId::Calendar;
+                            cx.notify();
+                        });
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
+                    }
+                    Some("privacy-settings") => {
+                        view.read(cx).settings.clone().update(cx, |v, cx| {
+                            v.state.expert = true;
+                            v.page = settings_ui::rows::SettingsPageId::Privacy;
+                            cx.notify();
+                        });
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
+                    }
+                    Some("settings") => {
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
+                    }
+                    _ => {}
                 }
-                Some("reply") => {
-                    view.update(cx, |v, cx| {
-                        v.open_inline_reply_for_thread("thread-1", composer::ReplyMode::Reply, cx);
-                    });
+                window.focus(&view.read(cx).focus_handle());
+                match arg.as_deref() {
+                    Some("add-account") => {
+                        window.dispatch_action(Box::new(app::menus::OpenAddAccount), cx);
+                    }
+                    Some("report-problem") => {
+                        window.dispatch_action(Box::new(app::menus::OpenReportProblem), cx);
+                    }
+                    _ => {}
                 }
-                Some("compose") => {
-                    view.update(cx, |v, cx| v.new_compose(cx));
-                }
-                Some("waiting") => {
-                    view.update(cx, |v, cx| v.set_view(shell::ShellView::Waiting, cx));
-                }
-                Some("tasks") => {
-                    view.update(cx, |v, cx| v.set_view(shell::ShellView::Tasks, cx));
-                }
-                Some("calendar") => {
-                    view.update(cx, |v, cx| v.set_view(shell::ShellView::Calendar, cx));
-                }
-                Some("ferris") => {
-                    view.update(cx, |v, cx| v.set_view(shell::ShellView::Ferris, cx));
-                }
-                Some("accounts-settings") => {
-                    view.read(cx).settings.clone().update(cx, |v, cx| {
-                        v.state.expert = true;
-                        v.page = settings_ui::rows::SettingsPageId::Accounts;
-                        v.state.toggle_signature_editing(1);
-                        cx.notify();
-                    });
-                    view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
-                }
-                Some("calendar-settings") => {
-                    view.read(cx).settings.clone().update(cx, |v, cx| {
-                        v.page = settings_ui::rows::SettingsPageId::Calendar;
-                        cx.notify();
-                    });
-                    view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
-                }
-                Some("privacy-settings") => {
-                    view.read(cx).settings.clone().update(cx, |v, cx| {
-                        v.state.expert = true;
-                        v.page = settings_ui::rows::SettingsPageId::Privacy;
-                        cx.notify();
-                    });
-                    view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
-                }
-                Some("settings") => {
-                    view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
-                }
-                _ => {}
-            }
-            window.focus(&view.read(cx).focus_handle());
-            match arg.as_deref() {
-                Some("add-account") => {
-                    window.dispatch_action(Box::new(app::menus::OpenAddAccount), cx);
-                }
-                Some("report-problem") => {
-                    window.dispatch_action(Box::new(app::menus::OpenReportProblem), cx);
-                }
-                _ => {}
-            }
-            view
-        })
-        .expect("review window");
-        cx.activate(true);
-    });
+                view
+            })
+            .expect("review window");
+            cx.activate(true);
+        });
 }

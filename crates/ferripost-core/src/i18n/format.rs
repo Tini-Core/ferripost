@@ -72,6 +72,14 @@ fn weekday_short(lang: Language, weekday: Weekday) -> &'static str {
     }
 }
 
+/// A weekday that stands alone: "Mon" / "Mo". German puts the dot only where
+/// a date follows.
+fn weekday_alone(lang: Language, weekday: Weekday) -> String {
+    weekday_short(lang, weekday)
+        .trim_end_matches('.')
+        .to_owned()
+}
+
 fn weekday_long(lang: Language, weekday: Weekday) -> &'static str {
     let i = weekday.num_days_from_monday() as usize;
     match lang {
@@ -166,7 +174,7 @@ pub fn format_row_time(lang: Language, ts_ms: Option<i64>, now: DateTime<Local>)
         return hhmm(&d);
     }
     if now.timestamp_millis() - ts < 6 * 86_400_000 {
-        return weekday_short(lang, d.weekday()).to_owned();
+        return weekday_alone(lang, d.weekday());
     }
     match lang {
         Language::En => format!("{} {}", d.day(), month_short(lang, d.month())),
@@ -272,7 +280,7 @@ pub fn due_label(lang: Language, due: &str, now: DateTime<Local>) -> DueLabel {
             };
             if (2..7).contains(&days) {
                 return DueLabel {
-                    text: weekday_short(lang, date.weekday()).to_owned(),
+                    text: weekday_alone(lang, date.weekday()),
                     when,
                 };
             }
@@ -418,6 +426,6 @@ mod tests {
         assert_eq!(label("2026-13-40").text, "2026-13-40");
         let de = due_label(Language::De, "2026-07-08", now);
         assert_eq!(de.text, "Morgen");
-        assert_eq!(due_label(Language::De, "2026-07-09", now).text, "Do.");
+        assert_eq!(due_label(Language::De, "2026-07-09", now).text, "Do");
     }
 }
