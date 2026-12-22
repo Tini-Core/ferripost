@@ -17,14 +17,12 @@ fn data() -> FerrisRailData {
         status: FerrisStatus::Quiet,
         drafts: vec![
             RailDraft {
-                name: "Anna".to_owned(),
+                title: "To Anna".to_owned(),
                 excerpt: "thanks for the proposal".to_owned(),
-                reply: false,
             },
             RailDraft {
-                name: "Ben".to_owned(),
+                title: "Reply to Ben".to_owned(),
                 excerpt: "see you Tuesday".to_owned(),
-                reply: true,
             },
         ],
         open_tasks: vec![
