@@ -18,7 +18,7 @@ pub fn sheet_empty(line: &str, sub: &str, palette: &Palette) -> AnyElement {
         .child(
             div()
                 .mb(px(10.))
-                .child(ferris_static(FerrisPose::Asleep, 30., rgb(palette.text))),
+                .child(ferris_static(FerrisPose::Asleep, 32., rgb(palette.text))),
         )
         .child(
             div()

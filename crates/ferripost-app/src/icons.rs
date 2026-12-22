@@ -501,9 +501,7 @@ pub fn turned_icon(
     )
 }
 
-pub use crate::ferris_sprite::{
-    FerrisPose, ferris_animated, ferris_glyph, ferris_static, ferris_when_working,
-};
+pub use crate::ferris_sprite::{FerrisPose, ferris_animated, ferris_static, ferris_when_working};
 
 #[cfg(test)]
 mod tests {

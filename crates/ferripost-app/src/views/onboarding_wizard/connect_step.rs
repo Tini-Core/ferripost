@@ -42,7 +42,7 @@ impl OnboardingWizard {
             .child(div().flex().justify_center().child(ferris_animated(
                 "ob-ferris",
                 FerrisPose::Awake,
-                84.,
+                96.,
                 rgb(p.ferris),
             )))
             .child(
