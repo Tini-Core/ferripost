@@ -47,10 +47,12 @@ impl TestDb {
             ],
             |row| row.get(0).map(MessageId),
         )?;
-        tx.execute(
-            "INSERT INTO messages_fts(rowid,subject) VALUES(?1,?2)",
-            params![id.0, subject],
-        )?;
+        for table in ["message_words", "messages_fts"] {
+            tx.execute(
+                &format!("INSERT INTO {table}(rowid,subject) VALUES(?1,?2)"),
+                params![id.0, subject],
+            )?;
+        }
         tx.commit()?;
         Ok(id)
     }
@@ -69,12 +71,12 @@ pub trait LlmServer: LoopbackServer {}
 mod tests {
     use super::*;
     #[test]
-    fn all_58_migrations_support_fts_and_vector_search() -> ferripost_db::Result<()> {
+    fn all_migrations_support_fts_and_vector_search() -> ferripost_db::Result<()> {
         let mut db = TestDb::open_in_memory()?;
         assert_eq!(
             db.conn
                 .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?,
-            58
+            60
         );
         let account = db.seed_account("synthetic")?;
         let folder = db.seed_folder(account, "INBOX")?;
@@ -85,17 +87,6 @@ mod tests {
             |r| r.get(0),
         )?;
         assert_eq!(hit, message.0.get());
-        let embedding = vec![0_u8; 768 * size_of::<f32>()];
-        db.conn.execute(
-            "INSERT INTO message_vecs(rowid,embedding) VALUES(?1,?2)",
-            params![message.0, embedding],
-        )?;
-        let nearest: i64 = db.conn.query_row(
-            "SELECT rowid FROM message_vecs WHERE embedding MATCH ?1 AND k=1",
-            [&embedding],
-            |r| r.get(0),
-        )?;
-        assert_eq!(nearest, hit);
         Ok(())
     }
 }

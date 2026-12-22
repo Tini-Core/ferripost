@@ -10,7 +10,7 @@ use ferripost_core::{
     ServiceFuture, TargetLocality, is_ai_dispatch_allowed,
 };
 use ferripost_db::DbHandle;
-use ferripost_search::{HybridSearchQuery, QueryEmbedder, SenderIndexCache, search_with_conn};
+use ferripost_search::{HybridSearchQuery, QueryEmbedder, SearchCaches, search_with_conn};
 use rusqlite::{OptionalExtension, params};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -231,7 +231,7 @@ fn retrieve_sync(
     account: AccountId,
     prompt: &str,
     embedding: Option<&[f32]>,
-    sender_cache: Option<&SenderIndexCache>,
+    caches: &SearchCaches,
 ) -> Result<Vec<RetrievedMessage>, AppError> {
     let limit = NonZeroUsize::new(MAX_CONTEXT_MESSAGES).ok_or(AppError::InvalidInput)?;
     let query = HybridSearchQuery {
@@ -239,7 +239,7 @@ fn retrieve_sync(
         account: Some(account),
         limit,
     };
-    let hits = search_with_conn(conn, &query, embedding, sender_cache)?;
+    let hits = search_with_conn(conn, &query, embedding, caches)?;
     let mut scored: Vec<(MessageId, f32)> = hits.iter().map(|h| (h.message, h.score)).collect();
     if is_temporal_question(prompt) {
         // Recency channel: interleave recent messages into the fusion.
@@ -276,7 +276,7 @@ pub struct ChatEngine {
     chat: Arc<dyn ChatComplete>,
     model: String,
     embedder: Option<Arc<dyn QueryEmbedder>>,
-    sender_cache: Option<Arc<SenderIndexCache>>,
+    caches: Arc<SearchCaches>,
     ai_policy: Option<AiPolicyGate>,
     target_locality: TargetLocality,
     history: Vec<crate::providers::LlmMessage>,
@@ -289,7 +289,7 @@ impl ChatEngine {
             chat,
             model: model.to_owned(),
             embedder: None,
-            sender_cache: None,
+            caches: Arc::default(),
             ai_policy: None,
             target_locality: TargetLocality::Remote,
             history: Vec::new(),
@@ -307,8 +307,9 @@ impl ChatEngine {
         self
     }
 
-    pub fn with_sender_cache(mut self, cache: Arc<SenderIndexCache>) -> Self {
-        self.sender_cache = Some(cache);
+    /// Shares what the search in the app already has in memory.
+    pub fn with_search_caches(mut self, caches: Arc<SearchCaches>) -> Self {
+        self.caches = caches;
         self
     }
 
@@ -339,14 +340,8 @@ impl ChatEngine {
         };
         self.db
             .read(|conn| {
-                retrieve_sync(
-                    conn,
-                    account,
-                    prompt,
-                    embedding.as_deref(),
-                    self.sender_cache.as_deref(),
-                )
-                .map_err(|_| rusqlite::Error::InvalidQuery)
+                retrieve_sync(conn, account, prompt, embedding.as_deref(), &self.caches)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)
             })
             .map_err(|_| AppError::Unavailable)
     }

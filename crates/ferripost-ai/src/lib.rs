@@ -20,6 +20,7 @@ pub mod providers;
 pub mod queue;
 pub mod resource_gate;
 pub mod rules;
+pub mod task_scan;
 pub mod tasks;
 pub mod triage;
 pub mod untrusted;

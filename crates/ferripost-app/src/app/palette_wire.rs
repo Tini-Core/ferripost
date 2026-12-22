@@ -139,6 +139,12 @@ impl Shell {
                 "⌘2",
             ),
             fixed("go-tasks", StringKey::CmdGoTasks, None, "⌘3"),
+            fixed(
+                "scan-tasks",
+                StringKey::TaskScan,
+                Some(StringKey::TaskScanNote),
+                "",
+            ),
             fixed("go-calendar", StringKey::CmdGoCalendar, None, "⌘4"),
             fixed(
                 "style",
@@ -237,6 +243,10 @@ impl Shell {
             "go-inbox" => self.set_view(ShellView::Inbox, cx),
             "go-waiting" => self.set_view(ShellView::Waiting, cx),
             "go-tasks" => self.set_view(ShellView::Tasks, cx),
+            "scan-tasks" => {
+                self.set_view(ShellView::Tasks, cx);
+                self.scan_for_tasks(cx);
+            }
             "go-calendar" => self.set_view(ShellView::Calendar, cx),
             "folder-inbox" => self.show_mailbox(Mbox::Inbox, cx),
             "folder-sent" => self.show_mailbox(Mbox::Sent, cx),

@@ -44,6 +44,10 @@ pub enum AppEvent {
     /// Background AI stored a new annotation, suggestion or waiting mail.
     /// Nothing changed on the server, so this never triggers a sync.
     AnnotationsChanged,
+    /// The user wants older mail to be read for tasks.
+    TaskScanRequested,
+    /// The scan for tasks began, went on or ended.
+    TaskScanChanged,
     /// The mail sync of this account started, worked or failed.
     SyncStateChanged(AccountId),
     /// The user asked to look for new mail now.

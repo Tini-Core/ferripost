@@ -318,6 +318,7 @@ pub struct Shell {
     // Left pane.
     pub(crate) mailbox_task: Option<gpui::Task<()>>,
     pub(crate) sidebar_task: Option<gpui::Task<()>>,
+    pub(crate) task_scan_task: Option<gpui::Task<()>>,
     pub(crate) thread_task: Option<gpui::Task<()>>,
     /// The active search task; replacing it cancels stale result delivery.
     /// Read by the wiring tests; the drop-on-replace is the cancel mechanism.
@@ -501,6 +502,7 @@ impl Shell {
             command_bar: cx.new(|cx| CommandBar::new(theme, mode, language).with_focus(cx)),
             mailbox_task: None,
             sidebar_task: None,
+            task_scan_task: None,
             thread_task: None,
             search_task: None,
             index_status_task: None,

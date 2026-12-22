@@ -13,7 +13,7 @@ use std::fs::{OpenOptions, Permissions};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::{
-    Arc, Mutex, MutexGuard, PoisonError,
+    Arc, Mutex, MutexGuard, PoisonError, TryLockError,
     atomic::{AtomicUsize, Ordering},
 };
 use thiserror::Error;
@@ -137,6 +137,23 @@ enum DbPool {
     InMemory(Mutex<Connection>),
 }
 
+/// A connection that nobody uses right now, so that a slow query holds up only
+/// itself. With all of them busy, the next one in turn.
+fn free_reader<'a>(
+    readers: &'a [Mutex<Connection>; 2],
+    next: &AtomicUsize,
+) -> MutexGuard<'a, Connection> {
+    let turn = next.fetch_add(1, Ordering::Relaxed);
+    for offset in 0..readers.len() {
+        match readers[(turn + offset) % readers.len()].try_lock() {
+            Ok(free) => return free,
+            Err(TryLockError::Poisoned(poisoned)) => return poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {}
+        }
+    }
+    lock(&readers[turn % readers.len()])
+}
+
 /// Share one handle per database via `Arc`. Synchronous calls (`read`/`write`)
 /// block and belong off the UI/async reactor thread; async callers should use
 /// [`Self::read_async`], [`Self::write_async`], [`Self::read_with`], or
@@ -233,8 +250,7 @@ impl DbHandle {
                 next_reader,
                 ..
             } => {
-                let i = next_reader.fetch_add(1, Ordering::Relaxed) % readers.len();
-                let db = lock(&readers[i]);
+                let db = free_reader(readers, next_reader);
                 Ok(f(&db)?)
             }
             DbPool::InMemory(conn) => {
@@ -287,8 +303,7 @@ impl DbHandle {
                 next_reader,
                 ..
             } => {
-                let i = next_reader.fetch_add(1, Ordering::Relaxed) % readers.len();
-                let db = lock(&readers[i]);
+                let db = free_reader(readers, next_reader);
                 f(&db)
             }
             DbPool::InMemory(conn) => {

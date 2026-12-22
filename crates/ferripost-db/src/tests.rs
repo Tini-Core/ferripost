@@ -12,8 +12,15 @@ fn memory_vault_lifecycle() -> std::result::Result<(), vault::VaultError> {
     Ok(())
 }
 
-/// Takes migration 059 back, so that it can run again.
-const WITHOUT_059: &str = "DROP TABLE draft_files;
+/// Takes the migrations since 059 back, so that they can run again.
+const WITHOUT_059: &str = "DROP TABLE message_words;
+    DROP TABLE messages_fts;
+    CREATE VIRTUAL TABLE messages_fts USING fts5(subject, sender, recipients, body);
+    DROP TABLE message_vectors;
+    CREATE TABLE message_vecs(message_id INTEGER PRIMARY KEY);
+    DROP INDEX idx_ai_jobs_requested;
+    ALTER TABLE ai_jobs DROP COLUMN requested;
+    DROP TABLE draft_files;
     ALTER TABLE drafts DROP COLUMN mail_json;
     ALTER TABLE drafts DROP COLUMN discarded_at;
     ALTER TABLE drafts DROP COLUMN discarded_from;";
@@ -82,7 +89,7 @@ fn encrypted_backup_precedes_upgrade_and_survives_reopen() -> Result<()> {
     let db = DbHandle::open(&path, fixture_key())?;
     assert_eq!(
         db.read(|c| c.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0)))?,
-        59
+        60
     );
     let backup = dir.path().join("mail.db.bak-v55");
     assert_encrypted(&backup)?;
@@ -99,12 +106,12 @@ fn encrypted_backup_precedes_upgrade_and_survives_reopen() -> Result<()> {
 #[test]
 fn downgrade_is_refused_and_migration_failure_restores_foreign_keys() -> Result<()> {
     let mut db = open_in_memory()?;
-    db.pragma_update(None, "user_version", 60)?;
+    db.pragma_update(None, "user_version", 61)?;
     assert!(matches!(
         migrate::run(&mut db, None),
         Err(DbError::DatabaseTooNew {
-            found: 60,
-            supported: 59
+            found: 61,
+            supported: 60
         })
     ));
     db.execute_batch(WITHOUT_059)?;
@@ -168,6 +175,25 @@ fn wal_readers_see_only_committed_writes() -> Result<()> {
 
 /// The new mail was a setting with a shortened text, and drafts of joined
 /// threads lay in a table that nothing showed.
+#[test]
+fn migration_060_keeps_old_mail_searchable() -> Result<()> {
+    let mut db = open_in_memory()?;
+    db.execute_batch(WITHOUT_059)?;
+    db.execute_batch(
+        "PRAGMA user_version=59;
+        INSERT INTO messages_fts(rowid, subject, sender, recipients, body)
+          VALUES(7, 'Wintergarten', 'Lena', 'Jonas', 'Die Heizung fehlt noch');
+        CREATE TABLE draft_files(id INTEGER);",
+    )?;
+    migrate::run(&mut db, None)?;
+    for (table, text) in [("message_words", "heizung"), ("messages_fts", "ntergart")] {
+        let sql = format!("SELECT rowid FROM {table} WHERE {table} MATCH ?1");
+        let found: i64 = db.query_row(&sql, [text], |row| row.get(0))?;
+        assert_eq!(found, 7, "{table}");
+    }
+    Ok(())
+}
+
 #[test]
 fn migration_059_brings_every_old_draft_along() -> Result<()> {
     let mut db = open_in_memory()?;

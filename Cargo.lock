@@ -2804,10 +2804,12 @@ dependencies = [
 name = "ferripost-search"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "ferripost-core",
  "ferripost-db",
  "ferripost-test-harness",
  "rusqlite",
+ "serde_json",
  "tempfile",
  "tokio",
 ]

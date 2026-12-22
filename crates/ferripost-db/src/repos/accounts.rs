@@ -6,6 +6,7 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
+use super::messages::FULL_TEXT_TABLES;
 use crate::{DbError, Result};
 
 /// Provider identifiers accepted by the schema CHECK constraint.
@@ -303,21 +304,20 @@ pub fn delete_account(db: &Connection, id: i64) -> Result<bool> {
 }
 
 /// Deletes one account inside an already-open transaction (P2 #15): the
-/// explicit FTS5/vec0 cleanup (virtual tables do not cascade via foreign
+/// explicit full-text cleanup (virtual tables do not cascade via foreign
 /// keys) plus the account row. The caller owns the transaction, so vault
 /// secret removal can be checked BEFORE the commit — no orphaned Keychain
 /// password, no half-deleted account. Returns whether a row was deleted.
 pub fn delete_account_tx(tx: &Transaction<'_>, id: i64) -> Result<bool> {
-    tx.execute(
-        "DELETE FROM messages_fts WHERE rowid IN
-           (SELECT id FROM messages WHERE account_id = ?1)",
-        params![id],
-    )?;
-    tx.execute(
-        "DELETE FROM message_vecs WHERE rowid IN
-           (SELECT id FROM messages WHERE account_id = ?1)",
-        params![id],
-    )?;
+    for table in FULL_TEXT_TABLES {
+        tx.execute(
+            &format!(
+                "DELETE FROM {table} WHERE rowid IN
+                   (SELECT id FROM messages WHERE account_id = ?1)"
+            ),
+            params![id],
+        )?;
+    }
     tx.execute(
         "DELETE FROM message_embedding_state WHERE message_id IN
            (SELECT id FROM messages WHERE account_id = ?1)",

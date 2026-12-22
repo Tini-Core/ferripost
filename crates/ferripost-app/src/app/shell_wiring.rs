@@ -84,6 +84,7 @@ impl Shell {
                         shell.load_waiting(cx);
                         shell.load_tasks(cx);
                     }
+                    AppEvent::TaskScanChanged => shell.show_task_scan(cx),
                     AppEvent::MailFinished {
                         outbox_id,
                         outcome,
@@ -187,6 +188,9 @@ impl Shell {
             searching = state.palette_open || state.view == crate::shell::ShellView::Ferris;
             if searching && !before {
                 shell.services.search_index.model().warm_up();
+                let engine = shell.services.search_engine().clone();
+                let warm_up = async move { engine.warm_up() };
+                cx.background_executor().spawn(warm_up).detach();
             }
         })
         .detach();

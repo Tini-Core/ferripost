@@ -9,6 +9,7 @@ pub mod account_filter;
 pub mod filter_controls;
 pub mod inbox_list;
 pub mod mail_row;
+pub mod task_suggestions;
 pub mod tasks_list;
 pub mod waiting_list;
 

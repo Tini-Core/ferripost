@@ -15,6 +15,7 @@ use crate::keyboard::ToggleTaskDone;
 use crate::lists::filter_controls::{
     FilterOption, filter_label, filter_legend, filter_popup, funnel_button,
 };
+use crate::lists::task_suggestions::{Scan, Suggestion};
 use crate::lists::{empty_state, list_header, plain_row};
 use crate::theme::{Mode, Palette, Theme};
 use crate::ui_kit::Look;
@@ -158,6 +159,10 @@ pub struct TasksList {
     pub mode: Mode,
     pub lang: Language,
     pub rows: Vec<TaskRow>,
+    /// What Ferris found and the user has not decided on.
+    pub suggestions: Vec<Suggestion>,
+    /// The scan of older mail, while one runs.
+    pub scan: Option<Scan>,
     pub selected_id: Option<u64>,
     pub show_open: bool,
     pub show_completed: bool,
@@ -177,6 +182,8 @@ impl TasksList {
             mode,
             lang,
             rows: Vec::new(),
+            suggestions: Vec::new(),
+            scan: None,
             selected_id: None,
             show_open: true,
             show_completed: false,
@@ -441,6 +448,8 @@ impl Render for TasksList {
         let palette = self.palette();
         let look = Look::new(self.theme, palette);
         let entity = cx.entity();
+        let suggestions = self.suggestion_rows(look, cx);
+        let scan_bar = self.scan_bar(look, cx);
         let visible = self.visible_rows();
         let open_count = self.rows.iter().filter(|row| !row.done).count();
         let completed_count = self.rows.iter().filter(|row| row.done).count();
@@ -448,7 +457,7 @@ impl Render for TasksList {
         let only_hidden_completed =
             self.show_open && !self.show_completed && open_count == 0 && completed_count > 0;
 
-        let body: AnyElement = if visible.is_empty() {
+        let body: AnyElement = if visible.is_empty() && suggestions.is_empty() {
             let (line, sub) = if nothing_selected {
                 (
                     t(self.lang, StringKey::TasksFilterNothing),
@@ -475,6 +484,7 @@ impl Render for TasksList {
                 .min_h_0()
                 .w_full()
                 .overflow_y_scroll()
+                .children(suggestions)
                 .children(
                     visible
                         .iter()
@@ -517,6 +527,7 @@ impl Render for TasksList {
                 Some(self.status_filter(look, &entity)),
                 palette,
             ))
+            .child(scan_bar)
             .child(body)
     }
 }

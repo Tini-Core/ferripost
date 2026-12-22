@@ -119,6 +119,59 @@ pub fn thread_task_suggestions(
         .collect())
 }
 
+/// A suggestion of the task list, with the mail it comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenSuggestion {
+    pub thread_key: String,
+    pub subject: String,
+    pub task: ThreadTaskSuggestion,
+}
+
+/// What Ferris suggests in all conversations since `since`, newest first.
+pub fn open_task_suggestions(
+    db: &Connection,
+    since: i64,
+    limit: usize,
+) -> Result<Vec<OpenSuggestion>> {
+    // `subject` is that of the newest mail, as SQLite defines for max().
+    let mut threads = db.prepare_cached(
+        "SELECT m.thread_key, m.subject, max(m.date) newest
+         FROM ai_annotations a
+         CROSS JOIN messages m ON m.id = a.message_id
+         JOIN folders f ON f.id = m.folder_id
+         WHERE json_array_length(coalesce(a.action_items_json, '[]')) > 0
+           AND m.date >= ?1
+           AND coalesce(f.special_use, '') NOT IN ('\\Junk', '\\Trash', '\\Sent', '\\Drafts')
+           AND NOT EXISTS (SELECT 1 FROM tasks t
+                           WHERE t.source_kind = 'mail' AND t.source_id = m.id)
+         GROUP BY m.thread_key ORDER BY newest DESC",
+    )?;
+    let threads: Vec<(String, Option<String>)> = threads
+        .query_map([since], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut open = Vec::new();
+    // Many candidates turn out to speak to somebody else, so it goes on until
+    // there are enough.
+    for some in threads.chunks(limit.max(1)) {
+        let keys: Vec<String> = some.iter().map(|(key, _)| key.clone()).collect();
+        let mut tasks = thread_task_suggestions(db, &keys)?;
+        for (thread_key, subject) in some {
+            if let Some(task) = tasks.remove(thread_key).filter(|task| !task.accepted) {
+                open.push(OpenSuggestion {
+                    thread_key: thread_key.clone(),
+                    subject: subject.clone().unwrap_or_default(),
+                    task,
+                });
+            }
+        }
+        if open.len() >= limit {
+            open.truncate(limit);
+            break;
+        }
+    }
+    Ok(open)
+}
+
 /// The newest task that came from each conversation; `None` for a dismissed
 /// one, which also silences the suggestion.
 fn existing_tasks(

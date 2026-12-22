@@ -46,6 +46,7 @@ zeroize.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 ferripost-test-harness = { path = "../ferripost-test-harness" }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [[example]]
 name = "visual-review"

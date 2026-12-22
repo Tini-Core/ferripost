@@ -11,7 +11,7 @@
 //! - [`lock_monitor`]: macOS sleep & screen-lock notifications.
 //! - [`notifications`]: native notification sink (`UNUserNotificationCenter`).
 //! - [`file_picker`]: bounded attachment picker (`NSOpenPanel`).
-//! - [`power`]: battery or power supply (`IOPowerSources`).
+//! - [`power`]: battery, heat and the time since the last input.
 //! - [`webview`]: native `WKWebView` + `WKContentRuleListStore` bridge.
 //!
 //! All bindings fail closed: when the OS facility is unavailable (wrong

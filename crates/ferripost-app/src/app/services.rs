@@ -15,6 +15,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::background::pace::Pace;
 use super::background::search_index::SearchIndex;
 use ferripost_ai::apple_fm::AppleFmSidecar;
 use ferripost_ai::providers::registry::ProfileRegistry;
@@ -218,6 +219,10 @@ pub struct LiveAppServices {
     cert_store: Arc<SqliteCertStore>,
     search: Arc<HybridSearchEngine>,
     pub(crate) search_index: Arc<SearchIndex>,
+    /// When mail is sorted, and when the search index grows. Apart from each
+    /// other, because a scan the user asked for hurries only the sorting.
+    pub(crate) pace: Pace,
+    pub(crate) index_pace: Pace,
     pub(crate) error_log: SharedErrorLog,
     mime: RichMimeParser,
     threading: JwzThreadingEngine,
@@ -324,6 +329,8 @@ impl LiveAppServices {
                 Some(question_model),
             )),
             search_index,
+            pace: Pace::default(),
+            index_pace: Pace::default(),
             error_log: Arc::new(Mutex::new(ErrorLog::open(
                 root.join("errors.json"),
                 env!("CARGO_PKG_VERSION"),

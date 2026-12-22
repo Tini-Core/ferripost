@@ -34,6 +34,7 @@ mod calendar;
 pub(crate) mod network;
 pub(crate) mod notify;
 pub(crate) mod outbox;
+pub(crate) mod pace;
 pub(crate) mod search_index;
 pub(crate) mod updates;
 

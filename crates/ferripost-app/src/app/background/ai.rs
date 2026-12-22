@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ferripost_ai::queue::{CONCURRENCY, JobReport};
+use ferripost_ai::task_scan;
 use ferripost_core::{AppError, AppEvent, MessageId};
 use ferripost_db::repos;
 use tokio::sync::broadcast::error::RecvError;
@@ -46,6 +47,27 @@ fn publish(services: &LiveAppServices, report: JobReport) {
     }
 }
 
+/// Ends a scan for tasks when its last mail is read, and otherwise shows how
+/// far it is.
+fn update_scan(services: &LiveAppServices) -> Result<(), AppError> {
+    let Some(progress) = services.db().read_err(task_scan::progress)? else {
+        services.pace.set_requested(false);
+        return Ok(());
+    };
+    let finished = progress.done == progress.total;
+    if finished
+        && services
+            .db()
+            .write_err(|tx| task_scan::extend(tx, now_ms()))?
+            == 0
+    {
+        services.db().write_err(task_scan::end)?;
+        services.pace.set_requested(false);
+    }
+    services.events().publish(AppEvent::TaskScanChanged);
+    Ok(())
+}
+
 /// Adds jobs for new mail and works until none is due.
 pub(crate) async fn drain_queue(
     services: &LiveAppServices,
@@ -56,9 +78,22 @@ pub(crate) async fn drain_queue(
         queue.discover(now_ms())?;
         let workers = (0..CONCURRENCY).map(|_| async {
             let mut worked = false;
-            while let Some(report) = queue.run_next(now_ms(), cancel).await? {
+            while queue.has_work(now_ms())? {
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = services.pace.wait_for_pause() => {}
+                }
+                let started = Instant::now();
+                let Some(report) = queue.run_next(now_ms(), cancel).await? else {
+                    break;
+                };
                 worked = true;
                 publish(services, report);
+                update_scan(services)?;
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = services.pace.rest(started.elapsed()) => {}
+                }
             }
             Ok::<_, AppError>(worked)
         });
@@ -78,6 +113,11 @@ pub(crate) async fn run_ai_loop(services: Arc<LiveAppServices>, cancel: Cancella
     if let Err(error) = services.ai_queue().recover() {
         eprintln!("ferripost ai: queue recovery failed: {error}");
     }
+    // A scan that the last run of the app did not finish goes on.
+    let scanning = services.db().read_err(task_scan::progress);
+    services
+        .pace
+        .set_requested(scanning.is_ok_and(|scan| scan.is_some()));
     notify::update_badge(&services);
     while !cancel.is_cancelled() {
         if ai_enabled(&services) {
@@ -113,6 +153,7 @@ pub(crate) async fn run_ai_loop(services: Arc<LiveAppServices>, cancel: Cancella
                         notify::update_badge(&services);
                         break;
                     }
+                    Ok(AppEvent::TaskScanRequested) => break,
                     Ok(AppEvent::MessageChanged(_)) => notify::update_badge(&services),
                     Ok(_) | Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => return,

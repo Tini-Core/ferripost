@@ -1,122 +1,414 @@
-//! FTS5 trigram retrieval over `messages_fts` with BM25 scoring.
+//! Search by words, in steps from exact to loose.
 //!
-//! Each term is evaluated with its own quoted MATCH query and the per-term
-//! BM25 scores are summed per message (BM25 over `t1 OR t2` is additive, so
-//! this equals a single OR query). Every term query joins `messages` on the
-//! rowid, which discards stale FTS rows that no longer exist in `messages`
-//! and applies the optional account filter plus the shared searchable filter
-//! (no drafts, no Drafts/Junk/Spam/Trash folders) inside SQL. BM25 ties break
-//! by message recency, newest first. Terms shorter than three characters
-//! cannot hit the trigram index; up to four of them fold into ONE
-//! bound-parameter `LIKE` query ranked below all trigram hits, run only when
-//! the trigram hits did not fill the limit.
+//! 1. Mail with all words, in the index of whole words. A word also stands for
+//!    longer ones that begin with it.
+//! 2. Mail with all words anywhere, also inside of longer words, in the index
+//!    of three-letter pieces.
+//! 3. Mail with some of the words, for questions in full sentences.
+//! 4. One or two letters anywhere in the subject or the sender.
+//!
+//! A step runs only while the ones before it left room. A question with
+//! conditions (see [`crate::operators`]) stops after step 2.
 
-use ferripost_core::{AccountId, AppError, MessageId};
-use rusqlite::Connection;
-use std::collections::HashMap;
+use ferripost_core::{AccountId, MessageId};
+use rusqlite::{Connection, params};
+use std::collections::{HashMap, HashSet};
 
-use crate::query::{fts_terms, quote_fts5, short_terms};
+use crate::operators::{Condition, Field, MailFilter, Request};
+use crate::query::quote_fts5;
 use crate::searchable::SEARCHABLE_JOIN_AND_WHERE;
-use crate::unavailable;
 
-/// Ranked FTS candidates: `(message, score)` sorted descending by score, where
-/// the score is the negated summed BM25 value (FTS5 bm25() is smaller-better,
-/// so negating makes higher-better). Short-term LIKE hits rank below all
-/// trigram hits, newest first. At most `limit` hits are returned.
-pub fn fts_candidates(
-    conn: &Connection,
-    query: &str,
-    account: Option<AccountId>,
-    limit: usize,
-) -> Result<Vec<(MessageId, f32)>, AppError> {
-    let terms = fts_terms(query);
-    let shorts = short_terms(query);
-    if terms.is_empty() && shorts.is_empty() {
-        return Ok(Vec::new());
+/// With more matches than this, reading all of them takes too long. Words that
+/// are this frequent say little about a mail anyway.
+const BROAD: i64 = 20_000;
+/// So many of the newest matches are compared then.
+const BROAD_SAMPLE: usize = 5_000;
+/// How much a recent date counts next to the match itself.
+const RECENCY_WEIGHT: f64 = 0.4;
+const RANK_DAMPING: f64 = 60.0;
+
+/// The two full-text indexes. Both have the same columns.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Index {
+    Words,
+    Parts,
+}
+
+impl Index {
+    fn table(self) -> &'static str {
+        match self {
+            Self::Words => "message_words",
+            Self::Parts => "messages_fts",
+        }
     }
 
-    let mut summed: HashMap<i64, (f64, i64)> = HashMap::new();
-    if !terms.is_empty() {
-        // Weights for `subject, sender, recipients, body`. The JOINs discard stale FTS
-        // rows and apply the account and searchable filters before scores are summed;
-        // the effective date breaks BM25 ties by recency.
-        let mut stmt = conn
-            .prepare(&format!(
-                "SELECT messages_fts.rowid, bm25(messages_fts, 8.0, 4.0, 1.5, 1.0), \
-                 coalesce(m.date, m.internal_date, 0) \
-                 FROM messages_fts \
-                 JOIN messages m ON m.id = messages_fts.rowid \
-                 {SEARCHABLE_JOIN_AND_WHERE} messages_fts MATCH ?1 \
-                 AND (?2 IS NULL OR m.account_id = ?2)"
-            ))
-            .map_err(unavailable)?;
-        let account_raw = account.map(|id| id.0.get());
-        for term in &terms {
-            let quoted = quote_fts5(term);
-            let rows = stmt
-                .query_map(
-                    [
-                        &quoted as &dyn rusqlite::ToSql,
-                        &account_raw as &dyn rusqlite::ToSql,
-                    ],
-                    |row| {
-                        Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, f64>(1)?,
-                            row.get::<_, i64>(2)?,
-                        ))
-                    },
-                )
-                .map_err(unavailable)?;
-            for row in rows {
-                let (rowid, score, date) = row.map_err(unavailable)?;
-                let entry = summed.entry(rowid).or_insert((0.0, date));
-                entry.0 += score;
+    /// Whether a text of this length can be looked up.
+    fn holds(self, text: &str) -> bool {
+        self == Self::Words || text.chars().count() >= 3
+    }
+
+    /// One quoted phrase. In the index of whole words, `open` also finds longer
+    /// words; the other index does that by itself.
+    fn phrase(self, text: &str, open: bool) -> String {
+        let star = if open && self == Self::Words { "*" } else { "" };
+        format!("{}{star}", quote_fts5(text))
+    }
+
+    fn condition(self, condition: &Condition) -> String {
+        let phrase = self.phrase(&condition.text, !condition.quoted);
+        format!("{}{phrase}", condition.field.column())
+    }
+
+    /// Everything that the request demands, or `None` when this index cannot
+    /// answer it.
+    fn all_of(self, request: &Request) -> Option<String> {
+        let words = request.words.iter().map(|word| Condition {
+            field: Field::Anywhere,
+            text: word.clone(),
+            quoted: false,
+        });
+        let wanted: Vec<Condition> = request.required.iter().cloned().chain(words).collect();
+        let holds = |condition: &Condition| self.holds(&condition.text);
+        if wanted.is_empty() || !wanted.iter().chain(&request.excluded).all(holds) {
+            return None;
+        }
+        let join = |conditions: &[Condition], with: &str| {
+            conditions
+                .iter()
+                .map(|condition| self.condition(condition))
+                .collect::<Vec<_>>()
+                .join(with)
+        };
+        let wanted = join(&wanted, " AND ");
+        Some(if request.excluded.is_empty() {
+            wanted
+        } else {
+            format!("({wanted}) NOT ({})", join(&request.excluded, " OR "))
+        })
+    }
+}
+
+/// Who may see a match: the account and the conditions beside the text.
+struct Scope {
+    account: Option<i64>,
+    filter: MailFilter,
+}
+
+/// Mail that matches the request, best first, with falling scores. At most
+/// `limit`.
+pub(crate) fn word_candidates(
+    conn: &Connection,
+    request: &Request,
+    short: &[String],
+    account: Option<AccountId>,
+    limit: usize,
+) -> rusqlite::Result<Vec<(MessageId, f32)>> {
+    let scope = Scope {
+        account: account.map(|id| id.0.get()),
+        filter: request.filter,
+    };
+    let mut found = Found::new(limit);
+    if request.words.is_empty() && request.required.is_empty() {
+        if request.is_precise() {
+            found.add(newest(conn, request, &scope, limit)?);
+        }
+        return Ok(found.ranked());
+    }
+    for index in [Index::Words, Index::Parts] {
+        if !found.is_full()
+            && let Some(expression) = index.all_of(request)
+        {
+            found.add(best_matches(conn, index, &expression, &scope, limit)?);
+        }
+    }
+    if request.is_precise() {
+        return Ok(found.ranked());
+    }
+    if !found.is_full() && request.words.len() > 1 {
+        let some = any_of(conn, Index::Words, &request.words)?;
+        // Only what is no word of its own is looked up inside of other words.
+        let parts = any_of(conn, Index::Parts, &some.missing)?;
+        for (index, some) in [(Index::Words, some), (Index::Parts, parts)] {
+            if !some.expression.is_empty() && !found.is_full() {
+                found.add(best_matches(conn, index, &some.expression, &scope, limit)?);
+            }
+        }
+    }
+    if !found.is_full() && !short.is_empty() {
+        found.add(short_matches(conn, short, account, limit)?);
+    }
+    Ok(found.ranked())
+}
+
+/// Matches in the order they were found.
+struct Found {
+    order: Vec<MessageId>,
+    seen: HashSet<i64>,
+    limit: usize,
+}
+
+impl Found {
+    fn new(limit: usize) -> Self {
+        Self {
+            order: Vec::new(),
+            seen: HashSet::new(),
+            limit,
+        }
+    }
+
+    fn is_full(&self) -> bool {
+        self.order.len() >= self.limit
+    }
+
+    fn add(&mut self, ids: Vec<i64>) {
+        for id in ids {
+            if self.is_full() {
+                return;
+            }
+            if self.seen.insert(id)
+                && let Ok(id) = MessageId::try_from(id)
+            {
+                self.order.push(id);
             }
         }
     }
 
-    // Negated BM25: higher is better. Sort descending; ties break by recency
-    // (newest first), then rowid for a deterministic order.
-    let mut ranked: Vec<(i64, (f64, i64))> = summed.into_iter().collect();
-    ranked.sort_by(|a, b| {
-        b.1.0
-            .total_cmp(&a.1.0)
-            .then_with(|| b.1.1.cmp(&a.1.1))
-            .then_with(|| a.0.cmp(&b.0))
-    });
-
-    let mut hits: Vec<(MessageId, f32)> = Vec::new();
-    for (rowid, (score, _)) in ranked {
-        if hits.len() >= limit {
-            break;
-        }
-        let Ok(id) = MessageId::try_from(rowid) else {
-            // A non-positive rowid cannot join to messages; skip defensively.
-            continue;
-        };
-        hits.push((id, (-score) as f32));
+    fn ranked(self) -> Vec<(MessageId, f32)> {
+        let place = |(place, id)| (id, 1.0 / (1.0 + place as f32));
+        self.order.into_iter().enumerate().map(place).collect()
     }
-
-    if !shorts.is_empty() && hits.len() < limit {
-        append_short_term_hits(conn, &shorts, account, limit - hits.len(), &mut hits)?;
-    }
-    Ok(hits)
 }
 
-/// Append short-term (`< 3` chars) LIKE matches below the trigram hits, folded
-/// into ONE query for all (at most four) short terms instead of one full
-/// table scan per term. Scores are assigned strictly below the weakest
-/// trigram score so the returned list stays sorted descending; among
-/// themselves the hits order by recency. Folded terms are alphanumeric, but
-/// LIKE wildcards are escaped defensively at this boundary anyway.
-fn append_short_term_hits(
+/// Mail with one of several words.
+struct AnyOf {
+    /// Empty when no mail has any of them.
+    expression: String,
+    missing: Vec<String>,
+}
+
+/// Leaves out the words that stand in very many mails when others say more.
+fn any_of(conn: &Connection, index: Index, words: &[String]) -> rusqlite::Result<AnyOf> {
+    let (mut telling, mut frequent, mut missing) = (Vec::new(), Vec::new(), Vec::new());
+    for word in words.iter().filter(|word| index.holds(word)) {
+        let phrase = index.phrase(word, true);
+        match count_up_to(conn, index, &phrase, BROAD)? {
+            0 => missing.push(word.clone()),
+            count if count >= BROAD => frequent.push(phrase),
+            _ => telling.push(phrase),
+        }
+    }
+    let phrases = if telling.is_empty() {
+        frequent
+    } else {
+        telling
+    };
+    Ok(AnyOf {
+        expression: phrases.join(" OR "),
+        missing,
+    })
+}
+
+fn count_up_to(
+    conn: &Connection,
+    index: Index,
+    expression: &str,
+    most: i64,
+) -> rusqlite::Result<i64> {
+    let table = index.table();
+    conn.prepare_cached(&format!(
+        "SELECT count(*) FROM (SELECT 1 FROM {table} WHERE {table} MATCH ?1 LIMIT ?2)"
+    ))?
+    .query_row(params![expression, most], |row| row.get(0))
+}
+
+/// The best matches of one full-text query that the scope lets through.
+fn best_matches(
+    conn: &Connection,
+    index: Index,
+    expression: &str,
+    scope: &Scope,
+    limit: usize,
+) -> rusqlite::Result<Vec<i64>> {
+    if count_up_to(conn, index, expression, BROAD)? >= BROAD {
+        // Matches in the subject and the sender first, then the newest ones.
+        let heading = format!("{{subject sender}} : ({expression})");
+        let mut hits = newest_scored(conn, index, &heading, BROAD_SAMPLE)?;
+        hits.extend(newest_scored(conn, index, expression, BROAD_SAMPLE)?);
+        hits.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let mut seen = HashSet::new();
+        hits.retain(|(id, _)| seen.insert(*id));
+        return in_scope(conn, &hits, scope, limit);
+    }
+    // The scope is checked afterwards, so mail in the trash can push the rest
+    // out of a small sample. Then a larger one is needed.
+    let mut sample = limit.saturating_mul(2).max(100);
+    loop {
+        let hits = top_scored(conn, index, expression, sample)?;
+        let found = in_scope(conn, &hits, scope, limit)?;
+        if found.len() >= limit || hits.len() < sample {
+            return Ok(found);
+        }
+        sample = sample.saturating_mul(16);
+    }
+}
+
+/// Ids with their BM25 score. Smaller is better. The weights belong to the
+/// subject, the sender, the recipients and the text.
+fn top_scored(
+    conn: &Connection,
+    index: Index,
+    expression: &str,
+    limit: usize,
+) -> rusqlite::Result<Vec<(i64, f64)>> {
+    let table = index.table();
+    scored(
+        conn,
+        &format!(
+            "SELECT rowid, rank FROM {table}
+             WHERE {table} MATCH ?1 AND rank MATCH 'bm25(8.0, 4.0, 1.5, 1.0)'
+             ORDER BY rank LIMIT ?2"
+        ),
+        expression,
+        limit,
+    )
+}
+
+/// The matches that were stored last.
+fn newest_scored(
+    conn: &Connection,
+    index: Index,
+    expression: &str,
+    limit: usize,
+) -> rusqlite::Result<Vec<(i64, f64)>> {
+    let table = index.table();
+    scored(
+        conn,
+        &format!(
+            "SELECT rowid, bm25({table}, 8.0, 4.0, 1.5, 1.0) FROM {table}
+             WHERE {table} MATCH ?1 ORDER BY rowid DESC LIMIT ?2"
+        ),
+        expression,
+        limit,
+    )
+}
+
+fn scored(
+    conn: &Connection,
+    sql: &str,
+    expression: &str,
+    limit: usize,
+) -> rusqlite::Result<Vec<(i64, f64)>> {
+    conn.prepare_cached(sql)?
+        .query_map(params![expression, limit as i64], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect()
+}
+
+/// Keeps the hits that exist, may be found and meet the conditions, and gives
+/// newer ones a small advantage.
+fn in_scope(
+    conn: &Connection,
+    hits: &[(i64, f64)],
+    scope: &Scope,
+    limit: usize,
+) -> rusqlite::Result<Vec<i64>> {
+    let ids: Vec<i64> = hits.iter().map(|(id, _)| *id).collect();
+    let dates: HashMap<i64, i64> = conn
+        .prepare_cached(&format!(
+            "SELECT m.id, coalesce(m.date, m.internal_date, 0)
+             FROM json_each(?1) hit CROSS JOIN messages m ON m.id = hit.value
+             {SEARCHABLE_JOIN_AND_WHERE} {SCOPE}"
+        ))?
+        .query_map(
+            params![
+                serde_json::json!(ids).to_string(),
+                scope.account,
+                scope.filter.after,
+                scope.filter.before,
+                scope.filter.attachment
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut kept: Vec<(i64, f64, i64)> = hits
+        .iter()
+        .filter_map(|(id, score)| Some((*id, *score, *dates.get(id)?)))
+        .collect();
+    kept.sort_by(|a, b| a.1.total_cmp(&b.1).then(b.2.cmp(&a.2)).then(a.0.cmp(&b.0)));
+    kept.truncate(limit);
+    Ok(prefer_recent(&kept))
+}
+
+/// `?2` to `?5` are the account, the two dates and the attachment.
+const SCOPE: &str = "(?2 IS NULL OR m.account_id = ?2)
+    AND (?3 IS NULL OR coalesce(m.date, m.internal_date, 0) >= ?3)
+    AND (?4 IS NULL OR coalesce(m.date, m.internal_date, 0) < ?4)
+    AND (NOT ?5 OR m.has_attachments = 1)";
+
+/// Blends the order of the matches with the order of their dates.
+fn prefer_recent(best_first: &[(i64, f64, i64)]) -> Vec<i64> {
+    let mut by_date: Vec<usize> = (0..best_first.len()).collect();
+    by_date.sort_by_key(|place| std::cmp::Reverse(best_first[*place].2));
+    let share = |place: usize| 1.0 / (RANK_DAMPING + place as f64);
+    let mut blended: Vec<(usize, f64)> = by_date
+        .into_iter()
+        .enumerate()
+        .map(|(age, place)| (place, share(place) + RECENCY_WEIGHT * share(age)))
+        .collect();
+    blended.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    blended
+        .into_iter()
+        .map(|(place, _)| best_first[place].0)
+        .collect()
+}
+
+/// Mail for conditions without any word, such as `has:attachment`.
+fn newest(
+    conn: &Connection,
+    request: &Request,
+    scope: &Scope,
+    limit: usize,
+) -> rusqlite::Result<Vec<i64>> {
+    let excluded = request
+        .excluded
+        .iter()
+        .map(|condition| Index::Words.condition(condition))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let excluded = (!excluded.is_empty()).then_some(excluded);
+    let without = if excluded.is_some() {
+        "AND m.id NOT IN (SELECT rowid FROM message_words WHERE message_words MATCH ?1)"
+    } else {
+        "AND ?1 IS NULL"
+    };
+    conn.prepare(&format!(
+        "SELECT m.id FROM messages m {SEARCHABLE_JOIN_AND_WHERE} {SCOPE} {without}
+         ORDER BY coalesce(m.date, m.internal_date, 0) DESC LIMIT ?6"
+    ))?
+    .query_map(
+        params![
+            excluded,
+            scope.account,
+            scope.filter.after,
+            scope.filter.before,
+            scope.filter.attachment,
+            limit as i64
+        ],
+        |row| row.get(0),
+    )?
+    .collect()
+}
+
+/// Mail with one of the short words in the subject or the sender, newest first.
+/// All of them (at most four) share one pass over the mail. LIKE wildcards are
+/// escaped at this boundary, although folded words cannot contain any.
+fn short_matches(
     conn: &Connection,
     shorts: &[String],
     account: Option<AccountId>,
     limit: usize,
-    hits: &mut Vec<(MessageId, f32)>,
-) -> Result<(), AppError> {
+) -> rusqlite::Result<Vec<i64>> {
     let patterns: Vec<String> = shorts
         .iter()
         .map(|term| {
@@ -154,50 +446,62 @@ fn append_short_term_hits(
         account_param,
         account_param + 2
     ));
-    let mut stmt = conn.prepare(&sql).map_err(unavailable)?;
-    let account_raw = account.map(|id| id.0.get());
-    let limit_raw = limit as i64;
+    let account = account.map(|id| id.0.get());
+    let limit = limit as i64;
     let mut values: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(patterns.len() * 3 + 3);
     for pattern in &patterns {
-        values.push(pattern);
-        values.push(pattern);
-        values.push(pattern);
+        values.extend([pattern as &dyn rusqlite::ToSql; 3]);
     }
-    values.push(&account_raw);
-    values.push(&account_raw);
-    values.push(&limit_raw);
-    let rows = stmt
-        .query_map(values.as_slice(), |row| row.get::<_, i64>(0))
-        .map_err(unavailable)?;
-
-    let floor = hits.last().map(|(_, score)| *score).unwrap_or(0.0) - 1.0;
-    let mut existing: std::collections::HashSet<MessageId> =
-        hits.iter().map(|(id, _)| *id).collect();
-    let mut appended = 0_usize;
-    for row in rows {
-        if appended >= limit {
-            break;
-        }
-        let rowid = row.map_err(unavailable)?;
-        let Ok(id) = MessageId::try_from(rowid) else {
-            continue;
-        };
-        if !existing.insert(id) {
-            continue;
-        }
-        hits.push((id, floor - appended as f32));
-        appended += 1;
-    }
-    Ok(())
+    values.push(&account);
+    values.push(&account);
+    values.push(&limit);
+    conn.prepare(&sql)?
+        .query_map(values.as_slice(), |row| row.get(0))?
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::query::short_terms;
     use crate::test_util::{
         seed_account, seed_folder, seed_message, seed_unsearchable_messages, synthetic_embedding,
     };
+    use crate::unavailable;
+    use ferripost_core::AppError;
     use ferripost_test_harness::TestDb;
+
+    #[test]
+    fn mail_with_all_words_comes_before_mail_with_some() -> Result<(), AppError> {
+        let (db, _account, folder) = fixture()?;
+        let add = |uid, subject, body| {
+            let thread = format!("t-{uid}");
+            seed_message(&db.conn, folder, uid, &thread, subject, None, None, 0, body)
+                .map_err(unavailable)
+        };
+        let some = add(1, "Rechnung Rechnung Rechnung", "")?;
+        let inside = add(2, "Wintergarten", "Die Abrechnung")?;
+        let all = add(3, "Hallo", "Rechnungen f\u{fc}r den Garten")?;
+        let ids = |text| -> Result<Vec<_>, AppError> {
+            let hits = fts_candidates(&db.conn, text, None, 10)?;
+            assert!(hits.is_sorted_by(|a, b| a.1 > b.1));
+            Ok(hits.into_iter().map(|(id, _)| id).collect())
+        };
+        assert_eq!(ids("rechnung garten")?, [all, inside, some]);
+        // A word that only stands inside of others still counts.
+        assert_eq!(ids("hallo intergart")?, [all, inside]);
+        Ok(())
+    }
+
+    fn fts_candidates(
+        conn: &Connection,
+        text: &str,
+        account: Option<AccountId>,
+        limit: usize,
+    ) -> Result<Vec<(MessageId, f32)>, AppError> {
+        let request = Request::parse(text);
+        word_candidates(conn, &request, &short_terms(text), account, limit).map_err(unavailable)
+    }
 
     fn fixture() -> Result<(TestDb, AccountId, ferripost_core::FolderId), AppError> {
         let db = TestDb::open_in_memory().map_err(|_| AppError::Unavailable)?;

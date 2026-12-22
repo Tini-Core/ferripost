@@ -1,13 +1,14 @@
-//! Vector KNN retrieval over `message_vecs` (sqlite-vec) and the
-//! [`QueryEmbedder`] port the AI crate's ONNX embedder plugs into.
+//! Search by meaning over `message_vectors`, and the [`QueryEmbedder`] port the
+//! AI crate's ONNX embedder plugs into.
 
 use ferripost_core::{AccountId, AppError, MessageId, ServiceFuture};
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::searchable::SEARCHABLE_JOIN_AND_WHERE;
 use crate::unavailable;
 
-/// Dimension of the `message_vecs` index (migration 022, multilingual-e5-base)
+/// Numbers in one vector of the search model (multilingual-e5-base)
 /// and of `ferripost_ai::EmbeddingService`.
 pub const EMBEDDING_DIMENSIONS: usize = 768;
 
@@ -53,62 +54,262 @@ impl QueryEmbedder for MockEmbedder {
     }
 }
 
-/// Ranked vector candidates: `(message, score)` sorted descending by score,
-/// where the score is the negated KNN distance (nearest first). Hits are
-/// verified against `messages` and filtered by `account` and the shared
-/// searchable filter inside SQL. An empty embedding yields no candidates; a
-/// wrong dimension is invalid input.
-pub fn vector_candidates(
+/// Bytes of one stored vector: one for each number.
+const STORED_BYTES: usize = EMBEDDING_DIMENSIONS;
+const WORDS: usize = EMBEDDING_DIMENSIONS / 64;
+/// Up to this many vectors are simply all compared.
+const FEW: usize = 1_000;
+/// The outlines pick so many mails, whose vectors are then compared exactly.
+const PICKED: usize = 1_000;
+/// Rows that are read in one go.
+const LOAD_STEP: usize = 4_000;
+
+/// The stored form of a vector of length 1. The largest number becomes 127.
+pub fn encode_vector(vector: &[f32]) -> Vec<u8> {
+    let largest = vector
+        .iter()
+        .fold(0.0_f32, |most, value| most.max(value.abs()));
+    let scale = if largest > 0.0 { 127.0 / largest } else { 0.0 };
+    vector
+        .iter()
+        .map(|value| ((value * scale).round() as i8).cast_unsigned())
+        .collect()
+}
+
+/// How similar a stored vector is to the question: the cosine, 1 for the same
+/// direction.
+fn similarity(question: &[f32], stored: &[u8]) -> f32 {
+    let (mut product, mut squares) = (0.0_f32, 0.0_f32);
+    // Eight sums side by side let the compiler use vector instructions.
+    let mut products = [0.0_f32; 8];
+    let mut lengths = [0.0_f32; 8];
+    for (question, stored) in question.chunks_exact(8).zip(stored.chunks_exact(8)) {
+        for lane in 0..8 {
+            let value = f32::from(stored[lane].cast_signed());
+            products[lane] += question[lane] * value;
+            lengths[lane] += value * value;
+        }
+    }
+    for lane in 0..8 {
+        product += products[lane];
+        squares += lengths[lane];
+    }
+    if squares > 0.0 {
+        product / squares.sqrt()
+    } else {
+        0.0
+    }
+}
+
+/// One bit for each number: whether it lies above the average.
+type Outline = [u64; WORDS];
+
+fn outline(values: impl Iterator<Item = f32>, average: &[f32]) -> Outline {
+    let mut bits = [0; WORDS];
+    for (place, (value, average)) in values.zip(average).enumerate() {
+        bits[place / 64] |= u64::from(value > *average) << (place % 64);
+    }
+    bits
+}
+
+fn stored_outline(stored: &[u8], average: &[f32]) -> Outline {
+    let values = stored.iter().map(|value| f32::from(value.cast_signed()));
+    // The average belongs to vectors of length 1.
+    let length = values
+        .clone()
+        .map(|value| value * value)
+        .sum::<f32>()
+        .sqrt();
+    let scale = if length > 0.0 { 1.0 / length } else { 0.0 };
+    outline(values.map(|value| value * scale), average)
+}
+
+/// Outlines of all vectors in memory, about 100 bytes for each mail.
+///
+/// The vectors of a language model all point in nearly the same direction.
+/// Compared with their average, one bit for each number is enough to find the
+/// mails that come into question; their stored vectors then decide. That spares
+/// reading and decrypting every vector for every search.
+#[derive(Default)]
+pub struct VectorIndex {
+    loaded: Mutex<Outlines>,
+}
+
+#[derive(Default)]
+struct Outlines {
+    /// Missing while there are only a few vectors.
+    average: Option<Vec<f32>>,
+    rows: Vec<i64>,
+    outlines: Vec<Outline>,
+}
+
+impl VectorIndex {
+    fn lock(&self) -> MutexGuard<'_, Outlines> {
+        self.loaded.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Adds some of the vectors that are new. Returns whether there may be more.
+    pub(crate) fn load_some(&self, conn: &Connection) -> rusqlite::Result<bool> {
+        self.lock().load_some(conn)
+    }
+
+    /// Mail with a similar meaning, best first, with its similarity.
+    pub(crate) fn candidates(
+        &self,
+        conn: &Connection,
+        question: &[f32],
+        account: Option<AccountId>,
+        limit: usize,
+    ) -> Result<Vec<(MessageId, f32)>, AppError> {
+        if question.is_empty() {
+            return Ok(Vec::new());
+        }
+        if question.len() != EMBEDDING_DIMENSIONS {
+            return Err(AppError::InvalidInput);
+        }
+        let picked = {
+            let mut outlines = self.lock();
+            while outlines.load_some(conn).map_err(unavailable)? {}
+            outlines.pick(question)
+        };
+        compare(conn, question, picked.as_deref(), account, limit).map_err(unavailable)
+    }
+}
+
+impl Outlines {
+    fn load_some(&mut self, conn: &Connection) -> rusqlite::Result<bool> {
+        let after = self.rows.last().copied().unwrap_or(0);
+        let rows: Vec<(i64, Vec<u8>)> = conn
+            .prepare_cached(
+                "SELECT seq, vector FROM message_vectors
+                 WHERE seq > ?1 AND length(vector) = ?2 ORDER BY seq LIMIT ?3",
+            )?
+            .query_map(
+                params![after, STORED_BYTES as i64, LOAD_STEP as i64],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        let average = match &self.average {
+            Some(average) => average,
+            None if rows.len() > FEW => self.average.insert(average_of(&rows)),
+            None => return Ok(false),
+        };
+        for (row, stored) in &rows {
+            self.rows.push(*row);
+            self.outlines.push(stored_outline(stored, average));
+        }
+        Ok(rows.len() == LOAD_STEP)
+    }
+
+    /// The rows whose outline is closest to the question. `None` means all.
+    fn pick(&self, question: &[f32]) -> Option<Vec<i64>> {
+        let average = self.average.as_ref()?;
+        let question = outline(question.iter().copied(), average);
+        let differences: Vec<u16> = self
+            .outlines
+            .iter()
+            .map(|outline| {
+                let bits = outline
+                    .iter()
+                    .zip(&question)
+                    .map(|(a, b)| (a ^ b).count_ones());
+                bits.sum::<u32>() as u16
+            })
+            .collect();
+        let mut counts = [0_usize; EMBEDDING_DIMENSIONS + 1];
+        for difference in &differences {
+            counts[usize::from(*difference)] += 1;
+        }
+        let mut total = 0;
+        let farthest = counts.iter().position(|count| {
+            total += count;
+            total >= PICKED
+        });
+        let farthest = farthest.unwrap_or(EMBEDDING_DIMENSIONS);
+        Some(
+            differences
+                .iter()
+                .zip(&self.rows)
+                .filter(|(difference, _)| usize::from(**difference) <= farthest)
+                .map(|(_, row)| *row)
+                .collect(),
+        )
+    }
+}
+
+/// For measurements with a real model: how many mails the outlines have to
+/// pick so that the `nearest` best ones are among them.
+#[cfg(any(test, feature = "test-util"))]
+pub fn outline_place(stored: &[Vec<u8>], question: &[f32], nearest: usize) -> usize {
+    let rows: Vec<(i64, Vec<u8>)> = (0..).zip(stored.iter().cloned()).collect();
+    let average = average_of(&rows);
+    let asked = outline(question.iter().copied(), &average);
+    let mut mails: Vec<(f32, u32)> = stored
+        .iter()
+        .map(|vector| {
+            let bits = stored_outline(vector, &average);
+            let bits = bits.iter().zip(&asked).map(|(a, b)| (a ^ b).count_ones());
+            (similarity(question, vector), bits.sum())
+        })
+        .collect();
+    mails.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let farthest = mails.iter().take(nearest).map(|mail| mail.1).max();
+    mails.iter().filter(|mail| Some(mail.1) <= farthest).count()
+}
+
+fn average_of(rows: &[(i64, Vec<u8>)]) -> Vec<f32> {
+    let mut sum = vec![0.0_f32; EMBEDDING_DIMENSIONS];
+    for (_, stored) in rows {
+        let values = stored.iter().map(|value| f32::from(value.cast_signed()));
+        let length = values
+            .clone()
+            .map(|value| value * value)
+            .sum::<f32>()
+            .sqrt();
+        if length > 0.0 {
+            sum.iter_mut()
+                .zip(values)
+                .for_each(|(sum, value)| *sum += value / length);
+        }
+    }
+    let count = rows.len() as f32;
+    sum.iter_mut().for_each(|value| *value /= count);
+    sum
+}
+
+/// Compares the stored vectors themselves. Only mail that may be found counts.
+fn compare(
     conn: &Connection,
-    query_embedding: &[f32],
+    question: &[f32],
+    rows: Option<&[i64]>,
     account: Option<AccountId>,
     limit: usize,
-) -> Result<Vec<(MessageId, f32)>, AppError> {
-    if query_embedding.is_empty() {
-        return Ok(Vec::new());
-    }
-    if query_embedding.len() != EMBEDDING_DIMENSIONS {
-        return Err(AppError::InvalidInput);
-    }
-    // Fetch more neighbors than needed: the account filter only applies after
-    // the vec0 KNN step. Same bounding as the search engine.
-    let k = (limit.saturating_mul(6)).clamp(64, 500) as i64;
-    // Safe little-endian serialization; no unsafe transmute.
-    let mut bytes = Vec::with_capacity(query_embedding.len() * 4);
-    for value in query_embedding {
-        bytes.extend_from_slice(&value.to_le_bytes());
-    }
-    let account_raw = account.map(|id| id.0.get());
-    let mut stmt = conn
-        .prepare(&format!(
-            "SELECT knn.rowid, knn.distance FROM ( \
-               SELECT rowid, distance FROM message_vecs \
-               WHERE embedding MATCH ?1 AND k = ?2 \
-             ) knn \
-             JOIN messages m ON m.id = knn.rowid \
-             {SEARCHABLE_JOIN_AND_WHERE} (?3 IS NULL OR m.account_id = ?3) \
-             ORDER BY knn.distance ASC LIMIT ?4"
-        ))
-        .map_err(unavailable)?;
-    let rows = stmt
-        .query_map(
-            [
-                &bytes as &dyn rusqlite::ToSql,
-                &k as &dyn rusqlite::ToSql,
-                &account_raw as &dyn rusqlite::ToSql,
-                &(limit as i64) as &dyn rusqlite::ToSql,
-            ],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?)),
-        )
-        .map_err(unavailable)?;
+) -> rusqlite::Result<Vec<(MessageId, f32)>> {
+    let (source, all) = match rows {
+        Some(_) => (
+            "json_each(?1) picked CROSS JOIN message_vectors v ON v.seq = picked.value",
+            "",
+        ),
+        None => ("message_vectors v", "AND ?1 IS NULL"),
+    };
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT v.message_id, v.vector FROM {source}
+         JOIN messages m ON m.id = v.message_id
+         {SEARCHABLE_JOIN_AND_WHERE} (?2 IS NULL OR m.account_id = ?2) {all}"
+    ))?;
+    let picked = rows.map(|rows| serde_json::json!(rows).to_string());
+    let mut found = statement.query(params![picked, account.map(|id| id.0.get())])?;
     let mut hits = Vec::new();
-    for row in rows {
-        let (rowid, distance) = row.map_err(unavailable)?;
-        let Ok(id) = MessageId::try_from(rowid) else {
-            continue;
-        };
-        hits.push((id, -(distance as f32)));
+    while let Some(row) = found.next()? {
+        if let Ok(id) = MessageId::try_from(row.get::<_, i64>(0)?) {
+            let stored = row.get_ref(1)?.as_blob()?;
+            if stored.len() == STORED_BYTES {
+                hits.push((id, similarity(question, stored)));
+            }
+        }
     }
+    hits.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    hits.truncate(limit);
     Ok(hits)
 }
 
@@ -121,6 +322,15 @@ mod tests {
     };
     use ferripost_test_harness::TestDb;
     use std::future::Future;
+
+    fn candidates(
+        conn: &Connection,
+        question: &[f32],
+        account: Option<AccountId>,
+        limit: usize,
+    ) -> Result<Vec<(MessageId, f32)>, AppError> {
+        VectorIndex::default().candidates(conn, question, account, limit)
+    }
 
     #[test]
     fn knn_ranks_nearest_vector_first() -> Result<(), AppError> {
@@ -140,7 +350,7 @@ mod tests {
         seed_vector(&db.conn, near, &near_vec).map_err(unavailable)?;
         seed_vector(&db.conn, far, &far_vec).map_err(unavailable)?;
 
-        let hits = vector_candidates(&db.conn, &query[..], None, 10)?;
+        let hits = candidates(&db.conn, &query[..], None, 10)?;
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].0, near, "nearest vector must rank first");
         assert_eq!(hits[1].0, far);
@@ -163,10 +373,10 @@ mod tests {
         seed_vector(&db.conn, m1, &query).map_err(unavailable)?;
         seed_vector(&db.conn, m2, &query).map_err(unavailable)?;
 
-        let hits = vector_candidates(&db.conn, &query[..], Some(a1), 10)?;
+        let hits = candidates(&db.conn, &query[..], Some(a1), 10)?;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].0, m1);
-        let hits = vector_candidates(&db.conn, &query[..], Some(a2), 10)?;
+        let hits = candidates(&db.conn, &query[..], Some(a2), 10)?;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].0, m2);
         Ok(())
@@ -175,8 +385,8 @@ mod tests {
     #[test]
     fn empty_and_wrong_dimension_embeddings() -> Result<(), AppError> {
         let db = TestDb::open_in_memory().map_err(|_| AppError::Unavailable)?;
-        assert!(vector_candidates(&db.conn, &[], None, 10)?.is_empty());
-        let wrong_dimension = vector_candidates(&db.conn, &[0.0; 384], None, 10);
+        assert!(candidates(&db.conn, &[], None, 10)?.is_empty());
+        let wrong_dimension = candidates(&db.conn, &[0.0; 384], None, 10);
         assert!(matches!(wrong_dimension, Err(AppError::InvalidInput)));
         Ok(())
     }
@@ -202,7 +412,7 @@ mod tests {
         )
         .map_err(unavailable)?;
 
-        let hits = vector_candidates(&db.conn, &embedding[..], None, 10)?;
+        let hits = candidates(&db.conn, &embedding[..], None, 10)?;
         assert_eq!(hits.len(), 1, "only the searchable control may be returned");
         assert_eq!(hits[0].0, control);
         for id in hidden.all() {
@@ -212,6 +422,69 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    /// Many vectors around a few topics that all point in nearly the same
+    /// direction, like the ones of the real model.
+    fn crowded(seed: u64) -> Vec<f32> {
+        let common = synthetic_embedding(1);
+        let topic = synthetic_embedding(2 + seed % 40);
+        let own = synthetic_embedding(1_000 + seed);
+        let mut vector: Vec<f32> = (0..EMBEDDING_DIMENSIONS)
+            .map(|i| common[i] + 0.45 * topic[i] + 0.35 * own[i])
+            .collect();
+        let length = vector.iter().map(|v| v * v).sum::<f32>().sqrt();
+        vector.iter_mut().for_each(|value| *value /= length);
+        vector
+    }
+
+    #[test]
+    fn outlines_find_the_same_mail_as_comparing_everything() -> Result<(), AppError> {
+        let db = TestDb::open_in_memory().map_err(|_| AppError::Unavailable)?;
+        let account = seed_account(&db.conn, "a").map_err(unavailable)?;
+        let folder = seed_folder(&db.conn, account, "INBOX").map_err(unavailable)?;
+        let add = |number: u32| -> Result<MessageId, AppError> {
+            let thread = format!("t-{number}");
+            let id = seed_message(&db.conn, folder, number, &thread, "", None, None, 0, "")
+                .map_err(unavailable)?;
+            let vector: Box<[f32; 768]> = crowded(u64::from(number))
+                .into_boxed_slice()
+                .try_into()
+                .expect("768 numbers");
+            seed_vector(&db.conn, id, &vector).map_err(unavailable)?;
+            Ok(id)
+        };
+        for number in 0..3_000 {
+            add(number)?;
+        }
+        let index = VectorIndex::default();
+        let mut same = 0;
+        for seed in 0..10 {
+            let question = crowded(50_000 + seed);
+            let quick = index.candidates(&db.conn, &question, None, 20)?;
+            let exact = compare(&db.conn, &question, None, None, 20).map_err(unavailable)?;
+            same += exact.iter().filter(|hit| quick.contains(hit)).count();
+        }
+        assert!(same >= 196, "{same} of 200");
+
+        // A mail that arrives later is found too, and one that is gone is not.
+        let late = add(9_999)?;
+        let question = crowded(9_999);
+        assert_eq!(index.candidates(&db.conn, &question, None, 1)?[0].0, late);
+        db.conn
+            .execute("DELETE FROM messages WHERE id = ?1", [late.0.get()])
+            .map_err(unavailable)?;
+        let after = index.candidates(&db.conn, &question, None, 20)?;
+        assert!(after.iter().all(|(id, _)| *id != late));
+        Ok(())
+    }
+
+    #[test]
+    fn stored_vectors_keep_their_direction() {
+        let vector = crowded(7);
+        let same = similarity(&vector, &encode_vector(&vector));
+        assert!((same - 1.0).abs() < 1e-3, "{same}");
+        assert_eq!(similarity(&vector, &encode_vector(&[0.0; 768])), 0.0);
     }
 
     #[test]

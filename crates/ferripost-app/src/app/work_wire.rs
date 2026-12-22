@@ -59,6 +59,7 @@ impl Shell {
         self.connect_sidebar_folders(cx);
         self.connect_waiting(cx);
         self.connect_tasks(cx);
+        self.connect_task_scan(cx);
         self.connect_overrides_and_dialogs(cx);
         self.refresh_sidebar_folders(cx);
         self.load_waiting(cx);
@@ -626,6 +627,7 @@ impl Shell {
         } else {
             self.display_task_item(None, cx);
         }
+        self.show_task_scan(cx);
         self.refresh_rail(cx);
         self.refresh_sidebar_folders(cx);
     }

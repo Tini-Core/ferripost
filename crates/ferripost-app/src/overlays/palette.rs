@@ -154,10 +154,10 @@ impl PaperPalette {
         cx.notify();
     }
 
-    /// The search for the current query is over.
-    pub(crate) fn show_hits(&mut self, hits: Vec<SearchHit>, cx: &mut Context<Self>) {
+    /// Mail for the current query. With `more`, the search still goes on.
+    pub(crate) fn show_hits(&mut self, hits: Vec<SearchHit>, more: bool, cx: &mut Context<Self>) {
         self.hits = hits;
-        self.search_pending = false;
+        self.search_pending = more;
         cx.notify();
     }
 

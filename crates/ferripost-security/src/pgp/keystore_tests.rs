@@ -432,7 +432,7 @@ fn sqlite_pgp_key_store_persists_across_reopen_and_preserves_user_version() {
         let version: i64 = db
             .read(|c| c.pragma_query_value(None, "user_version", |r| r.get(0)))
             .expect("user_version");
-        assert_eq!(version, 58, "user_version stays at latest migration 58");
+        assert_eq!(version, 60, "user_version stays at the latest migration");
         info.fingerprint
     };
 

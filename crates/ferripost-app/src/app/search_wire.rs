@@ -10,7 +10,7 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use ferripost_core::{AppError, HybridSearchQuery};
-use ferripost_search::describe_hits;
+use ferripost_search::{FoundMail, SearchStop, describe_hits};
 use gpui::Context;
 
 use crate::overlays::MailboxKind;
@@ -33,101 +33,170 @@ fn mailbox_of(special_use: Option<&str>) -> Mailbox {
     }
 }
 
+/// Adds what the meaning of the question brought up. Mails that clearly match by
+/// their words were on the screen already and keep their places, so nobody opens
+/// a mail that slipped under the pointer.
+fn refine(by_words: Vec<FoundMail>, all: Vec<FoundMail>) -> Vec<FoundMail> {
+    let mut found: Vec<FoundMail> = by_words.into_iter().filter(|mail| mail.clear).collect();
+    for mail in all {
+        if !found
+            .iter()
+            .any(|known| known.thread_key == mail.thread_key)
+        {
+            found.push(mail);
+        }
+    }
+    found.truncate(SEARCH_LIMIT);
+    found
+}
+
 impl Shell {
     /// Runs a hybrid search for `query` on the background executor and pushes
-    /// the ranked hits into Ferris view and the paper palette. Replacing
-    /// `search_task` cancels delivery of stale results on rapid typing.
-    ///
-    /// Called from the palette's query input and Ferris view's search field
-    /// (wired in Wave 5D) and exercised by the wiring tests.
+    /// the ranked hits into Ferris view and the paper palette. Mail with the
+    /// words of the question shows at once, mail with a similar meaning follows
+    /// when the typing pauses. Replacing `search_task` stops the old search and
+    /// drops its results.
     pub(crate) fn run_search(&mut self, query: String, cx: &mut Context<Self>) {
         let trimmed = query.trim().to_owned();
         self.search_task = None;
         if trimmed.is_empty() {
-            self.ferris_view
-                .update(cx, |view, cx| view.set_hits(Vec::new(), false, false, cx));
-            self.palette.update(cx, |palette, cx| {
-                palette.show_hits(Vec::new(), cx);
-            });
+            self.show_found(&[], false, cx);
             return;
         }
         let engine = self.services.search_engine().clone();
         let db = self.services.db().clone();
-        let limit = NonZeroUsize::new(SEARCH_LIMIT).unwrap_or(NonZeroUsize::MIN);
-        let by_meaning = self.services.search_index.is_cached();
+        let query = HybridSearchQuery {
+            text: trimmed,
+            account: None,
+            limit: NonZeroUsize::new(SEARCH_LIMIT).unwrap_or(NonZeroUsize::MIN),
+        };
+        let by_meaning = self.services.search_index.is_cached() && engine.uses_meaning(&query);
         let executor = cx.background_executor().clone();
-        let search = cx.background_executor().spawn(async move {
-            let vector = if by_meaning {
-                executor.timer(TYPING_PAUSE).await;
-                engine.embed_query(&trimmed).await
-            } else {
-                None
-            };
-            let query = HybridSearchQuery {
-                text: trimmed,
-                account: None,
-                limit,
-            };
-            let hits = engine.search_blocking(&query, vector.as_deref())?;
-            db.read(|conn| describe_hits(conn, &query.text, &hits))
-                .map_err(|_| AppError::Unavailable)
-        });
         self.search_task = Some(cx.spawn(async move |shell, cx| {
-            let result = search.await;
-            let _ = shell.update(cx, |shell, cx| {
-                match result {
-                    Ok(found) => {
-                        let semantic: Vec<SemanticHit> = found
-                            .iter()
-                            .map(|hit| SemanticHit {
-                                message_id: hit.message_id,
-                                thread_key: hit.thread_key.clone(),
-                                subject: hit.subject.clone().unwrap_or_default(),
-                                from_name: hit.from_name.clone(),
-                                from_addr: hit.from_addr.clone(),
-                                account_name: hit.account_name.clone(),
-                                mailbox: mailbox_of(hit.special_use.as_deref()),
-                                date_ms: hit.date_ms,
-                                excerpt: hit.excerpt.clone(),
-                                confidence_clear: hit.clear,
-                            })
-                            .collect();
-                        shell.ferris_view.update(cx, |view, cx| {
-                            view.set_hits(semantic, false, false, cx);
-                        });
-                        let palette_hits: Vec<crate::overlays::SearchHit> = found
-                            .iter()
-                            .map(|hit| crate::overlays::SearchHit {
-                                message_id: hit.message_id.to_string(),
-                                thread_key: hit.thread_key.clone(),
-                                subject: hit.subject.clone().unwrap_or_default(),
-                                from_name: hit.from_name.clone().unwrap_or_default(),
-                                account_name: hit.account_name.clone(),
-                                mailbox: match mailbox_of(hit.special_use.as_deref()) {
-                                    Mailbox::Inbox => MailboxKind::Inbox,
-                                    Mailbox::Sent => MailboxKind::Sent,
-                                    Mailbox::Archive => MailboxKind::Archive,
-                                    Mailbox::Other => MailboxKind::Other,
-                                },
-                                date_ms: Some(hit.date_ms),
-                            })
-                            .collect();
-                        shell.palette.update(cx, |palette, cx| {
-                            palette.show_hits(palette_hits, cx);
-                        });
-                    }
-                    Err(_) => {
-                        shell
-                            .palette
-                            .update(cx, |palette, cx| palette.show_hits(Vec::new(), cx));
-                        shell.ferris_view.update(cx, |view, cx| {
-                            view.set_hits(Vec::new(), false, true, cx);
-                        });
-                        shell.read_failed(cx);
-                    }
-                }
-                cx.notify();
-            });
+            // Lives as long as this task and stops the search with it.
+            let stop = SearchStop::default();
+            let search = |vector: Option<Vec<f32>>| {
+                let (engine, db, query) = (engine.clone(), db.clone(), query.clone());
+                let signal = stop.signal();
+                executor.spawn(async move {
+                    let hits = engine.search_until(&query, vector.as_deref(), &signal)?;
+                    db.read(|conn| describe_hits(conn, &query.text, &hits))
+                        .map_err(|_| AppError::Unavailable)
+                })
+            };
+            let typed = executor.timer(TYPING_PAUSE);
+            let by_words = search(None).await;
+            let enough = |found: &Vec<FoundMail>| {
+                found.iter().filter(|mail| mail.clear).count() >= SEARCH_LIMIT
+            };
+            let more = by_meaning && !by_words.as_ref().is_ok_and(enough);
+            let _ = shell.update(cx, |shell, cx| shell.show_search(&by_words, more, cx));
+            let Ok(by_words) = by_words else {
+                return;
+            };
+            if !more {
+                return;
+            }
+            typed.await;
+            let vector = engine.embed_query(&query.text).await;
+            let found = match vector.filter(|vector| !vector.is_empty()) {
+                Some(vector) => search(Some(vector)).await.map(|all| refine(by_words, all)),
+                None => Ok(by_words),
+            };
+            let _ = shell.update(cx, |shell, cx| shell.show_search(&found, false, cx));
         }));
+    }
+
+    fn show_search(
+        &mut self,
+        result: &Result<Vec<FoundMail>, AppError>,
+        more: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(found) => self.show_found(found, more, cx),
+            Err(_) => {
+                self.palette
+                    .update(cx, |palette, cx| palette.show_hits(Vec::new(), false, cx));
+                self.ferris_view.update(cx, |view, cx| {
+                    view.set_hits(Vec::new(), false, true, cx);
+                });
+                self.read_failed(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// `more` says that the search still goes on.
+    fn show_found(&mut self, found: &[FoundMail], more: bool, cx: &mut Context<Self>) {
+        let semantic = found
+            .iter()
+            .map(|hit| SemanticHit {
+                message_id: hit.message_id,
+                thread_key: hit.thread_key.clone(),
+                subject: hit.subject.clone().unwrap_or_default(),
+                from_name: hit.from_name.clone(),
+                from_addr: hit.from_addr.clone(),
+                account_name: hit.account_name.clone(),
+                mailbox: mailbox_of(hit.special_use.as_deref()),
+                date_ms: hit.date_ms,
+                excerpt: hit.excerpt.clone(),
+                confidence_clear: hit.clear,
+            })
+            .collect();
+        self.ferris_view.update(cx, |view, cx| {
+            view.set_hits(semantic, more && found.is_empty(), false, cx);
+        });
+        let palette_hits = found
+            .iter()
+            .map(|hit| crate::overlays::SearchHit {
+                message_id: hit.message_id.to_string(),
+                thread_key: hit.thread_key.clone(),
+                subject: hit.subject.clone().unwrap_or_default(),
+                from_name: hit.from_name.clone().unwrap_or_default(),
+                account_name: hit.account_name.clone(),
+                mailbox: match mailbox_of(hit.special_use.as_deref()) {
+                    Mailbox::Inbox => MailboxKind::Inbox,
+                    Mailbox::Sent => MailboxKind::Sent,
+                    Mailbox::Archive => MailboxKind::Archive,
+                    Mailbox::Other => MailboxKind::Other,
+                },
+                date_ms: Some(hit.date_ms),
+            })
+            .collect();
+        self.palette.update(cx, |palette, cx| {
+            palette.show_hits(palette_hits, more, cx);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mail(message_id: i64, clear: bool) -> FoundMail {
+        FoundMail {
+            message_id,
+            thread_key: format!("t-{message_id}"),
+            subject: None,
+            from_name: None,
+            from_addr: None,
+            account_name: String::new(),
+            special_use: None,
+            date_ms: 0,
+            excerpt: String::new(),
+            clear,
+        }
+    }
+
+    #[test]
+    fn clear_hits_keep_their_places_when_more_arrives() {
+        let by_words = vec![mail(1, true), mail(2, false), mail(3, true)];
+        let all = vec![mail(9, true), mail(3, true), mail(2, true), mail(1, true)];
+        let ids: Vec<i64> = refine(by_words, all)
+            .iter()
+            .map(|mail| mail.message_id)
+            .collect();
+        assert_eq!(ids, [1, 3, 9, 2]);
     }
 }
