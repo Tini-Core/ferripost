@@ -14,7 +14,7 @@ workspace = true
 ferripost-core.workspace = true
 ferripost-db.workspace = true
 ferripost-security = { path = "../ferripost-security" }
-base64 = "0.22"
+base64 = "0.23"
 html5ever = "0.38"
 imap-proto = "0.17.0"
 mail-parser = "=0.11.1"

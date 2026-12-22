@@ -22,7 +22,7 @@ url.workspace = true
 zeroize.workspace = true
 roxmltree = "=0.20.0"
 sha2 = "=0.10.9"
-base64 = "=0.22.1"
+base64 = "=0.23.1"
 futures-util = "=0.3.34"
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 reqwest = { version = "=0.12.24", default-features = false, features = ["rustls-tls", "stream", "charset"] }
