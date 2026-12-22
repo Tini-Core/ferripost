@@ -518,6 +518,8 @@ impl gpui::Render for ComposeSheet {
         .track_focus(&self.focus)
         .key_context("Compose")
         .size_full()
+        .flex()
+        .flex_col()
         .overflow_y_scroll()
         .bg(rgb(p.content))
         .text_color(rgb(p.text))
@@ -536,7 +538,9 @@ impl gpui::Render for ComposeSheet {
         .child(
             div()
                 .relative()
-                .min_h_full()
+                // Fills the sheet, and grows past it with a long mail.
+                .flex_grow()
+                .flex_shrink_0()
                 .flex()
                 .flex_col()
                 .px(px(if self.width < 480. { 28. } else { 48. }))
@@ -564,7 +568,8 @@ impl gpui::Render for ComposeSheet {
                 .child(self.render_fields(cx))
                 .child(
                     div()
-                        .flex_1()
+                        .flex_grow()
+                        .flex_shrink_0()
                         .flex()
                         .flex_col()
                         .border_b_1()

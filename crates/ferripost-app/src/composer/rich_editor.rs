@@ -7,6 +7,7 @@
 //! typing come from [`crate::text_edit`]; formatting applies to the selection.
 
 use crate::chrome::sidebar::tooltip_for;
+use crate::corners::Corners as _;
 use crate::type_scale::{LETTER_FONT, TypeScale as _};
 use crate::ui_kit::Look;
 use std::sync::Arc;
@@ -345,7 +346,7 @@ impl RichEditorView {
             .min_w(px(140.))
             .max_w(px(240.))
             .py(px(3.))
-            .rounded_md()
+            .corner(6.)
             .border_1()
             .border_color(rgb(p.border))
             .bg(rgb(p.raised))

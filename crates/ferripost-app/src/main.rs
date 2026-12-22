@@ -20,6 +20,7 @@ pub mod app;
 pub mod calendar_ui;
 pub mod chrome;
 pub mod composer;
+mod corners;
 pub mod ferris_sprite;
 pub mod icons;
 pub mod keyboard;

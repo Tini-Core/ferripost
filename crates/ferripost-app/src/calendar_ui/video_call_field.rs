@@ -5,6 +5,7 @@
 //! generating a random Jitsi room on the configured server, and Copy / Change /
 //! Remove controls when a link is set.
 
+use crate::corners::Corners as _;
 use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::StringKey;
 use ferripost_core::{
@@ -167,7 +168,7 @@ pub fn render_video_call_field(
             .mt_2()
             .px_2p5()
             .py_2()
-            .rounded_md()
+            .corner(6.)
             .border_1()
             .border_color(rgb(p.border))
             .bg(rgb(p.raised))
@@ -268,7 +269,7 @@ pub fn render_video_call_field(
             .mt_2()
             .px_2p5()
             .py_2()
-            .rounded_md()
+            .corner(6.)
             .border_1()
             .border_color(rgb(p.border))
             .bg(rgb(p.content))
@@ -329,7 +330,7 @@ pub fn render_video_call_field(
                             .debug_selector(|| "vc-paste-submit".into())
                             .px_2p5()
                             .py_1()
-                            .rounded_md()
+                            .corner(6.)
                             .fs_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .bg(rgb(if can_add { p.accent } else { p.border }))
@@ -392,7 +393,7 @@ pub fn render_video_call_field(
             .debug_selector(|| "video-call-menu".into())
             .mt_1()
             .p_1p5()
-            .rounded_md()
+            .corner(6.)
             .border_1()
             .border_color(rgb(p.border))
             .bg(rgb(p.raised))
@@ -408,7 +409,7 @@ pub fn render_video_call_field(
                 .cursor_pointer()
                 .px_2()
                 .py_1()
-                .rounded_sm()
+                .corner(4.)
                 .hover(|s| s.bg(rgb(p.accent_subtle)))
                 .on_click(cx.listener(|ed, _, window, cx| {
                     ed.open_video_call_paste("", window, cx);
@@ -448,7 +449,7 @@ pub fn render_video_call_field(
                         .cursor_pointer()
                         .px_2()
                         .py_1()
-                        .rounded_sm()
+                        .corner(4.)
                         .hover(|s| s.bg(rgb(p.accent_subtle)))
                         .on_click(cx.listener(move |ed, _, _, cx| {
                             ed.set_video_call_url(&url, cx);
@@ -480,7 +481,7 @@ pub fn render_video_call_field(
                     .cursor_pointer()
                     .px_2()
                     .py_1()
-                    .rounded_sm()
+                    .corner(4.)
                     .hover(|s| s.bg(rgb(p.accent_subtle)))
                     .on_click(cx.listener(|ed, _, _, cx| {
                         ed.insert_jitsi_video_call(cx);

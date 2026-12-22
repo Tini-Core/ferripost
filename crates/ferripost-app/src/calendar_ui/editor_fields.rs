@@ -1,6 +1,7 @@
 //! Shared field helpers of the event editor: label functions, the field
 //! wrapper and the text-input styled div.
 
+use crate::corners::Corners as _;
 use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
@@ -104,7 +105,7 @@ pub fn input_div(value: &str, placeholder: &str, p: &crate::theme::Palette) -> D
         .min_h(px(31.))
         .px(px(10.))
         .py(px(6.))
-        .rounded_md()
+        .corner(6.)
         .border_1()
         .border_color(rgb(p.border))
         .bg(rgb(p.pane))

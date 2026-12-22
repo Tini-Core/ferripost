@@ -3,6 +3,7 @@
 //! and key hints when open (`99+` pills when collapsed to the 64 px icon
 //! rail), the expandable folder tree, and Settings at the bottom.
 
+use crate::corners::Corners as _;
 use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use gpui::{
@@ -41,7 +42,7 @@ impl Render for TooltipLabel {
         div()
             .px_2()
             .py_1()
-            .rounded(px(4.))
+            .corner(4.)
             .bg(rgb(self.bg))
             .fs_xs()
             .text_color(rgb(self.fg))
@@ -308,7 +309,7 @@ impl Sidebar {
                                 .px(px(4.))
                                 .flex()
                                 .justify_center()
-                                .when(self.theme != Theme::Paper, |el| el.rounded(px(8.)))
+                                .corner(8.)
                                 .bg(rgb(palette.accent))
                                 .text_color(rgb(palette.on_accent))
                                 .text_size(gpui::rems(11. / 16.))

@@ -6,6 +6,7 @@
 //! pure styling — click handlers are attached by the page functions with
 //! `cx.listener(...)`, so the whole module stays unit-testable without GPUI.
 
+use crate::corners::Corners as _;
 use crate::type_scale::TypeScale as _;
 use gpui::{AnyElement, Div, IntoElement, canvas, div, prelude::*, px, relative, rgb};
 
@@ -286,7 +287,7 @@ pub fn switch_track(p: &'static Palette, checked: bool, disabled: bool) -> Div {
         .w(px(42.))
         .h(px(25.))
         .pl(px(if checked { 20. } else { 3. }))
-        .rounded_full()
+        .corner_full()
         .bg(rgb(track))
         .when(disabled, |el| el.opacity(0.45))
         .child(
@@ -307,14 +308,14 @@ pub fn small_switch(p: &'static Palette, on: bool) -> Div {
         .w(px(26.))
         .h(px(14.))
         .pl(px(if on { 14. } else { 2. }))
-        .rounded_full()
+        .corner_full()
         .border_1()
         .border_color(rgb(p.border_strong))
         .when(on, |el| el.bg(rgb(p.accent)))
         .child(
             div()
                 .size(px(8.))
-                .rounded_full()
+                .corner_full()
                 .bg(rgb(if on { p.on_accent } else { p.text2 })),
         )
 }
@@ -443,7 +444,7 @@ pub fn link_text(p: &'static Palette, label: &str, danger: bool, disabled: bool)
     div()
         .px(px(8.))
         .py(px(5.))
-        .rounded(px(6.))
+        .corner(6.)
         .fs_md()
         .line_tight()
         .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -557,7 +558,7 @@ pub fn avatar(color: u32, initial: &str, size: f32) -> Div {
         .w(px(size))
         .h(px(size))
         .flex_none()
-        .rounded_full()
+        .corner_full()
         .bg(rgb(color))
         .text_color(rgb(crate::lists::contrast_on(color)))
         .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -568,7 +569,7 @@ pub fn avatar(color: u32, initial: &str, size: f32) -> Div {
 /// A pastel color dot of the account color picker (`ColorChoice`). Pure
 /// visual; the caller wraps each dot in a clickable div.
 pub fn color_dot(color: u32, selected: bool, p: &'static Palette) -> Div {
-    let dot = div().size(px(22.)).rounded_full().bg(rgb(color));
+    let dot = div().size(px(22.)).corner_full().bg(rgb(color));
     dot.when(selected, |el| {
         el.shadow(
             [(p.text, 4.), (p.content, 2.)]

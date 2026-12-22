@@ -8,8 +8,8 @@ use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, FocusHandle, IntoElement, Render, Window, WindowControlArea, actions, div,
-    prelude::*, px, rgb,
+    AnyElement, Context, IntoElement, Render, Window, WindowControlArea, actions, div, prelude::*,
+    px, rgb,
 };
 
 use ferripost_core::Language;
@@ -30,17 +30,14 @@ pub const TOP_BAR_HEIGHT: f32 = 52.;
 pub const TRAFFIC_LIGHTS_WIDTH: f32 = 84.;
 const SEARCH_WIDTH: f32 = 600.;
 
-/// The top bar view. State is local for now; the shell integrates it in a
-/// later wave.
+/// The top bar view. Its buttons send actions, which the shell answers: a
+/// handler or a focus of its own would keep them from getting there.
 pub struct TopBar {
     pub theme: Theme,
     pub mode: Mode,
     pub lang: Language,
     pub sidebar_open: bool,
     pub ai: AiStatus,
-    /// Set when the search trigger dispatched [`OpenPalette`].
-    pub palette_requested: bool,
-    focus: Option<FocusHandle>,
 }
 
 impl TopBar {
@@ -54,15 +51,7 @@ impl TopBar {
                 health: None,
                 local_only: false,
             },
-            palette_requested: false,
-            focus: None,
         }
-    }
-
-    /// Attach the view's focus handle so key actions reach its handlers.
-    pub fn with_focus(mut self, cx: &mut Context<Self>) -> Self {
-        self.focus = Some(cx.focus_handle());
-        self
     }
 
     fn palette(&self) -> &'static Palette {
@@ -109,12 +98,11 @@ impl TopBar {
 }
 
 impl Render for TopBar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette();
         let look = Look::new(self.theme, palette);
         div()
             .debug_selector(|| "top-bar".into())
-            .when_some(self.focus.clone(), |el, focus| el.track_focus(&focus))
             .h(px(TOP_BAR_HEIGHT))
             .flex_none()
             .flex()
@@ -124,14 +112,6 @@ impl Render for TopBar {
             .pr_3()
             .bg(rgb(palette.app))
             .window_control_area(WindowControlArea::Drag)
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.sidebar_open = !this.sidebar_open;
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &OpenPalette, _, cx| {
-                this.palette_requested = true;
-                cx.notify();
-            }))
             .child(
                 look.icon_button("toggle-sidebar", IconKind::Sidebar, 20., 36., false)
                     .when(self.sidebar_open, |el| el.bg(rgb(palette.hover)))
@@ -192,14 +172,13 @@ mod tests {
     #[gpui::test]
     fn top_bar_renders_in_ferripost_and_paper(cx: &mut TestAppContext) {
         for theme in [Theme::Ferripost, Theme::Paper] {
-            let (view, cx) = cx.add_window_view(|window, cx| {
-                let mut bar = TopBar::new(theme, Mode::Light, Language::En).with_focus(cx);
+            let (view, cx) = cx.add_window_view(|_, _| {
+                let mut bar = TopBar::new(theme, Mode::Light, Language::En);
                 bar.ai.health = Some(crate::chrome::ai_status::AiHealth {
                     state: crate::chrome::ai_status::AiHealthState::Ok,
                     remote: false,
                     providers: vec![],
                 });
-                window.focus(bar.focus.as_ref().expect("focus handle"));
                 bar
             });
             cx.simulate_resize(size(px(1440.), px(900.)));
@@ -210,21 +189,5 @@ mod tests {
             view.update(cx, |_, cx| cx.notify());
             cx.run_until_parked();
         }
-    }
-
-    #[gpui::test]
-    fn sidebar_toggle_and_search_dispatch_actions(cx: &mut TestAppContext) {
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let bar = TopBar::new(Theme::Ferripost, Mode::Dark, Language::De).with_focus(cx);
-            window.focus(bar.focus.as_ref().expect("focus handle"));
-            bar
-        });
-        cx.run_until_parked();
-        assert!(view.read_with(cx, |bar, _| bar.sidebar_open));
-        cx.dispatch_action(ToggleSidebar);
-        assert!(!view.read_with(cx, |bar, _| bar.sidebar_open));
-        assert!(!view.read_with(cx, |bar, _| bar.palette_requested));
-        cx.dispatch_action(OpenPalette);
-        assert!(view.read_with(cx, |bar, _| bar.palette_requested));
     }
 }

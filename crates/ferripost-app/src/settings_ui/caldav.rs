@@ -7,6 +7,7 @@ use super::SettingsView;
 use super::address_books::render_address_books_panel;
 use super::events::{CalAccountCardView, SettingsAction};
 use super::rows::{ROW_PY, link_text, small_switch, stack};
+use crate::corners::Corners as _;
 use crate::text_edit::TextField;
 use crate::type_scale::TypeScale as _;
 use crate::{
@@ -218,7 +219,7 @@ impl SettingsView {
                             .text_color(rgb(p.on_accent))
                             .px_3()
                             .py_1()
-                            .rounded_md()
+                            .corner(6.)
                     })
                     .child(if form.task.is_some() {
                         "···"
@@ -337,7 +338,7 @@ impl SettingsView {
                             cx.notify();
                         })),
                 )
-                .child(div().flex_none().size(px(9.)).rounded_full().bg(rgb(color)))
+                .child(div().flex_none().size(px(9.)).corner_full().bg(rgb(color)))
                 .child(
                     div()
                         .text_color(rgb(p.text))

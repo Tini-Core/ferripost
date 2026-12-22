@@ -7,6 +7,7 @@
 //! countdown progress rail, ferris eyes for model-origin text, and
 //! primary/secondary/dismiss buttons.
 
+use crate::corners::Corners as _;
 use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
@@ -317,7 +318,7 @@ pub fn toast_host(
                 div()
                     .w(px(3.))
                     .h(px(3.))
-                    .rounded_full()
+                    .corner_full()
                     .bg(colors.accent)
                     .flex_none()
             }))
@@ -328,7 +329,7 @@ pub fn toast_host(
             .h(px(7.))
             .flex_none()
             .bg(colors.accent)
-            .when(is_countdown, |el| el.rounded_full())
+            .when(is_countdown, |el| el.corner_full())
             .into_any_element()
     };
 

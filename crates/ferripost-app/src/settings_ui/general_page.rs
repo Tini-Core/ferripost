@@ -1,6 +1,7 @@
 //! Settings › General: language, appearance (theme miniatures, mode, text
 //! size, density), updates, keyboard and the expert switch.
 
+use crate::corners::Corners as _;
 use crate::type_scale::TypeScale as _;
 use gpui::{
     AnyElement, Context, Div, IntoElement, SharedString, div, prelude::*, px, relative, rgb,
@@ -51,7 +52,7 @@ fn theme_swatch(theme: Theme, mode: Mode) -> Div {
     let c = theme.palette(mode);
     let frame = |color| {
         div()
-            .rounded(px(3.))
+            .corner(3.)
             .border_1()
             .border_color(rgb(c.border))
             .bg(rgb(color))
@@ -60,7 +61,7 @@ fn theme_swatch(theme: Theme, mode: Mode) -> Div {
         div()
             .w(relative(share))
             .h(px(height))
-            .rounded(px(2.))
+            .corner(2.)
             .bg(rgb(color))
     };
     div()
@@ -111,16 +112,16 @@ fn theme_picker(
             .child(
                 div()
                     .p(px(1.))
-                    .rounded(px(radius + 4.))
+                    .corner(radius + 4.)
                     .border_2()
                     .border_color(rgb(ring))
                     .child(
                         div()
-                            .rounded(px(radius + 1.))
+                            .corner(radius + 1.)
                             .border_1()
                             .border_color(rgb(if selected { p.content } else { p.border }))
                             .overflow_hidden()
-                            .child(theme_swatch(theme, mode).rounded(px(radius))),
+                            .child(theme_swatch(theme, mode).corner(radius)),
                     ),
             )
             .child(

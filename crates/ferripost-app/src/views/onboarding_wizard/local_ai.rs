@@ -1,6 +1,7 @@
 //! The local option of step 3: the servers on this machine, their models and
 //! dictation.
 
+use crate::corners::Corners as _;
 use ferripost_core::i18n::StringKey;
 use ferripost_core::suggest_is_local;
 use gpui::{Context, Div, FontWeight, SharedString, div, prelude::*, px, rgb};
@@ -88,7 +89,7 @@ impl OnboardingWizard {
                                 div()
                                     .mx(px(1.))
                                     .size(px(9.))
-                                    .rounded_full()
+                                    .corner_full()
                                     .border_1()
                                     .border_color(rgb(p.text))
                                     .when(on, |el| el.bg(rgb(p.text))),

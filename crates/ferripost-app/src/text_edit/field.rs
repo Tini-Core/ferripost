@@ -1,5 +1,6 @@
 //! A plain text input for forms.
 
+use crate::corners::Corners as _;
 use crate::type_scale::TypeScale as _;
 use crate::ui_kit::Look;
 use std::rc::Rc;
@@ -192,7 +193,7 @@ impl RenderOnce for TextField {
             .when(self.multiline, |el| {
                 el.min_h(px(if self.filled { 84. } else { 64. }))
             })
-            .when(!self.square, |el| el.rounded_md())
+            .when(!self.square, |el| el.corner(6.))
             .when(self.square, |el| el.py(px(7.)).line_height(px(15.)))
             .border_1()
             .border_color(rgb(match (focused, self.filled) {

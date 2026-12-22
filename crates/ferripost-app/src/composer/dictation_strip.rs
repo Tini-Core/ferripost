@@ -5,6 +5,7 @@
 //! deterministic skeleton shimmer while transcribing. Dictation audio is
 //! carried as raw bytes ([`DictationAudio`]) — never as base64 JSON strings.
 
+use crate::corners::Corners as _;
 use std::path::Path;
 
 use ferripost_core::AppError;
@@ -233,7 +234,7 @@ impl gpui::Render for DictationStrip {
                                 .debug_selector(|| "dictation-live-dot".into())
                                 .flex_none()
                                 .size(px(8.))
-                                .rounded_full()
+                                .corner_full()
                                 .bg(rgb(p.danger))
                                 .with_animation(
                                     "dictation-live-dot",

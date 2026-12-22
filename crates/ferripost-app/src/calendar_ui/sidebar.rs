@@ -2,6 +2,7 @@
 //! month for navigation and the calendar legend with visibility and color
 //! choice, plus the Declined Vault link.
 
+use crate::corners::Corners as _;
 use crate::icons::{IconKind, icon};
 use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
@@ -446,7 +447,7 @@ impl CalendarSidebar {
                             .debug_selector(move || format!("cal-swatch-btn-{id}"))
                             .flex_none()
                             .size(px(12.))
-                            .rounded_full()
+                            .corner_full()
                             .bg(rgb(color))
                             .cursor_pointer()
                             .on_click(cx.listener(move |sidebar, _, _, cx| {

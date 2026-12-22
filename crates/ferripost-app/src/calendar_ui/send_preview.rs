@@ -2,6 +2,7 @@
 //! is sent. The scheduling code of `ferripost-dav` decides the same way when
 //! it queues the mails, so the line above the buttons and the outcome agree.
 
+use crate::corners::Corners as _;
 use std::collections::HashMap;
 
 use ferripost_core::i18n::StringKey;
@@ -499,7 +500,7 @@ pub fn render_encryption_notice(env: &ReaderEnv) -> Div {
         .mb(px(9.))
         .px(px(10.))
         .py(px(8.))
-        .rounded(px(4.))
+        .corner(4.)
         .border_1()
         .border_color(rgb(p.border))
         .bg(rgb(p.pane))

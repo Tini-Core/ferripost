@@ -1,6 +1,7 @@
 //! Settings › Accounts: every connected address with its colour, signature,
 //! writing style, sync range, credentials and the 2-step armed disconnect.
 
+use crate::corners::Corners as _;
 use crate::type_scale::TypeScale as _;
 use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px, relative, rgb};
 
@@ -377,7 +378,7 @@ fn account_section(
                         .flex_1()
                         .px_2()
                         .py_1()
-                        .rounded_sm()
+                        .corner(4.)
                         .border_1()
                         .border_color(rgb(p.accent))
                         .bg(rgb(p.raised))

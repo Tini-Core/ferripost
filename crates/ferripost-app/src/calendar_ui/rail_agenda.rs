@@ -2,6 +2,7 @@
 //! the next events of today (and tomorrow) with time, color bar and join-link
 //! button. Click jumps to the event in the calendar view.
 
+use crate::corners::Corners as _;
 use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
@@ -234,7 +235,7 @@ impl RailAgenda {
                         .py(px(1.))
                         .border_1()
                         .border_color(rgb(p.border))
-                        .rounded(px(4.))
+                        .corner(4.)
                         .fs_xs()
                         .line_tight()
                         .font_weight(FontWeight::MEDIUM)

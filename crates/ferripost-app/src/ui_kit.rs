@@ -1,6 +1,7 @@
 //! The small controls that every view shares: key hints, buttons, popups.
 
 use crate::chrome::{card_radius, control_radius};
+use crate::corners::Corners as _;
 use crate::icons::{IconKind, icon_with_stroke};
 use crate::theme::{Palette, Theme};
 use crate::type_scale::{TypeScale as _, kbd_font};
@@ -37,7 +38,7 @@ impl Look {
         let p = self.palette;
         let dark = p.content & 0xff < 0x80;
         div()
-            .rounded(px(8.))
+            .corner(8.)
             .border_1()
             .border_color(rgb(p.border))
             .when(!dark, |el| el.shadow(drop_shadow(8., 28., 0.18)))
@@ -152,7 +153,7 @@ impl Look {
             .items_center()
             .justify_center()
             .size(px(13.))
-            .rounded(px(2.))
+            .corner(2.)
             .border_1()
             .border_color(rgb(if on { p.accent } else { p.text3 }))
             .when(on, |el| {

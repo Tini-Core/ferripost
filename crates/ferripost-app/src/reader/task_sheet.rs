@@ -4,6 +4,7 @@
 //! sync glyph, Complete/Reopen (`Space`) and Open Source Thread (`o`)
 //! controls, and the original mail behind the task.
 
+use crate::corners::Corners as _;
 use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
 
@@ -175,7 +176,7 @@ impl Render for TaskSheet {
                                     .px(px(5.))
                                     .border_1()
                                     .border_color(gpui::rgba(p.on_accent << 8 | 0x80))
-                                    .rounded(px(4.))
+                                    .corner(4.)
                                     .fs_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .font_family(kbd_font(env.theme))

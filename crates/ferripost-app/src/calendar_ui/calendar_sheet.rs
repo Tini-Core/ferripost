@@ -608,7 +608,7 @@ impl CalendarSheet {
             .child(
                 div()
                     .debug_selector(|| "cal-title".into())
-                    .min_w_0()
+                    .flex_none()
                     .fs_xl()
                     .line_tight()
                     .font_weight(FontWeight::MEDIUM)
@@ -626,8 +626,10 @@ impl CalendarSheet {
             // The right part stays right, also when it wraps to a second row.
             .child(
                 div()
-                    .ml_auto()
                     .flex()
+                    .flex_grow()
+                    .flex_shrink_0()
+                    .justify_end()
                     .items_center()
                     .gap(px(12.))
                     .when(self.any_declined || self.show_declined, |el| {

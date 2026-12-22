@@ -6,6 +6,7 @@
 //! (`ORG_CONFIG.encryption.require_encryption`) the toggle is locked ON and
 //! sending unencrypted is refused.
 
+use crate::corners::Corners as _;
 use crate::type_scale::TypeScale as _;
 
 use ferripost_core::i18n::{self, StringKey};
@@ -541,7 +542,7 @@ impl EncryptionToggle {
             .flex_col()
             .gap_2()
             .p_2()
-            .rounded_md()
+            .corner(6.)
             .border_1()
             .border_color(rgb(p.border))
             .bg(rgb(p.raised))
@@ -602,7 +603,7 @@ impl EncryptionToggle {
                             .cursor_pointer()
                             .px_2()
                             .py_1()
-                            .rounded_md()
+                            .corner(6.)
                             .bg(rgb(p.accent))
                             .text_color(rgb(p.on_accent))
                             .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
@@ -617,7 +618,7 @@ impl EncryptionToggle {
                             .cursor_pointer()
                             .px_2()
                             .py_1()
-                            .rounded_md()
+                            .corner(6.)
                             .text_color(rgb(p.text3))
                             .hover(|el| el.text_color(rgb(p.danger)))
                             .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {

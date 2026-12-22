@@ -38,8 +38,7 @@ use crate::app::startup::{
 };
 use crate::composer::ComposerEnv;
 use crate::keyboard::{
-    EscapeCascade, GoCalendar, GoFerris, GoInbox, GoTasks, GoWaiting, NewCompose, OpenPalette,
-    OpenSettings,
+    EscapeCascade, GoCalendar, GoFerris, GoInbox, GoTasks, GoWaiting, NewCompose, OpenSettings,
 };
 use crate::settings_ui::rows::SettingsPageId;
 use crate::shell::{Shell, ShellView};
@@ -590,10 +589,12 @@ fn shell_navigates_all_views_overlays_and_themes(cx: &mut TestAppContext) {
     }
     assert_eq!(SettingsPageId::ALL.len(), 7, "all seven settings pages");
 
-    // Back to the inbox, then the palette overlay drives overlay_active.
+    // Back to the inbox. A click on the search field opens the palette, which
+    // drives overlay_active.
     cx.dispatch_action(GoInbox);
     cx.run_until_parked();
-    cx.dispatch_action(OpenPalette);
+    let search = cx.debug_bounds("topbar-search").expect("search field");
+    cx.simulate_click(search.center(), gpui::Modifiers::default());
     cx.run_until_parked();
     shell.read_with(cx, |shell, cx| {
         assert!(shell.overlay_active(cx), "palette open => overlay_active");

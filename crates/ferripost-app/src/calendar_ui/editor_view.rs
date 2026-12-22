@@ -1,5 +1,6 @@
 //! How the event editor looks.
 
+use crate::corners::Corners as _;
 use ferripost_core::i18n::StringKey;
 use gpui::prelude::*;
 use gpui::{Context, Div, FontWeight, SharedString, Window, div, px, rgb};
@@ -222,7 +223,7 @@ impl EventEditor {
                     .mb(px(4.))
                     .px(px(10.))
                     .py(px(8.))
-                    .rounded(px(4.))
+                    .corner(4.)
                     .border_1()
                     .border_color(rgb(p.border))
                     .bg(rgb(p.pane))

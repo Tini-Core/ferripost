@@ -1,5 +1,6 @@
 //! AI ProvidersCard + ProfileEditor CRUD for Settings › Ferris (expert mode)
 
+use crate::corners::Corners as _;
 use crate::type_scale::TypeScale as _;
 use ferripost_ai::providers::ApiStyle;
 use ferripost_core::i18n::{StringKey, t};
@@ -65,7 +66,7 @@ pub fn render_providers_card(
             .debug_selector(move || format!("provider-row-{i}"))
             .w_full()
             .p_2()
-            .rounded_md()
+            .corner(6.)
             .border_1()
             .border_color(rgb(p.border))
             .bg(rgb(p.raised))
@@ -95,7 +96,7 @@ pub fn render_providers_card(
                                 div()
                                     .px_1p5()
                                     .py_0p5()
-                                    .rounded_sm()
+                                    .corner(4.)
                                     .border_1()
                                     .border_color(rgb(p.border))
                                     .fs_sm()
@@ -208,7 +209,7 @@ pub fn render_providers_card(
         let mut editor = div()
             .debug_selector(|| "profile-editor".into())
             .p_3()
-            .rounded_md()
+            .corner(6.)
             .border_1()
             .border_color(rgb(p.accent))
             .bg(rgb(p.content))
@@ -241,7 +242,7 @@ pub fn render_providers_card(
                         }
                         el.px_2p5()
                             .py_1p5()
-                            .rounded_md()
+                            .corner(6.)
                             .border_1()
                             .border_color(rgb(if active { p.accent } else { p.border }))
                             .bg(rgb(p.raised))
@@ -281,7 +282,7 @@ pub fn render_providers_card(
                             .cursor_pointer()
                             .px_2()
                             .py_0p5()
-                            .rounded_sm()
+                            .corner(4.)
                             .border_1()
                             .border_color(rgb(p.border))
                             .fs_sm()
@@ -307,7 +308,7 @@ pub fn render_providers_card(
                             .cursor_pointer()
                             .px_2()
                             .py_0p5()
-                            .rounded_sm()
+                            .corner(4.)
                             .border_1()
                             .border_color(rgb(if is_local { p.accent } else { p.border }))
                             .fs_sm()
@@ -332,7 +333,7 @@ pub fn render_providers_card(
                             .debug_selector(|| "prof-save".into())
                             .px_3()
                             .py_1()
-                            .rounded_md()
+                            .corner(6.)
                             .bg(rgb(if can_save { p.accent } else { p.border }))
                             .fs_sm()
                             .text_color(rgb(if can_save { p.on_accent } else { p.text3 }))

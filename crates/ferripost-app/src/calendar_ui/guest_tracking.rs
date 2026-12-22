@@ -3,6 +3,7 @@
 //! answered and what they wrote, a proposal for another time, and the mails
 //! that can go out again.
 
+use crate::corners::Corners as _;
 use chrono::Datelike as _;
 use ferripost_core::i18n::StringKey;
 use ferripost_dav::itip::{
@@ -156,7 +157,7 @@ pub fn render_guest_tally(
             .flex_grow()
             .flex_basis(gpui::relative(*count as f32 / total))
             .flex_shrink()
-            .rounded(px(3.))
+            .corner(3.)
             .bg(rgb(*color))
     });
     div()

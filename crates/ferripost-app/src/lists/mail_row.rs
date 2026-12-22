@@ -4,6 +4,7 @@
 //! renderer, the optimistic sent-echo renderer and the shared
 //! quick-action/chip widgets. The list view itself lives in `inbox_list.rs`.
 
+use crate::corners::Corners as _;
 use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use gpui::{AnyElement, App, Entity, IntoElement, SharedString, div, prelude::*, px, rgb};
@@ -15,7 +16,7 @@ use crate::chrome::sidebar::tooltip_for;
 use crate::icons::{IconKind, icon_with_stroke};
 use crate::lists::inbox_list::{InboxList, RowAction};
 use crate::lists::{account_badge, priority_tick, selection_bar};
-use crate::theme::{Palette, Theme};
+use crate::theme::Palette;
 use crate::ui_kit::Look;
 
 /// The row density (`data-density`).
@@ -373,12 +374,14 @@ impl InboxList {
                                 .flex()
                                 .gap(px(6.))
                                 .mt(px(4.))
-                                .children(row.task_chip.clone().map(|text| {
-                                    chip(text, palette.text, palette.accent_subtle, look)
-                                }))
+                                .children(
+                                    row.task_chip.clone().map(|text| {
+                                        chip(text, palette.text, palette.accent_subtle)
+                                    }),
+                                )
                                 .when(row.draft_chip, |el| {
                                     let text = t(self.lang, StringKey::ChipDraftReady).to_owned();
-                                    el.child(chip(text, palette.ferris, palette.ferris_bg, look))
+                                    el.child(chip(text, palette.ferris, palette.ferris_bg))
                                 }),
                         )
                     }),
@@ -389,12 +392,12 @@ impl InboxList {
 }
 
 /// A small label under a mail.
-fn chip(text: String, color: u32, fill: u32, look: Look) -> AnyElement {
+fn chip(text: String, color: u32, fill: u32) -> AnyElement {
     div()
         .flex_none()
         .px(px(8.))
         .py(px(1.))
-        .when(look.theme != Theme::Paper, |el| el.rounded(px(10.)))
+        .corner(10.)
         .bg(rgb(fill))
         .fs_xs()
         .line_tight()

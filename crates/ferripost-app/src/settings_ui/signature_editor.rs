@@ -1,5 +1,6 @@
 //! Interactive structured signature builder for Settings › Accounts
 
+use crate::corners::Corners as _;
 use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::{StringKey, t};
 use ferripost_core::{
@@ -59,7 +60,7 @@ pub fn render_signature_editor(
         .gap_2()
         .mt_2()
         .p_3()
-        .rounded_md()
+        .corner(6.)
         .border_1()
         .border_color(rgb(p.border))
         .bg(rgb(p.raised));
@@ -116,7 +117,7 @@ pub fn render_signature_editor(
                         } else {
                             el.px_2p5()
                                 .py_1p5()
-                                .rounded_md()
+                                .corner(6.)
                                 .border_1()
                                 .border_color(rgb(p.border))
                                 .bg(rgb(p.raised))
@@ -192,7 +193,7 @@ pub fn render_signature_editor(
                     .cursor_pointer()
                     .px_2()
                     .py_0p5()
-                    .rounded_sm()
+                    .corner(4.)
                     .border_1()
                     .border_color(rgb(p.border))
                     .fs_sm()
@@ -221,7 +222,7 @@ pub fn render_signature_editor(
                     .cursor_pointer()
                     .px_2()
                     .py_0p5()
-                    .rounded_sm()
+                    .corner(4.)
                     .border_1()
                     .border_color(rgb(if img_on { p.accent } else { p.border }))
                     .fs_sm()
@@ -310,7 +311,7 @@ pub fn render_signature_editor(
                         .cursor_pointer()
                         .w(px(16.))
                         .h(px(16.))
-                        .rounded_full()
+                        .corner_full()
                         .bg(rgb(fill))
                         .border_1()
                         .border_color(rgb(if selected { p.accent } else { p.border }))

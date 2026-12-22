@@ -487,7 +487,7 @@ impl Shell {
             draft_save: None,
             focused_once: false,
             inbox_signalled: false,
-            top_bar: cx.new(|cx| TopBar::new(theme, mode, language).with_focus(cx)),
+            top_bar: cx.new(|_| TopBar::new(theme, mode, language)),
             sidebar: cx.new(|cx| Sidebar::new(theme, mode, language).with_focus(cx)),
             command_bar: cx.new(|cx| CommandBar::new(theme, mode, language).with_focus(cx)),
             mailbox_task: None,
@@ -1090,6 +1090,7 @@ impl gpui::Render for Shell {
         }
         let (palette, view, onboarding, text_scale) = {
             let state = self.state.read(cx);
+            crate::corners::apply(state.theme);
             (
                 state.theme.palette(state.mode),
                 state.view,

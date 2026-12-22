@@ -4,6 +4,7 @@
 //! - Repeat-password validation (`>= 6` chars, mismatch inline error)
 //! - `appLockAfter` segmented/selector UX (`0, 1, 5, 15, 60` min) + Change password
 
+use crate::corners::Corners as _;
 use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::{self, StringKey, t};
 use gpui::{Context, Div, Window, div, prelude::*, rgb};
@@ -53,7 +54,7 @@ pub fn render_app_lock_rows(
                 .w_full()
                 .px_2p5()
                 .py_1p5()
-                .rounded_md()
+                .corner(6.)
                 .border_1()
                 .border_color(rgb(if focused { p.accent } else { p.border }))
                 .bg(rgb(p.raised))
@@ -93,7 +94,7 @@ pub fn render_app_lock_rows(
             .w_full()
             .mt_2()
             .p_2p5()
-            .rounded_md()
+            .corner(6.)
             .border_1()
             .border_color(rgb(p.border))
             .bg(rgb(p.content))
@@ -130,7 +131,7 @@ pub fn render_app_lock_rows(
                         .cursor_pointer()
                         .px_3()
                         .py_1()
-                        .rounded_md()
+                        .corner(6.)
                         .bg(rgb(p.accent))
                         .fs_sm()
                         .text_color(rgb(p.on_accent))
