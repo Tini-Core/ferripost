@@ -3,19 +3,23 @@
 //! Renders the [`RichDocument`] with per-run styling, squiggle underlines for
 //! misspelled words from the pluggable [`SpellChecker`], and a toggleable
 //! formatting bar (⌘⇧F): Bold, Italic, Underline, Size 2/3/4 and a Link
-//! popover with `https://`/`mailto:` enforcement. Text entry itself goes
-//! through [`RichEditorView::insert_text`] (the IME `EntityInputHandler`
-//! wiring is a follow-up); all formatting is applied to the selection.
+//! popover with `https://`/`mailto:` enforcement. Cursor, selection and
+//! typing come from [`crate::text_edit`]; formatting applies to the selection.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use ferripost_core::i18n::StringKey;
 use gpui::{Context, FocusHandle, Window, actions, div, prelude::*, px, rgb};
 
 use super::ComposerEnv;
-use super::rich_document::{FontSizeStep, Format, RichDocument};
+use super::rich_document::{FontSizeStep, RichDocument};
 use super::rich_html::safe_href;
-use super::spell::{SpellChecker, SpellMark, SpellSession};
+use super::spell::{DictionaryChecker, SpellChecker, SpellMark, SpellSession, strip_german_clitic};
+use crate::text_edit::{
+    StyledRun, TextCore, TextField, TextHost, TextLook, mark_composition, plain_run,
+    selection_color, split_runs, text_area,
+};
 
 actions!(
     ferripost,
@@ -27,100 +31,40 @@ actions!(
         EditorSizeSmall,
         EditorSizeNormal,
         EditorSizeLarge,
-        EditorLinkPopover,
-        EditorUndo,
-        EditorRedo
+        EditorLinkPopover
     ]
 );
 
-/// One styled segment of the rendered editor text.
-#[derive(Clone, Debug)]
-struct Segment {
-    text: String,
-    format: Format,
-    misspelled: bool,
-}
+/// Typing pauses this long before the text is checked.
+const SPELL_DELAY: Duration = Duration::from_millis(400);
+/// The corrections stay open while the mouse moves to them.
+const TIP_LINGER: Duration = Duration::from_millis(250);
 
-/// Splits the document into paragraphs of segments, breaking runs at
-/// misspelled-word boundaries so squiggles can be styled per word.
-fn styled_paragraphs(doc: &RichDocument, misspelled: &[SpellMark]) -> Vec<Vec<Segment>> {
-    let mut paragraphs: Vec<Vec<Segment>> = vec![Vec::new()];
-    let mut offset = 0usize;
-    for run in doc.runs() {
-        let run_len = run.text.chars().count();
-        let run_start = offset;
-        let run_end = offset + run_len;
-        offset = run_end;
-        let mut points: Vec<usize> = vec![run_start, run_end];
-        for mark in misspelled {
-            if mark.start > run_start && mark.start < run_end {
-                points.push(mark.start);
-            }
-            if mark.end > run_start && mark.end < run_end {
-                points.push(mark.end);
-            }
-        }
-        points.sort_unstable();
-        points.dedup();
-        for window in points.windows(2) {
-            let (a, b) = (window[0], window[1]);
-            if a == b {
-                continue;
-            }
-            let is_misspelled = misspelled.iter().any(|m| m.start <= a && b <= m.end);
-            let text: String = run.text.chars().skip(a - run_start).take(b - a).collect();
-            let format = run.format();
-            // A run can span paragraph breaks; split them here.
-            let mut rest = text.as_str();
-            loop {
-                match rest.find('\n') {
-                    Some(index) => {
-                        let (head, tail) = rest.split_at(index);
-                        if !head.is_empty()
-                            && let Some(last) = paragraphs.last_mut()
-                        {
-                            last.push(Segment {
-                                text: head.to_owned(),
-                                format: format.clone(),
-                                misspelled: is_misspelled,
-                            });
-                        }
-                        paragraphs.push(Vec::new());
-                        rest = &tail[1..];
-                    }
-                    None => {
-                        if !rest.is_empty()
-                            && let Some(last) = paragraphs.last_mut()
-                        {
-                            last.push(Segment {
-                                text: rest.to_owned(),
-                                format,
-                                misspelled: is_misspelled,
-                            });
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    paragraphs
+/// Corrections for the misspelled word under the mouse.
+struct SpellTip {
+    mark: SpellMark,
+    at: gpui::Point<gpui::Pixels>,
+    /// `None` while they are being looked up.
+    suggestions: Option<Vec<String>>,
 }
 
 /// The rich-text editor view with formatting bar and spellcheck squiggles.
 pub struct RichEditorView {
     pub(crate) env: ComposerEnv,
-    focus: FocusHandle,
-    doc: RichDocument,
+    core: TextCore,
     show_format_bar: bool,
     spell: Option<Arc<dyn SpellChecker>>,
-    session: SpellSession,
+    session: Arc<SpellSession>,
+    spell_task: Option<gpui::Task<()>>,
     misspelled: Vec<SpellMark>,
+    tip: Option<SpellTip>,
+    tip_hovered: bool,
+    tip_task: Option<gpui::Task<()>>,
     link_popover: bool,
     link_draft: String,
     link_error: bool,
-    /// Ferris is writing here, so typing waits.
-    locked: bool,
+    link_focus: FocusHandle,
+    link_wants_focus: bool,
     /// Take the keyboard once the editor is on screen.
     wants_focus: bool,
 }
@@ -128,35 +72,41 @@ pub struct RichEditorView {
 impl RichEditorView {
     pub fn new(env: ComposerEnv, cx: &mut Context<Self>) -> Self {
         // ⌘⇧F toggles the formatting bar (port of the composer 'format'
-        // shortcut). The shell may re-scope these bindings when it mounts
-        // the composer.
+        // shortcut).
         let scope = Some("RichEditor");
         cx.bind_keys([
             gpui::KeyBinding::new("cmd-shift-f", ToggleFormatBar, scope),
             gpui::KeyBinding::new("cmd-b", EditorBold, scope),
             gpui::KeyBinding::new("cmd-i", EditorItalic, scope),
             gpui::KeyBinding::new("cmd-u", EditorUnderline, scope),
-            gpui::KeyBinding::new("cmd-z", EditorUndo, scope),
-            gpui::KeyBinding::new("cmd-shift-z", EditorRedo, scope),
         ]);
         Self {
             env,
-            focus: cx.focus_handle(),
-            doc: RichDocument::new(),
+            core: TextCore::new(cx.focus_handle(), true),
             show_format_bar: false,
-            spell: None,
-            session: SpellSession::new(),
+            // Tests that need it bring their own.
+            spell: (!cfg!(test)).then(DictionaryChecker::shared),
+            session: SpellSession::shared(),
+            spell_task: None,
             misspelled: Vec::new(),
+            tip: None,
+            tip_hovered: false,
+            tip_task: None,
             link_popover: false,
             link_draft: String::new(),
             link_error: false,
-            locked: false,
+            link_focus: cx.focus_handle(),
+            link_wants_focus: false,
             wants_focus: false,
         }
     }
 
     pub fn set_locked(&mut self, locked: bool) {
-        self.locked = locked;
+        self.core.locked = locked;
+    }
+
+    pub fn set_placeholder(&mut self, placeholder: impl Into<gpui::SharedString>) {
+        self.core.placeholder = placeholder.into();
     }
 
     /// Takes the keyboard with the next frame.
@@ -169,8 +119,7 @@ impl RichEditorView {
     pub fn append_paragraph(&mut self, text: &str, cx: &mut Context<Self>) {
         self.with_document(
             |doc| {
-                let end = doc.len_chars();
-                doc.set_cursor(end);
+                doc.set_cursor(doc.len_chars());
                 let text = text.trim();
                 if doc.to_plain_text().trim().is_empty() {
                     doc.insert_text(text);
@@ -182,7 +131,7 @@ impl RichEditorView {
         );
     }
 
-    /// Attaches a spellcheck backend (macOS `NSSpellChecker` / `spellbook`).
+    /// An editor with its own dictionary.
     pub fn with_spellchecker(
         env: ComposerEnv,
         spell: Arc<dyn SpellChecker>,
@@ -190,15 +139,16 @@ impl RichEditorView {
     ) -> Self {
         let mut view = Self::new(env, cx);
         view.spell = Some(spell);
+        view.session = Arc::default();
         view
     }
 
     pub fn focus_handle(&self) -> FocusHandle {
-        self.focus.clone()
+        self.core.focus.clone()
     }
 
     pub fn document(&self) -> &RichDocument {
-        &self.doc
+        &self.core.doc
     }
 
     pub fn misspelled(&self) -> &[SpellMark] {
@@ -222,14 +172,14 @@ impl RichEditorView {
     /// Mutates the document (selection, formatting, text), then refreshes the
     /// spellcheck marks and repaints.
     pub fn with_document(&mut self, f: impl FnOnce(&mut RichDocument), cx: &mut Context<Self>) {
-        f(&mut self.doc);
-        self.refresh_spell();
+        f(&mut self.core.doc);
+        self.schedule_spell(cx);
         cx.notify();
     }
 
     pub fn set_document(&mut self, doc: RichDocument, cx: &mut Context<Self>) {
-        self.doc = doc;
-        self.refresh_spell();
+        self.core.doc = doc;
+        self.schedule_spell(cx);
         cx.notify();
     }
 
@@ -238,12 +188,212 @@ impl RichEditorView {
         self.with_document(|doc| doc.insert_text(text), cx);
     }
 
-    fn refresh_spell(&mut self) {
-        if let Some(checker) = self.spell.clone() {
-            self.misspelled = self
-                .session
-                .find_misspellings(self.doc.to_plain_text(), checker.as_ref());
+    /// Checks the text once typing pauses, away from the main thread.
+    fn schedule_spell(&mut self, cx: &mut Context<Self>) {
+        self.tip = None;
+        let Some(checker) = self.spell.clone() else {
+            return;
+        };
+        let session = self.session.clone();
+        self.spell_task = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(SPELL_DELAY).await;
+            let Ok(text) = view.read_with(cx, |view, _| view.core.doc.to_plain_text().to_owned())
+            else {
+                return;
+            };
+            let checked = text.clone();
+            let marks = cx
+                .background_executor()
+                .spawn(async move { session.find_misspellings(&checked, &*checker) })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                if view.core.doc.to_plain_text() == text {
+                    view.misspelled = marks;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// The marks to show: the word that is being typed is not finished yet.
+    fn shown_marks(&self, focused: bool) -> impl Iterator<Item = &SpellMark> {
+        let cursor = focused.then(|| self.core.doc.cursor());
+        self.misspelled.iter().filter(move |mark| {
+            !self.core.locked && !cursor.is_some_and(|at| (mark.start..=mark.end).contains(&at))
+        })
+    }
+
+    /// Opens the corrections when the mouse is over a marked word.
+    fn hover_word(
+        &mut self,
+        event: &gpui::MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.misspelled.is_empty() && self.tip.is_none() {
+            return;
         }
+        let focused = self.core.focus.is_focused(window);
+        let hit = self.shown_marks(focused).find_map(|mark| {
+            let boxes = self.core.boxes(&(mark.start..mark.end));
+            let area = boxes.iter().find(|area| area.contains(&event.position))?;
+            Some((mark.clone(), area.bottom_left()))
+        });
+        let Some((mark, at)) = hit else {
+            self.close_tip_soon(cx);
+            return;
+        };
+        self.tip_task = None;
+        if self.tip.as_ref().is_some_and(|tip| tip.mark == mark) {
+            return;
+        }
+        let word = strip_german_clitic(&mark.word).to_owned();
+        self.tip = Some(SpellTip {
+            mark: mark.clone(),
+            at,
+            suggestions: None,
+        });
+        cx.notify();
+        let Some(checker) = self.spell.clone() else {
+            return;
+        };
+        let found = cx
+            .background_executor()
+            .spawn(async move { checker.suggest(&word) });
+        cx.spawn(async move |view, cx| {
+            let found = found.await;
+            let _ = view.update(cx, |view, cx| {
+                if let Some(tip) = view.tip.as_mut().filter(|tip| tip.mark == mark) {
+                    tip.suggestions = Some(found);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn close_tip_soon(&mut self, cx: &mut Context<Self>) {
+        if self.tip.is_none() || self.tip_hovered || self.tip_task.is_some() {
+            return;
+        }
+        self.tip_task = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(TIP_LINGER).await;
+            let _ = view.update(cx, |view, cx| {
+                view.tip_task = None;
+                if !view.tip_hovered {
+                    view.close_tip(cx);
+                }
+            });
+        }));
+    }
+
+    fn close_tip(&mut self, cx: &mut Context<Self>) {
+        self.tip = None;
+        self.tip_hovered = false;
+        cx.notify();
+    }
+
+    fn correct_word(&mut self, correction: &str, cx: &mut Context<Self>) {
+        if let Some(tip) = self.tip.take() {
+            self.tip_hovered = false;
+            self.misspelled.retain(|mark| *mark != tip.mark);
+            self.with_document(
+                |doc| {
+                    doc.select(tip.mark.start..tip.mark.end);
+                    doc.insert_text(correction);
+                },
+                cx,
+            );
+        }
+    }
+
+    fn ignore_word(&mut self, cx: &mut Context<Self>) {
+        if let Some(tip) = &self.tip {
+            let word = tip.mark.word.clone();
+            self.session.ignore_word(&word);
+            self.misspelled.retain(|mark| mark.word != word);
+            self.close_tip(cx);
+        }
+    }
+
+    fn render_tip(&self, tip: &SpellTip, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.env.palette();
+        let row = |id: String, label: String| {
+            div()
+                .id(gpui::ElementId::from(gpui::SharedString::from(id.clone())))
+                .debug_selector(move || id)
+                .px_3()
+                .py_1()
+                .cursor_pointer()
+                .hover(|el| el.bg(rgb(p.selected)))
+                .child(label)
+        };
+        let list = div()
+            .id("spell-tip")
+            .debug_selector(|| "spell-tip".into())
+            .occlude()
+            .min_w(px(140.))
+            .max_w(px(240.))
+            .py(px(3.))
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(p.raised))
+            .text_sm()
+            .text_color(rgb(p.text))
+            .shadow_md()
+            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                view.tip_hovered = *hovered;
+                if !hovered {
+                    view.close_tip_soon(cx);
+                }
+            }))
+            .children(tip.suggestions.iter().flatten().take(3).enumerate().map(
+                |(index, suggestion)| {
+                    let correction = suggestion.clone();
+                    row(format!("spell-suggestion-{index}"), suggestion.clone()).on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |view, _, _, cx| {
+                            view.correct_word(&correction, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                },
+            ))
+            .when(tip.suggestions.as_ref().is_some_and(Vec::is_empty), |el| {
+                el.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .italic()
+                        .text_color(rgb(p.text3))
+                        .child(self.env.t(StringKey::SpellNoSuggestions)),
+                )
+            })
+            .child(
+                row(
+                    "spell-ignore".to_owned(),
+                    self.env.t(StringKey::SpellIgnore).to_owned(),
+                )
+                .mt(px(3.))
+                .border_t_1()
+                .border_color(rgb(p.border))
+                .text_xs()
+                .text_color(rgb(p.text2))
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|view, _, _, cx| {
+                        view.ignore_word(cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+        gpui::deferred(
+            gpui::anchored()
+                .position(tip.at + gpui::point(px(0.), px(3.)))
+                .snap_to_window_with_margin(px(8.))
+                .child(list),
+        )
     }
 
     pub fn toggle_format_bar(&mut self, cx: &mut Context<Self>) {
@@ -288,7 +438,8 @@ impl RichEditorView {
     pub fn open_link_popover(&mut self, cx: &mut Context<Self>) {
         self.link_popover = true;
         self.link_error = false;
-        self.link_draft = self.doc.current_format().link.unwrap_or_default();
+        self.link_wants_focus = true;
+        self.link_draft = self.core.doc.current_format().link.unwrap_or_default();
         cx.notify();
     }
 
@@ -327,67 +478,21 @@ impl RichEditorView {
         cx.notify();
     }
 
-    /// Applies one key press to the link popover's URL input. Returns `true`
-    /// when the key was consumed: typing, Backspace, ⌘V paste, Enter confirms
-    /// (applies the draft) and Escape cancels (closes the popover).
-    pub fn handle_link_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        let key = &event.keystroke;
-        if key.modifiers.platform && key.key == "v" {
-            let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
-                return false;
-            };
-            let mut draft = self.link_draft.clone();
-            draft.push_str(&text);
-            self.set_link_draft(&draft, cx);
-            return true;
-        }
-        if key.modifiers.platform || key.modifiers.control {
-            return false;
-        }
-        match key.key.as_str() {
+    /// Enter applies the link and Escape closes the popover.
+    fn handle_link_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
             "enter" => {
-                self.apply_link_draft(cx);
-                true
+                if self.apply_link_draft(cx) {
+                    self.request_focus(cx);
+                }
             }
             "escape" => {
                 self.close_link_popover(cx);
-                true
+                self.request_focus(cx);
             }
-            _ => {
-                let mut draft = self.link_draft.clone();
-                if !crate::keyboard::edit_line(&mut draft, event) {
-                    return false;
-                }
-                self.set_link_draft(&draft, cx);
-                true
-            }
+            _ => return,
         }
-    }
-
-    /// Copies the selected text to the clipboard (⌘C).
-    pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
-        let text = self.doc.selected_text();
-        if !text.is_empty() {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-        }
-    }
-
-    /// Cuts the selected text to the clipboard (⌘X).
-    pub fn cut_selection(&mut self, cx: &mut Context<Self>) {
-        let text = self.doc.selected_text();
-        if text.is_empty() {
-            return;
-        }
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-        self.with_document(|doc| doc.insert_text(""), cx);
-    }
-
-    /// Pastes clipboard text at the cursor, replacing the selection (⌘V).
-    pub fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
-            return;
-        };
-        self.insert_text(&text, cx);
+        cx.stop_propagation();
     }
 
     fn format_button(
@@ -418,11 +523,17 @@ impl RichEditorView {
 impl gpui::Render for RichEditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.wants_focus) {
-            window.focus(&self.focus);
+            window.focus(&self.core.focus);
+        }
+        if std::mem::take(&mut self.link_wants_focus) {
+            window.focus(&self.link_focus);
         }
         let p = self.env.palette();
-        let format = self.doc.current_format();
-        let paragraphs = styled_paragraphs(&self.doc, &self.misspelled);
+        let format = self.core.doc.current_format();
+        let tip = self
+            .tip
+            .as_ref()
+            .map(|tip| self.render_tip(tip, cx).into_any_element());
         let show_bar = self.show_format_bar;
         let link_popover = self.link_popover;
         let link_error = self.link_error;
@@ -431,73 +542,7 @@ impl gpui::Render for RichEditorView {
 
         div()
             .debug_selector(|| "rich-editor".into())
-            .track_focus(&self.focus)
             .key_context("RichEditor")
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|this, _, window, _| window.focus(&this.focus)),
-            )
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                let key = &event.keystroke;
-                if this.locked {
-                    return;
-                }
-                // While the link popover is open its URL input owns the
-                // keyboard (typing, Backspace, ⌘V, Enter confirm, Esc cancel).
-                if this.link_popover {
-                    if this.handle_link_key(event, cx) {
-                        cx.stop_propagation();
-                    }
-                    return;
-                }
-                // Clipboard and select-all chords.
-                if key.modifiers.platform {
-                    match key.key.as_str() {
-                        "a" => this.with_document(|doc| doc.select_all(), cx),
-                        "c" => this.copy_selection(cx),
-                        "x" => this.cut_selection(cx),
-                        "v" => this.paste_clipboard(cx),
-                        _ => return,
-                    }
-                    cx.stop_propagation();
-                    return;
-                }
-                if key.modifiers.control {
-                    return;
-                }
-                let extend = key.modifiers.shift;
-                match key.key.as_str() {
-                    "enter" => this.insert_text("\n", cx),
-                    "backspace" | "delete" => this.with_document(
-                        |doc| {
-                            if doc.selection().is_none() {
-                                let pos = doc.cursor();
-                                doc.select(if key.key == "backspace" {
-                                    pos.saturating_sub(1)..pos
-                                } else {
-                                    pos..pos + 1
-                                });
-                            }
-                            doc.insert_text("");
-                        },
-                        cx,
-                    ),
-                    "left" => this.with_document(|doc| doc.move_cursor(-1, extend), cx),
-                    "right" => this.with_document(|doc| doc.move_cursor(1, extend), cx),
-                    "up" => this.with_document(|doc| doc.move_line_vertical(true, extend), cx),
-                    "down" => this.with_document(|doc| doc.move_line_vertical(false, extend), cx),
-                    "home" => this.with_document(|doc| doc.move_line_boundary(false, extend), cx),
-                    "end" => this.with_document(|doc| doc.move_line_boundary(true, extend), cx),
-                    _ => {
-                        if let Some(text) = crate::keyboard::typed_text(event) {
-                            this.insert_text(text, cx)
-                        } else {
-                            return;
-                        }
-                    }
-                }
-                cx.stop_propagation();
-            }))
             .flex_none()
             .flex()
             .flex_col()
@@ -522,8 +567,6 @@ impl gpui::Render for RichEditorView {
             .on_action(cx.listener(|this, _: &EditorLinkPopover, _, cx| {
                 this.open_link_popover(cx);
             }))
-            .on_action(cx.listener(|this, _: &EditorUndo, _, cx| this.undo(cx)))
-            .on_action(cx.listener(|this, _: &EditorRedo, _, cx| this.redo(cx)))
             .when(show_bar, |el| {
                 el.child(
                     div()
@@ -600,21 +643,27 @@ impl gpui::Render for RichEditorView {
                         .border_1()
                         .border_color(rgb(p.border))
                         .bg(rgb(p.raised))
+                        .on_key_down(
+                            cx.listener(|this, event, _, cx| this.handle_link_key(event, cx)),
+                        )
                         .child(
                             div()
                                 .debug_selector(|| "link-draft".into())
                                 .flex_1()
                                 .text_sm()
-                                .text_color(rgb(if link_draft.is_empty() {
-                                    p.text3
-                                } else {
-                                    p.text
-                                }))
-                                .child(if link_draft.is_empty() {
-                                    "https://…".to_owned()
-                                } else {
-                                    link_draft
-                                }),
+                                .child(
+                                    TextField::new("link-url", &link_draft, p)
+                                        .placeholder("https://…")
+                                        .focus_handle(&self.link_focus)
+                                        .on_change({
+                                            let editor = cx.entity();
+                                            move |text, _, cx| {
+                                                editor.update(cx, |editor, cx| {
+                                                    editor.set_link_draft(text, cx);
+                                                });
+                                            }
+                                        }),
+                                ),
                         )
                         .when(link_error, |el| {
                             el.child(
@@ -662,61 +711,87 @@ impl gpui::Render for RichEditorView {
                 )
             })
             .child(
-                div()
+                text_area(self, cx)
                     .debug_selector(|| "editor-body".into())
-                    .flex()
-                    .flex_col()
-                    .gap_1()
+                    .on_mouse_move(cx.listener(Self::hover_word))
                     .p_2()
                     .rounded_md()
                     .border_1()
                     .border_color(rgb(p.border))
-                    .bg(rgb(p.content))
-                    .children(paragraphs.iter().map(|paragraph| {
-                        let segments = paragraph.clone();
-                        div()
-                            .debug_selector(|| "editor-paragraph".into())
-                            .flex()
-                            .flex_wrap()
-                            .min_h(px(20.))
-                            .children(segments.iter().map(|segment| {
-                                let mut el = div()
-                                    .debug_selector(|| {
-                                        if segment.misspelled {
-                                            "editor-misspelled".into()
-                                        } else {
-                                            "editor-run".into()
-                                        }
-                                    })
-                                    .text_color(rgb(p.text))
-                                    .child(segment.text.clone());
-                                if segment.format.bold {
-                                    el = el.font_weight(gpui::FontWeight::BOLD);
-                                }
-                                if segment.format.italic {
-                                    el = el.italic();
-                                }
-                                if segment.format.underline {
-                                    el = el.underline();
-                                }
-                                el = match segment.format.size {
-                                    FontSizeStep::Small => el.text_sm(),
-                                    FontSizeStep::Normal => el,
-                                    FontSizeStep::Large => el.text_lg(),
-                                };
-                                if segment.format.link.is_some() {
-                                    el = el.text_color(rgb(p.accent)).underline();
-                                }
-                                if segment.misspelled {
-                                    // The live app draws a wavy squiggle; the
-                                    // headless platform renders a danger
-                                    // underline instead.
-                                    el = el.text_color(rgb(p.danger)).underline();
-                                }
-                                el
-                            }))
-                    })),
+                    .bg(rgb(p.content)),
             )
+            .children(tip)
+    }
+}
+
+impl TextHost for RichEditorView {
+    fn text_core(&self) -> &TextCore {
+        &self.core
+    }
+
+    fn text_core_mut(&mut self) -> &mut TextCore {
+        &mut self.core
+    }
+
+    fn text_changed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.schedule_spell(cx);
+        cx.notify();
+    }
+
+    fn look(&self, font: gpui::Font, size: gpui::Pixels, focused: bool) -> TextLook {
+        let p = self.env.palette();
+        let mut start = 0;
+        let mut runs = Vec::new();
+        for run in self.core.doc.runs() {
+            let format = run.format();
+            let range = start..start + run.text.len();
+            start = range.end;
+            let mut font = font.clone();
+            if format.bold {
+                font.weight = gpui::FontWeight::BOLD;
+            }
+            if format.italic {
+                font.style = gpui::FontStyle::Italic;
+            }
+            let link = format.link.is_some();
+            let mut style = plain_run(font, rgb(if link { p.accent } else { p.text }).into());
+            if format.underline || link {
+                style.underline = Some(gpui::UnderlineStyle {
+                    thickness: px(1.),
+                    color: None,
+                    wavy: false,
+                });
+            }
+            runs.push(StyledRun {
+                range,
+                font_size: match format.size {
+                    FontSizeStep::Small => size * 0.85,
+                    FontSizeStep::Normal => size,
+                    FontSizeStep::Large => size * 1.25,
+                },
+                style,
+            });
+        }
+        for mark in self.shown_marks(focused) {
+            split_runs(
+                &mut runs,
+                &self.core.bytes(&(mark.start..mark.end)),
+                |style| {
+                    style.underline = Some(gpui::UnderlineStyle {
+                        thickness: px(1.),
+                        color: Some(rgb(p.danger).into()),
+                        wavy: true,
+                    });
+                },
+            );
+        }
+        mark_composition(&self.core, &mut runs);
+        TextLook {
+            runs,
+            placeholder: rgb(p.text3).into(),
+            cursor: rgb(p.accent).into(),
+            selection: selection_color(p),
+        }
     }
 }
 
@@ -770,6 +845,8 @@ mod tests {
                 editor.toggle_bold(cx);
             });
             cx.run_until_parked();
+            cx.executor().advance_clock(SPELL_DELAY);
+            cx.run_until_parked();
             view.read_with(cx, |editor, _| {
                 assert_eq!(editor.document().to_plain_text(), "Hallo qxz Welt");
                 assert_eq!(
@@ -780,8 +857,6 @@ mod tests {
                 assert_eq!(editor.misspelled().len(), 1);
                 assert_eq!(editor.misspelled()[0].word, "qxz");
             });
-            assert!(cx.debug_bounds("editor-misspelled").is_some());
-            assert!(cx.debug_bounds("editor-run").is_some());
 
             // ⌘⇧F toggles the formatting bar (simulated keystrokes exercise
             // the keybinding registered by the view, not just the action).
@@ -796,13 +871,12 @@ mod tests {
                 assert!(!editor.is_format_bar_visible());
             });
 
-            // Undo/redo through actions.
-            cx.dispatch_action(EditorUndo);
+            cx.simulate_keystrokes("cmd-z");
             cx.run_until_parked();
             view.read_with(cx, |editor, _| {
                 assert_eq!(editor.document().to_safe_html(), "<p>Hallo qxz Welt</p>");
             });
-            cx.dispatch_action(EditorRedo);
+            cx.simulate_keystrokes("cmd-shift-z");
             cx.run_until_parked();
             view.read_with(cx, |editor, _| {
                 assert_eq!(
@@ -856,69 +930,78 @@ mod tests {
         });
     }
 
-    fn char_event(c: &str) -> gpui::KeyDownEvent {
-        gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke {
-                modifiers: gpui::Modifiers::default(),
-                key: c.to_owned(),
-                key_char: Some(c.to_owned()),
-            },
-            is_held: false,
-        }
-    }
-
-    fn key_event(key: &str) -> gpui::KeyDownEvent {
-        gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke {
-                modifiers: gpui::Modifiers::default(),
-                key: key.to_owned(),
-                key_char: None,
-            },
-            is_held: false,
-        }
-    }
-
     #[gpui::test]
-    fn link_popover_url_input_is_editable(cx: &mut TestAppContext) {
+    fn a_link_is_typed_into_the_popover(cx: &mut TestAppContext) {
         let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
         let (view, cx) = cx.add_window_view(|_, cx| RichEditorView::new(env, cx));
-        cx.run_until_parked();
         view.update(cx, |editor, cx| {
             editor.insert_text("Ferripost", cx);
             editor.with_document(|doc| doc.select(0..9), cx);
             editor.open_link_popover(cx);
-            // Typing appends to the URL draft.
-            for c in ["h", "t", "t", "p", "s"] {
-                assert!(editor.handle_link_key(&char_event(c), cx));
-            }
-            assert_eq!(editor.link_draft(), "https");
-            // Backspace removes the last character.
-            assert!(editor.handle_link_key(&key_event("backspace"), cx));
-            assert_eq!(editor.link_draft(), "http");
-            // Escape cancels and closes the popover without applying.
-            assert!(editor.handle_link_key(&key_event("escape"), cx));
-            assert!(!editor.is_link_popover_open());
         });
         cx.run_until_parked();
+        cx.simulate_input("httpx");
+        cx.simulate_keystrokes("backspace");
+        view.read_with(cx, |editor, _| assert_eq!(editor.link_draft(), "http"));
+        // Escape closes the popover and leaves the text alone.
+        cx.simulate_keystrokes("escape");
         view.read_with(cx, |editor, _| {
+            assert!(!editor.is_link_popover_open());
             assert_eq!(editor.document().to_safe_html(), "<p>Ferripost</p>");
         });
 
-        // Enter confirms: a safe draft applies the link and closes.
-        view.update(cx, |editor, cx| {
-            editor.with_document(|doc| doc.select(0..9), cx);
-            editor.open_link_popover(cx);
-            editor.set_link_draft("https://ferripost.example", cx);
-            assert!(editor.handle_link_key(&key_event("enter"), cx));
-            assert!(!editor.is_link_popover_open());
-        });
+        view.update(cx, |editor, cx| editor.open_link_popover(cx));
         cx.run_until_parked();
+        cx.simulate_input("https://ferripost.example");
+        cx.simulate_keystrokes("enter");
         view.read_with(cx, |editor, _| {
+            assert!(!editor.is_link_popover_open());
             assert_eq!(
                 editor.document().to_safe_html(),
                 "<p><a href=\"https://ferripost.example\">Ferripost</a></p>"
             );
         });
+    }
+
+    #[gpui::test]
+    fn a_misspelled_word_offers_corrections(cx: &mut TestAppContext) {
+        struct Suggests;
+        impl SpellChecker for Suggests {
+            fn check_word(&self, word: &str) -> bool {
+                word != "Wlet"
+            }
+            fn suggest(&self, _: &str) -> Vec<String> {
+                vec!["Welt".into(), "Wert".into()]
+            }
+        }
+        let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let view = RichEditorView::with_spellchecker(env, Arc::new(Suggests), cx);
+            window.focus(&view.focus_handle());
+            view
+        });
+        cx.simulate_input("Hallo Wlet");
+        cx.executor().advance_clock(SPELL_DELAY);
+        cx.run_until_parked();
+        let shown = |cx: &gpui::VisualTestContext| {
+            view.read_with(cx, |editor, _| editor.shown_marks(true).count())
+        };
+        // Nobody is told about a word that is still being typed.
+        assert_eq!(shown(cx), 0);
+        cx.simulate_input(" ok");
+        cx.executor().advance_clock(SPELL_DELAY);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), 1);
+
+        let word = view.read_with(cx, |editor, _| editor.core.boxes(&(6..10))[0]);
+        cx.simulate_mouse_move(word.center(), None, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let first = cx.debug_bounds("spell-suggestion-0").expect("a correction");
+        cx.simulate_click(first.center(), gpui::Modifiers::default());
+        view.read_with(cx, |editor, _| {
+            assert_eq!(editor.document().to_plain_text(), "Hallo Welt ok");
+        });
+        view.read_with(cx, |editor, _| assert!(editor.tip.is_none()));
     }
 
     #[gpui::test]

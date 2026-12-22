@@ -29,6 +29,8 @@ chrono = { version = "=0.4.45", default-features = false, features = ["clock", "
 iana-time-zone = "=0.1.65"
 futures-util = "=0.3.34"
 regex = "=1.13.2"
+unicode-segmentation = "=1.14.0"
+spellbook = "=0.4.2"
 url.workspace = true
 serde_json.workspace = true
 html5ever = "0.38"

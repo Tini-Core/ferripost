@@ -13,6 +13,7 @@ pub mod overlays;
 pub mod reader;
 pub mod settings_ui;
 mod shell;
+pub mod text_edit;
 pub mod theme;
 pub mod views;
 

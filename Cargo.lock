@@ -2584,9 +2584,11 @@ dependencies = [
  "rusqlite",
  "rustls",
  "serde_json",
+ "spellbook",
  "tempfile",
  "tokio",
  "tokio-util",
+ "unicode-segmentation",
  "url",
  "zeroize",
 ]
@@ -7444,6 +7446,16 @@ checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spellbook"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d204abcbdf8e88729306a8d0ca01a79d8a49969fe1f84696909d6dbc4321c1a"
+dependencies = [
+ "foldhash 0.2.0",
+ "hashbrown 0.17.2",
 ]
 
 [[package]]

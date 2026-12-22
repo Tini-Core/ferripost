@@ -1,0 +1,151 @@
+//! A plain text input for forms.
+
+use std::rc::Rc;
+
+use gpui::{
+    App, Context, ElementId, FocusHandle, IntoElement, Pixels, RenderOnce, SharedString, Window,
+    prelude::*, rgb,
+};
+
+use super::{StyledRun, TextCore, TextHost, TextLook, mark_composition, plain_run, text_area};
+use crate::composer::RichDocument;
+use crate::theme::Palette;
+
+type OnChange = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+/// A text input whose value belongs to the view around it: pass the current
+/// value on every render and take the new one in `on_change`. The cursor and
+/// the undo history live as long as the element is shown.
+#[derive(IntoElement)]
+pub struct TextField {
+    id: ElementId,
+    value: String,
+    palette: &'static Palette,
+    placeholder: SharedString,
+    focus: Option<FocusHandle>,
+    multiline: bool,
+    max_chars: usize,
+    on_change: Option<OnChange>,
+}
+
+impl TextField {
+    pub fn new(id: impl Into<ElementId>, value: &str, palette: &'static Palette) -> Self {
+        Self {
+            id: id.into(),
+            value: value.to_owned(),
+            palette,
+            placeholder: SharedString::default(),
+            focus: None,
+            multiline: false,
+            max_chars: 4096,
+            on_change: None,
+        }
+    }
+
+    pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
+        self.placeholder = placeholder.into();
+        self
+    }
+
+    pub fn focus_handle(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
+    }
+
+    /// Enter starts a new line.
+    pub fn multiline(mut self) -> Self {
+        self.multiline = true;
+        self
+    }
+
+    pub fn max_chars(mut self, max: usize) -> Self {
+        self.max_chars = max;
+        self
+    }
+
+    /// Called with the new text after every change by the user.
+    pub fn on_change(mut self, listener: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(listener));
+        self
+    }
+}
+
+impl RenderOnce for TextField {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = self.focus.clone();
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| FieldState {
+            core: TextCore::new(focus.unwrap_or_else(|| cx.focus_handle()), false),
+            palette: self.palette,
+            on_change: None,
+        });
+        state.update(cx, |state, _| {
+            state.palette = self.palette;
+            state.on_change = self.on_change;
+            let core = &mut state.core;
+            if let Some(focus) = self.focus {
+                core.focus = focus;
+            }
+            core.multiline = self.multiline;
+            core.max_chars = self.max_chars;
+            core.placeholder = self.placeholder;
+            if core.doc.to_plain_text() != self.value {
+                core.doc = RichDocument::from_plain_text(&self.value);
+                core.doc.set_cursor(core.doc.len_chars());
+                core.marked = None;
+            }
+        });
+        state
+    }
+}
+
+struct FieldState {
+    core: TextCore,
+    palette: &'static Palette,
+    on_change: Option<OnChange>,
+}
+
+impl TextHost for FieldState {
+    fn text_core(&self) -> &TextCore {
+        &self.core
+    }
+
+    fn text_core_mut(&mut self) -> &mut TextCore {
+        &mut self.core
+    }
+
+    fn text_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(listener) = self.on_change.clone() {
+            let text = self.core.doc.to_plain_text().to_owned();
+            listener(&text, window, cx);
+        }
+    }
+
+    fn look(&self, font: gpui::Font, size: Pixels, _: bool) -> TextLook {
+        let p = self.palette;
+        let mut runs = vec![StyledRun {
+            range: 0..self.core.doc.to_plain_text().len(),
+            font_size: size,
+            style: plain_run(font, rgb(p.text).into()),
+        }];
+        mark_composition(&self.core, &mut runs);
+        TextLook {
+            runs,
+            placeholder: rgb(p.text3).into(),
+            cursor: rgb(p.accent).into(),
+            selection: selection_color(p),
+        }
+    }
+}
+
+/// The background of selected text.
+pub(crate) fn selection_color(p: &Palette) -> gpui::Hsla {
+    let mut color: gpui::Hsla = rgb(p.accent).into();
+    color.a = 0.25;
+    color
+}
+
+impl gpui::Render for FieldState {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        text_area(self, cx).w_full()
+    }
+}

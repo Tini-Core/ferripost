@@ -98,7 +98,13 @@ pub struct RichDocument {
     typing: Format,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
+    /// Where the last typed character ended. Typing on from here belongs to
+    /// the same undo step.
+    typed_until: Option<usize>,
 }
+
+/// Undo steps that are kept.
+const MAX_UNDO: usize = 200;
 
 /// Byte index of the char at `char_idx` (== text.len() when past the end).
 fn byte_index(text: &str, char_idx: usize) -> usize {
@@ -253,7 +259,7 @@ impl RichDocument {
 
     /// Extends or starts a selection so the cursor lands on `target`, keeping
     /// the opposite end as the anchor (Shift+Arrow semantics).
-    fn extend_to(&mut self, target: usize) {
+    pub(crate) fn extend_to(&mut self, target: usize) {
         let len = self.len_chars();
         let target = target.min(len);
         let anchor = match &self.selection {
@@ -334,6 +340,10 @@ impl RichDocument {
     }
 
     fn push_undo(&mut self) {
+        self.typed_until = None;
+        if self.undo.len() == MAX_UNDO {
+            self.undo.remove(0);
+        }
         self.undo.push(Snapshot {
             text: self.text.clone(),
             spans: self.spans.clone(),
@@ -348,6 +358,7 @@ impl RichDocument {
         let Some(snapshot) = self.undo.pop() else {
             return false;
         };
+        self.typed_until = None;
         self.redo.push(Snapshot {
             text: self.text.clone(),
             spans: self.spans.clone(),
@@ -388,7 +399,14 @@ impl RichDocument {
         if text.is_empty() && self.selection.is_none() {
             return;
         }
-        self.push_undo();
+        // One undo step takes back a whole word, not single characters.
+        let is_typing = self.selection.is_none()
+            && self.typed_until == Some(self.cursor)
+            && text.chars().count() == 1
+            && !text.starts_with(char::is_whitespace);
+        if !is_typing {
+            self.push_undo();
+        }
         let len = self.len_chars();
         let (start, end) = match &self.selection {
             Some(range) => (range.start.min(len), range.end.min(len)),
@@ -443,6 +461,7 @@ impl RichDocument {
         self.merge_spans();
         self.cursor = start + inserted;
         self.selection = None;
+        self.typed_until = (inserted == 1).then_some(self.cursor);
     }
 
     /// Applies `f` to the format of every char in `range`; with a collapsed
