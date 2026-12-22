@@ -23,7 +23,6 @@ use std::sync::Arc;
 
 use ferripost_core::{AccountId, AppError, Sha256Fingerprint};
 use ferripost_db::DbHandle;
-use ferripost_db::aux_tables;
 use rusqlite::{OptionalExtension, params};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -144,8 +143,7 @@ impl PinStore for MemoryPinStore {
     }
 }
 
-/// Durable SQLite-backed TOFU pin store over [`DbHandle`] (keeping
-/// `user_version = 56` via [`aux_tables::ensure_tofu_pins_table`]).
+/// Durable SQLite-backed TOFU pin store over [`DbHandle`].
 ///
 /// Competing first contacts serialize cleanly inside `DbHandle::write`, so
 /// pins survive application restarts and TOFU never re-trusts silently on
@@ -161,10 +159,8 @@ impl fmt::Debug for SqlitePinStore {
 }
 
 impl SqlitePinStore {
-    pub fn new(db: Arc<DbHandle>) -> Result<Self, AppError> {
-        db.write_err(|tx| aux_tables::ensure_tofu_pins_table(tx))
-            .map_err(AppError::from)?;
-        Ok(Self { db })
+    pub fn new(db: Arc<DbHandle>) -> Self {
+        Self { db }
     }
 }
 
@@ -183,7 +179,6 @@ impl PinStore for SqlitePinStore {
             .unwrap_or(0);
         self.db
             .write_err(|tx| {
-                aux_tables::ensure_tofu_pins_table(tx)?;
                 let existing: Option<Vec<u8>> = tx
                     .query_row(
                         "SELECT fingerprint FROM tofu_pins
@@ -606,7 +601,7 @@ mod tests {
 
         {
             let db = Arc::new(DbHandle::open(&db_path, key.clone()).expect("db"));
-            let store = SqlitePinStore::new(db).expect("store");
+            let store = SqlitePinStore::new(db);
             assert_eq!(
                 store
                     .compare_or_install(account(), "localhost", 1143, fp1)
@@ -617,7 +612,7 @@ mod tests {
 
         // Reopen fresh DbHandle + SqlitePinStore: pin MUST persist across restart.
         let db2 = Arc::new(DbHandle::open(&db_path, key).expect("reopen"));
-        let store2 = SqlitePinStore::new(db2).expect("store2");
+        let store2 = SqlitePinStore::new(db2);
         assert!(store2.lookup(account(), "LOCALHOST", 1143).expect("lookup") == Some(fp1));
         assert_eq!(
             store2

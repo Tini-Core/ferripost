@@ -349,7 +349,7 @@ fn prepare_calendar_sync(
         return Ok(None);
     }
 
-    let failed_creates = ferripost_db::aux_tables::list_failed_cal_creates(db, cal.id)?;
+    let failed_creates = super::failed_creates::list_failed_cal_creates(db, cal.id)?;
     let mut stmt =
         db.prepare("SELECT id, href, etag, pending_op FROM cal_objects WHERE calendar_id = ?1")?;
     let local: HashMap<String, (i64, Option<String>, Option<String>)> = stmt

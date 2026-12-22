@@ -15,7 +15,7 @@ use ferripost_dav::calendar::repo as cal_repo;
 use ferripost_dav::contacts as card_repo;
 use ferripost_dav::vtodo;
 use ferripost_db::repos::{self, AccountUpdate};
-use ferripost_db::{DbError, DbHandle, aux_tables};
+use ferripost_db::{DbError, DbHandle};
 use gpui::Context;
 use rusqlite::Transaction;
 use tokio_util::sync::CancellationToken;
@@ -584,13 +584,14 @@ impl Shell {
                 let label = super::caldav::password_label(account_id);
                 let removed = self.save_setting(cx, |tx| {
                     cal_repo::delete_cal_account(tx, account_id).map_err(dav_sq)?;
-                    aux_tables::record_pending_vault_delete(tx, &label)
+                    repos::record_pending_vault_delete(tx, &label)
                 });
                 if removed {
                     let vault = self.services.vault().clone();
-                    let swept = self.services.db().write_err(|tx| {
-                        aux_tables::sweep_pending_vault_deletes(tx, vault.as_ref())
-                    });
+                    let swept = self
+                        .services
+                        .db()
+                        .write_err(|tx| repos::sweep_pending_vault_deletes(tx, vault.as_ref()));
                     if let Err(error) = swept {
                         eprintln!("ferripost: an old password is still in the Keychain: {error}");
                     }

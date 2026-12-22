@@ -248,26 +248,6 @@ pub fn cleanup_search_orphans(db: &Connection) -> Result<()> {
 // Durable UIDVALIDITY relink staging
 // ---------------------------------------------------------------------------
 
-/// DDL for the durable relink staging table. Created lazily inside the
-/// reset transaction (and ensured on read paths) so no schema migration is
-/// needed; `IF NOT EXISTS` keeps it idempotent.
-const STAGING_DDL: &str = "
-CREATE TABLE IF NOT EXISTS uidvalidity_relink_staging (
-  id INTEGER PRIMARY KEY,
-  account_id INTEGER NOT NULL,
-  folder_id INTEGER NOT NULL,
-  message_id_header TEXT,
-  gm_msgid TEXT,
-  content_hash TEXT,
-  kind TEXT NOT NULL CHECK (kind IN ('ai_annotation', 'followup', 'message_security', 'task')),
-  task_id INTEGER,
-  row_json TEXT NOT NULL,
-  created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_uidvalidity_staging_account
-  ON uidvalidity_relink_staging(account_id, kind);
-";
-
 /// One staged metadata row as read back for relinking.
 struct StagedRow {
     id: i64,
@@ -310,7 +290,6 @@ const STAGED_COLS: &str = "id, account_id, folder_id, kind, message_id_header, g
 
 /// List an account's still-unmatched staged metadata rows (diagnosis).
 pub fn list_staged_metadata(db: &Connection, account_id: i64) -> Result<Vec<StagedMetadataRecord>> {
-    db.execute_batch(STAGING_DDL)?;
     let sql = format!(
         "SELECT {STAGED_COLS} FROM uidvalidity_relink_staging
          WHERE account_id = ?1 ORDER BY id"
@@ -325,7 +304,6 @@ pub fn list_staged_metadata(db: &Connection, account_id: i64) -> Result<Vec<Stag
 /// Explicitly prune staged rows created before `created_before_ms`.
 /// Unmatched rows otherwise stay durably staged until matched.
 pub fn prune_staged_metadata(db: &Connection, created_before_ms: i64) -> Result<usize> {
-    db.execute_batch(STAGING_DDL)?;
     let changed = db.execute(
         "DELETE FROM uidvalidity_relink_staging WHERE created_at < ?1",
         params![created_before_ms],
@@ -483,7 +461,6 @@ pub fn reset_folder_uidvalidity(
     )?;
 
     // 1. Durable staging (inside this transaction).
-    tx.execute_batch(STAGING_DDL)?;
     let staged_rows = stage_folder_metadata(tx, folder_id)?;
 
     // 2. Detach surviving tasks before row reuse.
@@ -562,8 +539,6 @@ pub fn reset_folder_uidvalidity(
 ///   non-cryptographic metadata (never a `valid` signature status) is
 ///   restored.
 pub fn relink_staged_metadata(tx: &Transaction<'_>, account_id: i64) -> Result<usize> {
-    tx.execute_batch(STAGING_DDL)?;
-
     // Identity index of the account's CURRENT messages.
     let mut by_message_id: HashMap<String, Vec<i64>> = HashMap::new();
     let mut by_gm_msgid: HashMap<String, Vec<i64>> = HashMap::new();

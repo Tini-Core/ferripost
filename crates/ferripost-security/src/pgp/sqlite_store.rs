@@ -1,13 +1,11 @@
-//! Durable SQLite-backed [`PgpKeyStore`] over [`DbHandle`] (keeping
-//! `user_version = 56` via idempotent `CREATE TABLE IF NOT EXISTS` tables in
-//! [`ferripost_db::aux_tables`]).
+//! Durable SQLite-backed [`PgpKeyStore`] over [`DbHandle`].
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferripost_core::{AccountId, AppError};
 use ferripost_db::DbHandle;
-use ferripost_db::aux_tables;
+use ferripost_db::repos;
 use rusqlite::{OptionalExtension, params};
 
 use super::{KeyOrigin, OwnKeyEntry, OwnKeyInfo, PeerKeyEntry, PeerKeySource, PgpKeyStore};
@@ -72,15 +70,8 @@ impl std::fmt::Debug for SqlitePgpKeyStore {
 }
 
 impl SqlitePgpKeyStore {
-    /// Ensures the auxiliary tables exist and returns a durable store handle.
-    pub fn new(db: Arc<DbHandle>) -> Result<Self, AppError> {
-        db.write_err(|tx| {
-            aux_tables::ensure_pgp_keys_store_tables(tx)?;
-            aux_tables::ensure_vault_pending_deletes_table(tx)?;
-            Ok::<_, ferripost_db::DbError>(())
-        })
-        .map_err(AppError::from)?;
-        Ok(Self { db })
+    pub fn new(db: Arc<DbHandle>) -> Self {
+        Self { db }
     }
 }
 
@@ -119,7 +110,7 @@ impl PgpKeyStore for SqlitePgpKeyStore {
     }
 
     fn reserve_generation(&self, fingerprint: &str, current: u32) -> Result<u32, AppError> {
-        aux_tables::reserve_seal_generation(&self.db, "pgp", fingerprint, current)
+        repos::reserve_seal_generation(&self.db, "pgp", fingerprint, current)
             .map_err(AppError::from)
     }
 
@@ -270,12 +261,12 @@ impl PgpKeyStore for SqlitePgpKeyStore {
     fn record_retired_vault_label(&self, label: &str) {
         let _ = self
             .db
-            .write_err(|tx| aux_tables::record_pending_vault_delete(tx, label));
+            .write_err(|tx| repos::record_pending_vault_delete(tx, label));
     }
 
     fn sweep_retired_vault_labels(&self, vault: &dyn crate::vault::SecretVault) {
         let _ = self
             .db
-            .write_err(|tx| aux_tables::sweep_pending_vault_deletes(tx, vault));
+            .write_err(|tx| repos::sweep_pending_vault_deletes(tx, vault));
     }
 }

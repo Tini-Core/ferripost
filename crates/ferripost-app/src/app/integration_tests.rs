@@ -827,7 +827,7 @@ fn app_runtime_persists_tofu_pins_pgp_and_smime_stores_across_restart() -> Resul
     }
 
     // Reopen fresh AppRuntime against the same directory + vault: all three
-    // stores survive restart AND schema user_version stays 56!
+    // stores survive the restart.
     let reopened = AppRuntime::boot(dirs, vault, Vec::new(), true)?;
     assert_eq!(
         reopened

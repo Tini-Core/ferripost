@@ -684,7 +684,7 @@ mod tests {
             let db = std::sync::Arc::new(
                 ferripost_db::DbHandle::open(&db_path, key.clone()).expect("db"),
             );
-            let store = SqliteCertStore::new(db.clone()).expect("store");
+            let store = SqliteCertStore::new(db.clone());
             let info = import_p12(&store, &vault, FIXTURES.tim_rsa.as_slice(), "test123", None)
                 .expect("import");
             db.write(|tx|tx.execute_batch("CREATE TRIGGER reject_rotation BEFORE UPDATE ON smime_certs_store_own BEGIN SELECT RAISE(ABORT, 'rejected'); END;")).expect("trigger");
@@ -710,7 +710,7 @@ mod tests {
         };
 
         let db2 = std::sync::Arc::new(ferripost_db::DbHandle::open(&db_path, key).expect("reopen"));
-        let store2 = SqliteCertStore::new(db2).expect("store2");
+        let store2 = SqliteCertStore::new(db2);
         assert_eq!(
             store2
                 .reserve_generation(&fpr, 1)

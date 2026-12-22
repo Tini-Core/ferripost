@@ -231,7 +231,21 @@ fn salvage(db: &mut Connection, damaged: &Path, key: &DbKey) -> Result<()> {
     cipher::attach(db, damaged, key)?;
     let version: u32 = db.query_row("PRAGMA source.user_version", [], |row| row.get(0))?;
     if version == migrate::LATEST_VERSION {
-        for tables in [&["drafts", "draft_files"][..], &["outbox"], &["settings"]] {
+        for tables in [
+            &["drafts", "draft_files"][..],
+            &["outbox"],
+            &["settings"],
+            // The vault only has the secrets for the last version of a key.
+            &[
+                "pgp_keys_store_own",
+                "smime_certs_store_own",
+                "vault_seal_generations",
+                "vault_pending_deletes",
+            ],
+            &["pgp_keys_store_peers"],
+            &["smime_certs_store_peers"],
+            &["tofu_pins"],
+        ] {
             let tx = db.transaction()?;
             let taken = tables.iter().try_for_each(|table| copy_table(&tx, table));
             if taken.is_ok() {
