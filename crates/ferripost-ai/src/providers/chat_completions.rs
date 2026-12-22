@@ -14,6 +14,7 @@
 //!   [`ProviderError::IncompleteStream`]. Error bodies are bounded and
 //!   redacted.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use ferripost_core::ServiceFuture;
@@ -21,12 +22,14 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+use super::local_detect::always_thinks;
 use super::stream::{BoundedSseDecoder, StreamProtocol, http_error_safe};
 use super::{
     AiPolicy, AiPolicyGate, AiProfile, ApiKey, CATALOG_TIMEOUT, COMPLETION_TIMEOUT,
-    DispatchContext, LlmRequest, LlmResult, LlmUsage, LocalOnlyGate, ModelInfo,
-    OPENROUTER_BASE_URL, ProfilePreset, ProtectedMailClass, ProviderError, ReasoningEffort,
-    TargetLocality, ai_http_client, bearer_header, map_reqwest_error, secure_endpoint,
+    DispatchContext, LOCAL_STREAM_TIMEOUT, LlmRequest, LlmResult, LlmUsage, LocalOnlyGate,
+    ModelInfo, OPENROUTER_BASE_URL, ProfilePreset, ProtectedMailClass, ProviderError,
+    ReasoningEffort, TargetLocality, ai_http_client, bearer_header, map_reqwest_error,
+    secure_endpoint,
 };
 use crate::budget::{BudgetEnforcer, reserve_dispatch, today_key};
 
@@ -52,6 +55,9 @@ pub struct ChatCompletionsProvider {
     client: reqwest::Client,
     catalog_client: reqwest::Client,
 }
+
+/// Beside the answer, for a model that cannot stop thinking.
+const SHORT_THINKING_TOKENS: u32 = 2_000;
 
 impl std::fmt::Debug for ChatCompletionsProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -133,6 +139,26 @@ impl ChatCompletionsProvider {
     fn effort_for(&self, req: &LlmRequest) -> Option<ReasoningEffort> {
         req.reasoning_effort
             .or_else(|| self.default_effort().filter(|_| !req.allow_thinking))
+    }
+
+    /// A model that cannot stop thinking gets the shortest level instead, and
+    /// room for it beside the answer.
+    async fn fit_effort<'a>(
+        &self,
+        req: &'a LlmRequest,
+        effort: Option<ReasoningEffort>,
+        cancel: &CancellationToken,
+    ) -> (Cow<'a, LlmRequest>, Option<ReasoningEffort>) {
+        if effort != Some(ReasoningEffort::None)
+            || !self.profile.is_local
+            || self.openrouter()
+            || !always_thinks(&self.base_url(), &req.model, cancel).await
+        {
+            return (Cow::Borrowed(req), effort);
+        }
+        let mut req = req.clone();
+        req.max_tokens = req.max_tokens.map(|answer| answer + SHORT_THINKING_TOKENS);
+        (Cow::Owned(req), Some(ReasoningEffort::Low))
     }
 
     /// P0 #04: checks the LIVE local_only gate against this profile's
@@ -221,7 +247,12 @@ impl ChatCompletionsProvider {
             self.ai_policy.current(),
             ctx,
         )?;
-        let request = self.apply_headers(self.client.post(url).json(&body));
+        let mut request = self.apply_headers(self.client.post(url).json(&body));
+        // A large model on this computer first has to load and then writes
+        // slowly. The user sees the text grow and can stop it.
+        if body["stream"] == true && super::registry::is_loopback_url(&self.base_url()) {
+            request = request.timeout(LOCAL_STREAM_TIMEOUT);
+        }
         tokio::select! {
             result = request.send() => result.map_err(|e| map_reqwest_error(e, cancel)),
             _ = cancel.cancelled() => Err(ProviderError::Cancelled),
@@ -276,6 +307,8 @@ impl ChatCompletionsProvider {
         ctx: DispatchContext,
         cancel: &CancellationToken,
     ) -> Result<(LlmResult, bool), ProviderError> {
+        let (req, effort) = self.fit_effort(req, effort, cancel).await;
+        let req = req.as_ref();
         let mut response = self
             .post(self.request_body(req, effort, false), ctx, cancel)
             .await?;
@@ -372,6 +405,8 @@ impl ChatCompletionsProvider {
         on_delta: &mut (dyn FnMut(&str) + Send),
         cancel: &CancellationToken,
     ) -> Result<(LlmResult, bool), ProviderError> {
+        let (req, effort) = self.fit_effort(req, effort, cancel).await;
+        let req = req.as_ref();
         let mut response = self
             .post(self.request_body(req, effort, true), ctx, cancel)
             .await?;

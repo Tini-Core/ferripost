@@ -37,6 +37,8 @@ pub use systemone::{Answer, Question, SystemOneClient};
 
 /// Default timeout for completions and SystemOne decisions.
 pub const COMPLETION_TIMEOUT: Duration = Duration::from_secs(60);
+/// Timeout for a text that a server on this computer writes piece by piece.
+pub const LOCAL_STREAM_TIMEOUT: Duration = Duration::from_secs(300);
 /// Timeout for model catalogs and `/models` lists.
 pub const CATALOG_TIMEOUT: Duration = Duration::from_secs(10);
 /// Timeout for the loopback-only local server probe.

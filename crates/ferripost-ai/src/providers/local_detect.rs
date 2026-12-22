@@ -5,6 +5,8 @@
 
 use serde_json::Value;
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, PoisonError};
 use tokio_util::sync::CancellationToken;
 
 use super::{LOCAL_PROBE_TIMEOUT, ai_http_client};
@@ -69,9 +71,14 @@ pub fn is_decision_model_name(name: &str) -> bool {
     SHORT.contains(&base) || FAMILIES.iter().any(|family| own.contains(family))
 }
 
-/// Asks Ollama whether a model only makes decisions. New ones have names that
-/// nobody knows yet. Other servers and old versions do not say: `false`.
-pub(crate) async fn only_decides(base_url: &str, model: &str, cancel: &CancellationToken) -> bool {
+/// Whether a model with this name can chat, as far as the name tells.
+pub fn is_chat_model_name(name: &str) -> bool {
+    !is_embedding_model(name) && !is_decision_model_name(name)
+}
+
+/// What Ollama knows about a model. Other servers and those on other computers
+/// are `None`.
+async fn model_details(base_url: &str, model: &str, cancel: &CancellationToken) -> Option<Value> {
     let ask = async {
         let mut url = url::Url::parse(base_url).ok()?;
         if !ferripost_core::is_loopback_host(url.host_str()?) {
@@ -81,14 +88,47 @@ pub(crate) async fn only_decides(base_url: &str, model: &str, cancel: &Cancellat
         let client = ai_http_client(base_url, LOCAL_PROBE_TIMEOUT).ok()?;
         let body = serde_json::json!({ "model": model });
         let response = client.post(url).json(&body).send().await.ok()?;
-        let details: Value = response.error_for_status().ok()?.json().await.ok()?;
-        let abilities = details.get("capabilities")?.as_array()?;
-        Some(abilities.iter().any(|ability| ability == "decision"))
+        response.error_for_status().ok()?.json().await.ok()
     };
     tokio::select! {
-        answer = ask => answer.unwrap_or(false),
-        _ = cancel.cancelled() => false,
+        details = ask => details,
+        _ = cancel.cancelled() => None,
     }
+}
+
+/// Asks Ollama whether a model only makes decisions. New ones have names that
+/// nobody knows yet. Servers and old versions that do not say: `false`.
+pub(crate) async fn only_decides(base_url: &str, model: &str, cancel: &CancellationToken) -> bool {
+    let details = model_details(base_url, model, cancel).await;
+    details
+        .as_ref()
+        .and_then(|details| details.get("capabilities")?.as_array())
+        .is_some_and(|abilities| abilities.iter().any(|ability| ability == "decision"))
+}
+
+/// Whether a model always thinks but can keep it short. Muse Glimmer is one:
+/// asked not to think, Ollama lets it think at its default, the longest level.
+/// (<https://docs.ollama.com/api/openai-compatibility>)
+pub(crate) async fn always_thinks(base_url: &str, model: &str, cancel: &CancellationToken) -> bool {
+    type Known = HashMap<(String, String), bool>;
+    static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
+    let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    let key = (base_url.to_owned(), model.to_owned());
+    if let Some(answer) = known().get(&key) {
+        return *answer;
+    }
+    let Some(details) = model_details(base_url, model, cancel).await else {
+        return false;
+    };
+    let levels = details
+        .pointer("/thinking/values")
+        .and_then(Value::as_array);
+    let answer = levels.is_some_and(|levels| {
+        let can_stop = |level: &Value| level == false || level == "none" || level == "off";
+        levels.iter().any(|level| level == "low") && !levels.iter().any(can_stop)
+    });
+    known().insert(key, answer);
+    answer
 }
 
 /// Parses an approximate parameter count in billions from a model tag (e.g. `qwen2.5:7b` -> `7.0`).
@@ -109,10 +149,7 @@ fn approx_billions(name: &str) -> Option<f32> {
 /// Picks the best triage (smallest >= 3B, else smallest) and draft (largest)
 /// chat models from `models`, excluding embedding/audio/decision-only models.
 pub fn pick_local_models(models: &[String]) -> Option<PickedLocalModels> {
-    let chat: Vec<&String> = models
-        .iter()
-        .filter(|m| !is_embedding_model(m) && !is_decision_model_name(m))
-        .collect();
+    let chat: Vec<&String> = models.iter().filter(|m| is_chat_model_name(m)).collect();
     if chat.is_empty() {
         return None;
     }

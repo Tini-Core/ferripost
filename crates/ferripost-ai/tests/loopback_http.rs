@@ -106,7 +106,11 @@ data: {\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"cost\":0.002}}\
 /// Mid-stream cancellation aborts immediately with Cancelled.
 #[tokio::test]
 async fn sse_mid_stream_cancellation_aborts() {
-    let handler = Arc::new(|_req: &CapturedRequest| {
+    let handler = Arc::new(|req: &CapturedRequest| {
+        // Only the answer itself is slow.
+        if req.path == "/api/show" {
+            return ScriptedResponse::json(404, "{}");
+        }
         ScriptedResponse::sse(vec![
             (
                 "data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\n",
@@ -230,11 +234,67 @@ async fn reasoning_effort_400_retries_once_without() {
         .expect("complete");
     assert_eq!(result.text, "answer");
     let requests = captured.lock().unwrap_or_else(|e| e.into_inner());
+    let requests: Vec<_> = requests
+        .iter()
+        .filter(|request| request.path.ends_with("/chat/completions"))
+        .collect();
     assert_eq!(requests.len(), 2, "exactly one retry without the field");
     let first: serde_json::Value = serde_json::from_str(&requests[0].body).expect("json");
     let second: serde_json::Value = serde_json::from_str(&requests[1].body).expect("json");
     assert_eq!(first["reasoning_effort"], "none");
     assert!(second.get("reasoning_effort").is_none());
+}
+
+/// Ollama answers "none" for a model that always thinks with its longest
+/// thinking. Such a model is asked to think briefly, with room for it.
+#[tokio::test]
+async fn a_model_that_always_thinks_is_asked_to_keep_it_short() {
+    let handler = Arc::new(|req: &CapturedRequest| {
+        let body: serde_json::Value = serde_json::from_str(&req.body).expect("json");
+        if req.path == "/api/show" {
+            let levels = if body["model"] == "always" {
+                serde_json::json!(["low", "medium", "high", "xhigh"])
+            } else {
+                serde_json::json!([false, "low", "high"])
+            };
+            let details = serde_json::json!({ "thinking": { "values": levels } });
+            return ScriptedResponse::json(200, &details.to_string());
+        }
+        ScriptedResponse::json(
+            200,
+            "{\"choices\":[{\"message\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}",
+        )
+    });
+    let (base, captured) = spawn_server(handler).await;
+    let provider = ChatCompletionsProvider::new(
+        profile(&base, ProfilePreset::Custom, true),
+        None,
+        test_gate(),
+    )
+    .expect("provider");
+    for model in ["always", "always", "sometimes"] {
+        let mut req = LlmRequest::single(model, "sys", "user");
+        req.max_tokens = Some(500);
+        let context = ferripost_core::DispatchContext::plain(ferripost_core::TargetLocality::Local);
+        provider
+            .complete_request(&req, context, &CancellationToken::new())
+            .await
+            .expect("complete");
+    }
+    let requests = captured.lock().unwrap_or_else(|e| e.into_inner());
+    let sent = |path: &str| -> Vec<serde_json::Value> {
+        requests
+            .iter()
+            .filter(|request| request.path == path)
+            .map(|request| serde_json::from_str(&request.body).expect("json"))
+            .collect()
+    };
+    assert_eq!(sent("/api/show").len(), 2, "each model is looked up once");
+    let chats = sent("/v1/chat/completions");
+    assert_eq!(chats[1]["reasoning_effort"], "low");
+    assert_eq!(chats[1]["max_tokens"], 2_500);
+    assert_eq!(chats[2]["reasoning_effort"], "none");
+    assert_eq!(chats[2]["max_tokens"], 500);
 }
 
 /// A local model that only thinks is asked once more without thinking, also

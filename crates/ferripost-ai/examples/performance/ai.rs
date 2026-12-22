@@ -7,25 +7,15 @@
 use std::error::Error;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use ferripost_ai::embeddings::{Embedder, ModelFiles, SearchModel, TextKind};
-use ferripost_ai::providers::local_detect::detect_local_servers;
-use ferripost_ai::providers::registry::ProfileRegistry;
-use ferripost_ai::providers::{DispatchContext, LlmRequest, TargetLocality};
-use ferripost_ai::tasks::choose_missing_local_models;
-use ferripost_ai::triage::{TriageEngine, TriageOutcome, run_triage};
-use ferripost_core::{AppError, HybridSearchQuery, Lane, MemoryVault};
-use ferripost_db::repos::{get_setting, set_setting};
-use ferripost_db::{DbError, DbHandle};
+use ferripost_core::{AppError, HybridSearchQuery};
 use ferripost_search::{HybridSearchEngine, encode_vector, outline_place};
-use tokio_util::sync::CancellationToken;
 
-use crate::mailbox;
+use crate::{mailbox, models};
 
 const ROUNDS: usize = 15;
-const SORTED: i64 = 5;
 
 const TOPICS: &[&str] = &[
     "die Rechnung vom Januar",
@@ -85,16 +75,17 @@ fn texts() -> Vec<String> {
     texts
 }
 
-fn median(mut times: Vec<Duration>) -> Duration {
+pub fn median(mut times: Vec<Duration>) -> Duration {
     times.sort_unstable();
     times.get(times.len() / 2).copied().unwrap_or_default()
 }
 
-fn show(what: &str, value: impl std::fmt::Display) {
+pub fn show(what: &str, value: impl std::fmt::Display) {
     println!("{what:<52} {value}");
 }
 
-pub fn run(file: &Path, mails: usize, models: &Path) -> Result<(), Box<dyn Error>> {
+/// Without `search_files` only the language models are compared.
+pub fn run(file: &Path, mails: usize, search_files: Option<&Path>) -> Result<(), Box<dyn Error>> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -113,18 +104,20 @@ pub fn run(file: &Path, mails: usize, models: &Path) -> Result<(), Box<dyn Error
     println!();
     runtime.block_on(async {
         // One part can fail, for example without network. The other still runs.
-        if let Err(error) = search_model(&search, models).await {
-            println!("The search model could not be measured: {error}");
+        if let Some(files) = search_files {
+            if let Err(error) = search_model(&search, files).await {
+                println!("The search model could not be measured: {error}");
+            }
+            println!();
         }
-        println!();
-        if let Err(error) = language_model(&search).await {
-            println!("The language model could not be measured: {error}");
+        if let Err(error) = models::compare(&search).await {
+            println!("The language models could not be compared: {error}");
         }
         Ok(())
     })
 }
 
-struct Search(HybridSearchEngine);
+pub struct Search(HybridSearchEngine);
 
 impl Search {
     fn once(&self) -> Result<Duration, AppError> {
@@ -146,7 +139,7 @@ impl Search {
     }
 
     /// The median while `work` goes on.
-    async fn median_during<T>(
+    pub async fn median_during<T>(
         &self,
         work: impl Future<Output = T>,
     ) -> Result<(T, Duration), AppError> {
@@ -247,100 +240,10 @@ async fn search_model(search: &Search, models: &Path) -> Result<(), Box<dyn Erro
         .map(|question| outline_place(&stored, &question[..], 10))
         .max()
         .unwrap_or_default();
-    // The app compares the best 1,000 exactly, so 1% is enough up to 100,000.
+    // The app compares the best 4% exactly, and never fewer than 1,000.
     show(
         "the 10 best mails are among the quick comparison's",
         format!("best {:.1}%", 100.0 * worst as f64 / stored.len() as f64),
-    );
-    Ok(())
-}
-
-async fn language_model(search: &Search) -> Result<(), Box<dyn Error>> {
-    let db = Arc::new(DbHandle::open_in_memory()?);
-    mailbox::fill(&db, 2 * (SORTED as usize + 1))?;
-    let registry = ProfileRegistry::new(
-        Arc::clone(&db),
-        Arc::new(MemoryVault::default()),
-        Arc::new(AtomicBool::new(true)),
-    );
-    let cancel = CancellationToken::new();
-    choose_missing_local_models(&registry, &cancel).await?;
-    let Some(engine) = TriageEngine::resolve(&registry, None, Lane::Background)? else {
-        return Err("no local server with a model is running (start Ollama first)".into());
-    };
-    if let TriageEngine::Models {
-        text: Some(text), ..
-    } = &engine
-    {
-        show("language model", &text.model);
-        if let Err(error) = sort_mails(search, &db, &engine, 1).await {
-            println!("The language model could not be measured: {error}");
-            // The app shows no more than that; here the reason matters.
-            let request = LlmRequest::single(&text.model, "Answer briefly.", "Hello");
-            let client = registry.chat_client(&text.profile.id, &text.model)?;
-            let context = DispatchContext::plain(TargetLocality::Local);
-            match client.complete_request(&request, context, &cancel).await {
-                Ok(_) => println!("A simple question works."),
-                Err(error) => println!("The server says: {error}"),
-            }
-        }
-    }
-    println!();
-
-    let decision = detect_local_servers(&cancel)
-        .await
-        .into_iter()
-        .find_map(|server| server.decision_models.into_iter().next());
-    let Some(decision) = decision else {
-        println!("No decision model is installed, so sorting with one was not measured.");
-        return Ok(());
-    };
-    db.write_err::<_, DbError>(|tx| {
-        let profile = get_setting(tx, "ai.triageProfile")?.unwrap_or_default();
-        set_setting(tx, "ai.decisionProfile", &profile)?;
-        set_setting(tx, "ai.decisionModel", &decision)
-    })?;
-    show("with the decision model", &decision);
-    if let Some(engine) = TriageEngine::resolve(&registry, None, Lane::Background)?
-        && let Err(error) = sort_mails(search, &db, &engine, SORTED + 2).await
-    {
-        println!("Sorting with it could not be measured: {error}");
-    }
-    Ok(())
-}
-
-/// Sorts mails from the id `first` on, as the app does in the background.
-async fn sort_mails(
-    search: &Search,
-    db: &DbHandle,
-    engine: &TriageEngine,
-    first: i64,
-) -> Result<(), AppError> {
-    let cancel = &CancellationToken::new();
-    let sort = |id| async move {
-        let started = Instant::now();
-        match run_triage(db, engine, id, cancel).await? {
-            TriageOutcome::Done(_) => Ok(started.elapsed()),
-            TriageOutcome::Missing | TriageOutcome::NoModel => Err(AppError::Unavailable),
-        }
-    };
-    let loading = sort(first).await?;
-    show("  first mail, with loading", format!("{loading:.1?}"));
-    let (times, during) = search
-        .median_during(async {
-            let mut times = Vec::new();
-            for id in first + 1..=first + SORTED {
-                times.push(sort(id).await?);
-            }
-            Ok::<_, AppError>(times)
-        })
-        .await?;
-    let each = median(times?);
-    show("  sort one mail", format!("{each:.1?}"));
-    show("  search in the meantime", format!("{during:.1?}"));
-    show(
-        "  \"Scan for tasks\" with 1,000 mails, about",
-        format!("{:.0} minutes", each.as_secs_f64() * 1_000.0 / 60.0),
     );
     Ok(())
 }

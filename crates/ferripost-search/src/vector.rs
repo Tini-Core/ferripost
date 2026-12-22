@@ -59,8 +59,11 @@ const STORED_BYTES: usize = EMBEDDING_DIMENSIONS;
 const OUTLINE_BYTES: usize = EMBEDDING_DIMENSIONS / 2;
 /// Up to this many vectors are simply all compared.
 const FEW: usize = 1_000;
-/// The outlines pick so many mails, whose vectors are then compared exactly.
+/// The outlines pick at least so many mails, whose vectors are then compared
+/// exactly, and one in `PICKED_PART` of a larger mailbox. With the real model
+/// the best mails were among the best 1.6% of the outlines.
 const PICKED: usize = 1_000;
+const PICKED_PART: usize = 25;
 /// Rows that are read in one go.
 const LOAD_STEP: usize = 4_000;
 
@@ -285,9 +288,10 @@ impl Outlines {
             .zip(&self.rows)
             .map(|(outline, row)| (closeness(outline, &weights), *row))
             .collect();
-        if mails.len() > PICKED {
-            mails.select_nth_unstable_by(PICKED, |a, b| b.cmp(a));
-            mails.truncate(PICKED);
+        let picked = PICKED.max(mails.len() / PICKED_PART);
+        if mails.len() > picked {
+            mails.select_nth_unstable_by(picked, |a, b| b.cmp(a));
+            mails.truncate(picked);
         }
         Some(mails.into_iter().map(|(_, row)| row).collect())
     }
