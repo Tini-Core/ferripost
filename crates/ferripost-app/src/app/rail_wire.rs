@@ -26,7 +26,8 @@
 use ferripost_dav::calendar::{join_link, own_hosts};
 use std::time::Duration;
 
-use ferripost_core::AppEvent;
+use ferripost_core::i18n::{StringKey, t};
+use ferripost_core::{AppEvent, Language};
 use ferripost_db::DbError;
 use ferripost_db::repos;
 use gpui::{Context, Entity};
@@ -78,6 +79,28 @@ struct WaitingHit {
     subject: Option<String>,
     days_waiting: u32,
     nudged_today: bool,
+}
+
+/// Names the person of a draft, or its subject as long as there is none.
+fn draft_title(
+    language: Language,
+    reply: bool,
+    name: Option<&str>,
+    subject: Option<&str>,
+) -> String {
+    let text = |value: Option<&str>| {
+        let value = value.map(str::trim).filter(|value| !value.is_empty());
+        value.map(str::to_owned)
+    };
+    let to = if reply {
+        StringKey::RailReplyTo
+    } else {
+        StringKey::RailNewMailTo
+    };
+    text(name)
+        .map(|name| t(language, to).replace("{name}", &name))
+        .or_else(|| text(subject))
+        .unwrap_or_else(|| t(language, StringKey::FrameNewEmail).to_owned())
 }
 
 /// The first recipient address of a `to_json` column (JSON `[{name, address}]`).
@@ -341,13 +364,13 @@ impl Shell {
 
         // Drafts: the live buffer first, then the saved drafts (newest
         // first), skipping the live thread's saved copy.
+        let language = self.state.read(cx).language;
         let mut rail_drafts: Vec<RailDraft> = Vec::new();
         let mut draft_keys: Vec<String> = Vec::new();
         if let Some(key) = &live_key {
             rail_drafts.push(RailDraft {
-                name: recipient.filter(|to| !to.is_empty()).unwrap_or(subject),
+                title: draft_title(language, false, recipient.as_deref(), Some(&subject)),
                 excerpt: draft_excerpt_of(&live_text),
-                reply: false,
             });
             draft_keys.push(key.clone());
         }
@@ -356,15 +379,13 @@ impl Shell {
                 continue;
             }
             rail_drafts.push(RailDraft {
-                name: draft
-                    .display_name
-                    .clone()
-                    .filter(|name| !name.is_empty())
-                    .or_else(|| draft.subject.clone())
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or_else(|| "?".to_owned()),
+                title: draft_title(
+                    language,
+                    !draft.is_new_mail() || super::draft_store::answers(draft).is_some(),
+                    draft.display_name.as_deref(),
+                    draft.subject.as_deref(),
+                ),
                 excerpt: draft_excerpt_of(&draft.text),
-                reply: !draft.is_new_mail() || super::draft_store::answers(draft).is_some(),
             });
             draft_keys.push(draft.thread_key.clone());
         }
@@ -713,8 +734,18 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::voice_note;
+    use super::{draft_title, voice_note};
     use ferripost_ai::drafts::StyleProfile;
+    use ferripost_core::Language;
+
+    #[test]
+    fn a_draft_is_named_after_its_recipient_or_its_subject() {
+        let title = |reply, name, subject| draft_title(Language::En, reply, name, subject);
+        assert_eq!(title(false, Some("Anna"), Some("Plan")), "To Anna");
+        assert_eq!(title(true, Some("Anna"), Some("Plan")), "Reply to Anna");
+        assert_eq!(title(false, Some(" "), Some("Plan")), "Plan");
+        assert_eq!(title(false, None, None), "New email");
+    }
 
     #[test]
     fn voice_note_names_the_account_and_its_learned_style() {

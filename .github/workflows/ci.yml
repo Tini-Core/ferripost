@@ -43,3 +43,18 @@ jobs:
 
       - name: build
         run: cargo build --locked -p ferripost-app
+
+  proofs:
+    # Kani checks the sending rules in ferripost-core for every input.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: install Kani
+        run: |
+          cargo install --locked kani-verifier --version 0.68.0
+          cargo kani setup
+
+      - name: prove
+        run: cargo kani -p ferripost-core

@@ -80,10 +80,9 @@ impl FerrisStatus {
 /// One draft awaiting review in the rail.
 #[derive(Clone, Debug)]
 pub struct RailDraft {
-    pub name: String,
+    /// Whom it is for, or what it is about.
+    pub title: String,
     pub excerpt: String,
-    /// An answer, not a new mail.
-    pub reply: bool,
 }
 
 /// One open task in the rail.
@@ -329,11 +328,6 @@ impl FerrisRail {
         let env = &self.env;
         let review = self.on_review_draft.clone();
         let delete = self.on_delete_draft.clone();
-        let title = if draft.reply {
-            StringKey::RailReplyTo
-        } else {
-            StringKey::RailNewMailTo
-        };
         div()
             .mt(px(if index > 0 { 10. } else { 8. }))
             .when(index > 0, |el| {
@@ -352,7 +346,7 @@ impl FerrisRail {
                             .flex_1()
                             .min_w_0()
                             .text_color(rgb(p.text))
-                            .child(one_line(env.fmt(title, &[("name", &draft.name)]))),
+                            .child(one_line(draft.title.clone())),
                     )
                     .child(
                         div()

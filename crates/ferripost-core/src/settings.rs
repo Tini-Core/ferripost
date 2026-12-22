@@ -93,7 +93,7 @@ const MAX_SIGNATURE_UNITS: usize = 100_000;
 /// Bound for per-account AI style instructions in UTF-16 code units.
 const MAX_STYLE_INSTRUCTIONS_UNITS: usize = 20_000;
 
-/// All exact keys the renderer may reach: 43 writable + 11 readonly.
+/// All exact keys the renderer may reach: 42 writable + 11 readonly.
 /// Writable keys the organization can lock carry their domain `SettingsKey`.
 pub static SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor::writable("ui.showList", BOOL),
