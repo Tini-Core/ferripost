@@ -1,41 +1,32 @@
 //! The inline reply/reply-all/forward card.
 //!
 //! Embedded at the bottom of the message sheet: recipient row computed by
-//! [`compute_reply_recipients`], ⌘⇧A toggling Reply vs Reply-All, an editable
-//! subject toggle, [`FerrisBar`] (slot `reply:<threadKey>`), [`DictationStrip`],
-//! [`RichEditorView`], attachments and Send/Discard with the same guards as
-//! the compose sheet. Forward mode prefills subject and quoted body via
+//! [`compute_reply_recipients`], ⌘⇧A toggling Reply vs Reply-All and an
+//! editable subject toggle. The text, its tools and the way to a finished
+//! mail are shared with the new-mail sheet and live in [`super::mail_core`].
+//! Forward mode prefills subject and quoted body via
 //! [`forward_subject`]/[`forward_body`].
 
 use crate::chrome::sidebar::tooltip_for;
 use crate::one_line::one_line;
 use crate::text_edit::TextField;
 use crate::type_scale::TypeScale as _;
-use crate::ui_kit::ListenerAction as _;
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use ferripost_core::i18n::{StringKey, fmt};
 use gpui::{App, Context, Entity, FocusHandle, Window, actions, div, prelude::*, px, rgb};
 
-use super::attachments::{AttachmentSlots, OfferedFiles, OutgoingAttachment};
-use super::dictation_strip::{DictationState, DictationStrip};
-use super::encryption_toggle::EncryptionToggle;
-use super::ferris_bar::{FerrisBar, FerrisNoteStore, FerrisVariant, reply_note_slot};
-use super::outgoing::{
-    OutgoingDraft, SendBlocker, build_bodies, sanitize_outgoing_html, warning_text,
-};
+use super::ComposerEnv;
+use super::ferris_bar::{FerrisVariant, reply_note_slot};
+use super::mail_core::{self, Actions, Composer, ComposerEvent, Envelope, MailCore};
 use super::recipient_input::RecipientInput;
 use super::reply_logic::{
     ForwardMessage, ReplyMessage, ReplyRecipients, ReplyScope, compute_reply_recipients,
     forward_body, forward_subject,
 };
 use super::rich_document::RichDocument;
-use super::rich_editor::RichEditorView;
-use super::send_guard::{MailCheck, SendGuard};
-use super::send_state::{ComposerPhase, RestoredDraft};
-use super::signature_view::SignatureConfig;
-use super::{ComposerEnv, parts};
+use super::send_state::RestoredDraft;
 
 /// The card's mode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -54,21 +45,7 @@ impl ReplyMode {
     }
 }
 
-/// Events the card emits to its parent.
-#[derive(Clone, Debug, PartialEq)]
-pub enum ReplyCardEvent {
-    /// ⌘D or the Dictate button: start/stop dictating.
-    DictateRequested,
-    PickAttachments,
-    /// Files were dropped or pasted.
-    AttachFiles(OfferedFiles),
-    Send(Box<OutgoingDraft>),
-    Discard,
-    /// ⌘⇧A toggled Reply vs Reply-All.
-    ScopeChanged(ReplyMode),
-}
-
-impl gpui::EventEmitter<ReplyCardEvent> for ReplyComposerCard {}
+impl gpui::EventEmitter<ComposerEvent> for ReplyComposerCard {}
 
 actions!(
     ferripost,
@@ -77,14 +54,13 @@ actions!(
 
 /// The inline reply composer card.
 pub struct ReplyComposerCard {
-    env: ComposerEnv,
+    core: MailCore,
     focus: FocusHandle,
     mode: ReplyMode,
     thread_key: String,
     messages: Vec<ReplyMessage>,
     own_emails: Vec<String>,
     recipients: Option<ReplyRecipients>,
-    subject: String,
     subject_edited: bool,
     editing_subject: bool,
     to: Entity<RecipientInput>,
@@ -102,16 +78,46 @@ pub struct ReplyComposerCard {
     show_extras: bool,
     /// Removed recipient chips, restorable via `↺` (shared with the inputs).
     removed_chips: Rc<RefCell<Vec<String>>>,
-    encryption: Entity<EncryptionToggle>,
-    ferris_notes: Entity<FerrisNoteStore>,
-    ferris_bar: Entity<FerrisBar>,
-    dictation: Entity<DictationStrip>,
-    editor: Entity<RichEditorView>,
-    attachments: AttachmentSlots,
-    signature: Option<SignatureConfig>,
-    phase: ComposerPhase,
-    guard: SendGuard,
-    last_send_blocked: Option<SendBlocker>,
+}
+
+impl Composer for ReplyComposerCard {
+    fn core(&self) -> &MailCore {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut MailCore {
+        &mut self.core
+    }
+
+    fn envelope(&self, cx: &App) -> Envelope {
+        // The computed recipients with those added by hand.
+        let merged = |computed: &Entity<RecipientInput>, extra: &Entity<RecipientInput>| {
+            let mut all = computed.read(cx).all_addresses();
+            for address in extra.read(cx).all_addresses() {
+                if !all.iter().any(|known| known.eq_ignore_ascii_case(&address)) {
+                    all.push(address);
+                }
+            }
+            all
+        };
+        Envelope {
+            account_id: None,
+            from_addr: String::new(),
+            to: merged(&self.to, &self.extra_to),
+            cc: merged(&self.cc, &self.extra_cc),
+            bcc: self.bcc.read(cx).all_addresses(),
+            half_typed: self
+                .recipient_fields()
+                .iter()
+                .any(|field| field.read(cx).is_half_typed()),
+            thread_key: Some(self.thread_key.clone()),
+            reply_to_message_id: self.recipients.as_ref().map(|r| r.reply_to_message_id),
+        }
+    }
+
+    fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
 }
 
 impl ReplyComposerCard {
@@ -123,24 +129,6 @@ impl ReplyComposerCard {
         mode: ReplyMode,
         cx: &mut Context<Self>,
     ) -> Self {
-        let slot = reply_note_slot(thread_key);
-        let ferris_notes = FerrisNoteStore::shared(cx);
-        let editor = cx.new(|cx| {
-            let mut editor = RichEditorView::new(env, cx);
-            editor.set_placeholder(env.t(StringKey::ComposerReplyPlaceholder));
-            editor
-        });
-        let ferris_bar = cx.new(|cx| {
-            FerrisBar::new(
-                env,
-                ferris_notes.clone(),
-                &slot,
-                FerrisVariant::Reply,
-                editor.clone(),
-                cx,
-            )
-        });
-        let dictation = cx.new(|cx| DictationStrip::new(env, cx));
         let removed_chips: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
         let track = |removed: &Rc<RefCell<Vec<String>>>| {
             let removed = removed.clone();
@@ -159,13 +147,7 @@ impl ReplyComposerCard {
         let extra_to = cx.new(|cx| RecipientInput::new(env, cx));
         let extra_cc = cx.new(|cx| RecipientInput::new(env, cx));
         let bcc = cx.new(|cx| RecipientInput::new(env, cx));
-        let encryption =
-            cx.new(|cx| EncryptionToggle::new(env, EncryptionToggle::organizational_default(), cx));
         let recipients = compute_reply_recipients(&messages, &own_emails, mode.scope());
-        let subject = recipients
-            .as_ref()
-            .map(|r| r.subject.clone())
-            .unwrap_or_default();
         // ⌘⇧A toggles Reply vs Reply-All, ⌘↵ sends (port of the reply
         // composer shortcuts).
         cx.bind_keys([
@@ -173,14 +155,19 @@ impl ReplyComposerCard {
             gpui::KeyBinding::new("cmd-enter", ReplySend, None),
         ]);
         let mut card = Self {
-            env,
+            core: MailCore::new(
+                env,
+                reply_note_slot(thread_key),
+                FerrisVariant::Reply,
+                StringKey::ComposerReplyPlaceholder,
+                cx,
+            ),
             focus: cx.focus_handle(),
             mode,
             thread_key: thread_key.to_owned(),
             messages,
             own_emails,
             recipients,
-            subject,
             subject_edited: false,
             editing_subject: false,
             to,
@@ -193,51 +180,14 @@ impl ReplyComposerCard {
             width: 600.,
             show_extras: false,
             removed_chips,
-            encryption,
-            ferris_notes,
-            ferris_bar,
-            dictation,
-            editor,
-            attachments: AttachmentSlots::new(),
-            signature: None,
-            phase: ComposerPhase::Idle,
-            guard: SendGuard::default(),
-            last_send_blocked: None,
         };
+        card.reset_subject(cx);
         card.refill_recipients(cx);
         card
     }
 
-    pub fn focus_handle(&self) -> FocusHandle {
-        self.focus.clone()
-    }
-
     pub fn mode(&self) -> ReplyMode {
         self.mode
-    }
-
-    pub fn subject(&self) -> &str {
-        &self.subject
-    }
-
-    pub fn phase(&self) -> ComposerPhase {
-        self.phase
-    }
-
-    pub fn last_send_blocked(&self) -> Option<SendBlocker> {
-        self.last_send_blocked
-    }
-
-    pub fn editor(&self) -> Entity<RichEditorView> {
-        self.editor.clone()
-    }
-
-    pub fn ferris_bar(&self) -> Entity<FerrisBar> {
-        self.ferris_bar.clone()
-    }
-
-    pub fn dictation(&self) -> Entity<DictationStrip> {
-        self.dictation.clone()
     }
 
     pub fn recipient_input(&self, cc: bool) -> Entity<RecipientInput> {
@@ -259,10 +209,6 @@ impl ReplyComposerCard {
 
     pub fn bcc_input(&self) -> Entity<RecipientInput> {
         self.bcc.clone()
-    }
-
-    pub fn encryption(&self) -> Entity<EncryptionToggle> {
-        self.encryption.clone()
     }
 
     /// Whether the `+` extras drawer (Cc/Bcc) is open.
@@ -294,15 +240,6 @@ impl ReplyComposerCard {
         true
     }
 
-    pub fn attachments(&self) -> &[OutgoingAttachment] {
-        self.attachments.get(&reply_note_slot(&self.thread_key))
-    }
-
-    pub fn set_signature(&mut self, signature: Option<SignatureConfig>, cx: &mut Context<Self>) {
-        self.signature = signature;
-        cx.notify();
-    }
-
     /// Fills the recipient chips from the computed reply set.
     fn refill_recipients(&mut self, cx: &mut Context<Self>) {
         let recipients = self.recipients.clone();
@@ -312,22 +249,9 @@ impl ReplyComposerCard {
         let all = compute_reply_recipients(&self.messages, &self.own_emails, ReplyScope::All);
         let sender = compute_reply_recipients(&self.messages, &self.own_emails, ReplyScope::Sender);
         self.others = count(&all).saturating_sub(count(&sender));
-        self.to.update(cx, |input, cx| {
-            input.clear_chips(cx);
-            if let Some(recipients) = &recipients {
-                for address in &recipients.to {
-                    input.add_chip(address, cx);
-                }
-            }
-        });
-        self.cc.update(cx, |input, cx| {
-            input.clear_chips(cx);
-            if let Some(recipients) = &recipients {
-                for address in &recipients.cc {
-                    input.add_chip(address, cx);
-                }
-            }
-        });
+        let (to, cc) = recipients.map(|r| (r.to, r.cc)).unwrap_or_default();
+        self.to.update(cx, |field, cx| field.set_chips(&to, cx));
+        self.cc.update(cx, |field, cx| field.set_chips(&cc, cx));
     }
 
     /// ⌘⇧A toggles Reply vs Reply-All (M80): the recipient set is recomputed.
@@ -337,14 +261,12 @@ impl ReplyComposerCard {
             _ => ReplyMode::ReplyAll,
         };
         self.recompute(cx);
-        cx.emit(ReplyCardEvent::ScopeChanged(self.mode));
     }
 
     pub fn set_mode(&mut self, mode: ReplyMode, cx: &mut Context<Self>) {
         if self.mode != mode {
             self.mode = mode;
             self.recompute(cx);
-            cx.emit(ReplyCardEvent::ScopeChanged(mode));
         }
     }
 
@@ -352,11 +274,7 @@ impl ReplyComposerCard {
         self.recipients =
             compute_reply_recipients(&self.messages, &self.own_emails, self.mode.scope());
         if !self.subject_edited {
-            self.subject = self
-                .recipients
-                .as_ref()
-                .map(|r| r.subject.clone())
-                .unwrap_or_default();
+            self.reset_subject(cx);
         }
         self.refill_recipients(cx);
         cx.notify();
@@ -372,21 +290,21 @@ impl ReplyComposerCard {
     /// Leaves the subject field. An empty subject brings the default back.
     fn finish_subject(&mut self, cx: &mut Context<Self>) {
         self.editing_subject = false;
-        if self.subject.trim().is_empty() {
+        if self.core.subject.trim().is_empty() {
             self.reset_subject(cx);
         }
         cx.notify();
     }
 
     pub fn edit_subject(&mut self, subject: &str, cx: &mut Context<Self>) {
-        self.subject = subject.to_owned();
+        self.core.subject = subject.to_owned();
         self.subject_edited = true;
         cx.notify();
     }
 
     pub fn reset_subject(&mut self, cx: &mut Context<Self>) {
         self.subject_edited = false;
-        self.subject = self
+        self.core.subject = self
             .recipients
             .as_ref()
             .map(|r| r.subject.clone())
@@ -397,270 +315,83 @@ impl ReplyComposerCard {
     /// Forward mode: prefills the folded subject and the quoted body.
     pub fn set_forward(&mut self, message: &ForwardMessage, cx: &mut Context<Self>) {
         self.mode = ReplyMode::Forward;
-        self.subject = forward_subject(message.subject.as_deref());
+        self.core.subject = forward_subject(message.subject.as_deref());
         self.subject_edited = true;
-        let body = forward_body(message, self.env.language);
-        self.editor.update(cx, |editor, cx| {
+        let body = forward_body(message, self.core.env.language);
+        self.core.editor.update(cx, |editor, cx| {
             editor.set_document(RichDocument::from_plain_text(&body), cx);
         });
         cx.notify();
     }
 
-    pub fn add_attachments(
+    /// Puts a stored reply back. Without stored recipients the computed ones
+    /// stay.
+    pub(crate) fn restore(
         &mut self,
-        offered: Vec<OutgoingAttachment>,
+        stored: &RestoredDraft,
+        addressed: bool,
         cx: &mut Context<Self>,
-    ) -> Option<super::attachments::AddRejection> {
-        let slot = reply_note_slot(&self.thread_key);
-        let rejected = self.attachments.add(&slot, offered);
-        cx.notify();
-        rejected
-    }
-
-    fn remove_attachment(&mut self, key: &str, cx: &mut Context<Self>) {
-        let slot = reply_note_slot(&self.thread_key);
-        self.attachments.remove(&slot, key);
-        cx.notify();
-    }
-
-    /// What is in the card now.
-    pub(crate) fn snapshot(&self, cx: &App) -> RestoredDraft {
-        let document = self.editor.read(cx).document();
-        let (to, cc) = self.to_and_cc(cx);
-        RestoredDraft {
-            account_id: None,
-            to,
-            cc,
-            bcc: self.bcc.read(cx).all_addresses(),
-            subject: self.subject.clone(),
-            text_body: document.to_plain_text().to_owned(),
-            html_body: document.to_safe_html(),
-            encrypt: self.encryption.read(cx).encrypt(),
-            attachments: self.attachments().to_vec(),
+    ) {
+        if !addressed {
+            self.core.restore_text(stored, cx);
+            return;
         }
-    }
-
-    /// The computed recipients with those added by hand.
-    fn to_and_cc(&self, cx: &App) -> (Vec<String>, Vec<String>) {
-        let merged = |computed: &Entity<RecipientInput>, extra: &Entity<RecipientInput>| {
-            let mut all = computed.read(cx).all_addresses();
-            for address in extra.read(cx).all_addresses() {
-                if !all.iter().any(|known| known.eq_ignore_ascii_case(&address)) {
-                    all.push(address);
-                }
-            }
-            all
-        };
-        (
-            merged(&self.to, &self.extra_to),
-            merged(&self.cc, &self.extra_cc),
-        )
-    }
-
-    /// Puts recipients, subject and files of a stored reply back.
-    pub(crate) fn restore(&mut self, draft: &RestoredDraft, cx: &mut Context<Self>) {
-        if draft.subject != self.subject {
-            self.edit_subject(&draft.subject, cx);
+        self.core.restore(stored, cx);
+        if stored.subject != self.core.subject {
+            self.edit_subject(&stored.subject, cx);
         }
         for (field, addresses) in [
-            (&self.to, &draft.to),
-            (&self.cc, &draft.cc),
-            (&self.bcc, &draft.bcc),
+            (&self.to, &stored.to),
+            (&self.cc, &stored.cc),
+            (&self.bcc, &stored.bcc),
         ] {
-            field.update(cx, |field, cx| {
-                field.clear_chips(cx);
-                for address in addresses {
-                    field.add_chip(address, cx);
-                }
-            });
+            field.update(cx, |field, cx| field.set_chips(addresses, cx));
         }
-        let _ = self
-            .encryption
-            .update(cx, |toggle, cx| toggle.set_encrypt(draft.encrypt, cx));
-        self.add_attachments(draft.attachments.clone(), cx);
-    }
-
-    /// Checks the reply and hands it over as [`ReplyCardEvent::Send`], or
-    /// shows why it stays here.
-    pub fn send(&mut self, cx: &mut Context<Self>) {
-        if self.phase == ComposerPhase::Sending {
-            return;
-        }
-        let (to, cc) = self.to_and_cc(cx);
-        let bcc = self.bcc.read(cx).all_addresses();
-        let text = self.editor.read(cx).document().to_plain_text().to_owned();
-        let check = MailCheck {
-            addressed: !(to.is_empty() && cc.is_empty() && bcc.is_empty()),
-            half_typed: self
-                .recipient_fields()
-                .iter()
-                .any(|field| field.read(cx).is_half_typed()),
-            busy: self.dictation.read(cx).state() != DictationState::Idle
-                || self.ferris_bar.read(cx).is_busy(),
-            encryption_blocks: self.encryption.read(cx).blocks_send(),
-            subject: &self.subject,
-            text: &text,
-            has_files: !self.attachments().is_empty(),
-            note_unused: self.ferris_bar.read(cx).is_note_unused(cx),
-        };
-        let now = cx.background_executor().now();
-        if let Some(blocker) = self.guard.check(&check, now) {
-            self.block(blocker, cx);
-            return;
-        }
-        let typed_html = self.editor.read(cx).document().to_safe_html();
-        let (text_body, html_raw) = build_bodies(&text, &typed_html, self.signature.as_ref());
-        let html_body = match sanitize_outgoing_html(&html_raw) {
-            Ok(html) => html,
-            Err(_) => {
-                self.block(SendBlocker::SendFailed, cx);
-                return;
-            }
-        };
-        let (planned_security, encrypt) = {
-            let toggle = self.encryption.read(cx);
-            (toggle.planned_security(), toggle.encrypt())
-        };
-        let draft = OutgoingDraft {
-            account_id: None,
-            from_addr: String::new(),
-            to,
-            cc,
-            bcc,
-            subject: self.subject.clone(),
-            text_body,
-            html_body,
-            typed_text: text,
-            typed_html,
-            attachments: self.attachments().to_vec(),
-            planned_security,
-            encrypt,
-            thread_key: Some(self.thread_key.clone()),
-            reply_to_message_id: self.recipients.as_ref().map(|r| r.reply_to_message_id),
-        };
-        self.guard.reset();
-        self.last_send_blocked = None;
-        self.phase = ComposerPhase::Sending;
-        cx.emit(ReplyCardEvent::Send(Box::new(draft)));
-        cx.notify();
-    }
-
-    /// The shell stores the text once more before it closes the card, so that
-    /// it can be brought back.
-    pub fn discard(&mut self, cx: &mut Context<Self>) {
-        cx.emit(ReplyCardEvent::Discard);
-    }
-
-    pub(crate) fn set_idle(&mut self, cx: &mut Context<Self>) {
-        self.phase = ComposerPhase::Idle;
-        cx.notify();
-    }
-
-    /// Ends the note for Ferris that belongs to this reply.
-    pub(crate) fn forget_note(&self, cx: &mut Context<Self>) {
-        let slot = reply_note_slot(&self.thread_key);
-        self.ferris_notes.update(cx, |store, _| store.clear(&slot));
-    }
-
-    pub(crate) fn block(&mut self, blocker: SendBlocker, cx: &mut Context<Self>) {
-        if self.phase == ComposerPhase::Sending {
-            self.phase = ComposerPhase::Ready;
-        }
-        self.last_send_blocked = Some(blocker);
-        cx.notify();
     }
 }
 
 impl gpui::Render for ReplyComposerCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let env = self.env;
-        let p = env.palette();
+        let p = self.core.env.palette();
         let editor_height = (f32::from(window.viewport_size().height) * 0.24).clamp(140., 420.);
-        self.editor
+        self.core
+            .editor
             .update(cx, |editor, _| editor.set_min_height(editor_height));
-        let focused = self.editor.read(cx).focus_handle().is_focused(window);
-        let has_recipients = !self.recipient_addresses(cx).is_empty();
+        let actions = self.actions(cx);
         let card = cx.entity().downgrade();
-        let files = cx.entity().downgrade();
-        parts::takes_files(div(), move |offered, _, cx| {
-            let _ = files.update(cx, |_, cx| cx.emit(ReplyCardEvent::AttachFiles(offered)));
-        })
-        .debug_selector(|| "reply-card".into())
-        .track_focus(&self.focus)
-        .relative()
-        .flex_none()
-        .flex()
-        .flex_col()
-        .mt(px(14.))
-        .text_color(rgb(p.text))
-        .on_action(cx.listener(|this, _: &ToggleReplyScope, _, cx| {
-            this.toggle_scope(cx);
-        }))
-        .on_action(cx.listener(|this, _: &ReplySend, _, cx| this.send(cx)))
-        .on_action(cx.listener(|this, _: &ReplyDiscard, _, cx| this.discard(cx)))
-        .on_action(cx.listener(|this, _: &ToggleSubjectEdit, _, cx| {
-            this.toggle_subject_editing(cx);
-        }))
-        .child(crate::ui_kit::measure_width(move |width, cx| {
-            let _ = card.update(cx, |card, cx| {
-                if (card.width - width).abs() > 0.5 {
-                    card.width = width;
-                    cx.notify();
-                }
-            });
-        }))
-        .child(self.render_recipients(cx))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .border_b_1()
-                .border_color(rgb(if focused { p.accent } else { p.border }))
-                .when(has_recipients, |el| el.child(self.encryption.clone()))
-                .child(self.ferris_bar.clone())
-                .child(self.editor.clone())
-                .child(self.dictation.clone())
-                .children(self.render_notice(cx))
-                .when_some(self.signature.as_ref(), |el, signature| {
-                    el.child(parts::signature_block(env, signature))
-                })
-                .when(!self.attachments().is_empty(), |el| {
-                    let card = cx.entity();
-                    el.child(parts::attachment_list(
-                        env,
-                        self.attachments(),
-                        move |key, _, cx| {
-                            card.update(cx, |card, cx| card.remove_attachment(key, cx));
-                        },
-                    ))
-                })
-                .child(
-                    div()
-                        .relative()
-                        .child(self.render_actions(cx))
-                        .child(parts::drop_area(env)),
-                ),
-        )
+        mail_core::frame(cx)
+            .debug_selector(|| "reply-card".into())
+            .track_focus(&self.focus)
+            .relative()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .mt(px(14.))
+            .text_color(rgb(p.text))
+            .on_action(cx.listener(|this, _: &ToggleReplyScope, _, cx| {
+                this.toggle_scope(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ReplySend, _, cx| this.send(cx)))
+            .on_action(cx.listener(|this, _: &ReplyDiscard, _, cx| this.discard(cx)))
+            .on_action(cx.listener(|this, _: &ToggleSubjectEdit, _, cx| {
+                this.toggle_subject_editing(cx);
+            }))
+            .child(crate::ui_kit::measure_width(move |width, cx| {
+                let _ = card.update(cx, |card, cx| {
+                    if (card.width - width).abs() > 0.5 {
+                        card.width = width;
+                        cx.notify();
+                    }
+                });
+            }))
+            .child(self.render_recipients(cx))
+            .child(mail_core::body(self, actions, window, cx))
     }
 }
 
 impl ReplyComposerCard {
-    /// Everyone the reply goes to, without duplicates.
-    pub(crate) fn recipient_addresses(&self, cx: &App) -> Vec<String> {
-        [
-            &self.to,
-            &self.extra_to,
-            &self.cc,
-            &self.extra_cc,
-            &self.bcc,
-        ]
-        .iter()
-        .flat_map(|input| input.read(cx).all_addresses())
-        .collect()
-    }
-
     fn render_recipients(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let env = self.env;
+        let env = self.core.env;
         let look = env.look();
         let p = look.palette;
         let label = |text: &'static str| {
@@ -788,7 +519,7 @@ impl ReplyComposerCard {
 
     /// The switch between the sender only and everyone.
     fn render_scope_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = self.env.look();
+        let look = self.core.env.look();
         let p = look.palette;
         let all = self.mode == ReplyMode::ReplyAll;
         div()
@@ -810,7 +541,7 @@ impl ReplyComposerCard {
                 div()
                     .flex()
                     .gap(px(4.))
-                    .child(self.env.t(StringKey::ReplyAllToggle))
+                    .child(self.core.env.t(StringKey::ReplyAllToggle))
                     .child(
                         div()
                             .text_color(rgb(if all { p.accent } else { p.text3 }))
@@ -843,7 +574,7 @@ impl ReplyComposerCard {
 
     /// The subject line: a text that turns into a field when clicked.
     fn render_subject(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.env.palette();
+        let p = self.core.env.palette();
         let editing = self.editing_subject;
         div()
             .debug_selector(|| "reply-subject".into())
@@ -858,7 +589,7 @@ impl ReplyComposerCard {
                     .fs_xs()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text2))
-                    .child(self.env.t(StringKey::ReplySubjectLabel)),
+                    .child(self.core.env.t(StringKey::ReplySubjectLabel)),
             )
             .child(
                 div()
@@ -881,14 +612,14 @@ impl ReplyComposerCard {
                                         let key = event.keystroke.key.as_str();
                                         if matches!(key, "enter" | "escape") {
                                             this.finish_subject(cx);
-                                            window.focus(&this.editor.read(cx).focus_handle());
+                                            window.focus(&this.core.editor.read(cx).focus_handle());
                                             cx.stop_propagation();
                                         }
                                     },
                                 ))
                                 .child(TextField::bound(
                                     &self.subject_focus,
-                                    &self.subject,
+                                    &self.core.subject,
                                     p,
                                     cx,
                                     |card, text, cx| card.edit_subject(text, cx),
@@ -900,98 +631,36 @@ impl ReplyComposerCard {
                                     window.focus(&this.subject_focus);
                                 }))
                                 .tooltip(tooltip_for(
-                                    self.env.t(StringKey::ReplySubjectEdit).to_owned(),
+                                    self.core.env.t(StringKey::ReplySubjectEdit).to_owned(),
                                     None,
-                                    self.env.language,
+                                    self.core.env.language,
                                 ))
-                                .child(one_line(self.subject.clone()))
+                                .child(one_line(self.core.subject.clone()))
                         }
                     }),
             )
     }
 
-    fn render_notice(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let env = self.env;
-        let blocker = self.last_send_blocked?;
-        Some(
-            parts::notice_row(env, true)
-                .debug_selector(|| "send-warning".into())
-                .child(div().flex_1().child(warning_text(&env, blocker)))
-                .when(blocker.is_question(), |el| {
-                    el.child(parts::notice_action(
-                        env,
-                        "send-anyway",
-                        env.t(StringKey::ComposeSendAnyway),
-                        cx.listener_action(|card, cx| {
-                            card.guard.confirm();
-                            card.send(cx);
-                        }),
-                    ))
-                })
-                .child(parts::notice_action(
-                    env,
-                    "send-warning-dismiss",
-                    env.t(StringKey::ComposerDismiss),
-                    cx.listener_action(|card, _| {
-                        card.last_send_blocked = None;
-                        card.guard.reset();
-                    }),
-                ))
-                .into_any_element(),
-        )
-    }
-
-    fn render_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let env = self.env;
+    fn actions(&self, cx: &App) -> Actions {
+        let env = self.core.env;
         let recipients = self.recipient_addresses(cx).len();
-        let has_text = !self
-            .editor
-            .read(cx)
-            .document()
-            .to_plain_text()
-            .trim()
-            .is_empty();
-        let sending = self.phase == ComposerPhase::Sending;
-        let dictation = self.dictation.read(cx).state();
-        let send_label = if sending {
-            env.t(StringKey::ComposerSending).into()
-        } else if self.mode == ReplyMode::ReplyAll && recipients > 1 {
-            let count = recipients.to_string();
-            fmt(env.language, StringKey::SendToN, &[("n", count.as_str())]).into()
-        } else {
-            env.t(StringKey::ComposerSendReply).into()
-        };
-        let card = cx.entity();
-        parts::ActionRow {
-            env,
+        Actions {
             prefix: "reply",
-            send_label,
-            can_send: recipients > 0 && (has_text || !self.attachments().is_empty()),
-            listening: dictation == DictationState::Listening,
-            busy: sending
-                || dictation == DictationState::Transcribing
-                || self.ferris_bar.read(cx).is_busy(),
-            attach: true,
-            format_open: self.editor.read(cx).is_format_bar_visible(),
+            send_label: if self.mode == ReplyMode::ReplyAll && recipients > 1 {
+                let count = recipients.to_string();
+                fmt(env.language, StringKey::SendToN, &[("n", count.as_str())]).into()
+            } else {
+                env.t(StringKey::ComposerSendReply).into()
+            },
+            addressed: recipients > 0,
             note: None,
-            leave: Some(env.t(if has_text || !self.attachments().is_empty() {
+            leave: Some(if self.core.has_content(cx) {
                 StringKey::ComposerDiscard
             } else {
                 StringKey::ComposerClose
-            })),
+            }),
             width: self.width,
         }
-        .render(move |action, _, cx| {
-            card.update(cx, |card, cx| match action {
-                parts::ComposerAction::Send => card.send(cx),
-                parts::ComposerAction::Dictate => cx.emit(ReplyCardEvent::DictateRequested),
-                parts::ComposerAction::Attach => cx.emit(ReplyCardEvent::PickAttachments),
-                parts::ComposerAction::Format => card
-                    .editor
-                    .update(cx, |editor, cx| editor.toggle_format_bar(cx)),
-                parts::ComposerAction::Leave => card.discard(cx),
-            });
-        })
     }
 }
 
@@ -1049,7 +718,7 @@ mod tests {
             let events = Rc::new(RefCell::new(Vec::new()));
             let captured = events.clone();
             let _subscription = view.update(cx, |_, cx| {
-                cx.subscribe_self(move |_, event: &ReplyCardEvent, _| {
+                cx.subscribe_self(move |_, event: &ComposerEvent, _| {
                     captured.borrow_mut().push(event.clone());
                 })
             });
@@ -1088,14 +757,6 @@ mod tests {
                     "jonas@ferripost.example"
                 );
             });
-            {
-                let captured = events.borrow();
-                assert_eq!(
-                    captured.as_slice(),
-                    [ReplyCardEvent::ScopeChanged(ReplyMode::ReplyAll)]
-                );
-            }
-
             // The editable subject toggle overrides the default subject.
             view.update(cx, |card, cx| {
                 card.toggle_subject_editing(cx);
@@ -1119,7 +780,7 @@ mod tests {
                 let send = captured
                     .iter()
                     .find_map(|event| match event {
-                        ReplyCardEvent::Send(draft) => Some(draft),
+                        ComposerEvent::Send(draft) => Some(draft),
                         _ => None,
                     })
                     .expect("send event");

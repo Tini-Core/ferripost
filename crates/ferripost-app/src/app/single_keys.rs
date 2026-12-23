@@ -290,6 +290,7 @@ mod tests {
     #[gpui::test]
     fn letters_are_shortcuts_until_somebody_types(cx: &mut gpui::TestAppContext) {
         use crate::app::wiring_tests::{seed_mail, test_services, test_shell};
+        use crate::composer::Composer as _;
         let dir = tempfile::tempdir().expect("temp dir");
         let (services, _lock, db) = test_services(&dir).expect("services");
         seed_mail(&db).expect("seed");

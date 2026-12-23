@@ -14,7 +14,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use rusqlite::params;
 
 use super::wiring_tests::{seed_mail, test_services, test_shell};
-use crate::composer::{EncryptionToggle, RecipientField, RecipientInput};
+use crate::composer::{Composer as _, EncryptionToggle, RecipientField, RecipientInput};
 use crate::shell::Shell;
 
 const LENA: &str = "lena@example.invalid";

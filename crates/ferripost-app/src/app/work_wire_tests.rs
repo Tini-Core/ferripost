@@ -6,6 +6,7 @@ use rusqlite::params;
 use crate::chrome::command_bar::CmdAction;
 use crate::chrome::folder_tree::FolderRole;
 use crate::chrome::sidebar::SidebarEvent;
+use crate::composer::Composer as _;
 use crate::lists::inbox_list::InboxActionEvent;
 use crate::lists::tasks_list::TasksListEvent;
 use crate::lists::waiting_list::WaitingListEvent;

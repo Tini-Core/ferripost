@@ -5,7 +5,6 @@
 //! is a reference that is resolved when the mail is sent. The limits are
 //! 20 files and 18 MiB per mail.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use ferripost_macos::file_picker::read_bounded_attachments;
@@ -15,8 +14,7 @@ pub const MAX_OUTGOING_ATTACHMENTS: usize = 20;
 /// Total size cap for one outgoing mail (raw bytes, before any encoding).
 pub const MAX_OUTGOING_ATTACHMENT_BYTES: u64 = 18 * 1024 * 1024;
 
-/// Session slot for the new-message composer ("new"); replies use their
-/// thread key (`reply:<threadKey>`).
+/// Where the draft of the new mail lies. Replies use their thread key.
 pub const NEW_MESSAGE_SLOT: &str = "new";
 
 /// Where the content of an outgoing attachment comes from.
@@ -186,48 +184,6 @@ pub fn fit_attachments(
     }
 }
 
-/// Session store: attachments survive switching threads/views, not a
-/// restart. One slot per composer (`new`, `reply:<threadKey>`, …).
-#[derive(Default)]
-pub struct AttachmentSlots {
-    by_slot: HashMap<String, Vec<OutgoingAttachment>>,
-}
-
-impl AttachmentSlots {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn get(&self, slot: &str) -> &[OutgoingAttachment] {
-        self.by_slot.get(slot).map(Vec::as_slice).unwrap_or(&[])
-    }
-
-    pub fn set(&mut self, slot: &str, list: Vec<OutgoingAttachment>) {
-        self.by_slot.insert(slot.to_owned(), list);
-    }
-
-    /// Adds offered files under the caps; returns the rejection reason when
-    /// some did not fit.
-    pub fn add(&mut self, slot: &str, offered: Vec<OutgoingAttachment>) -> Option<AddRejection> {
-        let existing = self.get(slot).to_vec();
-        let result = fit_attachments(&existing, offered);
-        let mut list = existing;
-        list.extend(result.accepted);
-        self.set(slot, list);
-        result.rejected
-    }
-
-    pub fn remove(&mut self, slot: &str, key: &str) {
-        if let Some(list) = self.by_slot.get_mut(slot) {
-            list.retain(|a| a.key != key);
-        }
-    }
-
-    pub fn clear(&mut self, slot: &str) {
-        self.by_slot.remove(slot);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,16 +269,6 @@ mod tests {
         let result = fit_attachments(&existing, vec![file("new", 2)]);
         assert!(result.accepted.is_empty());
         assert_eq!(result.rejected, Some(AddRejection::TooLarge));
-    }
-
-    #[test]
-    fn slots_keep_the_files_of_each_mail() {
-        let mut slots = AttachmentSlots::new();
-        let big = file("big", MAX_OUTGOING_ATTACHMENT_BYTES);
-        assert_eq!(slots.add(NEW_MESSAGE_SLOT, vec![big]), None);
-        assert_eq!(slots.get(NEW_MESSAGE_SLOT).len(), 1);
-        slots.remove(NEW_MESSAGE_SLOT, "big");
-        assert!(slots.get(NEW_MESSAGE_SLOT).is_empty());
     }
 
     #[test]

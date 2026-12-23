@@ -9,6 +9,7 @@ pub mod dictation_strip;
 pub mod encryption_toggle;
 pub mod ferris_bar;
 pub mod from_picker;
+pub mod mail_core;
 pub mod outgoing;
 pub mod parts;
 pub mod recipient_input;
@@ -24,13 +25,14 @@ pub mod spell;
 
 #[cfg(test)]
 mod compose_sheet_tests;
+#[cfg(test)]
+mod mail_core_tests;
 
 pub use attachments::{
-    AddRejection, AttachProblem, AttachmentSlots, AttachmentSource, FitResult,
-    MAX_OUTGOING_ATTACHMENT_BYTES, MAX_OUTGOING_ATTACHMENTS, NEW_MESSAGE_SLOT, OfferedFiles,
-    OutgoingAttachment, read_offered,
+    AddRejection, AttachProblem, AttachmentSource, FitResult, MAX_OUTGOING_ATTACHMENT_BYTES,
+    MAX_OUTGOING_ATTACHMENTS, NEW_MESSAGE_SLOT, OfferedFiles, OutgoingAttachment, read_offered,
 };
-pub use compose_sheet::{ComposeSheet, ComposeSheetEvent, RecipientField};
+pub use compose_sheet::{ComposeSheet, RecipientField};
 pub use dictation_strip::{
     DictationAudio, DictationEvent, DictationState, DictationStrip, TranscriptSkeleton,
     append_transcription, estimate_transcript_skeleton,
@@ -46,6 +48,7 @@ pub use ferris_bar::{
 pub use from_picker::{
     AccountSummary, AutoSwitchPlan, FROM_AUTOPILOT_NOTE_MS, FromAccountPicker, plan_auto_switch,
 };
+pub use mail_core::{Composer, ComposerEvent, Envelope, MailCore};
 pub use outgoing::{
     OutgoingDraft, SendBlocker, build_bodies, sanitize_outgoing_html, warning_text,
 };
@@ -53,7 +56,7 @@ pub use recipient_input::{
     AddressQuality, RecipientChip, RecipientInput, classify_address, is_chippable_address,
     is_doubtful_address, parse_addresses,
 };
-pub use reply_card::{ReplyCardEvent, ReplyComposerCard, ReplyMode};
+pub use reply_card::{ReplyComposerCard, ReplyMode};
 pub use reply_logic::{
     ForwardMessage, ReplyMessage, ReplyRecipients, ReplyScope, compute_reply_recipients,
     drop_recipients, forward_body, forward_subject, html_to_plain_text, merge_recipient_fields,

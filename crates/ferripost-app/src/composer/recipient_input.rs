@@ -315,6 +315,14 @@ impl RecipientInput {
         cx.notify();
     }
 
+    /// Replaces the chips and what was typed.
+    pub fn set_chips(&mut self, addresses: &[String], cx: &mut Context<Self>) {
+        self.clear_chips(cx);
+        for address in addresses {
+            self.add_chip(address, cx);
+        }
+    }
+
     /// Backspace on empty input removes the last chip.
     pub fn backspace(&mut self, cx: &mut Context<Self>) {
         if self.text.is_empty() && !self.chips.is_empty() {

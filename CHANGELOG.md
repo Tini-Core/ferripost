@@ -38,6 +38,7 @@
 - Every saved change is on the disk before Ferripost reports it as saved, also after a power cut (`synchronous=FULL` with `fullfsync`).
 - The windows, dialogs, settings and welcome steps follow Noctua in layout, wording and keyboard shortcuts, in all five themes.
 - Ferripost says so when a changed setting could not be saved. A calendar account keeps its password until it is really removed.
+- A reply also shows it in the card when a file is too large or one too many, and "Send to" counts nobody twice.
 - A waiting mail that can no longer be read comes back as a draft with a notice, and never goes out.
 - AI servers without encryption are only allowed on this device. The check for updates is off until you turn it on.
 - Ferris is redrawn with more pixels and stays sharp at every size. The app icon shows the new Ferris in an open envelope on petrol.

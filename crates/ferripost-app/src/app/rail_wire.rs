@@ -36,7 +36,7 @@ use crate::calendar_ui::{CalendarInstance, RailAgenda};
 use crate::chrome::pane_frame::PaneId;
 use crate::chrome::swap_to_done;
 use crate::chrome::toast::{Toast, ToastAction};
-use crate::composer::ComposerPhase;
+use crate::composer::{Composer as _, ComposerPhase};
 use crate::lists::WaitingRow;
 use crate::reader::{
     FerrisPose, FerrisRailData, FerrisStatus, RailDraft, RailTask, RailWaiting, rail_ferris_pose,

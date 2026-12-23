@@ -4,15 +4,15 @@
 use ferripost_core::AppError;
 use ferripost_core::i18n::{StringKey, t};
 use ferripost_db::repos;
-use gpui::Context;
+use gpui::{Context, Entity};
 
 use super::draft_store;
 use super::ferris_writes::Desk;
 use super::sending::SendDesk;
 use crate::chrome::{Toast, ToastAction, ToastCommand, ToastKind};
 use crate::composer::{
-    AddRejection, AttachProblem, ComposeSheetEvent, ComposerPhase, NEW_MESSAGE_SLOT, OfferedFiles,
-    RecipientField, RestoredDraft, read_offered,
+    AddRejection, AttachProblem, Composer, ComposerEvent, ComposerPhase, NEW_MESSAGE_SLOT,
+    OfferedFiles, RecipientField, RestoredDraft, read_offered,
 };
 use crate::shell::{Shell, ShellView};
 
@@ -30,22 +30,8 @@ impl Shell {
             shell.schedule_draft_save(cx)
         })
         .detach();
-        cx.subscribe(&self.compose_sheet, |shell, sheet, event, cx| match event {
-            ComposeSheetEvent::PickAttachments => match shell.pick_compose_attachments(cx) {
-                Ok(_) | Err(AppError::Cancelled) => {}
-                Err(_) => shell.toast_key(StringKey::ComposeAttachFailed, cx),
-            },
-            ComposeSheetEvent::AttachFiles(files) => {
-                let existing = sheet.read(cx).attachments().to_vec();
-                let files = shell.read_files(&existing, files.clone(), cx);
-                sheet.update(cx, |sheet, cx| sheet.add_attachments(files, cx));
-            }
-            ComposeSheetEvent::Send(draft) => {
-                shell.send_draft(SendDesk::Sheet(sheet), (**draft).clone(), cx)
-            }
-            ComposeSheetEvent::Discard => shell.discard_draft(NEW_MESSAGE_SLOT, cx),
-            ComposeSheetEvent::Ferris(event) => shell.handle_ferris_bar(Desk::NewMail, event, cx),
-            ComposeSheetEvent::DictateRequested => shell.dictate_mail(cx),
+        cx.subscribe(&self.compose_sheet, |shell, sheet, event, cx| {
+            shell.handle_composer(sheet, Desk::NewMail, NEW_MESSAGE_SLOT, event, cx);
         })
         .detach();
         for field in [RecipientField::To, RecipientField::Cc, RecipientField::Bcc] {
@@ -54,6 +40,39 @@ impl Shell {
                 .detach();
         }
         self.connect_new_mail_recipients(cx);
+    }
+
+    /// Does what a composer asks for. `key` is where its draft lies.
+    pub(crate) fn handle_composer<C: Composer>(
+        &mut self,
+        composer: Entity<C>,
+        desk: Desk,
+        key: &str,
+        event: &ComposerEvent,
+        cx: &mut Context<Self>,
+    ) where
+        SendDesk: From<Entity<C>>,
+    {
+        match event {
+            ComposerEvent::PickAttachments => {
+                match self.pick_attachments(composer.read(cx).attachments()) {
+                    Ok(files) => {
+                        composer.update(cx, |composer, cx| composer.add_attachments(files, cx));
+                    }
+                    Err(AppError::Cancelled) => {}
+                    Err(_) => self.toast_key(StringKey::ComposeAttachFailed, cx),
+                }
+            }
+            ComposerEvent::AttachFiles(files) => {
+                let existing = composer.read(cx).attachments().to_vec();
+                let files = self.read_files(&existing, files.clone(), cx);
+                composer.update(cx, |composer, cx| composer.add_attachments(files, cx));
+            }
+            ComposerEvent::Send(draft) => self.send_draft(composer.into(), (**draft).clone(), cx),
+            ComposerEvent::Discard => self.discard_draft(key, cx),
+            ComposerEvent::Ferris(event) => self.handle_ferris_bar(desk, event, cx),
+            ComposerEvent::DictateRequested => self.dictate_mail(cx),
+        }
     }
 
     pub(crate) fn new_compose(&mut self, cx: &mut Context<Self>) {
@@ -283,7 +302,7 @@ impl Shell {
             if let Some(card) = self.email_sheet.read(cx).reply_card() {
                 card.update(cx, |card, cx| {
                     card.forget_note(cx);
-                    card.set_idle(cx);
+                    card.set_phase(ComposerPhase::Idle, cx);
                 });
             }
             self.close_inline_reply(false, cx);
@@ -464,21 +483,6 @@ impl Shell {
         cx.notify();
     }
 
-    /// Picks attachments through the bounded platform picker into the
-    /// compose sheet. P2 #16: bytes stay IN MEMORY (`AttachmentSource::InMemory`)
-    /// — the old world-readable `temp_dir()/ferripost-attach-<pid>` spooling is
-    /// gone. Returns how many were added.
-    pub(crate) fn pick_compose_attachments(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Result<usize, AppError> {
-        let offered = self.pick_attachments(self.compose_sheet.read(cx).attachments())?;
-        let added = offered.len();
-        self.compose_sheet
-            .update(cx, |sheet, cx| sheet.add_attachments(offered, cx));
-        Ok(added)
-    }
-
     /// Reads files that were dropped or pasted and says which don't fit.
     pub(crate) fn read_files(
         &mut self,
@@ -498,7 +502,8 @@ impl Shell {
         files
     }
 
-    /// Asks for files to add to the `existing` ones.
+    /// Asks for files to add to the `existing` ones. Their content is kept in
+    /// memory only.
     pub(crate) fn pick_attachments(
         &self,
         existing: &[crate::composer::OutgoingAttachment],
