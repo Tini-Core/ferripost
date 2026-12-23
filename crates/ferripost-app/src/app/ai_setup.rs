@@ -116,7 +116,7 @@ pub(super) fn apply_task_assignment(
     db.write(|tx| match &writes {
         TaskWrites::Set(pairs) => {
             for (k, v) in pairs {
-                repos::set_setting(tx, k, v).map_err(ferripost_db::DbError::into_rusqlite)?;
+                repos::set_setting(tx, k, v)?;
             }
             Ok(())
         }
@@ -204,7 +204,7 @@ pub(super) fn commit_ai(
     let result = choice_writes(wizard, registry, &mut created).and_then(|writes| {
         db.write(|tx| {
             for (key, value) in &writes {
-                repos::set_setting(tx, key, value).map_err(ferripost_db::DbError::into_rusqlite)?;
+                repos::set_setting(tx, key, value)?;
             }
             Ok(())
         })
@@ -486,9 +486,7 @@ mod commit_tests {
     }
 
     fn setting(db: &DbHandle, key: &str) -> Option<String> {
-        db.read(|conn| repos::get_setting(conn, key).map_err(ferripost_db::DbError::into_rusqlite))
-            .ok()
-            .flatten()
+        db.read(|conn| repos::get_setting(conn, key)).ok().flatten()
     }
 
     #[gpui::test]
@@ -701,22 +699,22 @@ mod integration {
         let (_, _, db) = test_services(&dir).expect("test services");
         let (id, folder, message) = seed_mail(&db).expect("seed mailbox");
         db.write(|tx| {
-            tx.execute(
+            Ok(tx.execute(
                 "INSERT INTO message_bodies(message_id,text_plain) VALUES(?1,?2)",
                 rusqlite::params![message, "Hallo Example, wie geht es dir heute? Viele Grüße"],
-            )
+            )?)
         })
         .expect("seed body");
         assert_eq!(train_account_style(&db, id), None);
         db.write(|tx| {
-            tx.execute(
+            Ok(tx.execute(
                 "UPDATE folders SET special_use='\\Sent' WHERE id=?1",
                 [folder],
-            )
+            )?)
         })
         .expect("mark as sent");
         assert_eq!(train_account_style(&db, id), Some(1));
-        db.write(|tx| tx.execute("UPDATE accounts SET ai_enabled=0 WHERE id=?1", [id]))
+        db.write(|tx| Ok(tx.execute("UPDATE accounts SET ai_enabled=0 WHERE id=?1", [id])?))
             .expect("disable AI");
         assert_eq!(train_account_style(&db, id), None);
     }

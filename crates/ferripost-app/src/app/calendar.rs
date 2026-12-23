@@ -8,11 +8,11 @@ use chrono::{Local, NaiveDate};
 use ferripost_core::AppError;
 use ferripost_core::i18n::StringKey;
 use ferripost_dav::calendar::{self as dav, EditScope};
+use ferripost_db::DbError;
 use gpui::{App, Context};
 use rusqlite::params;
 
 use super::calendar_instances;
-use super::services::dav_sq;
 
 /// Generates a calendar object UID from OS randomness.
 pub(super) fn new_uid() -> Result<String, AppError> {
@@ -30,9 +30,9 @@ pub(super) fn new_uid() -> Result<String, AppError> {
 /// `YYYY-MM-DDTHH:MM:SS` in the local zone.
 pub(super) fn form_patch(
     form: &cal::EventForm,
-) -> rusqlite::Result<ferripost_dav::calendar::EventPatch> {
+) -> Result<ferripost_dav::calendar::EventPatch, DbError> {
     if cal::validate_form(form).is_some() {
-        return Err(rusqlite::Error::InvalidQuery);
+        return Err(DbError::InvalidInput("event form"));
     }
     let format = |date: NaiveDate, time: &str, all_day: bool| {
         if all_day {
@@ -48,7 +48,7 @@ pub(super) fn form_patch(
             if form.all_day {
                 form.end_date
                     .succ_opt()
-                    .ok_or(rusqlite::Error::InvalidQuery)?
+                    .ok_or(DbError::InvalidInput("end date"))?
             } else {
                 form.end_date
             },
@@ -160,8 +160,8 @@ pub(super) fn edit_patch(
     rid: Option<&str>,
     scope: EditScope,
     form: &cal::EventForm,
-) -> rusqlite::Result<dav::EventPatch> {
-    let original = existing_form(object, rid).ok_or(rusqlite::Error::InvalidQuery)?;
+) -> Result<dav::EventPatch, DbError> {
+    let original = existing_form(object, rid).ok_or(DbError::InvalidInput("stored event"))?;
     let mut form = form.clone();
     let times = |form: &cal::EventForm| {
         (
@@ -261,13 +261,13 @@ impl Shell {
     ) {
         let db = self.services.db().clone();
         let result = db.write(|tx| {
-            tx.execute(
+            Ok(tx.execute(
                 "UPDATE calendars SET visible = ?1 WHERE id = ?2",
                 params![visible as i64, calendar_id],
-            )
+            )?)
         });
         if result.is_err() {
-            self.read_failed(cx);
+            self.save_failed(cx);
         }
     }
 
@@ -281,13 +281,13 @@ impl Shell {
     ) {
         let db = self.services.db().clone();
         let result = db.write(|tx| {
-            tx.execute(
+            Ok(tx.execute(
                 "UPDATE calendars SET color = ?1 WHERE id = ?2",
                 params![color, calendar_id],
-            )
+            )?)
         });
         if result.is_err() {
-            self.read_failed(cx);
+            self.save_failed(cx);
         }
     }
 
@@ -353,13 +353,13 @@ impl Shell {
     /// Delete every Declined-list entry (the "Empty list" action).
     pub(crate) fn empty_declined(&mut self, cx: &mut Context<Self>) {
         let db = self.services.db().clone();
-        let result = db.write(|tx| tx.execute("DELETE FROM cal_declined", []).map(|_| ()));
+        let result = db.write(|tx| Ok(tx.execute("DELETE FROM cal_declined", []).map(|_| ())?));
         match result {
             Ok(_) => {
                 self.load_declined(cx);
                 self.sync_calendar_state(cx);
             }
-            Err(_) => self.read_failed(cx),
+            Err(_) => self.save_failed(cx),
         }
     }
 
@@ -684,19 +684,18 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let result = self.services.db().read(|conn| {
-            let object = ferripost_dav::calendar::repo::get_object(conn, instance.object_id)
-                .map_err(dav_sq)?
-                .ok_or(rusqlite::Error::InvalidQuery)?;
+            let object = ferripost_dav::calendar::repo::get_object(conn, instance.object_id)?
+                .ok_or(DbError::NotFound("event"))?;
             let form = existing_form(&object, instance.recurrence_id.as_deref())
-                .ok_or(rusqlite::Error::InvalidQuery)?;
+                .ok_or(DbError::InvalidInput("stored event"))?;
             let (attendees, organizer) =
                 existing_attendees(&object, instance.recurrence_id.as_deref());
             // An event without an organizer is the user's own.
             let organizer_is_me = match &organizer {
                 None => true,
-                Some(organizer) => ferripost_dav::itip::my_addresses(conn)
-                    .map_err(dav_sq)?
-                    .contains(&organizer.email),
+                Some(organizer) => {
+                    ferripost_dav::itip::my_addresses(conn)?.contains(&organizer.email)
+                }
             };
             Ok((form, attendees, organizer, organizer_is_me))
         });
@@ -783,9 +782,10 @@ impl Shell {
     /// Opens the editor for a meeting with the people of a mail thread.
     /// Nothing is saved or sent until the user saves.
     pub(crate) fn open_meeting_from_thread(&mut self, thread_key: &str, cx: &mut Context<Self>) {
-        let draft = self.services.db().read(|conn| {
-            ferripost_dav::itip::meeting_from_thread(conn, thread_key).map_err(dav_sq)
-        });
+        let draft = self
+            .services
+            .db()
+            .read(|conn| Ok(ferripost_dav::itip::meeting_from_thread(conn, thread_key)?));
         let Ok(draft) = draft else {
             self.read_failed(cx);
             return;
@@ -921,12 +921,12 @@ impl Shell {
         let with_declined = state.show_declined;
         let read = cx.background_executor().spawn(async move {
             db.read(|conn| {
-                calendar_instances::in_ranges(
+                Ok(calendar_instances::in_ranges(
                     conn,
                     (start, end),
                     (today, after_tomorrow),
                     with_declined,
-                )
+                )?)
             })
         });
         self.calendar_task = Some(cx.spawn(async move |shell, cx| {

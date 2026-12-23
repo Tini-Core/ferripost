@@ -79,10 +79,10 @@ impl Desk {
                         'localhost',993,'localhost',465,0)",
                 [],
             )?;
-            tx.execute_batch(
+            Ok(tx.execute_batch(
                 "INSERT INTO folders(id,account_id,path,special_use)
                  VALUES(1,1,'INBOX','\\Inbox'),(2,1,'Sent','\\Sent');",
-            )
+            )?)
         })
         .expect("account");
         Self {
@@ -256,11 +256,11 @@ async fn free_times_are_offered_only_when_wanted_and_allowed() {
     );
     desk.db
         .write(|tx| {
-            tx.execute(
+            Ok(tx.execute(
                 "INSERT INTO cal_accounts(id,name,server_url,home_url,username,created_at)
                  VALUES(1,'C','https://dav.example.invalid/','/','u',0)",
                 [],
-            )
+            )?)
         })
         .expect("calendar");
     assert!(
@@ -292,10 +292,10 @@ async fn a_configured_signature_is_never_written_twice() {
     );
     desk.db
         .write(|tx| {
-            tx.execute(
+            Ok(tx.execute(
                 "UPDATE accounts SET signature = 'Mia Muster\nMuster GmbH'",
                 [],
-            )
+            )?)
         })
         .expect("signature");
     let written = desk

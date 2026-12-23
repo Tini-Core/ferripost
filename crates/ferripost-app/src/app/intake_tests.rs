@@ -23,7 +23,7 @@ Content-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQ=\r\n\
 fn text<T: rusqlite::types::FromSql>(services: &LiveAppServices, sql: &str, id: i64) -> T {
     services
         .db()
-        .read(|conn| conn.query_row(sql, [id], |row| row.get(0)))
+        .read(|conn| Ok(conn.query_row(sql, [id], |row| row.get(0))?))
         .expect("query")
 }
 
@@ -62,7 +62,7 @@ fn a_fetched_mail_is_stored_with_text_headers_and_attachments() {
     assert!(
         services
             .db()
-            .read(|conn| has_inline_images(conn, id))
+            .read(|conn| Ok(has_inline_images(conn, id)?))
             .expect("read")
     );
 }

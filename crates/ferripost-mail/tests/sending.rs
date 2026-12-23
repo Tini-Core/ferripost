@@ -223,11 +223,11 @@ fn open(path: &Path) -> Arc<DbHandle> {
 fn seed(path: &Path) -> Arc<DbHandle> {
     let db = open(path);
     db.write(|tx| {
-        tx.execute(
+        Ok(tx.execute(
             "INSERT INTO accounts(id,account_name,email,provider,credential_type,imap_host,imap_port,smtp_host,smtp_port,created_at)
              VALUES(?1,'t','t@example.invalid','imap','password','127.0.0.1',993,'127.0.0.1',465,0)",
             [ACCOUNT],
-        )
+        )?)
     })
     .expect("account");
     db
@@ -421,7 +421,7 @@ async fn killing_the_process_loses_nothing_and_sends_nothing_twice() {
         let stored: u64 = draft.map_or(0, |draft| draft.text.parse().expect("whole"));
         assert!(stored >= last_draft, "{stored} after {last_draft}");
         let sound: String = db
-            .read(|c| c.query_row("PRAGMA integrity_check", [], |row| row.get(0)))
+            .read(|c| Ok(c.query_row("PRAGMA integrity_check", [], |row| row.get(0))?))
             .expect("check");
         assert_eq!(sound, "ok");
     }

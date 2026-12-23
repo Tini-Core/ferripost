@@ -137,13 +137,14 @@ fn stored_attachment(
             // The name makes sure that the number still means the same file.
             let path: Option<String> = db
                 .read(|conn| {
-                    conn.query_row(
-                        "SELECT local_path FROM attachments
+                    Ok(conn
+                        .query_row(
+                            "SELECT local_path FROM attachments
                          WHERE id = ?1 AND coalesce(filename, ?2) = ?2",
-                        rusqlite::params![attachment_id, attachment.filename],
-                        |row| row.get(0),
-                    )
-                    .optional()
+                            rusqlite::params![attachment_id, attachment.filename],
+                            |row| row.get(0),
+                        )
+                        .optional()?)
                 })
                 .ok()
                 .flatten()
@@ -330,21 +331,16 @@ impl Shell {
         let services = self.services.clone();
         let queued = services.db().write(|tx| {
             thread_headers(tx, &mut payload)?;
-            let setting =
-                repos::get_setting(tx, "compose.undoSeconds").map_err(DbError::into_rusqlite)?;
+            let setting = repos::get_setting(tx, "compose.undoSeconds")?;
             let undo = undo_window(setting.as_deref());
-            let queued = services
-                .outbox
-                .enqueue(tx, account_id, &payload, undo)
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let queued = services.outbox.enqueue(tx, account_id, &payload, undo)?;
             // The outbox has it all now, in the same transaction.
             let answered = answered_thread(tx, &payload)?;
             if let Some(draft) = payload.draft.as_ref().filter(|draft| !draft.follow_up) {
                 let key = draft.thread_key.as_deref();
-                repos::delete_draft(tx, key.unwrap_or(NEW_MESSAGE_SLOT))
-                    .map_err(DbError::into_rusqlite)?;
+                repos::delete_draft(tx, key.unwrap_or(NEW_MESSAGE_SLOT))?;
             }
-            also(tx).map_err(DbError::into_rusqlite)?;
+            also(tx)?;
             Ok((queued, answered))
         });
         let Ok(((outbox_id, undo_until_ms), answered)) = queued else {
@@ -441,19 +437,13 @@ impl Shell {
         let services = self.services.clone();
         let now = chrono::Local::now().timestamp_millis();
         let canceled = services.db().write(|tx| {
-            let canceled = services
-                .outbox
-                .cancel(tx, outbox_id)
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let canceled = services.outbox.cancel(tx, outbox_id)?;
             let Some((_, payload)) = canceled else {
                 return Ok(None);
             };
-            let row = repos::get_outbox(tx, outbox_id)
-                .map_err(DbError::into_rusqlite)?
-                .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-            draft_store::put_back(tx, &row, &payload, now)
-                .map(Some)
-                .map_err(DbError::into_rusqlite)
+            let row =
+                repos::get_outbox(tx, outbox_id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+            draft_store::put_back(tx, &row, &payload, now).map(Some)
         });
         match canceled {
             Ok(Some(draft)) => {
@@ -467,7 +457,7 @@ impl Shell {
             }
             // The worker already has it.
             Ok(None) => self.toast_key(StringKey::ToastNothingUndo, cx),
-            Err(_) => self.read_failed(cx),
+            Err(_) => self.save_failed(cx),
         }
     }
 
@@ -479,7 +469,7 @@ impl Shell {
             .db()
             .write_err(|tx| repos::send_now(tx, outbox_id, now));
         if sent.is_err() {
-            self.read_failed(cx);
+            self.save_failed(cx);
             return;
         }
         self.services.outbox.wake();
@@ -637,7 +627,7 @@ impl Shell {
                     self.open_draft(&key, cx);
                 }
             }
-            Err(_) => self.read_failed(cx),
+            Err(_) => self.save_failed(cx),
         }
     }
 
@@ -661,7 +651,7 @@ impl Shell {
             Ok(settled) => self
                 .outgoing
                 .retain(|mail| !settled.contains(&mail.outbox_id)),
-            Err(_) => self.read_failed(cx),
+            Err(_) => self.save_failed(cx),
         }
     }
 

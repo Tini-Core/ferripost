@@ -125,7 +125,6 @@ pub fn log_local_usage(
             output_tokens as i64,
             0.0,
         )
-        .map_err(ferripost_db::DbError::into_rusqlite)
     })
     .map_err(|_| AppError::Unavailable)
 }
@@ -205,9 +204,7 @@ fn settings<const N: usize>(
         .read(|conn| {
             let mut values = std::array::from_fn(|_| String::new());
             for (value, key) in values.iter_mut().zip(keys) {
-                if let Some(stored) =
-                    get_setting(conn, key).map_err(ferripost_db::DbError::into_rusqlite)?
-                {
+                if let Some(stored) = get_setting(conn, key)? {
                     *value = stored.trim().to_owned();
                 }
             }
@@ -384,10 +381,7 @@ pub async fn choose_missing_local_models(
         };
         registry
             .db()
-            .write(|tx| {
-                set_setting(tx, task.model_key(), &model)
-                    .map_err(ferripost_db::DbError::into_rusqlite)
-            })
+            .write(|tx| set_setting(tx, task.model_key(), &model))
             .map_err(|_| AppError::Unavailable)?;
         changed = true;
     }

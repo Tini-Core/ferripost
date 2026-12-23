@@ -337,10 +337,7 @@ fn boot_appearance(
     let read = |key: &str| {
         services
             .db()
-            .read(|conn| {
-                ferripost_db::repos::get_setting(conn, key)
-                    .map_err(ferripost_db::DbError::into_rusqlite)
-            })
+            .read(|conn| ferripost_db::repos::get_setting(conn, key))
             .ok()
             .flatten()
     };

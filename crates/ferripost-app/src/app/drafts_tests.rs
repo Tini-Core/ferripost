@@ -54,9 +54,9 @@ impl Desk {
         let ids: Vec<i64> = self
             .db
             .read(|c| {
-                c.prepare("SELECT id FROM outbox ORDER BY id")?
-                    .query_map([], |row| row.get(0))?
-                    .collect()
+                let mut all = c.prepare("SELECT id FROM outbox ORDER BY id")?;
+                let ids = all.query_map([], |row| row.get(0))?;
+                Ok(ids.collect::<rusqlite::Result<_>>()?)
             })
             .expect("ids");
         let row = |id| self.db.read_err(|c| repos::get_outbox(c, id));
@@ -409,7 +409,7 @@ fn a_draft_that_cannot_be_stored_is_not_replaced(cx: &mut TestAppContext) {
     let refuse = "CREATE TRIGGER full BEFORE INSERT ON drafts BEGIN SELECT RAISE(FAIL,'full'); END;
                   CREATE TRIGGER full2 BEFORE UPDATE ON drafts BEGIN SELECT RAISE(FAIL,'full'); END;";
     desk.db
-        .write(|tx| tx.execute_batch(refuse))
+        .write(|tx| Ok(tx.execute_batch(refuse)?))
         .expect("trigger");
     shell.update(cx, |shell, cx| {
         let sheet = shell.compose_sheet.clone();
@@ -421,7 +421,7 @@ fn a_draft_that_cannot_be_stored_is_not_replaced(cx: &mut TestAppContext) {
         assert!(shell.draft_unsaved, "the user is told");
     });
     desk.db
-        .write(|tx| tx.execute_batch("DROP TRIGGER full; DROP TRIGGER full2;"))
+        .write(|tx| Ok(tx.execute_batch("DROP TRIGGER full; DROP TRIGGER full2;")?))
         .expect("space again");
     shell.update(cx, |shell, cx| {
         assert!(shell.save_compose_draft(cx));

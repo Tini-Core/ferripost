@@ -3,7 +3,7 @@ use crate::settings_ui::{ColorMode, SettingsState};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use ferripost_core::{AiPolicy, AppError, KeyLookup, ORG_CONFIG, SettingsValue};
-use ferripost_db::repos;
+use ferripost_db::{DbError, repos};
 use ferripost_security::{LockChanges, Reauth};
 use gpui::Context;
 use std::sync::Arc;
@@ -266,10 +266,9 @@ impl Shell {
                             // settings such as `privacy.localOnly` directly.
                             if ferripost_core::is_writable(key) {
                                 ferripost_core::check_set(key, raw)
-                                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                                    .map_err(|_| DbError::InvalidInput("setting"))?;
                             }
-                            repos::set_setting(tx, key, raw)
-                                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                            repos::set_setting(tx, key, raw)?;
                         }
                     }
                     Ok(())
@@ -281,7 +280,7 @@ impl Shell {
                         }
                         cx.notify();
                     });
-                    shell.read_failed(cx);
+                    shell.save_failed(cx);
                     return;
                 }
             }

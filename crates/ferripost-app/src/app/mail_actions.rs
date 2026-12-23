@@ -67,7 +67,7 @@ impl Shell {
             .db()
             .write_err(|tx| repos::apply_mail_action(tx, ids, action));
         if applied.is_err() {
-            self.read_failed(cx);
+            self.save_failed(cx);
             return false;
         }
         if let Some(id) = ids.first().and_then(|id| MessageId::try_from(*id).ok()) {
@@ -290,12 +290,12 @@ impl Shell {
             return;
         };
         let now_ms = chrono::Local::now().timestamp_millis();
-        let res = self.services.db().write(|tx| {
-            repos::decide_task_suggestion(tx, &key, accept, now_ms)
-                .map_err(ferripost_db::DbError::into_rusqlite)
-        });
+        let res = self
+            .services
+            .db()
+            .write(|tx| repos::decide_task_suggestion(tx, &key, accept, now_ms));
         if res.is_err() {
-            self.read_failed(cx);
+            self.save_failed(cx);
             return;
         }
         if accept {

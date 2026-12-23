@@ -479,6 +479,15 @@ pub enum ContactsError {
     Json(#[from] serde_json::Error),
 }
 
+impl From<ContactsError> for ferripost_db::DbError {
+    fn from(error: ContactsError) -> Self {
+        match error {
+            ContactsError::Sql(error) => Self::Sql(error),
+            ContactsError::Json(error) => Self::Json(error),
+        }
+    }
+}
+
 /// Stores a contact and the index of its addresses. Belongs into a transaction.
 pub fn upsert_contact(
     db: &Connection,

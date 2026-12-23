@@ -78,7 +78,7 @@ impl DroppedChanges {
 impl Shell {
     pub(super) fn report_dropped_changes(&mut self, cx: &mut Context<Self>) {
         let db = self.services.db().clone();
-        let Ok(notices) = db.read(|conn| self.dropped_changes.take_new(conn)) else {
+        let Ok(notices) = db.read(|conn| Ok(self.dropped_changes.take_new(conn)?)) else {
             return;
         };
         self.show_notices(notices, cx);

@@ -143,8 +143,7 @@ fn seed_mail_db(
                 "INSERT INTO message_bodies (message_id, text_plain) VALUES (?1, 'decrypted secret body about confidential budget')",
                 [message_id],
             )?;
-            ferripost_db::repos::messages::refresh_message_search_index(tx, message_id)
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            ferripost_db::repos::messages::refresh_message_search_index(tx, message_id)?;
             tx.execute(
                 "INSERT OR REPLACE INTO message_embedding_state (message_id, content_hash, updated_at) VALUES (?1, 'hash-1', 1000)",
                 [message_id],
@@ -156,8 +155,7 @@ fn seed_mail_db(
                     params![message_id, i64::from(encrypted), signature.unwrap_or("none")],
                 )?;
             }
-            settings_ai::set_setting(tx, PGP_AI_POLICY_KEY, policy)
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            settings_ai::set_setting(tx, PGP_AI_POLICY_KEY, policy)?;
             Ok((account_id, message_id, thread_key))
         })
         .expect("seed");
@@ -321,11 +319,8 @@ async fn p1_10_budget_enforcer_blocks_over_budget_openrouter_before_http_and_rec
     // Set daily cap to $0.025: one $0.01 reservation fits, reconciles to $0.02,
     // then the second $0.01 reservation ($0.02 + $0.01 = $0.03 > $0.025) MUST
     // be blocked before hitting the network!
-    db.write(|tx| {
-        settings_ai::set_setting(tx, DAILY_BUDGET_KEY, "0.025")
-            .map_err(|_| rusqlite::Error::InvalidQuery)
-    })
-    .expect("set cap");
+    db.write(|tx| settings_ai::set_setting(tx, DAILY_BUDGET_KEY, "0.025"))
+        .expect("set cap");
 
     let enforcer = Arc::new(BudgetEnforcer::new(Arc::clone(&db)));
     let openrouter_profile = AiProfile {
@@ -359,7 +354,7 @@ async fn p1_10_budget_enforcer_blocks_over_budget_openrouter_before_http_and_rec
 
     let today = today_key(chrono::Local::now());
     let summary = db
-        .read(|conn| usage_summary(conn, &today).map_err(|_| rusqlite::Error::InvalidQuery))
+        .read(|conn| usage_summary(conn, &today))
         .expect("summary");
     assert!((summary.today_cost_usd - 0.02).abs() < 1e-9);
 
@@ -384,11 +379,8 @@ async fn p1_10_failed_openrouter_request_releases_budget_hold() {
 
     let db = Arc::new(DbHandle::open_in_memory().expect("db"));
     // Cap = $0.015: only one $0.01 reservation fits at a time.
-    db.write(|tx| {
-        settings_ai::set_setting(tx, DAILY_BUDGET_KEY, "0.015")
-            .map_err(|_| rusqlite::Error::InvalidQuery)
-    })
-    .expect("set cap");
+    db.write(|tx| settings_ai::set_setting(tx, DAILY_BUDGET_KEY, "0.015"))
+        .expect("set cap");
     let enforcer = Arc::new(BudgetEnforcer::new(Arc::clone(&db)));
     let profile = AiProfile {
         id: "openrouter".into(),

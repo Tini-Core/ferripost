@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ferripost_core::{Language, ORG_CONFIG};
+use ferripost_db::DbError;
 use ferripost_db::repos::AccountRecord;
 use gpui::{
     App, Context, Entity, FocusHandle, Window, WindowAppearance, actions, div, prelude::*, rgb,
@@ -161,16 +162,11 @@ struct FrameSettings {
 fn load_frame_settings(services: &LiveAppServices) -> FrameSettings {
     let mut out = FrameSettings::default();
     let read = services.db().read(|conn| {
-        use ferripost_db::DbError;
         Ok((
-            ferripost_db::repos::get_setting(conn, "ui.sidebarOpen")
-                .map_err(DbError::into_rusqlite)?,
-            ferripost_db::repos::get_setting(conn, "ui.showList")
-                .map_err(DbError::into_rusqlite)?,
-            ferripost_db::repos::get_setting(conn, "ui.railByView")
-                .map_err(DbError::into_rusqlite)?,
-            ferripost_db::repos::get_setting(conn, "ui.paneWidths")
-                .map_err(DbError::into_rusqlite)?,
+            ferripost_db::repos::get_setting(conn, "ui.sidebarOpen")?,
+            ferripost_db::repos::get_setting(conn, "ui.showList")?,
+            ferripost_db::repos::get_setting(conn, "ui.railByView")?,
+            ferripost_db::repos::get_setting(conn, "ui.paneWidths")?,
         ))
     });
     let Ok((sidebar, show_list, rail_by_view, pane_widths)) = read else {
@@ -380,7 +376,7 @@ impl Shell {
         let reader_env = ReaderEnv::new(theme, mode, language);
         let dropped_changes = services
             .db()
-            .read(crate::app::dropped_changes::DroppedChanges::known)
+            .read(|conn| Ok(crate::app::dropped_changes::DroppedChanges::known(conn)?))
             .unwrap_or_default();
         let account_result = services.account_records();
         let calendar_result = services.calendar_summaries();
@@ -401,10 +397,7 @@ impl Shell {
             .collect();
         let msg_counts = services
             .db()
-            .read(|conn| {
-                ferripost_db::repos::message_counts_by_account(conn)
-                    .map_err(ferripost_db::DbError::into_rusqlite)
-            })
+            .read(ferripost_db::repos::message_counts_by_account)
             .unwrap_or_default();
         let onboarding_accounts: Vec<OnboardingAccount> = accounts
             .iter()
@@ -1062,12 +1055,12 @@ impl Shell {
         let key = key.to_owned();
         let value = value.to_owned();
         let result = self.services.db().write(move |tx| {
-            ferripost_core::check_set(&key, &value).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            ferripost_core::check_set(&key, &value)
+                .map_err(|_| DbError::InvalidInput("setting"))?;
             ferripost_db::repos::set_setting(tx, &key, &value)
-                .map_err(ferripost_db::DbError::into_rusqlite)
         });
         if result.is_err() {
-            self.read_failed(cx);
+            self.save_failed(cx);
         }
     }
 }

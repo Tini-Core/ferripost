@@ -310,17 +310,17 @@ fn compose_send_wakes_shared_outbox_after_commit_and_undo_cancels(cx: &mut TestA
         assert_eq!(sheet.last_send_blocked(), None, "send was not blocked");
     });
     let outbox_count: i64 = db
-        .read(|conn| conn.query_row("SELECT count(*) FROM outbox", [], |row| row.get(0)))
+        .read(|conn| Ok(conn.query_row("SELECT count(*) FROM outbox", [], |row| row.get(0))?))
         .expect("count");
     assert_eq!(outbox_count, 1, "one outbox row enqueued");
 
     let (outbox_id, state, account_id_out): (i64, String, i64) = db
         .read(|conn| {
-            conn.query_row(
+            Ok(conn.query_row(
                 "SELECT id, state, account_id FROM outbox LIMIT 1",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
+            )?)
         })
         .expect("outbox row");
     assert_eq!(state, "pending");
@@ -329,11 +329,11 @@ fn compose_send_wakes_shared_outbox_after_commit_and_undo_cancels(cx: &mut TestA
     // The payload is valid OutboxPayload JSON.
     let payload_json: String = db
         .read(|conn| {
-            conn.query_row(
+            Ok(conn.query_row(
                 "SELECT payload_json FROM outbox WHERE id = ?1",
                 [outbox_id],
                 |row| row.get(0),
-            )
+            )?)
         })
         .expect("payload");
     let payload: ferripost_mail::outbox::OutboxPayload =
@@ -347,11 +347,11 @@ fn compose_send_wakes_shared_outbox_after_commit_and_undo_cancels(cx: &mut TestA
 
     let state: String = db
         .read(|conn| {
-            conn.query_row(
+            Ok(conn.query_row(
                 "SELECT state FROM outbox WHERE id = ?1",
                 [outbox_id],
                 |row| row.get(0),
-            )
+            )?)
         })
         .expect("state");
     assert_eq!(state, "canceled", "outbox row canceled by undo");
@@ -369,7 +369,7 @@ fn reply_menu_saves_real_body_and_queues_parent_headers(cx: &mut TestAppContext)
     let dir = tempfile::tempdir().expect("dir");
     let (services, _, db) = test_services(&dir).expect("services");
     seed_mail(&db).expect("seed");
-    db.write(|tx| tx.execute("UPDATE messages SET message_id='<parent@example.invalid>', refs='<root@example.invalid>' WHERE uid=2", [])).expect("headers");
+    db.write(|tx| Ok(tx.execute("UPDATE messages SET message_id='<parent@example.invalid>', refs='<root@example.invalid>' WHERE uid=2", [])?)).expect("headers");
     let (shell, cx) = test_shell(cx, services);
     cx.run_until_parked();
     cx.dispatch_action(ReplyMail);
@@ -395,7 +395,7 @@ fn reply_menu_saves_real_body_and_queues_parent_headers(cx: &mut TestAppContext)
     card.update(cx, |card, cx| card.send(cx));
     cx.run_until_parked();
     let json: String = db
-        .read(|c| c.query_row("SELECT payload_json FROM outbox", [], |row| row.get(0)))
+        .read(|c| Ok(c.query_row("SELECT payload_json FROM outbox", [], |row| row.get(0))?))
         .expect("queued");
     let payload: ferripost_mail::outbox::OutboxPayload =
         serde_json::from_str(&json).expect("payload");
@@ -466,11 +466,11 @@ fn toggle_read_updates_messages_and_enqueues_op_atomically(cx: &mut TestAppConte
     // Initially unread (seen=0).
     let seen: i64 = db
         .read(|conn| {
-            conn.query_row(
+            Ok(conn.query_row(
                 "SELECT seen FROM messages WHERE thread_key = 'thread-1' LIMIT 1",
                 [],
                 |row| row.get(0),
-            )
+            )?)
         })
         .expect("seen");
     assert_eq!(seen, 0);
@@ -482,11 +482,11 @@ fn toggle_read_updates_messages_and_enqueues_op_atomically(cx: &mut TestAppConte
     // Messages updated.
     let seen: i64 = db
         .read(|conn| {
-            conn.query_row(
+            Ok(conn.query_row(
                 "SELECT seen FROM messages WHERE thread_key = 'thread-1' LIMIT 1",
                 [],
                 |row| row.get(0),
-            )
+            )?)
         })
         .expect("seen");
     assert_eq!(seen, 1, "messages marked seen");
@@ -494,20 +494,22 @@ fn toggle_read_updates_messages_and_enqueues_op_atomically(cx: &mut TestAppConte
     // Op enqueued.
     let op_count: i64 = db
         .read(|conn| {
-            conn.query_row(
+            Ok(conn.query_row(
                 "SELECT count(*) FROM op_queue WHERE kind = 'setFlags'",
                 [],
                 |row| row.get(0),
-            )
+            )?)
         })
         .expect("op count");
     assert_eq!(op_count, 1, "setFlags op enqueued");
 
     let payload: String = db
         .read(|conn| {
-            conn.query_row("SELECT payload_json FROM op_queue LIMIT 1", [], |row| {
-                row.get(0)
-            })
+            Ok(
+                conn.query_row("SELECT payload_json FROM op_queue LIMIT 1", [], |row| {
+                    row.get(0)
+                })?,
+            )
         })
         .expect("payload");
     assert!(
@@ -521,11 +523,11 @@ fn toggle_read_updates_messages_and_enqueues_op_atomically(cx: &mut TestAppConte
     cx.run_until_parked();
     let seen: i64 = db
         .read(|conn| {
-            conn.query_row(
+            Ok(conn.query_row(
                 "SELECT seen FROM messages WHERE thread_key = 'thread-1' LIMIT 1",
                 [],
                 |row| row.get(0),
-            )
+            )?)
         })
         .expect("seen");
     assert_eq!(seen, 0, "messages marked unseen again");
@@ -544,20 +546,22 @@ fn toggle_flagged_updates_messages_and_enqueues_op(cx: &mut TestAppContext) {
 
     let flagged: i64 = db
         .read(|conn| {
-            conn.query_row(
+            Ok(conn.query_row(
                 "SELECT flagged FROM messages WHERE thread_key = 'thread-1' LIMIT 1",
                 [],
                 |row| row.get(0),
-            )
+            )?)
         })
         .expect("flagged");
     assert_eq!(flagged, 1, "messages flagged");
 
     let payload: String = db
         .read(|conn| {
-            conn.query_row("SELECT payload_json FROM op_queue LIMIT 1", [], |row| {
-                row.get(0)
-            })
+            Ok(
+                conn.query_row("SELECT payload_json FROM op_queue LIMIT 1", [], |row| {
+                    row.get(0)
+                })?,
+            )
         })
         .expect("payload");
     assert!(
@@ -569,10 +573,10 @@ fn toggle_flagged_updates_messages_and_enqueues_op(cx: &mut TestAppContext) {
 /// Adds a folder with a special use to the seeded account.
 fn add_folder(db: &DbHandle, account_id: i64, path: &str, special_use: &str) {
     db.write(|tx| {
-        tx.execute(
+        Ok(tx.execute(
             "INSERT INTO folders(account_id,path,special_use) VALUES(?1,?2,?3)",
             params![account_id, path, special_use],
-        )
+        )?)
     })
     .expect("folder");
 }
@@ -580,12 +584,12 @@ fn add_folder(db: &DbHandle, account_id: i64, path: &str, special_use: &str) {
 /// `(messages of thread-1, queued operations)`.
 fn thread_and_ops(db: &DbHandle) -> (i64, i64) {
     db.read(|conn| {
-        conn.query_row(
+        Ok(conn.query_row(
             "SELECT (SELECT count(*) FROM messages WHERE thread_key = 'thread-1'),
                     (SELECT count(*) FROM op_queue)",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+        )?)
     })
     .expect("counts")
 }
@@ -623,11 +627,11 @@ fn archive_hides_the_thread_and_takes_effect_after_the_undo_time(cx: &mut TestAp
     assert_eq!(thread_and_ops(&db).0, 0);
     let payload: String = db
         .read(|conn| {
-            conn.query_row(
+            Ok(conn.query_row(
                 "SELECT payload_json FROM op_queue WHERE kind = 'move'",
                 [],
                 |row| row.get(0),
-            )
+            )?)
         })
         .expect("move op");
     assert!(payload.contains("\\Archive"), "{payload}");
@@ -640,11 +644,11 @@ fn a_second_delete_makes_the_first_one_final(cx: &mut TestAppContext) {
     let (account_id, folder, _msg) = seed_mail(services.db()).expect("seed");
     add_folder(&db, account_id, "Trash", "\\Trash");
     db.write(|tx| {
-        tx.execute(
+        Ok(tx.execute(
             "INSERT INTO messages(account_id,folder_id,uid,thread_key,subject,from_addr,date)
              VALUES(?1,?2,3,'thread-2','Second','b@example.invalid',500)",
             params![account_id, folder],
-        )
+        )?)
     })
     .expect("second thread");
     let (shell, cx) = test_shell(cx, services.clone());
@@ -662,11 +666,11 @@ fn a_second_delete_makes_the_first_one_final(cx: &mut TestAppContext) {
     assert_eq!(thread_and_ops(&db).0, 0, "the first delete is final");
     let payload: String = db
         .read(|conn| {
-            conn.query_row(
+            Ok(conn.query_row(
                 "SELECT payload_json FROM op_queue WHERE kind = 'move'",
                 [],
                 |row| row.get(0),
-            )
+            )?)
         })
         .expect("one move");
     assert!(payload.contains("\\Trash"), "{payload}");
@@ -684,9 +688,11 @@ fn a_chosen_thread_is_read_but_the_first_one_stays_unread(cx: &mut TestAppContex
     seed_mail(services.db()).expect("seed");
     let unread = || -> i64 {
         db.read(|conn| {
-            conn.query_row("SELECT count(*) FROM messages WHERE seen = 0", [], |row| {
-                row.get(0)
-            })
+            Ok(
+                conn.query_row("SELECT count(*) FROM messages WHERE seen = 0", [], |row| {
+                    row.get(0)
+                })?,
+            )
         })
         .expect("unread")
     };
@@ -864,12 +870,13 @@ fn editing_and_deleting_one_occurrence_preserves_siblings(cx: &mut TestAppContex
     });
     cx.run_until_parked();
 
-    let (id,rid):(i64,String)=db.read(|conn|conn.query_row("SELECT object_id,recurrence_id FROM cal_instances ORDER BY start_utc LIMIT 1 OFFSET 1",[],|row|Ok((row.get(0)?,row.get(1)?)))).expect("second occurrence");
+    let (id,rid):(i64,String)=db.read(|conn|Ok(conn.query_row("SELECT object_id,recurrence_id FROM cal_instances ORDER BY start_utc LIMIT 1 OFFSET 1",[],|row|Ok((row.get(0)?,row.get(1)?)))?)).expect("second occurrence");
     let titles = || {
         db.read(|conn| {
             let mut stmt = conn.prepare("SELECT summary FROM cal_instances ORDER BY start_utc")?;
-            stmt.query_map([], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()
+            Ok(stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
         })
         .expect("titles")
     };
@@ -911,8 +918,9 @@ fn moving_a_whole_series_from_a_later_occurrence_keeps_its_first_day(cx: &mut Te
             let sql = "SELECT object_id, recurrence_id, start_utc FROM cal_instances \
                        ORDER BY start_utc";
             let mut stmt = conn.prepare(sql)?;
-            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                .collect::<rusqlite::Result<Vec<(i64, String, i64)>>>()
+            Ok(stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<(i64, String, i64)>>>()?)
         })
         .expect("instances")
     };
@@ -956,12 +964,12 @@ fn calendar_event_save_creates_object_and_instances(cx: &mut TestAppContext) {
 
     // cal_objects row exists.
     let object_count: i64 = db
-        .read(|conn| conn.query_row("SELECT count(*) FROM cal_objects", [], |row| row.get(0)))
+        .read(|conn| Ok(conn.query_row("SELECT count(*) FROM cal_objects", [], |row| row.get(0))?))
         .expect("count");
     assert_eq!(object_count, 1, "cal_objects row created");
 
     let ics: String = db
-        .read(|conn| conn.query_row("SELECT ics FROM cal_objects", [], |row| row.get(0)))
+        .read(|conn| Ok(conn.query_row("SELECT ics FROM cal_objects", [], |row| row.get(0))?))
         .expect("ics");
     let parsed = ferripost_dav::calendar::parse_calendar(&ics).expect("calendar");
     let event = parsed.children_named("VEVENT").next().expect("event");
@@ -983,25 +991,29 @@ fn calendar_event_save_creates_object_and_instances(cx: &mut TestAppContext) {
     assert_eq!(start.tzid, form.tzid);
     // cal_instances row exists (materialized).
     let instance_count: i64 = db
-        .read(|conn| conn.query_row("SELECT count(*) FROM cal_instances", [], |row| row.get(0)))
+        .read(
+            |conn| Ok(conn.query_row("SELECT count(*) FROM cal_instances", [], |row| row.get(0))?),
+        )
         .expect("count");
     assert_eq!(instance_count, 1, "cal_instances row materialized");
 
     // A create op is queued.
     let op_count: i64 = db
         .read(|conn| {
-            conn.query_row(
+            Ok(conn.query_row(
                 "SELECT count(*) FROM cal_pending_ops WHERE kind = 'create'",
                 [],
                 |row| row.get(0),
-            )
+            )?)
         })
         .expect("count");
     assert_eq!(op_count, 1, "create op queued");
 
     // Delete removes the object and its instances (create+delete=vanish).
     let object_id: i64 = db
-        .read(|conn| conn.query_row("SELECT id FROM cal_objects LIMIT 1", [], |row| row.get(0)))
+        .read(
+            |conn| Ok(conn.query_row("SELECT id FROM cal_objects LIMIT 1", [], |row| row.get(0))?),
+        )
         .expect("object id");
     shell.update(cx, |shell, cx| {
         shell.delete_calendar_event_request(object_id, DELETE, cx)
@@ -1009,7 +1021,7 @@ fn calendar_event_save_creates_object_and_instances(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     let object_count: i64 = db
-        .read(|conn| conn.query_row("SELECT count(*) FROM cal_objects", [], |row| row.get(0)))
+        .read(|conn| Ok(conn.query_row("SELECT count(*) FROM cal_objects", [], |row| row.get(0))?))
         .expect("count");
     assert_eq!(
         object_count, 0,
@@ -1220,7 +1232,7 @@ fn a_background_refresh_keeps_the_open_reply(cx: &mut TestAppContext) {
         })
     };
     assert_eq!(refresh(cx), sheet, "nothing changed, nothing is rebuilt");
-    db.write(|tx| tx.execute("UPDATE messages SET subject = 'New subject'", []))
+    db.write(|tx| Ok(tx.execute("UPDATE messages SET subject = 'New subject'", [])?))
         .expect("change");
     assert_ne!(refresh(cx), sheet);
 }

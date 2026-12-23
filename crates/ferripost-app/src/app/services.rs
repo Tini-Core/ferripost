@@ -39,16 +39,6 @@ use ferripost_security::pgp::keystore::SqlitePgpKeyStore;
 use ferripost_security::smime::certstore::SqliteCertStore;
 use zeroize::Zeroizing;
 
-/// Maps a `ferripost_dav` repo error into the `rusqlite::Error` channel
-/// `DbHandle` closures use. The single shared copy (P2 #2) — `DbError`
-/// conversions go through `ferripost_db::DbError::into_rusqlite` directly.
-pub(crate) fn dav_sq(error: ferripost_dav::calendar::RepoError) -> rusqlite::Error {
-    match error {
-        ferripost_dav::calendar::RepoError::Sql(inner) => inner,
-        _ => rusqlite::Error::InvalidQuery,
-    }
-}
-
 fn unavailable<T>(result: Result<T, ferripost_db::DbError>) -> Result<T, AppError> {
     result.map_err(|_| AppError::Unavailable)
 }
@@ -68,7 +58,7 @@ impl MailService for DbMailService {
                     "SELECT id FROM messages WHERE folder_id = ?1 ORDER BY date DESC, id DESC",
                 )?;
                 let rows = stmt.query_map([folder.0.get()], |row| row.get::<_, i64>(0))?;
-                rows.collect::<Result<Vec<_>, _>>()
+                Ok(rows.collect::<Result<Vec<_>, _>>()?)
             }))?;
             ids.into_iter()
                 .map(MessageId::try_from)
@@ -87,11 +77,9 @@ impl AiService for DbAiService {
     fn summarize(&self, message: MessageId) -> ServiceFuture<'_, String> {
         let db = Arc::clone(&self.db);
         Box::pin(async move {
-            let input = unavailable(db.read(|conn| {
-                ferripost_ai::triage::load_input(conn, message.0.get())
-                    .map_err(|_| rusqlite::Error::InvalidQuery)
-            }))?
-            .ok_or(AppError::InvalidInput)?;
+            let input = db
+                .read_err(|conn| ferripost_ai::triage::load_input(conn, message.0.get()))?
+                .ok_or(AppError::InvalidInput)?;
             Ok(ferripost_ai::triage::extractive_summary(
                 input.subject.as_deref(),
                 Some(&input.body),
@@ -109,9 +97,7 @@ impl AccountsService for DbAccountsService {
     fn accounts(&self) -> ServiceFuture<'_, Vec<AccountId>> {
         let db = Arc::clone(&self.db);
         Box::pin(async move {
-            let records = unavailable(db.read(|conn| {
-                repos::list_accounts(conn).map_err(ferripost_db::DbError::into_rusqlite)
-            }))?;
+            let records = unavailable(db.read(repos::list_accounts))?;
             records
                 .into_iter()
                 .map(|record| AccountId::try_from(record.id))
@@ -171,9 +157,7 @@ impl SystemService for DbSystemService {
     fn setting(&self, key: SettingsKey) -> ServiceFuture<'_, Option<SettingsValue>> {
         let db = Arc::clone(&self.db);
         Box::pin(async move {
-            let raw = unavailable(db.read(|conn| {
-                repos::get_setting(conn, key.as_str()).map_err(ferripost_db::DbError::into_rusqlite)
-            }))?;
+            let raw = unavailable(db.read(|conn| repos::get_setting(conn, key.as_str())))?;
             Ok(raw.and_then(|raw| SettingsValue::parse(key, &raw)))
         })
     }
@@ -186,16 +170,13 @@ impl SystemService for DbSystemService {
             let Some(stored) = stored_str(value) else {
                 // Language(None): reset to the system default by removing the key.
                 unavailable(db.write(|tx| {
-                    tx.execute("DELETE FROM settings WHERE key = ?1", [key.as_str()])
+                    Ok(tx.execute("DELETE FROM settings WHERE key = ?1", [key.as_str()])?)
                 }))?;
                 events.publish(AppEvent::SettingsChanged(key));
                 return Ok(());
             };
             ferripost_core::check_set(key.as_str(), stored)?;
-            unavailable(db.write(|tx| {
-                repos::set_setting(tx, key.as_str(), stored)
-                    .map_err(ferripost_db::DbError::into_rusqlite)
-            }))?;
+            unavailable(db.write(|tx| repos::set_setting(tx, key.as_str(), stored)))?;
             events.publish(AppEvent::SettingsChanged(key));
             Ok(())
         })
@@ -504,19 +485,14 @@ impl LiveAppServices {
     /// The account records behind the shell's folder tree and pickers, via
     /// the typed repo on the shared handle.
     pub fn account_records(&self) -> Result<Vec<repos::AccountRecord>, AppError> {
-        unavailable(
-            self.db.read(|conn| {
-                repos::list_accounts(conn).map_err(ferripost_db::DbError::into_rusqlite)
-            }),
-        )
+        unavailable(self.db.read(repos::list_accounts))
     }
 
     pub fn calendar_accounts(&self) -> Result<Vec<(i64, String)>, AppError> {
         unavailable(self.db.read(|conn| {
             let mut query = conn.prepare("SELECT id, name FROM cal_accounts ORDER BY id")?;
-            query
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect()
+            let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         }))
     }
 
@@ -527,10 +503,8 @@ impl LiveAppServices {
         let mut summaries = Vec::new();
         for account in accounts {
             let (rows, organizer) = unavailable(self.db.read(|conn| {
-                let origin = ferripost_dav::calendar::repo::get_cal_account(conn, account.0)
-                    .map_err(dav_sq)?;
-                let rows = ferripost_dav::calendar::repo::list_calendars(conn, account.0)
-                    .map_err(dav_sq)?;
+                let origin = ferripost_dav::calendar::repo::get_cal_account(conn, account.0)?;
+                let rows = ferripost_dav::calendar::repo::list_calendars(conn, account.0)?;
                 let organizer = match &origin {
                     Some(account) => ferripost_dav::itip::own_address_of(conn, account)?,
                     None => None,

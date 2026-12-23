@@ -38,9 +38,8 @@ fn mail_is_found_by_meaning_once_the_model_is_there(cx: &mut TestAppContext) {
              ON CONFLICT(message_id) DO UPDATE SET text_plain = excluded.text_plain",
             [message],
         )?;
-        ferripost_db::repos::refresh_message_search_index(tx, message)
-            .map_err(ferripost_db::DbError::into_rusqlite)?;
-        tx.execute("DELETE FROM messages_fts", [])
+        ferripost_db::repos::refresh_message_search_index(tx, message)?;
+        Ok(tx.execute("DELETE FROM messages_fts", [])?)
     })
     .expect("mail");
     assert_eq!(status(&services).state, ModelState::Missing);

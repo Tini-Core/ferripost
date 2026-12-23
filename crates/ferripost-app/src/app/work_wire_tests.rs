@@ -30,11 +30,11 @@ fn command_bar_actions_dispatch_to_flag_archive_and_reply(cx: &mut TestAppContex
 
     let flagged: i64 = db
         .read(|c| {
-            c.query_row(
+            Ok(c.query_row(
                 "SELECT MAX(flagged) FROM messages WHERE thread_key = 'thread-1'",
                 [],
                 |r| r.get(0),
-            )
+            )?)
         })
         .expect("flagged");
     assert_eq!(flagged, 1);
@@ -179,11 +179,11 @@ fn waiting_nudge_queues_outbox_and_stop_waiting_clears_row(cx: &mut TestAppConte
 
     let state: String = db
         .read(|c| {
-            c.query_row(
+            Ok(c.query_row(
                 "SELECT state FROM followups WHERE message_id = ?1",
                 [sent_id],
                 |r| r.get(0),
-            )
+            )?)
         })
         .expect("state");
     assert_eq!(state, "dismissed");
@@ -200,12 +200,12 @@ fn tasks_toggle_done_and_override_pick_persist(cx: &mut TestAppContext) {
                 "INSERT INTO ai_annotations(message_id,category,priority,model,prompt_version,created_at) VALUES(?1,'other',3,'test',1,1000)",
                 [msg_id],
             )?;
-            tx.query_row(
+            Ok(tx.query_row(
                 "INSERT INTO tasks(source_kind,source_id,title,status,created_at)
                  VALUES('mail',?1,'Book greenhouse installers','open',1000) RETURNING id",
                 [msg_id],
                 |r| r.get(0),
-            )
+            )?)
         })
         .expect("seed task");
 
@@ -221,9 +221,11 @@ fn tasks_toggle_done_and_override_pick_persist(cx: &mut TestAppContext) {
 
     let status: String = db
         .read(|c| {
-            c.query_row("SELECT status FROM tasks WHERE id = ?1", [task_id], |r| {
-                r.get(0)
-            })
+            Ok(
+                c.query_row("SELECT status FROM tasks WHERE id = ?1", [task_id], |r| {
+                    r.get(0)
+                })?,
+            )
         })
         .expect("status");
     assert_eq!(status, "done");
@@ -236,11 +238,11 @@ fn tasks_toggle_done_and_override_pick_persist(cx: &mut TestAppContext) {
 
     let cat: Option<String> = db
         .read(|c| {
-            c.query_row(
+            Ok(c.query_row(
                 "SELECT user_override_category FROM ai_annotations WHERE message_id = ?1",
                 [msg_id],
                 |r| r.get(0),
-            )
+            )?)
         })
         .expect("category");
     assert_eq!(cat.as_deref(), Some("work"));
@@ -250,11 +252,11 @@ fn tasks_toggle_done_and_override_pick_persist(cx: &mut TestAppContext) {
 
     let reset_cat: Option<String> = db
         .read(|c| {
-            c.query_row(
+            Ok(c.query_row(
                 "SELECT user_override_category FROM ai_annotations WHERE message_id = ?1",
                 [msg_id],
                 |r| r.get(0),
-            )
+            )?)
         })
         .expect("reset category");
     assert!(reset_cat.is_none());
@@ -298,9 +300,7 @@ fn inline_reply_card_activates_in_email_sheet_and_persists_draft(cx: &mut TestAp
             .is_none()
     );
     let saved = db
-        .read(|c| {
-            ferripost_db::repos::get_draft(c, "thread-1").map_err(|_| rusqlite::Error::InvalidQuery)
-        })
+        .read(|c| ferripost_db::repos::get_draft(c, "thread-1"))
         .expect("query draft")
         .expect("saved draft row");
     assert_eq!(saved.text, "Thanks, will review today.");
@@ -360,20 +360,20 @@ fn forward_attaches_visible_attachments_and_resolves_local_path_to_outbox(cx: &m
     std::fs::write(&cached_file, b"%PDF-1.7 sample").expect("write cached file");
     let latest_msg_id: i64 = db
         .read(|c| {
-            c.query_row(
+            Ok(c.query_row(
                 "SELECT id FROM messages WHERE thread_key = 'thread-1' ORDER BY date DESC LIMIT 1",
                 [],
                 |r| r.get(0),
-            )
+            )?)
         })
         .expect("latest msg");
     let _ = msg_id;
     db.write(|tx| {
-        tx.execute(
+        Ok(tx.execute(
             "INSERT INTO attachments (message_id, part_id, filename, mime_type, size, local_path)
              VALUES (?1, '0.1', 'report.pdf', 'application/pdf', 15, ?2)",
             rusqlite::params![latest_msg_id, cached_file.to_string_lossy().to_string()],
-        )
+        )?)
     })
     .expect("seed attachment");
 
@@ -399,7 +399,7 @@ fn forward_attaches_visible_attachments_and_resolves_local_path_to_outbox(cx: &m
     cx.run_until_parked();
 
     let payload_json: String = db
-        .read(|c| c.query_row("SELECT payload_json FROM outbox LIMIT 1", [], |r| r.get(0)))
+        .read(|c| Ok(c.query_row("SELECT payload_json FROM outbox LIMIT 1", [], |r| r.get(0))?))
         .expect("outbox row");
     assert!(payload_json.contains("report.pdf"));
 }
@@ -410,11 +410,11 @@ fn email_sheet_add_task_and_dismiss_task_persist_to_db(cx: &mut TestAppContext) 
     let (services, _lock, db) = test_services(&dir).expect("services");
     let (_acc_id, _folder_id, msg_id) = seed_mail(&db).expect("seed");
     db.write(|tx| {
-        tx.execute(
+        Ok(tx.execute(
             "INSERT INTO ai_annotations (message_id, category, priority, action_items_json, needs_reply, model, prompt_version, created_at)
              VALUES (?1, 'work', 4, '[{\"title\":\"Send signed contract\",\"due\":\"2026-12-30\"}]', 1, 'test', 1, 1000)",
             [msg_id],
-        )
+        )?)
     })
     .expect("seed annotation");
 
@@ -435,11 +435,11 @@ fn email_sheet_add_task_and_dismiss_task_persist_to_db(cx: &mut TestAppContext) 
 
     let count: i64 = db
         .read(|c| {
-            c.query_row(
+            Ok(c.query_row(
                 "SELECT count(*) FROM tasks WHERE source_kind = 'mail' AND status = 'open' AND title = 'Send signed contract'",
                 [],
                 |r| r.get(0),
-            )
+            )?)
         })
         .expect("task count");
     assert_eq!(count, 1);
@@ -466,11 +466,11 @@ fn override_menu_works_on_thread_without_existing_ai_annotation(cx: &mut TestApp
 
     let cat: String = db
         .read(|c| {
-            c.query_row(
+            Ok(c.query_row(
                 "SELECT user_override_category FROM ai_annotations WHERE message_id = ?1",
                 [msg_id],
                 |r| r.get(0),
-            )
+            )?)
         })
         .expect("manual override row");
     assert_eq!(cat, "personal");
@@ -480,11 +480,11 @@ fn override_menu_works_on_thread_without_existing_ai_annotation(cx: &mut TestApp
     cx.run_until_parked();
     let remaining: i64 = db
         .read(|c| {
-            c.query_row(
+            Ok(c.query_row(
                 "SELECT count(*) FROM ai_annotations WHERE message_id = ?1",
                 [msg_id],
                 |r| r.get(0),
-            )
+            )?)
         })
         .expect("remaining");
     assert_eq!(remaining, 0);

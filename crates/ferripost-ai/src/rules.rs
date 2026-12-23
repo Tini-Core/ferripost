@@ -158,14 +158,6 @@ pub struct MessageFacts {
     pub uid: i64,
 }
 
-/// Maps a repo error into the rusqlite error channel of DbHandle closures.
-fn sq(error: ferripost_db::DbError) -> rusqlite::Error {
-    match error {
-        ferripost_db::DbError::Sql(inner) => inner,
-        _ => rusqlite::Error::InvalidQuery,
-    }
-}
-
 /// Loads the deterministic facts of a message.
 pub fn load_facts(conn: &Connection, message_id: i64) -> rusqlite::Result<MessageFacts> {
     conn.query_row(
@@ -280,7 +272,7 @@ impl RulesEngine {
         self.db
             .write(|tx| {
                 let facts = load_facts(tx, message.0.get())?;
-                let rules = rules_followups::list_enabled_rules(tx).map_err(sq)?;
+                let rules = rules_followups::list_enabled_rules(tx)?;
                 let mut applied = 0usize;
                 for record in &rules {
                     let Some(rule) = RuleDefinition::parse(&record.rule_json) else {
@@ -293,7 +285,7 @@ impl RulesEngine {
                     }
                     if matches(&rule, &facts, false) {
                         execute_actions(tx, message.0.get(), &facts, record.id, &rule.actions)?;
-                        rules_followups::record_rule_hit(tx, record.id).map_err(sq)?;
+                        rules_followups::record_rule_hit(tx, record.id)?;
                         applied += 1;
                         if rule.actions.archive {
                             // The mail leaves the inbox; later rules do not apply.
@@ -318,7 +310,7 @@ impl RulesEngine {
         self.db
             .write(|tx| {
                 let facts = load_facts(tx, message.0.get())?;
-                let rules = rules_followups::list_enabled_rules(tx).map_err(sq)?;
+                let rules = rules_followups::list_enabled_rules(tx)?;
                 let mut applied = 0usize;
                 for record in &rules {
                     let Some(rule) = RuleDefinition::parse(&record.rule_json) else {
@@ -338,7 +330,7 @@ impl RulesEngine {
                     }
                     if matches(&rule, &facts, ai_met) {
                         execute_actions(tx, message.0.get(), &facts, record.id, &rule.actions)?;
-                        rules_followups::record_rule_hit(tx, record.id).map_err(sq)?;
+                        rules_followups::record_rule_hit(tx, record.id)?;
                         applied += 1;
                         if rule.actions.archive {
                             // The mail leaves the inbox; later rules do not apply.
@@ -360,7 +352,7 @@ impl RulesEngine {
         self.db
             .read(|conn| {
                 let facts = load_facts(conn, message.0.get())?;
-                let rules = rules_followups::list_enabled_rules(conn).map_err(sq)?;
+                let rules = rules_followups::list_enabled_rules(conn)?;
                 let mut questions = Vec::new();
                 for record in rules {
                     let Some(rule) = RuleDefinition::parse(&record.rule_json) else {
@@ -506,7 +498,7 @@ fn execute_actions(
     facts: &MessageFacts,
     rule_id: i64,
     actions: &RuleActions,
-) -> rusqlite::Result<()> {
+) -> ferripost_db::Result<()> {
     if let Some(category) = &actions.set_category {
         // Upsert the annotation category; a rule is a user decision, so it
         // writes `user_override_category` when an annotation exists and a
@@ -540,10 +532,7 @@ fn execute_actions(
             due_date: None,
             created_at: now_millis(),
         };
-        ferripost_db::repos::tasks::insert_task(tx, &task).map_err(|e| match e {
-            ferripost_db::DbError::Sql(inner) => inner,
-            _ => rusqlite::Error::InvalidQuery,
-        })?;
+        ferripost_db::repos::tasks::insert_task(tx, &task)?;
     }
     // Mailbox-identity actions go through the op queue (P0 #06): the server
     // owns destination identity, never a fabricated local (folder_id, uid).
@@ -553,7 +542,7 @@ fn execute_actions(
         (actions.archive, MailAction::Archive),
     ] {
         if wanted {
-            apply_mail_action(tx, &[message_id], action).map_err(sq)?;
+            apply_mail_action(tx, &[message_id], action)?;
         }
     }
     Ok(())

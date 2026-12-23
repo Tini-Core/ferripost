@@ -2,14 +2,16 @@
 
 use ferripost_core::AppEvent;
 use ferripost_core::i18n::{StringKey, t};
-use ferripost_db::DbHandle;
+use ferripost_db::{DbError, DbHandle};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use zeroize::Zeroizing;
 
+use super::accounts::create_imap_account;
 use super::caldav::{password_label, sync_account_now};
 use super::wiring_tests::{seed_calendar, seed_mail, test_services, test_shell};
 use crate::settings_ui::{FerrisMode, SettingsAction};
 use crate::shell::Shell;
+use crate::views::ImapConnectForm;
 
 fn emit(shell: &Entity<Shell>, cx: &mut VisualTestContext, action: SettingsAction) {
     let settings = shell.read_with(cx, |shell, _| shell.settings.clone());
@@ -34,7 +36,7 @@ fn refuse(db: &DbHandle, change: &str, table: &str) {
         "CREATE TRIGGER refuse_{table} BEFORE {change} ON {table}
          BEGIN SELECT RAISE(ABORT, 'full'); END"
     );
-    db.write(|tx| tx.execute_batch(&sql)).expect("trigger");
+    db.write(|tx| Ok(tx.execute_batch(&sql)?)).expect("trigger");
 }
 
 #[gpui::test]
@@ -96,7 +98,7 @@ fn a_calendar_account_keeps_its_password_until_it_is_gone(cx: &mut TestAppContex
     let (shell, cx) = test_shell(cx, services.clone());
     cx.run_until_parked();
     let accounts = || -> i64 {
-        db.read(|conn| conn.query_row("SELECT count(*) FROM cal_accounts", [], |r| r.get(0)))
+        db.read(|conn| Ok(conn.query_row("SELECT count(*) FROM cal_accounts", [], |r| r.get(0))?))
             .expect("count")
     };
     let has_password = || services.vault().get(&label).expect("vault").is_some();
@@ -110,7 +112,7 @@ fn a_calendar_account_keeps_its_password_until_it_is_gone(cx: &mut TestAppContex
     assert!(notice(&shell, cx).is_some());
     assert_eq!((accounts(), has_password()), (1, true));
 
-    db.write(|tx| tx.execute_batch("DROP TRIGGER refuse_cal_accounts"))
+    db.write(|tx| Ok(tx.execute_batch("DROP TRIGGER refuse_cal_accounts")?))
         .expect("allow");
     emit(
         &shell,
@@ -126,11 +128,11 @@ fn the_calendar_chosen_for_tasks_gets_them(cx: &mut TestAppContext) {
     let (services, _lock, db) = test_services(&dir).expect("services");
     seed_calendar(&db).expect("seed");
     db.write(|tx| {
-        tx.execute_batch(
+        Ok(tx.execute_batch(
             "UPDATE cal_accounts SET home_url = 'http://127.0.0.1:1/home/';
              UPDATE calendars SET components = 'VEVENT,VTODO', url = 'http://127.0.0.1:1/home/work/';
              INSERT INTO tasks(source_kind,title,status,created_at) VALUES('manual','Plan','open',0);",
-        )
+        )?)
     })
     .expect("task");
     let secret = Zeroizing::new(b"synthetic".to_vec());
@@ -142,11 +144,11 @@ fn the_calendar_chosen_for_tasks_gets_them(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let uploads = || -> i64 {
         db.read(|conn| {
-            conn.query_row(
+            Ok(conn.query_row(
                 "SELECT count(*) FROM cal_pending_ops WHERE ics LIKE '%SUMMARY:Plan%'",
                 [],
                 |r| r.get(0),
-            )
+            )?)
         })
         .expect("count")
     };
@@ -174,4 +176,55 @@ fn the_calendar_chosen_for_tasks_gets_them(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(notice(&shell, cx).is_some_and(|text| text.contains("Plan")));
+}
+
+#[gpui::test]
+fn a_name_or_address_that_is_taken_is_named_as_the_reason(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("dir");
+    let (services, _lock, db) = test_services(&dir).expect("services");
+    seed_mail(&db).expect("seed");
+    let first = services.account_records().expect("accounts").remove(0);
+    let form = |name: &str, email: &str| ImapConnectForm {
+        account_name: name.to_owned(),
+        email: email.to_owned(),
+        password: Zeroizing::new("synthetic".to_owned()),
+        imap_host: "imap.example.invalid".to_owned(),
+        imap_port: 993,
+        smtp_host: "smtp.example.invalid".to_owned(),
+        smtp_port: 465,
+        sync_days: None,
+    };
+    let add = |name: &str, email: &str| create_imap_account(&services, &form(name, email));
+    let taken = first.account_name.to_uppercase();
+    let second = add("Second", "second@example.invalid").expect("a new account");
+    assert!(matches!(
+        add(&taken, "third@example.invalid"),
+        Err(DbError::NameTaken)
+    ));
+    assert!(matches!(
+        add("Third", &first.email),
+        Err(DbError::EmailTaken)
+    ));
+
+    let (shell, cx) = test_shell(cx, services.clone());
+    cx.run_until_parked();
+    notice(&shell, cx);
+    let rename = |name: &str| SettingsAction::RenameAccount {
+        account_id: second,
+        name: name.to_owned(),
+    };
+    emit(&shell, cx, rename(&taken));
+    let language = shell.read_with(cx, |shell, cx| shell.state.read(cx).language);
+    assert_eq!(
+        notice(&shell, cx).as_deref(),
+        Some(t(language, StringKey::AccountNameTaken))
+    );
+    emit(&shell, cx, rename("Renamed"));
+    assert_eq!(notice(&shell, cx), None);
+    let names = services.account_records().expect("accounts");
+    assert!(
+        names
+            .iter()
+            .any(|account| account.account_name == "Renamed")
+    );
 }

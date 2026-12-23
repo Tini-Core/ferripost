@@ -187,7 +187,7 @@ impl ProfileRegistry {
                      FROM ai_profiles ORDER BY sort_order, created_at",
                 )?;
                 let rows = stmt.query_map([], row_to_profile)?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
             })
             .map_err(Self::map_err)
     }
@@ -195,13 +195,14 @@ impl ProfileRegistry {
     pub fn get_profile(&self, id: &str) -> Result<Option<super::AiProfile>, AppError> {
         self.db
             .read(|conn| {
-                conn.query_row(
-                    "SELECT id, name, base_url, api_style, is_local, preset, managed
+                Ok(conn
+                    .query_row(
+                        "SELECT id, name, base_url, api_style, is_local, preset, managed
                      FROM ai_profiles WHERE id = ?1",
-                    params![id],
-                    row_to_profile,
-                )
-                .optional()
+                        params![id],
+                        row_to_profile,
+                    )
+                    .optional()?)
             })
             .map_err(Self::map_err)
     }

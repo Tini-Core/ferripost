@@ -102,20 +102,21 @@ fn locate(services: &LiveAppServices, message_id: i64) -> Result<MailLocation, A
     services
         .db()
         .read(|conn| {
-            conn.query_row(
-                "SELECT m.account_id, f.path, m.uid, f.uidvalidity
+            Ok(conn
+                .query_row(
+                    "SELECT m.account_id, f.path, m.uid, f.uidvalidity
                  FROM messages m JOIN folders f ON f.id = m.folder_id WHERE m.id = ?1",
-                [message_id],
-                |row| {
-                    Ok(MailLocation {
-                        account_id: row.get(0)?,
-                        path: row.get(1)?,
-                        uid: row.get(2)?,
-                        uid_validity: row.get(3)?,
-                    })
-                },
-            )
-            .optional()
+                    [message_id],
+                    |row| {
+                        Ok(MailLocation {
+                            account_id: row.get(0)?,
+                            path: row.get(1)?,
+                            uid: row.get(2)?,
+                            uid_validity: row.get(3)?,
+                        })
+                    },
+                )
+                .optional()?)
         })?
         .ok_or(AppError::InvalidInput)
 }
@@ -402,12 +403,12 @@ pub(crate) async fn load_attachment(
     let (message_id, part_id, filename, local_path): Stored = services
         .db()
         .read(|conn| {
-            conn.query_row(
+            Ok(conn.query_row(
                 "SELECT message_id, part_id, filename, local_path FROM attachments WHERE id = ?1",
                 [attachment_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
-            .optional()
+            .optional()?)
         })?
         .ok_or(AppError::InvalidInput)?;
     if let Some(path) = local_path.filter(|path| !path.trim().is_empty())

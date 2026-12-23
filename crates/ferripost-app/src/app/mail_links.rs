@@ -97,11 +97,11 @@ mod tests {
         let (services, _lock, db) = test_services(&home).expect("services");
         seed_mail(&db).expect("mail");
         db.write(|tx| {
-            tx.execute(
+            Ok(tx.execute(
                 "INSERT INTO message_bodies(message_id, text_plain)
                  SELECT id, 'https://xn--pypal-4ve.com/ok' FROM messages",
                 [],
-            )
+            )?)
         })
         .expect("body");
         let (shell, cx) = test_shell(cx, services);

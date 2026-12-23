@@ -93,16 +93,16 @@ mod tests {
         let (_services, _lock, db) = test_services(&dir).expect("services");
         seed_calendar(&db).expect("calendar");
         db.write(|tx| {
-            tx.execute_batch(
+            Ok(tx.execute_batch(
                 "INSERT INTO cal_objects(id, calendar_id, href, uid, ics, has_rrule)
                    VALUES (1, 7, '/1', 'u', '', 1);
                  INSERT INTO cal_instances(object_id, calendar_id, recurrence_id, start_utc, end_utc, all_day)
                    VALUES (1, 7, 'a', 10, 20, 0), (1, 7, 'b', 30, 40, 0), (1, 7, 'c', 50, 60, 0);",
-            )
+            )?)
         })
         .expect("seed");
         let opened = |rid: Option<&str>, now: i64| {
-            db.read(|conn| of_event(conn, 1, rid, now))
+            db.read(|conn| Ok(of_event(conn, 1, rid, now)?))
                 .expect("read")
                 .and_then(|found| found.recurrence_id)
         };

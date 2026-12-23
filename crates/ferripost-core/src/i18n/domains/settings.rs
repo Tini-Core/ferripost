@@ -29,6 +29,7 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::CredSave, "Save", "Speichern"),
     (StringKey::CredChecking, "checking···", "wird geprüft···"),
     (StringKey::CredCancel, "Cancel", "Abbrechen"),
+    (StringKey::ToastNotLoaded, "This could not be opened. Please try again.", "Das konnte nicht geöffnet werden. Bitte versuch es noch einmal."),
     (StringKey::ToastNotSaved, "This change could not be saved. Please try again.", "Diese Änderung konnte nicht gespeichert werden. Bitte versuch es noch einmal."),
     (StringKey::ToastCredUpdated, "Password updated", "Passwort aktualisiert"),
     (StringKey::ToastReauthorized, "Signed in again", "Erneut angemeldet"),

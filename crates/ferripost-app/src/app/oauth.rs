@@ -1,15 +1,16 @@
 //! Interactive browser sign-in. Only commit the account after IMAP accepts
 //! the provider's token for the suggested mailbox. Access tokens stay in RAM.
 use super::{
-    accounts::{AddedFrom, both, publish_account_changed, reload_accounts},
+    accounts::{AddedFrom, both, not_added, publish_account_changed, reload_accounts},
     services::LiveAppServices,
 };
 use crate::{shell::Shell, views::OAuthProvider};
 use ferripost_core::i18n::StringKey;
 use ferripost_core::{AppError, ORG_CONFIG, SecurityService, UserFacingError};
 use ferripost_db::{
+    DbError,
     repos::{self, CredentialType, NewAccount},
-    vault::SecretVault,
+    vault::{SecretVault, VaultError},
 };
 use ferripost_mail::{
     imap::{
@@ -171,11 +172,11 @@ fn save(services: &LiveAppServices, record: &NewAccount, refresh: &str) -> Resul
         .ok_or(AppError::Unavailable)?;
     let mut stored = None;
     let result = services.db().write(|tx| {
-        let id = repos::insert_account(tx, record).map_err(ferripost_db::DbError::into_rusqlite)?;
+        let id = repos::insert_account(tx, record)?;
         let key = format!("account:{id}");
         client
             .store_refresh_token(&key, refresh)
-            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            .map_err(|_| DbError::Vault(VaultError))?;
         stored = Some(key);
         Ok(id)
     });
@@ -184,7 +185,7 @@ fn save(services: &LiveAppServices, record: &NewAccount, refresh: &str) -> Resul
     {
         client.forget(&key)?;
     }
-    result.map_err(|_| AppError::Unavailable)
+    result.map_err(|error| not_added(&error).into())
 }
 
 impl Shell {
@@ -228,14 +229,16 @@ impl Shell {
             }
             let auth = result.await;
             let _ = shell.update(cx, |shell, cx| {
-                let Some(id) = auth.ok().and_then(Result::ok).and_then(|(email, refresh)| {
-                    record.email = email;
-                    save(&shell.services, &record, &refresh).ok()
-                }) else {
+                let Ok(Ok((email, refresh))) = auth else {
                     shell.login_failed(from, false, cx);
                     return;
                 };
-                shell.account_added(id, from, cx);
+                record.email = email;
+                match save(&shell.services, &record, &refresh) {
+                    Ok(id) => shell.account_added(id, from, cx),
+                    Err(AppError::User(reason)) => shell.account_failed(from, &reason, cx),
+                    Err(_) => shell.login_failed(from, false, cx),
+                }
             });
         }));
     }
@@ -291,7 +294,7 @@ impl Shell {
                         publish_account_changed(shell, account_id);
                         reload_accounts(shell, cx);
                     } else {
-                        shell.read_failed(cx);
+                        shell.save_failed(cx);
                     }
                 } else {
                     shell.read_failed(cx);

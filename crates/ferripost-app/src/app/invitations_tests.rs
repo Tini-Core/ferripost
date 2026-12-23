@@ -63,7 +63,7 @@ fn count(shell: &Entity<Shell>, cx: &mut VisualTestContext, sql: &str) -> i64 {
         shell
             .services
             .db()
-            .read(|conn| conn.query_row(sql, [], |row| row.get(0)))
+            .read(|conn| Ok(conn.query_row(sql, [], |row| row.get(0))?))
             .expect("count")
     })
 }

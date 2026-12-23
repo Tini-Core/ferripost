@@ -28,7 +28,6 @@ use std::time::Duration;
 
 use ferripost_core::i18n::{StringKey, t};
 use ferripost_core::{AppEvent, Language};
-use ferripost_db::DbError;
 use ferripost_db::repos;
 use gpui::{Context, Entity};
 
@@ -331,9 +330,8 @@ impl Shell {
         let account_id = account.as_ref().map(|(id, _)| *id);
         let db = self.services.db().clone();
         let read = db.read(|conn| {
-            let drafts = repos::list_drafts(conn).map_err(DbError::into_rusqlite)?;
-            let tasks = repos::list_tasks(conn, repos::TaskStatus::Open, 1000)
-                .map_err(DbError::into_rusqlite)?;
+            let drafts = repos::list_drafts(conn)?;
+            let tasks = repos::list_tasks(conn, repos::TaskStatus::Open, 1000)?;
             let mut stmt = conn.prepare(
                 "SELECT f.message_id, m.to_json, m.subject, m.date, f.nudged_at
                  FROM followups f JOIN messages m ON m.id = f.message_id
@@ -492,37 +490,41 @@ impl Shell {
                    AND coalesce(i.status, '') NOT IN ('CANCELLED', 'DECLINED')
                  ORDER BY i.start_utc",
             )?;
-            stmt.query_map([today, after_tomorrow], |row| {
-                let object_id = row.get::<_, i64>(0)?;
-                let recurrence_id = row.get::<_, Option<String>>(2)?;
-                let day = |i: usize| -> rusqlite::Result<Option<chrono::NaiveDate>> {
-                    Ok(row
-                        .get::<_, Option<String>>(i)?
-                        .and_then(|date| date.parse().ok()))
-                };
-                Ok((
-                    CalendarInstance {
-                        key: CalendarInstance::instance_key(object_id, recurrence_id.as_deref()),
-                        object_id,
-                        calendar_id: row.get(1)?,
-                        recurrence_id,
-                        start_utc: row.get(3)?,
-                        end_utc: row.get(4)?,
-                        all_day: row.get(5)?,
-                        start_day: day(6)?,
-                        end_day: day(7)?,
-                        summary: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
-                        location: row.get(9)?,
-                        status: row.get(10)?,
-                        recurring: row.get(11)?,
-                        is_override: row.get(12)?,
-                        pending: row.get(13)?,
-                        read_only: row.get(14)?,
-                    },
-                    row.get::<_, Option<String>>(15)?.unwrap_or_default(),
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()
+            Ok(stmt
+                .query_map([today, after_tomorrow], |row| {
+                    let object_id = row.get::<_, i64>(0)?;
+                    let recurrence_id = row.get::<_, Option<String>>(2)?;
+                    let day = |i: usize| -> rusqlite::Result<Option<chrono::NaiveDate>> {
+                        Ok(row
+                            .get::<_, Option<String>>(i)?
+                            .and_then(|date| date.parse().ok()))
+                    };
+                    Ok((
+                        CalendarInstance {
+                            key: CalendarInstance::instance_key(
+                                object_id,
+                                recurrence_id.as_deref(),
+                            ),
+                            object_id,
+                            calendar_id: row.get(1)?,
+                            recurrence_id,
+                            start_utc: row.get(3)?,
+                            end_utc: row.get(4)?,
+                            all_day: row.get(5)?,
+                            start_day: day(6)?,
+                            end_day: day(7)?,
+                            summary: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
+                            location: row.get(9)?,
+                            status: row.get(10)?,
+                            recurring: row.get(11)?,
+                            is_override: row.get(12)?,
+                            pending: row.get(13)?,
+                            read_only: row.get(14)?,
+                        },
+                        row.get::<_, Option<String>>(15)?.unwrap_or_default(),
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
         });
         let rows = match read {
             Ok(rows) => rows,
@@ -532,7 +534,11 @@ impl Shell {
             }
         };
         let calendars = self.services.calendar_summaries().unwrap_or_default();
-        let hosts = self.services.db().read(own_hosts).unwrap_or_default();
+        let hosts = self
+            .services
+            .db()
+            .read(|conn| Ok(own_hosts(conn)?))
+            .unwrap_or_default();
         let mut events: Vec<CalendarInstance> = Vec::new();
         let mut join_links: std::collections::HashMap<String, Option<String>> =
             std::collections::HashMap::new();
@@ -573,11 +579,12 @@ impl Shell {
     /// Completes a rail task (`tasks:update {status: 'done'}`), then reloads.
     fn complete_rail_task(&mut self, id: i64, cx: &mut Context<Self>) {
         let now = chrono::Local::now().timestamp_millis();
-        let result = self.services.db().write(move |tx| {
-            repos::toggle_task_done(tx, id, true, now).map_err(DbError::into_rusqlite)
-        });
+        let result = self
+            .services
+            .db()
+            .write(move |tx| repos::toggle_task_done(tx, id, true, now));
         if result.is_err() {
-            self.read_failed(cx);
+            self.save_failed(cx);
             return;
         }
         self.refresh_rail(cx);

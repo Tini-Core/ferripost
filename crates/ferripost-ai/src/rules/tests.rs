@@ -153,14 +153,7 @@ impl Fixture {
 
     fn add_rule(&self, name: &str, rule_json: &str, needs_ai: bool) -> i64 {
         self.db
-            .write(|tx| {
-                rules_followups::insert_rule(tx, name, None, name, rule_json, needs_ai).map_err(
-                    |e| match e {
-                        ferripost_db::DbError::Sql(inner) => inner,
-                        _ => rusqlite::Error::InvalidQuery,
-                    },
-                )
-            })
+            .write(|tx| rules_followups::insert_rule(tx, name, None, name, rule_json, needs_ai))
             .expect("rule")
     }
 }

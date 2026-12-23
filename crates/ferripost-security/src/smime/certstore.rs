@@ -687,7 +687,7 @@ mod tests {
             let store = SqliteCertStore::new(db.clone());
             let info = import_p12(&store, &vault, FIXTURES.tim_rsa.as_slice(), "test123", None)
                 .expect("import");
-            db.write(|tx|tx.execute_batch("CREATE TRIGGER reject_rotation BEFORE UPDATE ON smime_certs_store_own BEGIN SELECT RAISE(ABORT, 'rejected'); END;")).expect("trigger");
+            db.write(|tx|Ok(tx.execute_batch("CREATE TRIGGER reject_rotation BEFORE UPDATE ON smime_certs_store_own BEGIN SELECT RAISE(ABORT, 'rejected'); END;")?)).expect("trigger");
             let previous = store
                 .own_entry(&info.fingerprint)
                 .expect("read")

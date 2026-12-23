@@ -351,9 +351,7 @@ impl Shell {
         diag_snap.network = build_network_connections(&net_input);
 
         let ai_enabled = db
-            .read(|conn| {
-                repos::get_setting(conn, "ai.enabled").map_err(ferripost_db::DbError::into_rusqlite)
-            })
+            .read(|conn| repos::get_setting(conn, "ai.enabled"))
             .ok()
             .flatten()
             .is_none_or(|v| v != "0");

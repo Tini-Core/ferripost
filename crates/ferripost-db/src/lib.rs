@@ -41,6 +41,14 @@ pub enum DbError {
     TaskJoin,
     #[error("invalid input: {0}")]
     InvalidInput(&'static str),
+    #[error("{0} not found")]
+    NotFound(&'static str),
+    #[error("this account name is taken")]
+    NameTaken,
+    #[error("an account with this address exists")]
+    EmailTaken,
+    #[error("the Keychain refused a password")]
+    Vault(#[from] ferripost_core::vault::VaultError),
     #[error("database file error")]
     Io(#[from] std::io::Error),
     #[error("SQLite operation failed")]
@@ -52,25 +60,6 @@ pub enum DbError {
 impl From<DbError> for ferripost_core::AppError {
     fn from(_: DbError) -> Self {
         ferripost_core::AppError::Unavailable
-    }
-}
-
-impl DbError {
-    /// Maps a repository error into the `rusqlite::Error` channel `DbHandle`
-    /// closures use, so one `map_err` at the boundary produces the service's
-    /// error. This is the single canonical conversion — the five copied
-    /// `sq`/`dav_sq` helpers in `ferripost-app` are replaced by this (P2 #2).
-    pub fn into_rusqlite(self) -> rusqlite::Error {
-        match self {
-            DbError::Sql(inner) => inner,
-            _ => rusqlite::Error::InvalidQuery,
-        }
-    }
-}
-
-impl From<DbError> for rusqlite::Error {
-    fn from(error: DbError) -> Self {
-        error.into_rusqlite()
     }
 }
 
@@ -248,29 +237,13 @@ impl DbHandle {
         }
     }
 
-    pub fn read<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
-        match &self.pool {
-            DbPool::Wal {
-                readers,
-                next_reader,
-                ..
-            } => {
-                let db = free_reader(readers, next_reader);
-                Ok(f(&db)?)
-            }
-            DbPool::InMemory(conn) => {
-                let db = lock(conn);
-                Ok(f(&db)?)
-            }
-        }
+    pub fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.read_err(f)
     }
 
-    pub fn write<T>(&self, f: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>) -> Result<T> {
-        let mut db = self.writer();
-        let tx = db.transaction()?;
-        let result = f(&tx)?;
-        tx.commit()?;
-        Ok(result)
+    /// Runs `f` in one transaction: commits on `Ok`, rolls back on `Err`.
+    pub fn write<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        self.write_err(f)
     }
 
     /// Like [`Self::write_err`], but a power cut may undo the last ones. Only
@@ -336,7 +309,7 @@ impl DbHandle {
     pub async fn read_async<T, F>(self: &Arc<Self>, f: F) -> Result<T>
     where
         T: Send + 'static,
-        F: FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
+        F: FnOnce(&Connection) -> Result<T> + Send + 'static,
     {
         let db = Arc::clone(self);
         tokio::task::spawn_blocking(move || db.read(f))
@@ -348,7 +321,7 @@ impl DbHandle {
     pub async fn write_async<T, F>(self: &Arc<Self>, f: F) -> Result<T>
     where
         T: Send + 'static,
-        F: FnOnce(&Transaction<'_>) -> rusqlite::Result<T> + Send + 'static,
+        F: FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
     {
         let db = Arc::clone(self);
         tokio::task::spawn_blocking(move || db.write(f))

@@ -236,10 +236,10 @@ impl Shell {
         let undone = self
             .services
             .db()
-            .write(|tx| itip::undo_answer(tx, invitation));
+            .write(|tx| Ok(itip::undo_answer(tx, invitation)?));
         self.dismiss_answer_toast(invitation, cx);
         if undone.is_err() {
-            self.read_failed(cx);
+            self.save_failed(cx);
         }
         self.refresh_mail_cards(cx);
     }
@@ -264,7 +264,12 @@ impl Shell {
         self.held_answers_task = Some(cx.spawn(async move |shell, cx| {
             loop {
                 let due = shell.update(cx, |shell, _| {
-                    shell.services.db().read(itip::next_due).ok().flatten()
+                    shell
+                        .services
+                        .db()
+                        .read(|conn| Ok(itip::next_due(conn)?))
+                        .ok()
+                        .flatten()
                 });
                 let Ok(Some(due)) = due else {
                     return;
@@ -374,7 +379,11 @@ impl Shell {
     ) {
         if join {
             let link = self.services.db().read(|conn| {
-                ferripost_dav::calendar::stored_join_link(conn, object_id, recurrence_id)
+                Ok(ferripost_dav::calendar::stored_join_link(
+                    conn,
+                    object_id,
+                    recurrence_id,
+                )?)
             });
             if let Ok(Some(url)) = link {
                 self.open_join_url(&url, cx);
@@ -392,10 +401,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let now_ms = Local::now().timestamp_millis();
-        let found = self
-            .services
-            .db()
-            .read(|conn| calendar_instances::of_event(conn, object_id, recurrence_id, now_ms));
+        let found = self.services.db().read(|conn| {
+            Ok(calendar_instances::of_event(
+                conn,
+                object_id,
+                recurrence_id,
+                now_ms,
+            )?)
+        });
         let instance = match found {
             Ok(Some(instance)) => instance,
             // The event is gone in the meantime.
@@ -432,9 +445,9 @@ impl Shell {
                 let dismissed = self
                     .services
                     .db()
-                    .write(|tx| itip::dismiss_event_suggestion(tx, id));
+                    .write(|tx| Ok(itip::dismiss_event_suggestion(tx, id)?));
                 if dismissed.is_err() {
-                    self.read_failed(cx);
+                    self.save_failed(cx);
                 }
                 self.refresh_mail_cards(cx);
             }

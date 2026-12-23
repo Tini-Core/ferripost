@@ -23,7 +23,7 @@ fn seeded() -> (TempDir, PathBuf, DbHandle) {
     let (db, restored) = open(&path);
     assert_eq!(restored, None);
     db.write(|tx| {
-        tx.execute_batch(
+        Ok(tx.execute_batch(
             "INSERT INTO accounts(id,account_name,email,provider,credential_type,imap_host,imap_port,smtp_host,smtp_port,created_at)
                VALUES(4,'a','a@example.invalid','imap','password','localhost',993,'localhost',465,0);
              INSERT INTO folders(id,account_id,path) VALUES(9,4,'INBOX');
@@ -33,7 +33,7 @@ fn seeded() -> (TempDir, PathBuf, DbHandle) {
              INSERT INTO followups(message_id, thread_key) VALUES(77,'t');
              INSERT INTO settings VALUES('compose.undoSeconds','9')
                ON CONFLICT(key) DO UPDATE SET value = '9';",
-        )
+        )?)
     })
     .expect("seed");
     write_draft(&db, "before the copy");
@@ -111,11 +111,11 @@ fn the_copy_holds_everything_but_what_the_server_has() {
     assert_eq!(contents(&copy, &kept), wanted);
     let body: (String, i64, i64) = copy
         .read(|c| {
-            c.query_row(
+            Ok(c.query_row(
                 "SELECT body_state, body_attempts, (SELECT count(*) FROM message_bodies) FROM messages",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
+            )?)
         })
         .expect("message");
     assert_eq!(body, ("none".to_owned(), 0, 0), "fetched again");
@@ -155,10 +155,10 @@ fn damage_deep_in_the_file_is_found_and_newer_drafts_survive() {
     let (_dir, path, db) = seeded();
     // Mail texts fill most of the file.
     db.write(|tx| {
-        tx.execute(
+        Ok(tx.execute(
             "UPDATE message_bodies SET text_plain = ?1",
             ["x".repeat(4_000_000)],
-        )
+        )?)
     })
     .expect("big mail");
     db.save_safety_copy().expect("saved");
@@ -245,10 +245,10 @@ fn a_removed_account_leaves_no_copy_behind() {
     db.renew_safety_copies().expect("the first copy");
     let copy = DbHandle::open(&latest(&path), key()).expect("copy");
     let accounts =
-        db.read(|c| c.query_row("SELECT count(*) FROM accounts", [], |r| r.get::<_, i64>(0)));
+        db.read(|c| Ok(c.query_row("SELECT count(*) FROM accounts", [], |r| r.get::<_, i64>(0))?));
     assert_eq!(accounts.expect("count"), 0_i64);
-    let mails =
-        copy.read(|c| c.query_row("SELECT count(*) FROM messages", [], |r| r.get::<_, i64>(0)));
+    let mails = copy
+        .read(|c| Ok(c.query_row("SELECT count(*) FROM messages", [], |r| r.get::<_, i64>(0))?));
     assert_eq!(mails.expect("count"), 0_i64);
 }
 
@@ -280,7 +280,7 @@ fn a_full_disk_loses_nothing_that_was_saved() {
         db.write(|tx| {
             let pages: i64 = tx.query_row("PRAGMA page_count", [], |row| row.get(0))?;
             let limit = extra.map_or(1_000_000_000, |extra| pages + extra);
-            tx.query_row(&format!("PRAGMA max_page_count = {limit}"), [], |_| Ok(()))
+            Ok(tx.query_row(&format!("PRAGMA max_page_count = {limit}"), [], |_| Ok(()))?)
         })
         .expect("limit");
     };
@@ -327,13 +327,13 @@ fn a_newer_database_is_no_damage() {
 fn private_keys_survive_a_damaged_database() {
     let sealed = |db: &DbHandle| -> Option<i64> {
         let version = "SELECT max(seal_version) FROM pgp_keys_store_own";
-        db.read(|c| c.query_row(version, [], |row| row.get(0)))
+        db.read(|c| Ok(c.query_row(version, [], |row| row.get(0))?))
             .expect("version")
     };
     let put = |db: &DbHandle, version: i64| {
         let sql = "INSERT OR REPLACE INTO pgp_keys_store_own
             VALUES('F', NULL, '[]', 0, NULL, NULL, 'public', 'generated', x'00', ?1)";
-        db.write(|tx| tx.execute(sql, [version])).expect("key");
+        db.write(|tx| Ok(tx.execute(sql, [version])?)).expect("key");
     };
     // Nothing of the damaged file can be read.
     let (_dir, path, db) = seeded();
@@ -347,7 +347,7 @@ fn private_keys_survive_a_damaged_database() {
     let (_dir, path, db) = seeded();
     db.write(|tx| {
         let long = "x".repeat(4_000_000);
-        tx.execute("UPDATE message_bodies SET text_plain = ?1", [long])
+        Ok(tx.execute("UPDATE message_bodies SET text_plain = ?1", [long])?)
     })
     .expect("big mail");
     put(&db, 1);

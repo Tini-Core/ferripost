@@ -12,8 +12,8 @@ use std::time::Duration;
 use base64::Engine;
 use ferripost_core::AppError;
 pub use ferripost_core::{MAX_SEND_ATTEMPTS, retry_delay_ms};
-use ferripost_db::DbHandle;
 use ferripost_db::repos::outbox::{self as outbox_repo, OutboxRecord};
+use ferripost_db::{DbError, DbHandle};
 use rusqlite::{Connection, OptionalExtension};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -199,7 +199,7 @@ pub trait Courier: Send + Sync {
         _row: &OutboxRecord,
         _payload: &OutboxPayload,
         _outcome: &SendOutcome,
-    ) -> rusqlite::Result<()> {
+    ) -> Result<(), DbError> {
         Ok(())
     }
     /// Told when mails wait that missed their time. They go out only after
@@ -246,26 +246,25 @@ impl EventDrivenOutboxWorker {
         account_id: i64,
         payload: &OutboxPayload,
         undo: Duration,
-    ) -> Result<(i64, i64), AppError> {
+    ) -> Result<(i64, i64), DbError> {
         let email: Option<String> = tx
             .query_row(
                 "SELECT email FROM accounts WHERE id = ?1",
                 [account_id],
                 |row| row.get(0),
             )
-            .optional()
-            .map_err(|_| AppError::Unavailable)?;
+            .optional()?;
         // The domain only makes the Message-ID unique.
         let domain = email
             .as_deref()
             .and_then(|email| email.rsplit_once('@'))
             .map_or("ferripost.invalid", |(_, domain)| domain);
-        let undo = i64::try_from(undo.as_millis()).map_err(|_| AppError::InvalidInput)?;
+        let undo =
+            i64::try_from(undo.as_millis()).map_err(|_| DbError::InvalidInput("time to undo"))?;
         let send_at = now_ms() + undo;
         let message_id = format!("<{}@{domain}>", uuid::Uuid::new_v4());
-        let payload_json = serde_json::to_string(payload).map_err(|_| AppError::InvalidInput)?;
-        let id = outbox_repo::enqueue_outbox(tx, account_id, &payload_json, send_at, &message_id)
-            .map_err(|_| AppError::Unavailable)?;
+        let payload_json = serde_json::to_string(payload)?;
+        let id = outbox_repo::enqueue_outbox(tx, account_id, &payload_json, send_at, &message_id)?;
         Ok((id, send_at))
     }
 
@@ -279,9 +278,8 @@ impl EventDrivenOutboxWorker {
         &self,
         db: &Connection,
         outbox_id: i64,
-    ) -> Result<Option<(i64, OutboxPayload)>, AppError> {
-        let canceled =
-            outbox_repo::cancel_outbox_atomic(db, outbox_id).map_err(|_| AppError::Unavailable)?;
+    ) -> Result<Option<(i64, OutboxPayload)>, DbError> {
+        let canceled = outbox_repo::cancel_outbox_atomic(db, outbox_id)?;
         let Some((account_id, payload)) = canceled else {
             return Ok(None);
         };
@@ -302,7 +300,7 @@ impl EventDrivenOutboxWorker {
                     Ok((next, !outbox_repo::overdue_outbox(conn, now)?.is_empty()))
                 })
                 .await
-                .map_err(|_: ferripost_db::DbError| AppError::Unavailable)?;
+                .map_err(|_: DbError| AppError::Unavailable)?;
             if overdue {
                 courier.overdue();
             }

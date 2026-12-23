@@ -4,7 +4,7 @@
 
 use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, fmt, t};
-use ferripost_db::{DbError, repos};
+use ferripost_db::repos;
 use ferripost_mail::outbox::{DraftCopy, OutboxPayload};
 use gpui::{AppContext, ClipboardItem, Context};
 use rusqlite::OptionalExtension;
@@ -492,12 +492,12 @@ impl Shell {
     ) {
         type Sent = (i64, String, String, Option<String>);
         let sent = self.services.db().read(|conn| {
-            conn.query_row(
+            Ok(conn.query_row(
                 "SELECT account_id, COALESCE(subject, ''), COALESCE(to_json, '[]'), thread_key
                  FROM messages WHERE id = ?1",
                 [message_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
+            )?)
         });
         let Ok((account_id, subject, to, thread_key)): Result<Sent, _> = sent else {
             self.read_failed(cx);
@@ -542,7 +542,7 @@ impl Shell {
             Ok(())
         };
         if self.queue_mail(account_id, payload, nudged, cx).is_err() {
-            self.read_failed(cx);
+            self.save_failed(cx);
             return;
         }
         let lang = self.state.read(cx).language;
@@ -555,9 +555,9 @@ impl Shell {
         let result = self
             .services
             .db()
-            .write(|tx| repos::dismiss_followup(tx, message_id).map_err(DbError::into_rusqlite));
+            .write(|tx| repos::dismiss_followup(tx, message_id));
         if result.is_err() {
-            self.read_failed(cx);
+            self.save_failed(cx);
             return;
         }
         self.load_waiting(cx);
@@ -583,7 +583,7 @@ impl Shell {
             let mut records = Vec::new();
             for status in [repos::TaskStatus::Open, repos::TaskStatus::Done] {
                 let listed = repos::list_tasks(conn, status, 500);
-                records.extend(listed.map_err(DbError::into_rusqlite)?);
+                records.extend(listed?);
             }
             let sync = ferripost_dav::vtodo::task_sync_states(conn, now_ms)?;
             let mut subject = conn.prepare_cached("SELECT subject FROM messages WHERE id = ?1")?;
@@ -646,7 +646,7 @@ impl Shell {
             .find(|r| r.id == task_id.unsigned_abs())
             .cloned();
         let loaded = db.read(|conn| {
-            let task = repos::get_task(conn, task_id).map_err(DbError::into_rusqlite)?;
+            let task = repos::get_task(conn, task_id)?;
             let Some(task) = task else {
                 return Ok(None);
             };
@@ -739,11 +739,12 @@ impl Shell {
 
     pub(crate) fn set_task_done(&mut self, task_id: i64, done: bool, cx: &mut Context<Self>) {
         let now = chrono::Local::now().timestamp_millis();
-        let result = self.services.db().write(|tx| {
-            repos::toggle_task_done(tx, task_id, done, now).map_err(DbError::into_rusqlite)
-        });
+        let result = self
+            .services
+            .db()
+            .write(|tx| repos::toggle_task_done(tx, task_id, done, now));
         if result.is_err() {
-            self.read_failed(cx);
+            self.save_failed(cx);
             return;
         }
         super::caldav::sync_tasks_soon(&self.services);
@@ -763,12 +764,12 @@ impl Shell {
                     && let Some(key) = shell.inbox_list.read(cx).selected_key.clone()
                 {
                     let slug = category.map(category_slug);
-                    let result = shell.services.db().write(|tx| {
-                        repos::override_thread_category(tx, &key, slug)
-                            .map_err(DbError::into_rusqlite)
-                    });
+                    let result = shell
+                        .services
+                        .db()
+                        .write(|tx| repos::override_thread_category(tx, &key, slug));
                     if result.is_err() {
-                        shell.read_failed(cx);
+                        shell.save_failed(cx);
                     } else {
                         let lang = shell.state.read(cx).language;
                         let text = match category {

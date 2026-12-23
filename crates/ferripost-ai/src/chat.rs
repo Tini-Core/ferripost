@@ -338,12 +338,9 @@ impl ChatEngine {
                 .filter(|vector| !vector.is_empty()),
             None => None,
         };
-        self.db
-            .read(|conn| {
-                retrieve_sync(conn, account, prompt, embedding.as_deref(), &self.caches)
-                    .map_err(|_| rusqlite::Error::InvalidQuery)
-            })
-            .map_err(|_| AppError::Unavailable)
+        self.db.read_err(|conn| {
+            retrieve_sync(conn, account, prompt, embedding.as_deref(), &self.caches)
+        })
     }
 
     /// Builds the grounded answer prompt. The sender inventory and EVERY
@@ -427,10 +424,7 @@ impl ChatEngine {
         }
         let inventory = self
             .db
-            .read(|conn| {
-                sender_inventory(conn, account, 100).map_err(|_| rusqlite::Error::InvalidQuery)
-            })
-            .map_err(|_| AppError::Unavailable)?;
+            .read_err(|conn| sender_inventory(conn, account, 100))?;
         let prompt = self.answer_prompt(&inventory, &messages, question);
         let mut req = LlmRequest::single(
             &self.model,

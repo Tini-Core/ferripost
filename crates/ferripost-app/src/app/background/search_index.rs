@@ -82,10 +82,13 @@ impl SearchIndex {
 /// What the settings and the search page show. Counts mail, so not for the
 /// main thread.
 pub(crate) fn status(services: &LiveAppServices) -> SearchModelView {
-    let counts = services.db().read(index_counts).unwrap_or(IndexCounts {
-        eligible: 0,
-        indexed: 0,
-    });
+    let counts = services
+        .db()
+        .read(|conn| Ok(index_counts(conn)?))
+        .unwrap_or(IndexCounts {
+            eligible: 0,
+            indexed: 0,
+        });
     SearchModelView {
         state: services.search_index.state(),
         eligible: counts.eligible,

@@ -30,7 +30,6 @@ use crate::shell::{Shell, ShellView};
 
 use super::busy_times::busy_loader;
 use super::calendar::{edit_patch, existing_attendees, form_patch, new_uid};
-use super::services::dav_sq;
 
 impl Shell {
     /// Loads `meetings.rooms`, `meetings.jitsiServer`, `calendar.guestUpdates`,
@@ -69,7 +68,7 @@ impl Shell {
         let info = self
             .services
             .db()
-            .read(|conn| load_scheduling_info(conn, calendar_id, object_id).map_err(dav_sq))
+            .read(|conn| Ok(load_scheduling_info(conn, calendar_id, object_id)?))
             .ok()
             .flatten();
 
@@ -179,11 +178,10 @@ impl Shell {
     /// How many guests hear of a deletion from Ferripost.
     pub(super) fn guests_to_tell(&self, object_id: i64) -> Option<usize> {
         let found = self.services.db().read(|conn| {
-            let Some(object) = dav::repo::get_object(conn, object_id).map_err(dav_sq)? else {
+            let Some(object) = dav::repo::get_object(conn, object_id)? else {
                 return Ok(None);
             };
-            let info =
-                load_scheduling_info(conn, object.calendar_id, Some(object_id)).map_err(dav_sq)?;
+            let info = load_scheduling_info(conn, object.calendar_id, Some(object_id))?;
             let (guests, _) = existing_attendees(&object, None);
             Ok(info
                 .filter(|info| info.organizer_is_me && !info.server_sends)
@@ -348,9 +346,10 @@ impl ItipOutbox for InvitationOutbox<'_> {
                 content: mail.ics.clone(),
             }),
         };
-        self.0
+        Ok(self
+            .0
             .enqueue(tx, mail.mail_account_id, &payload, Duration::ZERO)
-            .map(|(id, _)| id)
+            .map(|(id, _)| id)?)
     }
 }
 

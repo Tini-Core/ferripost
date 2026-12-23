@@ -81,7 +81,7 @@ impl CertStore for SqliteCertStore {
                         not_after: from_ms(r.get(5)?),
                     })
                 })?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
             })
             .unwrap_or_default()
     }
@@ -94,36 +94,38 @@ impl CertStore for SqliteCertStore {
     fn own_entry(&self, fingerprint: &str) -> Result<Option<OwnCertEntry>, AppError> {
         self.db
             .read(|conn| {
-                conn.query_row(
-                    "SELECT fingerprint, account_id, addresses_json, subject, issuer,
+                Ok(conn
+                    .query_row(
+                        "SELECT fingerprint, account_id, addresses_json, subject, issuer,
                             not_after_ms, cert_der, chain_der_json, sealed_key, seal_version
                        FROM smime_certs_store_own
                       WHERE fingerprint = ?1",
-                    params![fingerprint],
-                    |r| {
-                        let account_raw: Option<i64> = r.get(1)?;
-                        let addresses_json: String = r.get(2)?;
-                        let addresses: Vec<String> =
-                            serde_json::from_str(&addresses_json).unwrap_or_default();
-                        let chain_json: String = r.get(7)?;
-                        let seal_version: u32 = r.get(9)?;
-                        Ok(OwnCertEntry {
-                            info: OwnCertInfo {
-                                fingerprint: r.get(0)?,
-                                account_id: account_raw.and_then(|id| AccountId::try_from(id).ok()),
-                                addresses,
-                                subject: r.get(3)?,
-                                issuer: r.get(4)?,
-                                not_after: from_ms(r.get(5)?),
-                            },
-                            cert_der: r.get(6)?,
-                            chain_der: decode_chain(&chain_json),
-                            sealed_key: r.get(8)?,
-                            seal_version,
-                        })
-                    },
-                )
-                .optional()
+                        params![fingerprint],
+                        |r| {
+                            let account_raw: Option<i64> = r.get(1)?;
+                            let addresses_json: String = r.get(2)?;
+                            let addresses: Vec<String> =
+                                serde_json::from_str(&addresses_json).unwrap_or_default();
+                            let chain_json: String = r.get(7)?;
+                            let seal_version: u32 = r.get(9)?;
+                            Ok(OwnCertEntry {
+                                info: OwnCertInfo {
+                                    fingerprint: r.get(0)?,
+                                    account_id: account_raw
+                                        .and_then(|id| AccountId::try_from(id).ok()),
+                                    addresses,
+                                    subject: r.get(3)?,
+                                    issuer: r.get(4)?,
+                                    not_after: from_ms(r.get(5)?),
+                                },
+                                cert_der: r.get(6)?,
+                                chain_der: decode_chain(&chain_json),
+                                sealed_key: r.get(8)?,
+                                seal_version,
+                            })
+                        },
+                    )
+                    .optional()?)
             })
             .map_err(|_| AppError::Unavailable)
     }
@@ -196,7 +198,7 @@ impl CertStore for SqliteCertStore {
                         last_seen: from_ms(r.get(5)?),
                     })
                 })?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
             })
             .unwrap_or_default()
     }
