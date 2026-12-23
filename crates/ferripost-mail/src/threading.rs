@@ -15,8 +15,8 @@
 use std::collections::HashSet;
 
 use ferripost_core::{AccountId, AppError, ThreadKey};
+use ferripost_db::repos;
 use ferripost_db::repos::messages::Recipient;
-use ferripost_db::{aux_tables, repos};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 
@@ -166,20 +166,6 @@ pub struct LateParentMerge {
     pub updated_messages: usize,
 }
 
-/// Ensures the `message_references` index table and its per-account backfill
-/// marker exist (keeping `user_version = 56`).
-fn ensure_ref_index_tables(conn: &Connection) -> Result<(), AppError> {
-    aux_tables::ensure_message_references_table(conn).map_err(|_| AppError::Unavailable)?;
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS message_references_state (
-            account_id INTEGER PRIMARY KEY,
-            backfilled_at INTEGER NOT NULL
-        );",
-    )
-    .map_err(|_| AppError::Unavailable)?;
-    Ok(())
-}
-
 /// Indexes all normalized `<message-id>` reference tokens (`In-Reply-To` and
 /// `References`) of one message into `message_references` so late-parent
 /// merges run in O(log N) via `idx_message_references_lookup`.
@@ -190,7 +176,6 @@ pub fn index_message_references(
     in_reply_to: Option<&str>,
     references: &[String],
 ) -> Result<(), AppError> {
-    ensure_ref_index_tables(conn)?;
     let mut tokens: HashSet<String> = HashSet::new();
     if let Some(irt) = in_reply_to {
         for tok in parse_message_id_tokens(irt) {
@@ -225,14 +210,13 @@ pub fn index_message_references(
 }
 
 /// One-time per-account backfill of `message_references` for pre-existing rows
-/// (e.g. databases opened from schema version 56 or test fixtures seeded
+/// (e.g. mail from before the index or test fixtures seeded
 /// directly into `messages`). Once marked in `message_references_state`,
 /// subsequent calls return in a single primary-key lookup (O(1)).
 fn ensure_account_references_indexed(
     tx: &Transaction<'_>,
     account_id: i64,
 ) -> Result<(), AppError> {
-    ensure_ref_index_tables(tx)?;
     let already_backfilled: Option<i64> = tx
         .query_row(
             "SELECT backfilled_at FROM message_references_state WHERE account_id = ?1",

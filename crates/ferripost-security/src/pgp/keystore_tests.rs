@@ -414,7 +414,7 @@ fn sqlite_pgp_key_store_persists_across_reopen_and_preserves_user_version() {
     let fpr = {
         let db =
             std::sync::Arc::new(ferripost_db::DbHandle::open(&db_path, key.clone()).expect("db"));
-        let store = SqlitePgpKeyStore::new(std::sync::Arc::clone(&db)).expect("store");
+        let store = SqlitePgpKeyStore::new(std::sync::Arc::clone(&db));
         let info = generate_own_key(&store, &vault, None, None, "tim@me.example", now())
             .expect("generate");
         db.write(|tx|tx.execute_batch("CREATE TRIGGER reject_rotation BEFORE UPDATE ON pgp_keys_store_own BEGIN SELECT RAISE(ABORT, 'rejected'); END;")).expect("install trigger");
@@ -438,7 +438,7 @@ fn sqlite_pgp_key_store_persists_across_reopen_and_preserves_user_version() {
 
     // Reopen fresh DbHandle + SqlitePgpKeyStore and verify key unlocks cleanly.
     let db2 = std::sync::Arc::new(ferripost_db::DbHandle::open(&db_path, key).expect("reopen"));
-    let store2 = SqlitePgpKeyStore::new(db2).expect("store2");
+    let store2 = SqlitePgpKeyStore::new(db2);
     assert_eq!(
         store2
             .reserve_generation(&fpr, 1)

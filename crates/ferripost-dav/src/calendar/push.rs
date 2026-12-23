@@ -202,7 +202,7 @@ pub async fn push_op(
                 if let Some(stored) = &stored {
                     record_schedule_status(&tx, stored, now_ms)?;
                 }
-                ferripost_db::aux_tables::clear_cal_create_failed(&tx, obj.id)?;
+                super::failed_creates::clear_cal_create_failed(&tx, obj.id)?;
                 repo::delete_pending_op(&tx, op.id)?;
             } else {
                 // A newer edit coalesced during the PUT: keep it pending for
@@ -280,7 +280,7 @@ pub async fn push_op(
                 [obj.id],
             )?;
             if op.kind == "create" {
-                ferripost_db::aux_tables::mark_cal_create_failed(&tx, obj.id, &reason, now_ms)?;
+                super::failed_creates::mark_cal_create_failed(&tx, obj.id, &reason, now_ms)?;
             }
             tx.execute("UPDATE calendars SET ctag = NULL WHERE id = ?1", [cal.id])?;
             tx.commit()?;
@@ -338,9 +338,7 @@ pub async fn push_pending_ops(
                             [o.id],
                         )?;
                         if op.kind == "create" {
-                            ferripost_db::aux_tables::mark_cal_create_failed(
-                                &tx, o.id, &msg, now_ms,
-                            )?;
+                            super::failed_creates::mark_cal_create_failed(&tx, o.id, &msg, now_ms)?;
                         }
                     }
                     tx.execute("UPDATE calendars SET ctag = NULL WHERE id = ?1", [cal.id])?;

@@ -140,7 +140,7 @@ impl ProfileRegistry {
     pub fn sweep_pending_vault_deletes(&self) -> Result<usize, AppError> {
         self.db
             .write_err::<_, ferripost_db::DbError>(|tx| {
-                ferripost_db::aux_tables::sweep_pending_vault_deletes(tx, self.vault.as_ref())
+                ferripost_db::repos::sweep_pending_vault_deletes(tx, self.vault.as_ref())
             })
             .map_err(Self::map_err)
     }
@@ -155,7 +155,7 @@ impl ProfileRegistry {
         }
         self.db
             .write_err::<_, ferripost_db::DbError>(|tx| {
-                ferripost_db::aux_tables::record_pending_vault_delete(tx, label)
+                ferripost_db::repos::record_pending_vault_delete(tx, label)
             })
             .map_err(Self::map_err)
     }

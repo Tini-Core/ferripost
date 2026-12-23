@@ -1,5 +1,4 @@
 #![deny(unsafe_code)]
-pub mod aux_tables;
 // The only native operations are SQLite extension registration and SQLCipher keying.
 #[allow(unsafe_code)]
 mod cipher;

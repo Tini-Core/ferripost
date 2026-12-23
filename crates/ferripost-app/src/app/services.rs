@@ -281,9 +281,9 @@ impl LiveAppServices {
         notification_sink: Arc<dyn NotificationSink>,
         file_picker: Arc<dyn FilePicker>,
     ) -> Result<Self, AppError> {
-        let pin_store = Arc::new(SqlitePinStore::new(Arc::clone(&db))?);
-        let pgp_key_store = Arc::new(SqlitePgpKeyStore::new(Arc::clone(&db))?);
-        let cert_store = Arc::new(SqliteCertStore::new(Arc::clone(&db))?);
+        let pin_store = Arc::new(SqlitePinStore::new(Arc::clone(&db)));
+        let pgp_key_store = Arc::new(SqlitePgpKeyStore::new(Arc::clone(&db)));
+        let cert_store = Arc::new(SqliteCertStore::new(Arc::clone(&db)));
         // An unreadable setting counts as local only.
         let local_only = db
             .read_err(|conn| repos::get_setting(conn, "privacy.localOnly"))
@@ -410,20 +410,17 @@ impl LiveAppServices {
         &self.lock
     }
 
-    /// Durable SQLite-backed TOFU TLS pin store (survives restart, keeps
-    /// `user_version = 56`).
+    /// Durable SQLite-backed TOFU TLS pin store (survives a restart).
     pub fn pin_store(&self) -> &Arc<SqlitePinStore> {
         &self.pin_store
     }
 
-    /// Durable SQLite-backed PGP key store (survives restart, keeps
-    /// `user_version = 56`).
+    /// Durable SQLite-backed PGP key store (survives a restart).
     pub fn pgp_key_store(&self) -> &Arc<SqlitePgpKeyStore> {
         &self.pgp_key_store
     }
 
-    /// Durable SQLite-backed S/MIME certificate store (survives restart, keeps
-    /// `user_version = 56`).
+    /// Durable SQLite-backed S/MIME certificate store (survives a restart).
     pub fn cert_store(&self) -> &Arc<SqliteCertStore> {
         &self.cert_store
     }

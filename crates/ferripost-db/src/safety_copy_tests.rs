@@ -322,3 +322,41 @@ fn a_newer_database_is_no_damage() {
     set(migrate::LATEST_VERSION);
     assert_eq!(draft(&open(&path).0).as_deref(), Some("after the copy"));
 }
+
+#[test]
+fn private_keys_survive_a_damaged_database() {
+    let sealed = |db: &DbHandle| -> Option<i64> {
+        let version = "SELECT max(seal_version) FROM pgp_keys_store_own";
+        db.read(|c| c.query_row(version, [], |row| row.get(0)))
+            .expect("version")
+    };
+    let put = |db: &DbHandle, version: i64| {
+        let sql = "INSERT OR REPLACE INTO pgp_keys_store_own
+            VALUES('F', NULL, '[]', 0, NULL, NULL, 'public', 'generated', x'00', ?1)";
+        db.write(|tx| tx.execute(sql, [version])).expect("key");
+    };
+    // Nothing of the damaged file can be read.
+    let (_dir, path, db) = seeded();
+    put(&db, 1);
+    db.save_safety_copy().expect("saved");
+    drop(db);
+    damage(&path, 0, 4096);
+    assert_eq!(sealed(&open(&path).0), Some(1));
+
+    // The key was sealed anew after the copy, and only a mail is damaged.
+    let (_dir, path, db) = seeded();
+    db.write(|tx| {
+        let long = "x".repeat(4_000_000);
+        tx.execute("UPDATE message_bodies SET text_plain = ?1", [long])
+    })
+    .expect("big mail");
+    put(&db, 1);
+    db.save_safety_copy().expect("saved");
+    put(&db, 2);
+    drop(db);
+    damage(&path, 2_000_000, 4096);
+    let (db, _) = open(&path);
+    db.save_safety_copy().expect_err("the check notices it");
+    drop(db);
+    assert_eq!(sealed(&open(&path).0), Some(2));
+}

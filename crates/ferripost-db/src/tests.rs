@@ -89,7 +89,7 @@ fn encrypted_backup_precedes_upgrade_and_survives_reopen() -> Result<()> {
     let db = DbHandle::open(&path, fixture_key())?;
     assert_eq!(
         db.read(|c| c.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0)))?,
-        60
+        migrate::LATEST_VERSION
     );
     let backup = dir.path().join("mail.db.bak-v55");
     assert_encrypted(&backup)?;
@@ -106,13 +106,10 @@ fn encrypted_backup_precedes_upgrade_and_survives_reopen() -> Result<()> {
 #[test]
 fn downgrade_is_refused_and_migration_failure_restores_foreign_keys() -> Result<()> {
     let mut db = open_in_memory()?;
-    db.pragma_update(None, "user_version", 61)?;
+    db.pragma_update(None, "user_version", migrate::LATEST_VERSION + 1)?;
     assert!(matches!(
         migrate::run(&mut db, None),
-        Err(DbError::DatabaseTooNew {
-            found: 61,
-            supported: 60
-        })
+        Err(DbError::DatabaseTooNew { .. })
     ));
     db.execute_batch(WITHOUT_059)?;
     db.execute_batch(
@@ -267,5 +264,22 @@ fn saving_works_again_after_a_panic_in_a_write() -> Result<()> {
         .writer()
         .pragma_query_value(None, "synchronous", |row| row.get(0))?;
     assert_eq!(mode, 2, "commits are durable again");
+    Ok(())
+}
+
+/// Tables that the code made on first use are taken over with their rows.
+#[test]
+fn migration_061_keeps_the_keys_that_are_there() -> Result<()> {
+    let mut db = open_in_memory()?;
+    let own_key = "INSERT INTO pgp_keys_store_own
+        VALUES('F', NULL, '[]', 0, NULL, NULL, 'public', 'generated', x'00', 3)";
+    db.execute_batch(own_key)?;
+    db.execute_batch("DROP TABLE tofu_pins; PRAGMA user_version=60;")?;
+    migrate::run(&mut db, None)?;
+    let version: i64 = db.query_row("SELECT seal_version FROM pgp_keys_store_own", [], |row| {
+        row.get(0)
+    })?;
+    assert_eq!(version, 3);
+    assert!(db.table_exists(None, "tofu_pins")?);
     Ok(())
 }
