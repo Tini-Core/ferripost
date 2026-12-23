@@ -180,6 +180,41 @@ impl SignatureFilter {
     }
 }
 
+/// Streams text but keeps a last line such as `[Your name]` out of it. Small
+/// models write one where they do not know the name, although they must not.
+#[derive(Default)]
+pub(super) struct PlaceholderFilter {
+    held: String,
+}
+
+/// An end that could still become a placeholder on a line of its own.
+static OPEN_END: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\n\s*(?:\[[^\[\]\n]{0,60}(?:\]\s*)?)?$").expect("open end pattern")
+});
+static NAME_PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*\[[^\[\]\n]*name[^\[\]\n]*\]\s*$").expect("placeholder pattern")
+});
+
+impl PlaceholderFilter {
+    pub(super) fn feed(&mut self, delta: &str) -> String {
+        self.held.push_str(delta);
+        let end = OPEN_END.find(&self.held);
+        let rest = self
+            .held
+            .split_off(end.map_or(self.held.len(), |end| end.start()));
+        std::mem::replace(&mut self.held, rest)
+    }
+
+    pub(super) fn finish(&mut self) -> String {
+        let end = std::mem::take(&mut self.held);
+        if NAME_PLACEHOLDER.is_match(&end) {
+            String::new()
+        } else {
+            end
+        }
+    }
+}
+
 static CLOSING_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         "^(?:(?:mit freundlichen|viele(?: liebe)?|liebe|beste|herzliche|freundliche|schöne|sonnige)",

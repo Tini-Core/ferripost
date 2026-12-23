@@ -15,7 +15,7 @@ use ferripost_db::repos::{get_setting, set_setting};
 use tokio_util::sync::CancellationToken;
 
 use crate::budget;
-use crate::providers::local_detect::pick_local_models;
+use crate::providers::local_detect::{is_decision_model_name, only_decides, pick_local_models};
 use crate::providers::registry::ProfileRegistry;
 use crate::providers::systemone::SystemOneClient;
 use crate::providers::{AiProfile, ApiStyle, LlmRequest, LlmResult, LlmUsage, ProfilePreset};
@@ -243,6 +243,12 @@ fn assignment(
     if openrouter && registry.api_key_for(&profile.id)?.is_none() {
         return Ok(Err(BlockReason::NoKey));
     }
+    // An older version chose decision models that it did not know for chat.
+    let model = if task != AiTask::Decision && profile.is_local && is_decision_model_name(&model) {
+        String::new()
+    } else {
+        model
+    };
     let model = match (model.is_empty(), openrouter) {
         (false, _) => model,
         (true, true) => task.openrouter_default().unwrap_or_default().to_owned(),
@@ -359,13 +365,22 @@ pub async fn choose_missing_local_models(
             // This server is not running; the other task may use another one.
             Err(_) => continue,
         };
-        let names: Vec<String> = models.into_iter().map(|model| model.id).collect();
-        let Some(picked) = pick_local_models(&names) else {
-            continue;
+        let mut names: Vec<String> = models.into_iter().map(|model| model.id).collect();
+        let model = loop {
+            let Some(picked) = pick_local_models(&names) else {
+                break None;
+            };
+            let model = match task {
+                AiTask::Draft => picked.draft,
+                _ => picked.triage,
+            };
+            if !only_decides(&profile.base_url, &model, cancel).await {
+                break Some(model);
+            }
+            names.retain(|name| *name != model);
         };
-        let model = match task {
-            AiTask::Draft => picked.draft,
-            _ => picked.triage,
+        let Some(model) = model else {
+            continue;
         };
         registry
             .db()

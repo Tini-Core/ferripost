@@ -194,7 +194,7 @@ fn fill_vectors(db: &DbHandle) -> Result<(), DbError> {
     Ok(())
 }
 
-fn add_account(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<(i64, i64)> {
+pub fn add_account(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<(i64, i64)> {
     let account = tx.query_row(
         "INSERT INTO accounts(account_name, email, provider, credential_type, imap_host,
                               imap_port, smtp_host, smtp_port, created_at)

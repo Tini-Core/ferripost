@@ -832,6 +832,19 @@ fn ferris_tokio_stream_preserves_history_and_local_protected_context(cx: &mut Te
     });
     let (finish, release) = std::sync::mpsc::channel();
     let server = std::thread::spawn(move || {
+        // First the app asks what the model can do. This server doesn't know.
+        let (mut socket, _) = listener.accept().expect("accept");
+        let mut first = String::new();
+        BufReader::new(&socket)
+            .read_line(&mut first)
+            .expect("request");
+        assert!(first.contains("/api/show"), "{first}");
+        write!(
+            socket,
+            "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n"
+        )
+        .expect("answer");
+        drop(socket);
         let (mut socket, _) = listener.accept().expect("accept");
         let mut reader = BufReader::new(&socket);
         let mut len = 0;

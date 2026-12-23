@@ -58,8 +58,20 @@ impl Fixture {
         let asked = Mutex::new(0usize);
         let handler = move |request: &CapturedRequest| {
             let body: Value = serde_json::from_str(&request.body).unwrap_or_default();
+            if request.path.ends_with("/api/show") {
+                let ability = if body["model"] == "brand-new:3b" {
+                    "decision"
+                } else {
+                    "completion"
+                };
+                let details = json!({ "capabilities": [ability] });
+                return ScriptedResponse::json(200, &details.to_string());
+            }
             if request.path.ends_with("/models") {
-                let models = json!({ "data": [{ "id": "qwen3:4b" }, { "id": "qwen3:14b" }] });
+                let models = json!({ "data": [
+                    { "id": "brand-new:3b" }, { "id": "d3:4b" },
+                    { "id": "qwen3:4b" }, { "id": "qwen3:14b" },
+                ] });
                 return ScriptedResponse::json(200, &models.to_string());
             }
             if request.path.ends_with("/systemone") {
@@ -417,7 +429,8 @@ async fn blocked_tasks_say_why_and_never_switch_provider() {
 async fn a_running_local_server_supplies_missing_models() {
     let fixture = Fixture::new(&[""]).await;
     let cancel = CancellationToken::new();
-    fixture.set("ai.triageModel", "");
+    // An older version chose this one, which cannot chat.
+    fixture.set("ai.triageModel", "d3:4b");
     fixture.set("ai.draftProfile", &fixture.profile);
     assert_eq!(
         choose_missing_local_models(&fixture.registry, &cancel).await,

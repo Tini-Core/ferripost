@@ -33,8 +33,8 @@ fn serve(listener: std::net::TcpListener) -> Model {
             let mut length = 0;
             let mut first = String::new();
             reader.read_line(&mut first).expect("request");
-            // The app also looks which models there are.
-            if !first.starts_with("POST") {
+            // The app also looks which models there are and what they can do.
+            if !first.starts_with("POST") || first.contains("/api/show") {
                 let _ = write!(
                     socket,
                     "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n"

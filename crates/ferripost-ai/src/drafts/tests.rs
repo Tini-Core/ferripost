@@ -471,3 +471,29 @@ fn the_filter_gives_the_same_text_as_cutting_at_once() {
     streamed.push_str(&filter.finish());
     assert_eq!(streamed, protocol::strip_signature(&text, "Mia Muster"));
 }
+
+#[test]
+fn a_placeholder_for_the_name_never_reaches_the_editor() {
+    let stream = |pieces: &[&str]| {
+        let mut filter = PlaceholderFilter::default();
+        let text: String = pieces.iter().map(|piece| filter.feed(piece)).collect();
+        text + &filter.finish()
+    };
+    let ends = [
+        &["Viele Grüße\n", "[Dein Vor", "name]"][..],
+        &["Viele Grüße", "\n\n[", "User's Name", "]\n"],
+        &["Viele Grüße\n[Name]"],
+    ];
+    for pieces in ends {
+        assert_eq!(stream(pieces), "Viele Grüße");
+    }
+    for text in [
+        "See the list\n[1] first\n\nBye\n",
+        "The field is\n[name]\nin the form.",
+        "Bye\n[see attachment]",
+    ] {
+        let pieces: Vec<String> = text.chars().map(String::from).collect();
+        let pieces: Vec<&str> = pieces.iter().map(String::as_str).collect();
+        assert_eq!(stream(&pieces), text);
+    }
+}
