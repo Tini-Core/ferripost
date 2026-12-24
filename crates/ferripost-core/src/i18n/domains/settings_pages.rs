@@ -98,6 +98,8 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::SetDraftCalendarDesc, "Suggest free times when an email asks for a meeting.", "Freie Zeiten vorschlagen, wenn eine E-Mail nach einem Termin fragt."),
     (StringKey::SetDictationHead, "Dictation", "Diktieren"),
     (StringKey::SetDictation, "Dictation (⌘D)", "Diktieren (⌘D)"),
+    (StringKey::SetDictationLocal, "Speech model, on this Mac", "Sprachmodell, auf diesem Mac"),
+    (StringKey::SetDictationLocalDesc, "Writes down 25 European languages. Your voice stays on this Mac.", "Schreibt 25 europäische Sprachen auf. Deine Stimme bleibt auf diesem Mac."),
     (StringKey::SetDictationApple, "Apple, on this Mac", "Apple, auf diesem Mac"),
     (StringKey::SetDictationAppleDesc, "Speech recognition built into macOS. Nothing leaves this Mac.", "Spracherkennung von macOS. Nichts verlässt diesen Mac."),
     (StringKey::SetDictationProviderDesc, "Your voice is sent to this provider to be written down.", "Deine Stimme geht zum Aufschreiben an diesen Anbieter."),

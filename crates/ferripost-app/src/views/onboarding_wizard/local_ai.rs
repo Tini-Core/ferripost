@@ -253,29 +253,26 @@ impl OnboardingWizard {
                 (
                     DictationChoice::Apple,
                     "ob-dictation-apple",
-                    StringKey::ObAiAppleTitle,
+                    StringKey::SetDictationApple,
+                ),
+                (
+                    DictationChoice::Local,
+                    "ob-dictation-local",
+                    StringKey::SetDictationLocal,
                 ),
                 (
                     DictationChoice::Whisper,
                     "ob-dictation-whisper",
                     StringKey::ObAiDictWhisper,
                 ),
-                (
-                    DictationChoice::None,
-                    "ob-dictation-none",
-                    StringKey::ObAiDictNone,
-                ),
             ];
-            let chips = modes
-                .into_iter()
-                .filter(|(mode, ..)| *mode != DictationChoice::Apple || self.apple_available)
-                .map(|(mode, id, label)| {
-                    self.chip(id, self.env.t(label), self.dictation_choice() == mode)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.dict_choice = Some(mode);
-                            cx.notify();
-                        }))
-                });
+            let chips = modes.into_iter().map(|(mode, id, label)| {
+                self.chip(id, self.env.t(label), self.dictation_choice() == mode)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.dict_choice = Some(mode);
+                        cx.notify();
+                    }))
+            });
             let chips = div().flex().flex_wrap().gap(px(8.)).children(chips);
             div()
                 .mt(px(8.))
@@ -284,6 +281,12 @@ impl OnboardingWizard {
                 .w_full()
                 .gap(px(8.))
                 .child(chips)
+                .when(self.dictation_choice() == DictationChoice::Apple, |el| {
+                    el.child(self.note(self.env.t(StringKey::SetDictationAppleDesc)))
+                })
+                .when(self.dictation_choice() == DictationChoice::Local, |el| {
+                    el.child(self.note(self.env.t(StringKey::ObAiDictLocalNote)))
+                })
                 .when(self.dictation_choice() == DictationChoice::Whisper, |el| {
                     el.child(self.render_whisper(cx))
                 })

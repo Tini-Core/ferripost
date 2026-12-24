@@ -2,8 +2,8 @@
 //! new mail its place in the index. Everything runs on this computer.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ferripost_ai::embeddings::{
@@ -15,6 +15,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::super::services::LiveAppServices;
+use super::model_download::ModelDownload;
 use crate::settings_ui::{ModelState, SearchModelView};
 
 /// Showing and fetching mail come first after the start.
@@ -29,24 +30,17 @@ const BATCHES_PER_NOTICE: usize = 12;
 /// The search model and what is known about it.
 pub struct SearchIndex {
     model: Arc<SearchModel>,
-    download: Mutex<Download>,
+    download: ModelDownload,
     /// Batches that the model could not work on, one after the other.
     failures: AtomicU8,
     wake: Notify,
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Download {
-    Idle,
-    Running,
-    Failed,
 }
 
 impl SearchIndex {
     pub fn new(models: &Path) -> Self {
         Self {
             model: Arc::new(SearchModel::new(ModelFiles::new(models))),
-            download: Mutex::new(Download::Idle),
+            download: ModelDownload::default(),
             failures: AtomicU8::new(0),
             wake: Notify::new(),
         }
@@ -60,22 +54,9 @@ impl SearchIndex {
         self.model.files().is_cached()
     }
 
-    fn set_download(&self, state: Download) -> Download {
-        let mut download = self.download.lock().unwrap_or_else(PoisonError::into_inner);
-        std::mem::replace(&mut *download, state)
-    }
-
     fn state(&self) -> ModelState {
-        let download = *self.download.lock().unwrap_or_else(PoisonError::into_inner);
-        match download {
-            Download::Running => ModelState::Downloading,
-            _ if self.is_cached() && self.failures.load(Ordering::Relaxed) == 0 => {
-                ModelState::Ready
-            }
-            _ if self.is_cached() => ModelState::Broken,
-            Download::Failed => ModelState::DownloadFailed,
-            Download::Idle => ModelState::Missing,
-        }
+        let broken = self.failures.load(Ordering::Relaxed) > 0;
+        self.download.state(self.is_cached(), broken)
     }
 }
 
@@ -99,15 +80,12 @@ pub(crate) fn status(services: &LiveAppServices) -> SearchModelView {
 /// Fetches the model. A second call while one runs changes nothing.
 pub(crate) async fn fetch_model(services: &LiveAppServices) -> Result<(), AppError> {
     let index = &services.search_index;
-    if index.is_cached() || index.set_download(Download::Running) == Download::Running {
+    if index.is_cached() || !index.download.start() {
         return Ok(());
     }
     services.events().publish(AppEvent::SearchIndexChanged);
     let result = index.model.files().download().await;
-    index.set_download(match result {
-        Ok(()) => Download::Idle,
-        Err(_) => Download::Failed,
-    });
+    index.download.end(result.is_ok());
     services.events().publish(AppEvent::SearchIndexChanged);
     if result.is_ok() {
         index.wake.notify_one();
@@ -168,7 +146,7 @@ pub(crate) async fn run_search_index_loop(
         if !index.is_cached() && !services.ai_registry().local_only() {
             let fetched = tokio::select! {
                 _ = cancel.cancelled() => {
-                    index.set_download(Download::Idle);
+                    index.download.end(true);
                     return;
                 }
                 fetched = fetch_model(&services) => fetched,

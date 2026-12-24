@@ -7,6 +7,7 @@ use crate::{
         onboarding_wizard::{DetectedServerOption, DictationChoice},
     },
 };
+use ferripost_ai::dictation::LOCAL;
 use ferripost_ai::providers::{
     AiProfile, ApiKey, ApiStyle, ChatCompletionsProvider, ProfilePreset, ProfileRegistry,
     ResponsesProvider,
@@ -163,7 +164,9 @@ fn task_assignment_writes(
             (model_key, model.trim().to_owned()),
         ]));
     }
-    if profile_id != "apple" && registry.get_profile(profile_id).ok().flatten().is_none() {
+    // The speech model on this device writes down dictations and nothing else.
+    let on_device = profile_id == "apple" || (profile_id == LOCAL && task == "stt");
+    if !on_device && registry.get_profile(profile_id).ok().flatten().is_none() {
         return Err(AppError::InvalidInput);
     }
     if profile_id == "apple" && task == "draft" {
@@ -182,11 +185,11 @@ fn task_assignment_writes(
             .to_owned(),
         ));
     }
-    if profile_id != "apple" {
+    if !on_device {
         writes.push((profile_key, profile_id.to_owned()));
         writes.push((model_key, model.trim().to_owned()));
     } else if task == "stt" {
-        writes.push((profile_key, "apple".to_owned()));
+        writes.push((profile_key, profile_id.to_owned()));
     }
     Ok(TaskWrites::Set(writes))
 }
@@ -264,6 +267,7 @@ fn choice_writes(
     if choice == AiChoice::Local {
         let (url, key, model) = wizard.whisper_endpoint();
         match wizard.dictation_choice() {
+            DictationChoice::Local => assign("stt", LOCAL, "")?,
             DictationChoice::Apple => assign("stt", "apple", "")?,
             DictationChoice::Whisper if !url.trim().is_empty() => {
                 let server = Server {
@@ -279,7 +283,8 @@ fn choice_writes(
                 };
                 assign("stt", &id, model)?;
             }
-            DictationChoice::Whisper | DictationChoice::None => {}
+            // Without an address nothing changes.
+            DictationChoice::Whisper => {}
         }
     }
     Ok(writes)
@@ -668,15 +673,18 @@ mod commit_tests {
             }
             TaskWrites::Set(_) => panic!("decision off must delete"),
         }
-        // Apple stt writes only the profile key.
-        match task_assignment_writes(&h.registry, "stt", "apple", "").expect("apple stt") {
-            TaskWrites::Set(writes) => {
-                assert_eq!(
-                    writes,
-                    vec![("ai.sttProfile".to_owned(), "apple".to_owned())]
-                )
+        // What runs on the device has no model to choose.
+        for id in ["apple", "local"] {
+            match task_assignment_writes(&h.registry, "stt", id, "").expect("stt") {
+                TaskWrites::Set(writes) => {
+                    assert_eq!(writes, vec![("ai.sttProfile".to_owned(), id.to_owned())])
+                }
+                TaskWrites::Delete(_) => panic!("{id} stt must set"),
             }
-            TaskWrites::Delete(_) => panic!("apple stt must set"),
+        }
+        // The speech model can't sort or write.
+        for task in ["triage", "draft"] {
+            assert!(task_assignment_writes(&h.registry, task, "local", "").is_err());
         }
     }
 }
