@@ -1,6 +1,6 @@
 //! Changes to mail accounts in the settings.
 
-use ferripost_core::encode_data_uri;
+use ferripost_core::SignatureConfig;
 use ferripost_core::i18n::{StringKey, t};
 use ferripost_db::DbError;
 use ferripost_db::repos::{self, AccountUpdate};
@@ -11,8 +11,38 @@ use crate::settings_ui::AccountAction;
 use crate::shell::Shell;
 
 use super::accounts::{publish_account_changed, reload_accounts};
+use super::signature_image::{SignaturePicture, fit_picture, read_picture};
 
 impl Shell {
+    /// Puts a picture into the signature. A photo takes a moment to scale.
+    fn set_signature_image(
+        &mut self,
+        account_id: i64,
+        read: impl FnOnce() -> Option<SignaturePicture> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let picture = cx.background_executor().spawn(async move { read() });
+        cx.spawn(async move |shell, cx| {
+            let picture = picture.await;
+            let _ = shell.update(cx, |shell, cx| {
+                let Some(picture) = picture else {
+                    shell.toast_key(StringKey::SigImgReadError, cx);
+                    return;
+                };
+                shell.settings.update(cx, |view, cx| {
+                    let change = |config: &mut SignatureConfig| {
+                        config.img = true;
+                        config.img_data = Some(picture.data_uri);
+                        config.img_width = picture.width;
+                        config.img_height = picture.height;
+                    };
+                    view.mutate_sig(account_id.unsigned_abs(), change, cx);
+                });
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn handle_account_action(&mut self, action: AccountAction, cx: &mut Context<Self>) {
         let now_ms = chrono::Local::now().timestamp_millis();
         match action {
@@ -100,37 +130,14 @@ impl Shell {
             }
 
             AccountAction::PickSignatureImage { account_id } => {
-                if let Ok(picked_list) = self.services.file_picker().pick_attachments(0, 0)
-                    && let Some(picked) = picked_list.into_iter().next()
-                    && picked.bytes.len() <= 60_000
-                {
-                    let mime = if picked.mime_type.starts_with("image/") {
-                        picked.mime_type
-                    } else {
-                        "image/png".to_owned()
-                    };
-                    let uri = encode_data_uri(&mime, &picked.bytes);
-                    let uid = account_id.unsigned_abs();
-                    let json_and_txt = self.settings.update(cx, |v, cx| {
-                        let cfg = v.signature_configs.entry(uid).or_default();
-                        cfg.img = true;
-                        cfg.img_data = Some(uri);
-                        let txt = ferripost_core::render_signature_text(cfg);
-                        let json = serde_json::to_string(cfg).ok();
-                        cx.notify();
-                        json.map(|j| (j, txt))
-                    });
-                    if let Some((config_json, plaintext)) = json_and_txt {
-                        self.handle_account_action(
-                            AccountAction::SaveSignature {
-                                account_id,
-                                config_json,
-                                plaintext,
-                            },
-                            cx,
-                        );
-                    }
+                let picked = self.services.file_picker().pick_attachments(0, 0);
+                if let Some(file) = picked.ok().and_then(|files| files.into_iter().next()) {
+                    self.set_signature_image(account_id, move || fit_picture(&file.bytes), cx);
                 }
+            }
+
+            AccountAction::DropSignatureImage { account_id, path } => {
+                self.set_signature_image(account_id, move || read_picture(&path), cx);
             }
 
             AccountAction::Reauth { account_id } => {

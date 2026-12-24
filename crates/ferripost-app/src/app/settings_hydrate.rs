@@ -68,9 +68,11 @@ impl Shell {
                     let instr =
                         repos::get_setting(conn, &format!("ai.styleInstructions.{}", a.id))?
                             .unwrap_or_default();
-                    let traits = ferripost_ai::drafts::stored_profile(conn, a.id)
-                        .map(style_traits)
-                        .unwrap_or_default();
+                    let profile = ferripost_ai::drafts::stored_profile(conn, a.id);
+                    let closing = profile
+                        .as_ref()
+                        .and_then(|profile| profile.closings.first().cloned());
+                    let traits = profile.map(style_traits).unwrap_or_default();
                     let learned = repos::get_setting(conn, &format!("ai.styleMeta.{}", a.id))?
                         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
                         .and_then(|v| Some((v["replies"].as_u64()?, v["updatedAt"].as_i64()?)));
@@ -80,6 +82,7 @@ impl Shell {
                             learn_enabled: learn,
                             learned,
                             traits,
+                            closing,
                             instructions: instr,
                             ..WritingStyleView::default()
                         },

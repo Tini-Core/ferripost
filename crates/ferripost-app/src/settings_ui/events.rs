@@ -51,6 +51,10 @@ pub enum AccountAction {
     PickSignatureImage {
         account_id: i64,
     },
+    DropSignatureImage {
+        account_id: i64,
+        path: std::path::PathBuf,
+    },
     Reauth {
         account_id: i64,
     },
@@ -227,6 +231,8 @@ pub struct WritingStyleView {
     /// How many replies it was learned from and when.
     pub learned: Option<(u64, i64)>,
     pub traits: Vec<String>,
+    /// How the user usually ends a mail.
+    pub closing: Option<String>,
     pub instructions: String,
     pub preview_reply: Option<String>,
     pub previewing: bool,
@@ -241,6 +247,7 @@ impl Default for WritingStyleView {
             learn_enabled: true,
             learned: None,
             traits: Vec::new(),
+            closing: None,
             instructions: String::new(),
             preview_reply: None,
             previewing: false,

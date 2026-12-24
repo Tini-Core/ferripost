@@ -25,6 +25,7 @@ rustls = "=0.23.49"
 tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "net", "io-util", "process", "fs"] }
 tokio-util = "=0.7.20"
 base64 = "=0.22.1"
+image = { version = "=0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 reqwest = { version = "=0.12.24", default-features = false, features = ["rustls-tls", "json"] }
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 iana-time-zone = "=0.1.65"

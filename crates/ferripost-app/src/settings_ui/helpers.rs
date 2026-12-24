@@ -192,7 +192,7 @@ impl SettingsView {
         );
     }
 
-    pub(super) fn mutate_sig(
+    pub(crate) fn mutate_sig(
         &mut self,
         account_id: u64,
         f: impl FnOnce(&mut SignatureConfig),
@@ -245,9 +245,24 @@ impl SettingsView {
         );
     }
 
-    pub(super) fn add_sig_block(&mut self, account_id: u64, kind: &str, cx: &mut Context<Self>) {
-        let k = kind.to_owned();
-        self.mutate_sig(account_id, |cfg| cfg.blocks.push(k), cx);
+    /// A chip: takes a block out, or puts it at the end.
+    pub(super) fn toggle_sig_block(
+        &mut self,
+        account_id: u64,
+        kind: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        self.mutate_sig(
+            account_id,
+            |cfg| {
+                if cfg.blocks.iter().any(|block| block == kind) {
+                    cfg.blocks.retain(|block| block != kind);
+                } else {
+                    cfg.blocks.push(kind.to_owned());
+                }
+            },
+            cx,
+        );
     }
 
     fn emit_signature_save(&mut self, account_id: u64, cx: &mut Context<Self>) {
