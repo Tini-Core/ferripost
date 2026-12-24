@@ -296,7 +296,7 @@ impl NativeWkWebViewBridge {
             .is_some_and(macos::MountedWebView::is_loading)
     }
 
-    /// The height of the mail at the current width. `None` when no web view
+    /// Fits the mail to the current width and tells its height. `None` when no web view
     /// is mounted or it can't tell.
     #[cfg(target_os = "macos")]
     pub fn content_height(&self) -> impl Future<Output = Option<f64>> + use<> {

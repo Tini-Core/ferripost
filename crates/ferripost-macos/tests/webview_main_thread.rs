@@ -256,7 +256,119 @@ fn mail_in_a_window(failures: &mut u32) {
         !hits_mail(60., 20.) && !hits_mail(60., 380.) && !hits_mail(450., 200.),
     );
     bridge.unmount();
+    complex_mails(failures, &parent, mtm);
     window.close();
+}
+
+/// The height that WebKit gives a mail in a view of this width. It is asked
+/// again with the view as high as the mail, which must not change the answer.
+#[cfg(target_os = "macos")]
+fn shown_height(
+    failures: &mut u32,
+    parent: &objc2_app_kit::NSView,
+    mtm: objc2::MainThreadMarker,
+    html: &str,
+    width: f64,
+) -> f64 {
+    use ferripost_security::{MailHtmlSanitizer, SanitizeOptions, build_mail_srcdoc};
+
+    let mut bridge = NativeWkWebViewBridge::new(WkWebViewConfig {
+        remote_allowed: false,
+        strip_tracking: true,
+    });
+    let rules = r#"[{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}}]"#;
+    let place = |bridge: &NativeWkWebViewBridge, height: f64| {
+        bridge.place(&Placement {
+            content: rect(0., 0., width, height),
+            visible: rect(0., 0., width, 300.),
+            covers: Vec::new(),
+            clicks_blocked: false,
+        })
+    };
+    let shown = MailHtmlSanitizer::new()
+        .sanitize_with_options(html, &SanitizeOptions::default())
+        .and_then(|mail| {
+            bridge.compile_and_activate_rules("ferripost-test-complex", rules)?;
+            bridge.mount(parent, mtm)?;
+            place(&bridge, 120.)?;
+            bridge.load_html(&build_mail_srcdoc(&mail, false, 1.0))
+        });
+    check_unit(failures, "a complex mail loads", shown, Result::is_ok);
+    let mut height = 0.;
+    for _ in 0..100 {
+        let loading = bridge.is_loading();
+        height = wait(bridge.content_height()).unwrap_or(0.);
+        if !loading && height > 0. {
+            break;
+        }
+    }
+    for _ in 0..3 {
+        let _ = place(&bridge, height);
+        let again = wait(bridge.content_height()).unwrap_or(0.);
+        if again != height {
+            println!("the height went from {height} to {again}");
+            check_bool(failures, "the height of a mail does not move", false);
+        }
+    }
+    height
+}
+
+/// Mails whose look depends on how WebKit reads our document around them.
+#[cfg(target_os = "macos")]
+fn complex_mails(failures: &mut u32, parent: &objc2_app_kit::NSView, mtm: objc2::MainThreadMarker) {
+    let mut check =
+        |name: &str, html: &str, width: f64, expected: std::ops::RangeInclusive<f64>| {
+            let height = shown_height(failures, parent, mtm, html, width);
+            println!("height of {name}: {height}");
+            check_bool(failures, name, expected.contains(&height));
+        };
+    check(
+        "style rules count, but not a height taken from the view",
+        "<style>html,body{height:100%!important;margin:0;padding:0}.a{height:777px}\
+         .b{min-height:100vh}</style><div class=a></div><div class=b></div>",
+        400.,
+        777.0..=777.0,
+    );
+    check(
+        "a mail twice as wide as its view shrinks to it",
+        "<body style='margin:0;padding:0'><div style='width:640px;height:800px'>x</div>",
+        400.,
+        499.0..=502.0,
+    );
+    check(
+        "a narrower image keeps its proportions",
+        "<body style='margin:0;padding:0'><img style='display:block' width=800 height=400 \
+         src='https://pictures.example/a.png'>",
+        400.,
+        199.0..=202.0,
+    );
+    for (name, raw, expected) in [
+        (
+            "newsletter",
+            include_bytes!("../../ferripost-mail/tests/fixtures/complex-mails/newsletter.eml")
+                .as_slice(),
+            600.0..=760.0,
+        ),
+        (
+            "order-wide-form",
+            include_bytes!("../../ferripost-mail/tests/fixtures/complex-mails/order-wide-form.eml"),
+            200.0..=360.0,
+        ),
+        (
+            "outlook-reply",
+            include_bytes!("../../ferripost-mail/tests/fixtures/complex-mails/outlook-reply.eml"),
+            200.0..=460.0,
+        ),
+        (
+            "long-thread",
+            include_bytes!("../../ferripost-mail/tests/fixtures/complex-mails/long-thread.eml"),
+            1000.0..=1700.0,
+        ),
+    ] {
+        let mail = ferripost_mail::mime::RichMimeParser::new().parse_rich(raw);
+        let html = mail.untrusted_html.unwrap_or_default();
+        check(name, &html, 680., expected);
+    }
 }
 
 #[cfg(target_os = "macos")]
