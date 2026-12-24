@@ -63,7 +63,8 @@ impl PgpIncoming<'_> {
         from_addr: Option<&str>,
         fields: &[Header<'_>],
     ) -> Vec<SignedPublicKey> {
-        let mut keys = verification_keys_for(self.store, from_addr);
+        // Without the stored keys a signature counts as unknown.
+        let mut keys = verification_keys_for(self.store, from_addr).unwrap_or_default();
         if let Some(key) = import_autocrypt(
             self.store,
             fields,
@@ -87,7 +88,7 @@ impl PgpIncoming<'_> {
         if armored.len() > MAX_ARMORED_BYTES || !armored.contains("-----BEGIN PGP MESSAGE-----") {
             return None;
         }
-        let own = unlocked_own_keys(self.store, self.vault);
+        let own = unlocked_own_keys(self.store, self.vault).ok()?;
         if own.is_empty() {
             return None;
         }
@@ -151,17 +152,9 @@ pub fn import_autocrypt(
         PeerKeySource::Autocrypt,
         header.prefer_encrypt_mutual,
         now,
-    )?;
+    )
+    .ok()??;
     Some(key)
-}
-
-/// Decrypts a complete `multipart/encrypted` PGP/MIME message.
-pub fn decrypt_pgp_mime(
-    source: &[u8],
-    incoming: &PgpIncoming<'_>,
-    from_addr: Option<&str>,
-) -> Option<PgpProcessResult> {
-    decrypt_parsed_mime(&mime::parse(source)?, incoming, from_addr)
 }
 
 pub(crate) fn decrypt_parsed_mime(
@@ -233,16 +226,6 @@ pub fn verify_pgp_multipart_signed(
         verification_keys,
         from_addr,
     )
-}
-
-/// Handles a body consisting solely of an inline armored PGP message or a
-/// cleartext-signed message. Mixed content is deliberately not interpreted.
-pub fn handle_inline_pgp(
-    source: &[u8],
-    incoming: &PgpIncoming<'_>,
-    from_addr: Option<&str>,
-) -> Option<PgpProcessResult> {
-    handle_inline_message(&mime::parse(source)?, incoming, from_addr)
 }
 
 pub(crate) fn handle_inline_message(

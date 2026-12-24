@@ -3,14 +3,13 @@
 use std::time::SystemTime;
 
 use ::pgp::composed::{SignedPublicKey, SignedSecretKey};
-use ferripost_core::{AccountId, AppError, EmailAddress, ORG_CONFIG, OrgPolicy};
+use ferripost_core::{AccountId, AppError, EmailAddress, OrgPolicy};
 use zeroize::Zeroizing;
 
 use crate::pgp::keystore::{self, PgpKeyStore};
 use crate::smime::{
-    certstore::{self, CertStore},
+    certstore::{self, CertStore, SigningCert},
     encrypt_decrypt::OutgoingCipher,
-    keys::PrivateKey,
     x509,
 };
 use crate::vault::SecretVault;
@@ -36,7 +35,7 @@ pub struct RecipientSecurity {
     pub key_changed_at: Option<SystemTime>,
 }
 
-/// Typed recipient roles for one outgoing message (review finding 02).
+/// Typed recipient roles for one outgoing message.
 ///
 /// Bcc recipients are resolved for encryption like everyone else, but their
 /// addresses never appear in the wire headers and their OpenPGP key IDs are
@@ -109,8 +108,8 @@ impl PlanInput {
     }
 }
 
-/// The non-secret UI projection of an outgoing security decision (review
-/// finding P2 #2): everything the composer needs to show, no key material.
+/// The non-secret UI projection of an outgoing security decision:
+/// everything the composer needs to show, no key material.
 #[derive(Clone, Debug)]
 pub struct OutgoingSecuritySummary {
     pub possible: bool,
@@ -124,58 +123,23 @@ pub struct OutgoingSecuritySummary {
     pub bcc_present: bool,
 }
 
-/// Backwards-compatible name for the policy decision projection.
-pub type OutgoingSecurityPlan = OutgoingSecuritySummary;
-
 /// Sender key material, resolved once per plan.
 pub(crate) type PgpSender = (SignedSecretKey, Zeroizing<String>);
-pub(crate) type SmimeSender = (Vec<u8>, Vec<Vec<u8>>, PrivateKey);
 
 /// A fully resolved outgoing plan: recipient keys and certificates are
 /// resolved exactly ONCE into stable references held here, alongside the
-/// separate non-secret [`OutgoingSecuritySummary`] projection (review
-/// finding P2 #2). The build step consumes this without re-querying stores.
+/// separate non-secret [`OutgoingSecuritySummary`] projection.
+/// The build step consumes this without re-querying stores.
 pub(crate) struct ResolvedOutgoingPlan {
     pub input: PlanInput,
     pub summary: OutgoingSecuritySummary,
     pub pgp_sender: Option<PgpSender>,
     /// One entry per unique recipient, in `summary.recipients` order.
     pub pgp_keys: Vec<Option<SignedPublicKey>>,
-    pub smime_sender: Option<SmimeSender>,
+    pub smime_sender: Option<SigningCert>,
     pub smime_keys: Vec<Option<Vec<u8>>>,
     /// Precomputed Autocrypt header value for the PGP encrypt path.
     pub autocrypt: Option<String>,
-}
-
-/// Plans with the process-wide organization configuration.
-pub fn plan_outgoing_security(
-    pgp_store: &dyn PgpKeyStore,
-    vault: &dyn SecretVault,
-    cert_store: &dyn CertStore,
-    input: &PlanInput,
-    now: SystemTime,
-) -> Result<OutgoingSecurityPlan, AppError> {
-    plan_outgoing_security_with_policy(
-        pgp_store,
-        vault,
-        cert_store,
-        input,
-        &ORG_CONFIG.encryption,
-        now,
-    )
-}
-
-/// Injectable-policy variant used by deterministic tests and embedded clients.
-pub fn plan_outgoing_security_with_policy(
-    pgp_store: &dyn PgpKeyStore,
-    vault: &dyn SecretVault,
-    cert_store: &dyn CertStore,
-    input: &PlanInput,
-    policy: &OrgPolicy,
-    now: SystemTime,
-) -> Result<OutgoingSecurityPlan, AppError> {
-    let purpose = PlanPurpose::Send;
-    Ok(resolve_outgoing_plan(pgp_store, vault, cert_store, input, policy, now, purpose)?.summary)
 }
 
 /// What a resolved plan is for.
@@ -205,7 +169,7 @@ pub fn preview_outgoing_security(
 /// certificates are fetched against one consistent snapshot per store and
 /// held in the returned [`ResolvedOutgoingPlan`]; the UI projection is
 /// derived from the same resolution, so planning and protection can never
-/// disagree about a recipient (review findings 02 and P2 #2).
+/// disagree about a recipient.
 pub(crate) fn resolve_outgoing_plan(
     pgp_store: &dyn PgpKeyStore,
     vault: &dyn SecretVault,
@@ -218,11 +182,11 @@ pub(crate) fn resolve_outgoing_plan(
     let recipients = unique_recipients(&input.recipients);
     let from_address = input.from_address.to_ascii_lowercase();
     // One snapshot per store for the whole resolution.
-    let pgp_peers = pgp_store.list_peers();
-    let pgp_own = pgp_store.list_own();
-    let cert_peers = cert_store.list_peers();
+    let pgp_peers = pgp_store.list_peers()?;
+    let pgp_own = pgp_store.list_own()?;
+    let cert_peers = cert_store.list_peers()?;
 
-    let pgp_sender = pgp_sender_for_input(pgp_store, vault, input.account_id, &from_address, now);
+    let pgp_sender = pgp_sender_for_input(pgp_store, vault, input.account_id, &from_address, now)?;
     let pgp_keys: Vec<Option<SignedPublicKey>> = recipients
         .iter()
         .map(|address| keystore::encryption_key_in(&pgp_peers, &pgp_own, address, now))
@@ -231,7 +195,7 @@ pub(crate) fn resolve_outgoing_plan(
         pgp_sender.is_some() && !recipients.is_empty() && pgp_keys.iter().all(Option::is_some);
 
     let smime_sender =
-        smime_sender_for_input(cert_store, vault, input.account_id, &from_address, now);
+        smime_sender_for_input(cert_store, vault, input.account_id, &from_address, now)?;
     let smime_keys: Vec<Option<Vec<u8>>> = recipients
         .iter()
         .map(|address| {
@@ -377,11 +341,12 @@ pub(crate) fn pgp_sender_for_input(
     account_id: AccountId,
     from_address: &str,
     now: SystemTime,
-) -> Option<PgpSender> {
-    keystore::sending_key_for(store, vault, account_id, now).filter(|(key, _)| {
+) -> Result<Option<PgpSender>, AppError> {
+    let sender = keystore::sending_key_for(store, vault, account_id, now)?;
+    Ok(sender.filter(|(key, _)| {
         let public = key.to_public_key();
         keystore::key_addresses(&public).contains(&from_address.to_ascii_lowercase())
-    })
+    }))
 }
 
 pub(crate) fn smime_sender_for_input(
@@ -390,8 +355,9 @@ pub(crate) fn smime_sender_for_input(
     account_id: AccountId,
     from_address: &str,
     now: SystemTime,
-) -> Option<SmimeSender> {
-    certstore::signing_cert_for(store, vault, account_id, now).filter(|(cert, _, _)| {
+) -> Result<Option<SigningCert>, AppError> {
+    let sender = certstore::signing_cert_for(store, vault, account_id, now)?;
+    Ok(sender.filter(|(cert, _, _)| {
         certificate_allows(cert, x509::CertUse::Sign) && certificate_names(cert, from_address)
-    })
+    }))
 }

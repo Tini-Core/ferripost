@@ -16,7 +16,7 @@ use crate::text_edit::TextField;
 use crate::theme::Palette;
 use crate::ui_kit::Look;
 
-use super::super::ferris_markdown::{cited_source_indices, render_markdown};
+use super::super::ferris_markdown::render_markdown;
 use super::super::ferris_state::{
     FerrisMessage, FerrisPhase, FerrisRole, FerrisSource, SemanticHit,
 };
@@ -428,22 +428,7 @@ impl FerrisView {
     fn render_turn(&self, message: &FerrisMessage, cx: &Context<Self>) -> Div {
         let p = self.env.palette();
         let pending = message.pending;
-        // The sources card shows what the answer cites. Without citations it
-        // shows everything that was read.
-        let cited = if pending {
-            Vec::new()
-        } else {
-            cited_source_indices(&message.content)
-        };
-        let mut shown: Vec<&FerrisSource> = message
-            .sources
-            .iter()
-            .filter(|s| cited.contains(&s.index))
-            .collect();
-        let from_citations = !shown.is_empty();
-        if !from_citations {
-            shown = message.sources.iter().collect();
-        }
+        let (shown, from_citations) = message.shown_sources();
         let label = match (shown.len(), from_citations) {
             _ if pending => Some(StringKey::FerrisAnswering),
             (0, _) => None,
@@ -641,7 +626,7 @@ impl FerrisView {
                 exchanges.push(exchange.child(self.render_turn(message, cx)));
                 continue;
             }
-            let time = self.row_time(Some(message.at_ms));
+            let time = self.row_time(Some(message.at_ms).filter(|at| *at > 0));
             exchanges.push(
                 div()
                     .debug_selector(|| "ferris-question".into())

@@ -286,11 +286,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let db = self.services.db().clone();
-        let result = db.write(|tx| {
-            Ok(tx.execute(
-                "UPDATE calendars SET visible = ?1 WHERE id = ?2",
-                params![visible as i64, calendar_id],
-            )?)
+        let result = db.write_err(|tx| {
+            dav::repo::set_calendar_visible(tx, calendar_id, visible)
+                .map_err(|_| ferripost_core::AppError::Unavailable)
         });
         if result.is_err() {
             self.save_failed(cx);

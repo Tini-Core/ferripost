@@ -164,4 +164,6 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::ToastConnectOne, "Connect at least one address", "Verbinde mindestens eine Adresse"),
     (StringKey::ToastWelcome, "Welcome. Press ? for the keys — or just start with j and k.", "Willkommen. Drück ? für die Tastenkürzel – oder starte einfach mit j und k."),
     (StringKey::ToastLangSwitched, "Language: English", "Sprache: Deutsch"),
+    (StringKey::FerrisNoService, "Account or AI service unavailable.", "Konto oder KI-Dienst nicht verfügbar."),
+    (StringKey::FerrisRequestFailed, "Request failed.", "Anfrage fehlgeschlagen."),
 ];

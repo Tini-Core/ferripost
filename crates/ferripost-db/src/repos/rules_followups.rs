@@ -1,17 +1,10 @@
 //! Rules and follow-ups repositories.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use ferripost_core::now_ms;
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::Result;
-
-fn now_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
 
 // ---------------------------------------------------------------------------
 // Rules (migration 007)
@@ -70,16 +63,6 @@ pub fn insert_rule(
         ],
     )?;
     Ok(db.last_insert_rowid())
-}
-
-/// Get one rule.
-pub fn get_rule(db: &Connection, id: i64) -> Result<Option<RuleRecord>> {
-    let sql = format!("SELECT {RULE_COLS} FROM rules WHERE id = ?1");
-    let row = db
-        .prepare(&sql)?
-        .query_row(params![id], row_to_rule)
-        .optional()?;
-    Ok(row)
 }
 
 /// All rules, newest first.
@@ -212,16 +195,6 @@ pub fn upsert_followup(
     Ok(())
 }
 
-/// Get one followup.
-pub fn get_followup(db: &Connection, message_id: i64) -> Result<Option<FollowupRecord>> {
-    let sql = format!("SELECT {FOLLOWUP_COLS} FROM followups WHERE message_id = ?1");
-    let row = db
-        .prepare(&sql)?
-        .query_row(params![message_id], row_to_followup)
-        .optional()?;
-    Ok(row)
-}
-
 /// Open (waiting, expects_reply) followups, oldest sent first.
 pub fn list_open_followups(db: &Connection) -> Result<Vec<FollowupRecord>> {
     let sql = format!(
@@ -234,16 +207,6 @@ pub fn list_open_followups(db: &Connection) -> Result<Vec<FollowupRecord>> {
         .query_map([], row_to_followup)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
-}
-
-/// Resolve a followup (a reply arrived).
-pub fn resolve_followup(db: &Connection, message_id: i64, resolved_at: i64) -> Result<bool> {
-    let changed = db.execute(
-        "UPDATE followups SET state = 'resolved', resolved_at = ?1
-         WHERE message_id = ?2 AND state = 'waiting'",
-        params![resolved_at, message_id],
-    )?;
-    Ok(changed > 0)
 }
 
 /// Dismiss a followup.
@@ -281,13 +244,4 @@ pub fn forget_nudge(db: &Connection, message_id: i64) -> Result<()> {
         params![message_id],
     )?;
     Ok(())
-}
-
-/// Delete a followup.
-pub fn delete_followup(db: &Connection, message_id: i64) -> Result<bool> {
-    let changed = db.execute(
-        "DELETE FROM followups WHERE message_id = ?1",
-        params![message_id],
-    )?;
-    Ok(changed > 0)
 }

@@ -7,11 +7,21 @@ use crate::open_in_memory;
 // Contact stats + LIKE wildcard escaping
 // ---------------------------------------------------------------------------
 
+/// Someone mail was exchanged with. The app counts this in database triggers.
+fn seed_contact(db: &rusqlite::Connection, account: i64, addr: &str, at: i64) {
+    db.execute(
+        "INSERT INTO contact_stats (account_id, addr, sent_count, received_count, last_interaction)
+         VALUES (?1, ?2, 1, 0, ?3)",
+        rusqlite::params![account, addr, at],
+    )
+    .expect("contact");
+}
+
 #[test]
 fn address_books_add_people_and_names() {
     let db = open_in_memory().expect("open db");
     let acc = make_account(&db, "alice@example.com", "Personal");
-    record_contact_interaction(&db, acc, "bob@example.com", true, now()).expect("record");
+    seed_contact(&db, acc, "bob@example.com", now());
     db.execute_batch(
         "INSERT INTO cal_accounts(id,name,server_url,home_url,username,created_at)
            VALUES(1,'A','https://dav.example.com','https://dav.example.com/','a',0);
@@ -52,13 +62,8 @@ fn contact_stats_record_and_suggest() {
     let db = open_in_memory().expect("open db");
     let acc = make_account(&db, "alice@example.com", "Personal");
 
-    record_contact_interaction(&db, acc, "bob@example.com", true, now()).expect("record sent");
-    record_contact_interaction(&db, acc, "bob@example.com", true, now()).expect("record sent 2");
-    record_contact_interaction(&db, acc, "carol@example.com", false, now()).expect("record recv");
-
-    assert!(is_known_contact(&db, acc, "bob@example.com").expect("known"));
-    assert!(is_known_contact(&db, acc, "BOB@example.com").expect("known case-insensitive"));
-    assert!(!is_known_contact(&db, acc, "nobody@example.com").expect("unknown"));
+    seed_contact(&db, acc, "bob@example.com", now());
+    seed_contact(&db, acc, "carol@example.com", now());
 
     let suggestions = suggest_contacts(&db, "bob", 10).expect("suggest");
     assert_eq!(suggestions.len(), 1);
@@ -74,32 +79,15 @@ fn contact_suggest_escapes_like_wildcards() {
     let db = open_in_memory().expect("open db");
     let acc = make_account(&db, "alice@example.com", "Personal");
 
-    // Competing VALID addresses: an unescaped `_` would match `userXexample`,
-    // an unescaped `%` would match everything. (The old fixture used
-    // "userXexample.com" — no `@`, never actually recorded — which made the
-    // test vacuous.)
-    record_contact_interaction(&db, acc, "user_example@example.com", true, now())
-        .expect("record underscore addr");
-    record_contact_interaction(&db, acc, "userXexample@example.com", true, now())
-        .expect("record competing addr");
-    record_contact_interaction(&db, acc, "100%@example.com", true, now()).expect("record percent");
-    record_contact_interaction(&db, acc, "user@example.com", true, now()).expect("record plain");
-
-    // Sanity: all four were really recorded (fixture must not be vacuous).
-    for addr in [
-        "user_example@example.com",
-        "userXexample@example.com",
-        "100%@example.com",
-        "user@example.com",
-    ] {
-        assert!(
-            is_known_contact(&db, acc, addr).expect("known"),
-            "fixture address {addr} must be recorded"
-        );
-    }
+    // Competing VALID addresses: an unescaped `_` would match `userxexample`,
+    // an unescaped `%` would match everything.
+    seed_contact(&db, acc, "user_example@example.com", now());
+    seed_contact(&db, acc, "userxexample@example.com", now());
+    seed_contact(&db, acc, "100%@example.com", now());
+    seed_contact(&db, acc, "user@example.com", now());
 
     // Searching for "user_example" (with underscore) must match the literal
-    // address and NOT the competing "userXexample" (which `_` would match
+    // address and NOT the competing "userxexample" (which `_` would match
     // as a wildcard).
     let suggestions = suggest_contacts(&db, "user_example", 10).expect("suggest underscore");
     let addrs: Vec<&str> = suggestions.iter().map(|s| s.addr.as_str()).collect();
@@ -108,7 +96,7 @@ fn contact_suggest_escapes_like_wildcards() {
         "literal underscore address must match"
     );
     assert!(
-        !addrs.contains(&"userXexample@example.com"),
+        !addrs.contains(&"userxexample@example.com"),
         "underscore must be escaped, not treated as wildcard"
     );
 
@@ -148,9 +136,8 @@ fn contact_preferred_account() {
     let acc1 = make_account(&db, "a1@example.com", "Account1");
     let acc2 = make_account(&db, "a2@example.com", "Account2");
 
-    record_contact_interaction(&db, acc1, "bob@example.com", true, now() - 1000)
-        .expect("record old");
-    record_contact_interaction(&db, acc2, "bob@example.com", true, now()).expect("record new");
+    seed_contact(&db, acc1, "bob@example.com", now() - 1000);
+    seed_contact(&db, acc2, "bob@example.com", now());
 
     let preferred = preferred_account_for_contact(&db, "bob@example.com").expect("preferred");
     assert_eq!(preferred, Some(acc2));
@@ -189,12 +176,12 @@ fn rules_crud() {
     assert_eq!(enabled.len(), 1);
     assert_eq!(enabled[0].id, id2);
 
-    let rule = get_rule(&db, id1).expect("get").expect("exists");
+    let rule = &list_rules(&db).expect("list")[1];
     assert!(!rule.enabled);
     assert_eq!(rule.name, "Newsletter");
 
     record_rule_hit(&db, id1).expect("hit");
-    let rule = get_rule(&db, id1).expect("get").expect("exists");
+    let rule = &list_rules(&db).expect("list")[1];
     assert_eq!(rule.hits, 1);
 
     assert!(delete_rule(&db, id1).expect("delete"));
@@ -229,18 +216,16 @@ fn followups_crud() {
     assert_eq!(open[0].message_id, mid);
 
     cache_nudge_draft(&db, mid, "Just following up...").expect("cache nudge");
-    let fu = get_followup(&db, mid).expect("get").expect("exists");
+    let fu = &list_open_followups(&db).expect("open")[0];
     assert_eq!(fu.nudge_draft.as_deref(), Some("Just following up..."));
 
     mark_followup_nudged(&db, mid, now()).expect("mark nudged");
-    let fu = get_followup(&db, mid).expect("get").expect("exists");
+    let fu = &list_open_followups(&db).expect("open")[0];
     assert!(fu.nudged_at.is_some());
 
-    assert!(resolve_followup(&db, mid, now()).expect("resolve"));
-    let open = list_open_followups(&db).expect("open after resolve");
+    assert!(dismiss_followup(&db, mid).expect("dismiss"));
+    let open = list_open_followups(&db).expect("open after dismiss");
     assert!(open.is_empty());
-
-    assert!(!resolve_followup(&db, mid, now()).expect("resolve again"));
 }
 
 // ---------------------------------------------------------------------------
@@ -281,26 +266,6 @@ fn tasks_crud() {
     assert!(toggle_task_done(&db, id, false, now()).expect("toggle open"));
     let open = list_tasks(&db, TaskStatus::Open, 100).expect("list open again");
     assert_eq!(open.len(), 1);
-
-    assert!(dismiss_task(&db, id, now()).expect("dismiss"));
-    let done = list_tasks(&db, TaskStatus::Done, 100).expect("list done after dismiss");
-    assert_eq!(done[0].status, TaskStatus::Dismissed);
-
-    update_task(
-        &db,
-        id,
-        Some("Buy oat milk"),
-        Some(Some("1 liter")),
-        Some(None),
-    )
-    .expect("update");
-    let task = get_task(&db, id).expect("get").expect("exists");
-    assert_eq!(task.title, "Buy oat milk");
-    assert_eq!(task.notes.as_deref(), Some("1 liter"));
-    assert_eq!(task.due_date, None);
-
-    assert!(delete_task(&db, id).expect("delete"));
-    assert!(get_task(&db, id).expect("get").is_none());
 }
 
 #[test]
@@ -360,11 +325,6 @@ fn settings_crud() {
         get_setting(&db, "key1").expect("get"),
         Some("updated".to_string())
     );
-
-    let many = get_many_settings(&db, &["key1", "key2", "key3"]).expect("get many");
-    assert_eq!(many.len(), 2);
-    assert_eq!(many.get("key1").map(String::as_str), Some("updated"));
-    assert_eq!(many.get("key2").map(String::as_str), Some("value2"));
 
     assert!(delete_setting(&db, "key1").expect("delete"));
     assert_eq!(get_setting(&db, "key1").expect("get"), None);

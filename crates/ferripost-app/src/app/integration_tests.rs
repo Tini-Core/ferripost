@@ -1,4 +1,4 @@
-//! End-to-end integration tests for the Wave 4D composition root.
+//! End-to-end integration tests for the composition root.
 //!
 //! Everything runs against real migrated databases (all 56 migrations) and
 //! synthetic fixtures only — never a user profile or a real vault:
@@ -13,10 +13,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ferripost_core::{
-    AccountId, AppError, AppServices, EventBus, FolderId, Language, MessageId, SecurityService,
-    SettingsKey, SettingsValue,
-};
+use ferripost_core::{AccountId, AppError, EventBus, FolderId, Language, MessageId};
 use ferripost_db::DbHandle;
 use ferripost_db::repos;
 use ferripost_db::vault::{MemoryVault, SecretVault};
@@ -48,16 +45,6 @@ use crate::views::{AppLockGate, UnlockFailure};
 // ---------------------------------------------------------------------------
 // Fixtures
 // ---------------------------------------------------------------------------
-
-/// Polls a service future to completion on a current-thread runtime. The
-/// composition root's service futures do their short WAL reads inline (the
-/// `ferripost_dav::DbCalendarService` pattern), so no I/O driver is needed.
-fn block_on<F: std::future::Future>(future: F) -> F::Output {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .expect("current-thread runtime");
-    runtime.block_on(future)
-}
 
 fn event_bus() -> Arc<EventBus> {
     Arc::new(EventBus::new(NonZeroUsize::new(64).expect("nonzero")))
@@ -235,21 +222,17 @@ fn harness_db_applies_all_migrations_and_seeds() -> Result<(), AppError> {
 fn live_services_read_seeded_accounts_folders_messages_threads() -> Result<(), AppError> {
     let dir = tempfile::tempdir().map_err(|_| AppError::Unavailable)?;
     let (services, _lock, db) = test_services(&dir)?;
-    let (account, folder, message) = seed_mail(&db)?;
+    let (account, _folder, message) = seed_mail(&db)?;
 
-    // Accounts through the AppServices contract.
-    let accounts = block_on(services.accounts().accounts())?;
-    assert_eq!(accounts, vec![account]);
+    let accounts = services.account_records()?;
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].id, account.0.get());
 
-    // Folders and messages through the shared handle and the mail service.
     let folders = db
         .read(|conn| repos::list_folders(conn, account.0.get()))
         .map_err(|_| AppError::Unavailable)?;
     assert_eq!(folders.len(), 1);
     assert_eq!(folders[0].path, "INBOX");
-    let messages = block_on(services.mail().messages(folder))?;
-    assert_eq!(messages.len(), 2, "both seeded messages listed");
-    assert!(messages.contains(&message));
 
     // Threads through the typed repo on the migrated schema.
     let threads = db
@@ -257,10 +240,6 @@ fn live_services_read_seeded_accounts_folders_messages_threads() -> Result<(), A
         .map_err(|_| AppError::Unavailable)?;
     assert_eq!(threads.len(), 1, "both messages share one thread");
     assert_eq!(threads[0].message_count, 2);
-
-    // The AI service summarizes from the real row (extractive, fully local).
-    let summary = block_on(services.ai().summarize(message))?;
-    assert!(!summary.is_empty(), "extractive summary of the seeded mail");
 
     // The hybrid search engine finds the seeded subject via FTS.
     let hits = services.search_engine().search_blocking(
@@ -274,13 +253,6 @@ fn live_services_read_seeded_accounts_folders_messages_threads() -> Result<(), A
     assert!(
         hits.iter().any(|hit| hit.message == message),
         "hybrid search finds the seeded message"
-    );
-
-    // Settings round-trip through the system service (allowlist-checked).
-    block_on(services.system().set(SettingsValue::SidebarOpen(false)))?;
-    assert_eq!(
-        block_on(services.system().setting(SettingsKey::SidebarOpen))?,
-        Some(SettingsValue::SidebarOpen(false))
     );
     Ok(())
 }
@@ -767,7 +739,7 @@ fn scheduler_buffers_a_signal_that_arrives_before_arm() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Durable SQLite security stores wired into AppRuntime (P1-7 / P1-8)
+// 6. Durable SQLite security stores wired into AppRuntime
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -806,7 +778,7 @@ fn app_runtime_persists_tofu_pins_pgp_and_smime_stores_across_restart() -> Resul
             first_seen: t0,
             last_seen: t0,
             verified: false,
-        });
+        })?;
         runtime.services.cert_store().put_peer(PeerCertEntry {
             address: "peer@example.invalid".into(),
             fingerprint: "001122334455".into(),
@@ -814,7 +786,7 @@ fn app_runtime_persists_tofu_pins_pgp_and_smime_stores_across_restart() -> Resul
             not_after: t0 + Duration::from_secs(86_400),
             first_seen: t0,
             last_seen: t0,
-        });
+        })?;
     }
 
     // Reopen fresh AppRuntime against the same directory + vault: all three
@@ -843,8 +815,8 @@ fn app_runtime_persists_tofu_pins_pgp_and_smime_stores_across_restart() -> Resul
         PinDecision::Mismatch,
         "different SPKI fingerprint must be rejected after restart"
     );
-    assert_eq!(reopened.services.pgp_key_store().list_peers().len(), 1);
-    assert_eq!(reopened.services.cert_store().list_peers().len(), 1);
+    assert_eq!(reopened.services.pgp_key_store().list_peers()?.len(), 1);
+    assert_eq!(reopened.services.cert_store().list_peers()?.len(), 1);
     let version: u32 = reopened
         .services
         .db()
@@ -942,7 +914,7 @@ fn live_shell_keyboard_and_data_in_both_themes(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
         compose.update(cx, |sheet, _| {
-            // Wave 5C: send enqueues a real outbox row (the seeded account
+            // Send enqueues a real outbox row (the seeded account
             // exists), so no blocker and the undo countdown starts.
             assert_eq!(sheet.last_send_blocked(), None);
             assert!(sheet.subject().is_empty());
@@ -1010,6 +982,10 @@ fn replacing_profile_file_cannot_replace_vault_lock() {
 // 7. Shell chrome: per-view rail state, pinning, persistence, toast host
 // ---------------------------------------------------------------------------
 
+fn rail_open(state: &crate::shell::AppState) -> bool {
+    state.panes.is_open(crate::chrome::PaneId::Rail, state.view)
+}
+
 /// The persisted `ui.railByView` JSON from the settings table.
 fn stored_rail_by_view(db: &DbHandle) -> Option<String> {
     db.read(|conn| repos::get_setting(conn, "ui.railByView"))
@@ -1042,7 +1018,7 @@ fn calendar_rail_strip_expands_pins_and_persists_per_view(cx: &mut TestAppContex
     shell.read_with(cx, |s, cx| {
         assert_eq!(s.view(cx), ShellView::Calendar);
         assert!(
-            !s.state.read(cx).rail_open(),
+            !rail_open(s.state.read(cx)),
             "calendar rail closed by default"
         );
     });
@@ -1054,9 +1030,9 @@ fn calendar_rail_strip_expands_pins_and_persists_per_view(cx: &mut TestAppContex
     cx.run_until_parked();
     shell.read_with(cx, |s, cx| {
         let state = s.state.read(cx);
-        assert!(state.rail_open(), "strip click expanded the rail");
+        assert!(rail_open(state), "strip click expanded the rail");
         assert!(
-            state.pinned_panes.contains(&crate::chrome::PaneId::Rail),
+            state.panes.pinned().contains(&crate::chrome::PaneId::Rail),
             "an explicitly expanded rail is pinned"
         );
     });
@@ -1077,7 +1053,7 @@ fn calendar_rail_strip_expands_pins_and_persists_per_view(cx: &mut TestAppContex
     cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(800.)));
     cx.run_until_parked();
     shell.read_with(cx, |s, cx| {
-        assert!(s.state.read(cx).rail_open(), "pinned rail stays open");
+        assert!(rail_open(s.state.read(cx)), "pinned rail stays open");
     });
     let collapse = cx
         .debug_bounds("pane-collapse-rail")
@@ -1087,10 +1063,10 @@ fn calendar_rail_strip_expands_pins_and_persists_per_view(cx: &mut TestAppContex
     shell.read_with(cx, |s, cx| {
         let state = s.state.read(cx);
         assert!(
-            !state.rail_open(),
+            !rail_open(state),
             "the collapse button closed the still-expanded pinned rail"
         );
-        assert!(!state.pinned_panes.contains(&crate::chrome::PaneId::Rail));
+        assert!(!state.panes.pinned().contains(&crate::chrome::PaneId::Rail));
     });
     let stored = stored_rail_by_view(&db).expect("railByView persisted");
     assert!(
@@ -1103,7 +1079,7 @@ fn calendar_rail_strip_expands_pins_and_persists_per_view(cx: &mut TestAppContex
     cx.run_until_parked();
     shell.read_with(cx, |s, cx| {
         assert!(
-            s.state.read(cx).rail_open(),
+            rail_open(s.state.read(cx)),
             "the inbox rail is unaffected by the calendar choice"
         );
     });

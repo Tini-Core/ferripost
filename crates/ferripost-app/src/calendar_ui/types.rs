@@ -2,27 +2,6 @@
 
 use chrono::NaiveDate;
 
-/// One calendar account (CalDAV server connection).
-#[derive(Clone, Debug, Default)]
-pub struct CalendarAccountSummary {
-    pub id: i64,
-    pub name: String,
-    pub state: CalendarAccountState,
-    pub auto_schedule: bool,
-}
-
-/// Sync state of a calendar account.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum CalendarAccountState {
-    #[default]
-    Idle,
-    Connecting,
-    Syncing,
-    Error,
-    NeedsReauth,
-    Off,
-}
-
 /// One calendar of an account (a CalDAV collection).
 #[derive(Clone, Debug, Default)]
 pub struct CalendarSummary {

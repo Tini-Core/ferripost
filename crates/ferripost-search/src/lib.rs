@@ -15,17 +15,14 @@ mod probe;
 #[cfg(test)]
 mod test_util;
 
-// The app and indexer share a single object-safe contract.
 pub use engine::{
     DegradationEvent, HybridSearchEngine, SearchCaches, SearchDiagnostics, SearchStop, StopSignal,
     search_with_conn,
 };
-pub use ferripost_core::{HybridSearchQuery, SearchHit, SearchService};
+pub use ferripost_core::{HybridSearchQuery, SearchHit};
 pub use found::{FoundMail, describe_hits};
-pub use query::{
-    build_fts_match, fold_for_search, fts_terms, query_terms, quote_fts5, short_terms,
-};
-pub use vector::{EMBEDDING_DIMENSIONS, NoopEmbedder, QueryEmbedder, encode_vector};
+pub use query::{fold_for_search, query_terms, quote_fts5, short_terms};
+pub use vector::{EMBEDDING_DIMENSIONS, QueryEmbedder, encode_vector};
 #[cfg(any(test, feature = "test-util"))]
 pub use vector::{MockEmbedder, outline_place};
 

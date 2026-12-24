@@ -82,6 +82,7 @@ fn encrypted_mail() -> (Vec<u8>, String, zeroize::Zeroizing<String>) {
     )
     .expect("key");
     let (secret, passphrase) = keystore::unlocked_own_keys(&sender, &vault)
+        .expect("keys")
         .into_iter()
         .next()
         .expect("secret key");

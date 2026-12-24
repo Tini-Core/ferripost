@@ -272,11 +272,6 @@ pub fn describe(key: &str) -> Option<SettingDescriptor> {
     })
 }
 
-/// Keys the renderer may read (writable + readonly).
-pub fn is_readable(key: &str) -> bool {
-    describe(key).is_some()
-}
-
 /// Keys the renderer may read AND write.
 pub fn is_writable(key: &str) -> bool {
     describe(key).is_some_and(|d| d.access == Access::Writable)
@@ -348,15 +343,6 @@ pub fn check_set(key: &str, value: &str) -> Result<(), AppError> {
     validate_value(key, value)
 }
 
-/// The settings:get pipeline: readable keys only.
-pub fn check_get(key: &str) -> Result<(), AppError> {
-    if is_readable(key) {
-        Ok(())
-    } else {
-        Err(forbidden_key_error())
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Bridge to the typed domain settings (domain.rs)
 // ---------------------------------------------------------------------------
@@ -378,24 +364,6 @@ impl SettingsKey {
             Self::AiPolicy => "pgp.aiPolicy",
         }
     }
-
-    /// The typed setting behind a renderer-facing string key.
-    pub fn from_key_str(key: &str) -> Option<Self> {
-        Some(match key {
-            "ui.language" => Self::Language,
-            "ui.sidebarOpen" => Self::SidebarOpen,
-            "ui.showList" => Self::ShowList,
-            "ui.showRail" => Self::ShowRail,
-            "privacy.localOnly" => Self::LocalOnly,
-            "mail.remoteImagesDefault" => Self::RemoteImagesDefault,
-            "pgp.encryptDefault" => Self::EncryptDefault,
-            "pgp.autocrypt" => Self::Autocrypt,
-            "pgp.keyLookup" => Self::KeyLookup,
-            "pgp.postQuantum" => Self::PostQuantum,
-            "pgp.aiPolicy" => Self::AiPolicy,
-            _ => return None,
-        })
-    }
 }
 
 fn parse_bool(raw: &str) -> Option<bool> {
@@ -403,6 +371,42 @@ fn parse_bool(raw: &str) -> Option<bool> {
         "0" => Some(false),
         "1" => Some(true),
         _ => None,
+    }
+}
+
+impl KeyLookup {
+    const ALL: [Self; 3] = [Self::Off, Self::Wkd, Self::WkdAndKeyserver];
+
+    /// The value stored under `pgp.keyLookup`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Wkd => "wkd",
+            Self::WkdAndKeyserver => "wkd+keyserver",
+        }
+    }
+
+    pub fn from_stored(raw: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.as_str() == raw)
+    }
+}
+
+impl AiPolicy {
+    const EVERY: [Self; 3] = [Self::Local, Self::Off, Self::All];
+
+    /// The value stored under `pgp.aiPolicy`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Off => "off",
+            Self::All => "all",
+        }
+    }
+
+    pub fn from_stored(raw: &str) -> Option<Self> {
+        Self::EVERY
+            .into_iter()
+            .find(|policy| policy.as_str() == raw)
     }
 }
 
@@ -427,19 +431,9 @@ impl SettingsValue {
             }),
             SettingsKey::EncryptDefault => Self::EncryptDefault(parse_bool(raw)?),
             SettingsKey::Autocrypt => Self::Autocrypt(parse_bool(raw)?),
-            SettingsKey::KeyLookup => Self::KeyLookup(match raw {
-                "wkd+keyserver" => KeyLookup::WkdAndKeyserver,
-                "wkd" => KeyLookup::Wkd,
-                "off" => KeyLookup::Off,
-                _ => return None,
-            }),
+            SettingsKey::KeyLookup => Self::KeyLookup(KeyLookup::from_stored(raw)?),
             SettingsKey::PostQuantum => Self::PostQuantum(parse_bool(raw)?),
-            SettingsKey::AiPolicy => Self::AiPolicy(match raw {
-                "local" => AiPolicy::Local,
-                "all" => AiPolicy::All,
-                "off" => AiPolicy::Off,
-                _ => return None,
-            }),
+            SettingsKey::AiPolicy => Self::AiPolicy(AiPolicy::from_stored(raw)?),
         })
     }
 }
@@ -467,10 +461,10 @@ mod tests {
         );
         assert!(is_writable("ui.showList"));
         assert!(is_writable("meetings.rooms"));
-        assert!(is_readable("privacy.localOnly"));
+        assert!(describe("privacy.localOnly").is_some());
         assert!(!is_writable("privacy.localOnly"));
-        assert!(!is_readable("google.clientSecret"));
-        assert!(!is_readable("openrouter.apiKey")); // SECRET_EXACT dropped
+        assert!(describe("google.clientSecret").is_none());
+        assert!(describe("openrouter.apiKey").is_none()); // SECRET_EXACT dropped
         // Patterns: valid IDs only.
         assert!(is_writable("sig.1"));
         assert!(is_writable("sig.1234567890"));
@@ -484,9 +478,9 @@ mod tests {
             Some(KeyPattern::StyleLearn)
         );
         assert!(is_writable("ai.styleInstructions.3"));
-        assert!(is_readable("ai.styleProfile.3"));
+        assert!(describe("ai.styleProfile.3").is_some());
         assert!(!is_writable("ai.styleProfile.3"));
-        assert!(is_readable("ai.styleMeta.9"));
+        assert!(describe("ai.styleMeta.9").is_some());
     }
 
     #[test]
@@ -578,8 +572,6 @@ mod tests {
         // Unknown and readonly keys are forbidden.
         assert!(check_set("google.clientId", "x").is_err());
         assert!(check_set("privacy.localOnly", "1").is_err());
-        assert!(check_get("privacy.localOnly").is_ok());
-        assert!(check_get("google.clientId").is_err());
         // Invalid values are forbidden even on writable keys.
         assert!(check_set("ui.language", "fr").is_err());
         assert!(check_set("ui.language", "de").is_ok());
@@ -599,11 +591,6 @@ mod tests {
     #[test]
     fn typed_bridge_round_trips() {
         assert_eq!(SettingsKey::Language.as_str(), "ui.language");
-        assert_eq!(
-            SettingsKey::from_key_str("pgp.keyLookup"),
-            Some(SettingsKey::KeyLookup)
-        );
-        assert_eq!(SettingsKey::from_key_str("unknown"), None);
         assert_eq!(
             SettingsValue::parse(SettingsKey::Language, "de"),
             Some(SettingsValue::Language(Some(Language::De)))

@@ -48,8 +48,8 @@ pub mod text_field;
 mod writing_style;
 
 pub use state::{
-    AccountEntry, ColorMode, ConfirmEvent, DISCONNECT_CONFIRM_WINDOW_MS, Density, FerrisMode,
-    SettingsState, SyncState, TextSize, confirm_after,
+    AccountEntry, ColorMode, ConfirmEvent, Density, FerrisMode, SettingsState, SyncState, TextSize,
+    confirm_after,
 };
 
 use crate::type_scale::TypeScale as _;
@@ -277,11 +277,6 @@ impl SettingsView {
             scroll_to_row: Rc::default(),
             flash_task: None,
         }
-    }
-
-    /// The focus handle of the OpenRouter API key field.
-    pub fn api_key_focus_handle(&self) -> FocusHandle {
-        self.api_key_focus.clone()
     }
 
     /// The view's own focus handle (j/k page navigation target).
@@ -943,7 +938,7 @@ mod tests {
             view.state.ferris_mode = FerrisMode::Cloud;
             view.task_models.draft_profile = "openrouter".to_owned();
             view.state.openrouter_editing = true;
-            window.focus(&view.api_key_focus_handle());
+            window.focus(&view.api_key_focus);
             view.settings_focus = SettingsFocus::OpenRouterApiKey;
             view
         });

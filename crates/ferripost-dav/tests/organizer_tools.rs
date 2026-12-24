@@ -1,6 +1,7 @@
+use ferripost_dav::calendar::edit::create_patched_event;
 use ferripost_dav::calendar::{
-    EditScope, EventPatch, EventTimePatch, PatchAttendee, PatchOrganizer, UpdateArgs,
-    create_event_ics, parse_calendar, read_attendees, repo, update_ics,
+    EditError, EditScope, EventPatch, EventTimePatch, PatchAttendee, PatchOrganizer, UpdateArgs,
+    parse_calendar, read_attendees, repo, update_ics,
 };
 use ferripost_dav::itip::{
     DeliveryChannel, DeliveryState, build_publish_ics, list_delivery, load_scheduling_info,
@@ -34,6 +35,20 @@ fn seed_cal(db: &TestDb) -> (i64, repo::CalendarRow) {
         .expect("get calendar")
         .expect("calendar exists");
     (acc_id, cal)
+}
+
+fn create_event_ics(
+    summary: &str,
+    time: &EventTimePatch,
+    uid: &str,
+    now_ms: i64,
+) -> Result<String, EditError> {
+    let patch = EventPatch {
+        summary: Some(summary.to_owned()),
+        time: Some(time.clone()),
+        ..EventPatch::default()
+    };
+    create_patched_event(&patch, uid, now_ms)
 }
 
 #[test]

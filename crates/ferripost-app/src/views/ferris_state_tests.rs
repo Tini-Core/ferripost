@@ -254,25 +254,15 @@ fn enrich_sources_fills_from_live_hits() {
 }
 
 #[test]
-fn citation_target_maps_index_to_source() {
+fn an_answer_shows_the_sources_it_cites() {
+    let shown = |message: &FerrisMessage| {
+        let (sources, cited) = message.shown_sources();
+        (sources.iter().map(|s| s.index).collect::<Vec<_>>(), cited)
+    };
     let mut message = assistant("See [2] and [1].", false);
     message.sources = vec![source(1, "t1"), source(2, "t2"), source(3, "t3")];
-    assert_eq!(
-        message.citation_target(2).map(|s| s.thread_key.as_str()),
-        Some("t2")
-    );
-    assert_eq!(message.citation_target(9), None);
-    // Shown sources: only the cited ones, the rest counts as also-checked.
-    let shown = message.shown_sources();
-    assert_eq!(shown.len(), 2);
-    assert_eq!(shown[0].index, 1);
-    assert_eq!(shown[1].index, 2);
-    // Without citations the whole basket stays visible.
-    let mut plain = assistant("free answer", false);
-    plain.sources = vec![source(1, "t1"), source(2, "t2")];
-    assert_eq!(plain.shown_sources().len(), 2);
-    // A pending answer shows no sources yet.
-    let mut streaming = assistant("partial [1]", true);
-    streaming.sources = vec![source(1, "t1")];
-    assert!(streaming.shown_sources().is_empty());
+    assert_eq!(shown(&message), (vec![1, 2], true));
+    // Without citations everything that was read stays visible.
+    message.content = "free answer".to_owned();
+    assert_eq!(shown(&message), (vec![1, 2, 3], false));
 }

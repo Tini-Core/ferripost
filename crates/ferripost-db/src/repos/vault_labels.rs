@@ -1,17 +1,11 @@
 //! Labels of the secrets in the vault: which ones are free, and which ones
 //! still have to be deleted.
 
+use ferripost_core::now_ms;
 use ferripost_core::vault::SecretVault;
 use rusqlite::{Connection, params};
 
 use crate::Result;
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
 
 /// Allocate a vault label before writing any secret. Committed reservations
 /// survive retries and deletion, so a queued cleanup cannot erase a newly

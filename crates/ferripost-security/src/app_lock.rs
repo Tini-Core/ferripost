@@ -15,17 +15,14 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use ferripost_core::{AppError, SecurityService, ServiceFuture};
+use ferripost_core::AppError;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
-
-use crate::AppLockService;
 
 mod store;
 pub use store::{
@@ -77,10 +74,7 @@ pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now_epoch_ms(&self) -> i64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0)
+        ferripost_core::now_ms()
     }
 }
 
@@ -271,9 +265,7 @@ fn verify_password(password: &str, stored: &str) -> Result<bool, AppError> {
     Ok(actual.as_slice().ct_eq(expected.as_slice()).into())
 }
 
-/// Hardened app-lock manager. Implements [`SecurityService`] and
-/// [`AppLockService`]; the synchronous inherent methods carry the logic and the
-/// trait methods are thin async wrappers around them.
+/// Hardened app-lock manager.
 ///
 /// All mutating operations (`unlock_with_password`, `unlock_with_biometrics`,
 /// `configure`, `lock_now`, `add_guard`) are serialized end-to-end under
@@ -363,6 +355,10 @@ impl AppLockManager {
         if self.locked.load(Ordering::SeqCst) {
             guard.on_lock();
         }
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.locked.load(Ordering::SeqCst)
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -514,7 +510,7 @@ impl AppLockManager {
     /// lockout (a separate mechanism).
     ///
     /// The blocking `biometrics.authenticate` call (Touch ID can wait up to
-    /// 60 s for the user) runs WITHOUT holding `op_lock` (P1-12), so
+    /// 60 s for the user) runs WITHOUT holding `op_lock`, so
     /// `lock_now` / `configure` / sleep-lock from any other thread never
     /// stall behind the prompt. The generation counter is snapshotted before
     /// the prompt and re-checked after: a `configure` or re-lock that raced
@@ -534,7 +530,7 @@ impl AppLockManager {
             }
             self.generation.load(Ordering::SeqCst)
         };
-        // Blocking OS prompt — op_lock is NOT held here (P1-12).
+        // Blocking OS prompt — op_lock is NOT held here.
         let authenticated = self.biometrics.authenticate("Unlock Ferripost")?;
         let _op = lock_ignore_poison(&self.op_lock);
         // A configure/re-lock raced in during the prompt: the proof is stale.
@@ -705,23 +701,6 @@ impl AppLockManager {
             self.notify_unlock();
         }
         Ok(())
-    }
-}
-
-impl SecurityService for AppLockManager {
-    fn is_locked(&self) -> bool {
-        self.locked.load(Ordering::SeqCst)
-    }
-
-    fn lock(&self) -> ServiceFuture<'_, ()> {
-        Box::pin(std::future::ready(self.lock_now()))
-    }
-}
-
-impl AppLockService for AppLockManager {
-    /// Ask the OS to authenticate (biometric unlock).
-    fn unlock(&self) -> ServiceFuture<'_, ()> {
-        Box::pin(std::future::ready(self.unlock_with_biometrics()))
     }
 }
 

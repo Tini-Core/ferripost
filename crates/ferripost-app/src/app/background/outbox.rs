@@ -1,6 +1,7 @@
 //! The network side of the outbox: builds, protects and delivers each mail,
 //! and books what came of it.
 
+use ferripost_core::now_ms;
 use std::sync::Arc;
 
 use ferripost_core::{AppError, AppEvent, MailOutcome};
@@ -52,9 +53,9 @@ fn parse_addresses(values: &[String]) -> Vec<ferripost_core::EmailAddress> {
         .collect()
 }
 
-/// The async prepare step (P1-15): SMTP config from the vault (with the
-/// loopback greeting probe, P1-9), the canonical RFC 5322 wire entity from
-/// `ferripost_mail::mime_builder` (P1-7 — Date, In-Reply-To, References,
+/// The async prepare step: SMTP config from the vault (with the
+/// loopback greeting probe), the canonical RFC 5322 wire entity from
+/// `ferripost_mail::mime_builder` (Date, In-Reply-To, References,
 /// RFC 2047 headers, CSPRNG boundaries, real attachments, zero Bcc), routed
 /// through the mail-security planner with a real `.await` (no
 /// `block_on_ready`).
@@ -77,7 +78,7 @@ async fn prepare_delivery_async(
         .refresh(&account)
         .await
         .map_err(send_failure)?;
-    // P1-9: probe the SMTP greeting for loopback hosts (Proton Bridge
+    // Probe the SMTP greeting for loopback hosts (Proton Bridge
     // 1025 speaks STARTTLS, not implicit TLS).
     let probed_implicit = if ferripost_core::is_loopback_host(&account.smtp_host) {
         let port =
@@ -103,7 +104,7 @@ async fn prepare_delivery_async(
     )
     .map_err(send_failure)?;
 
-    // P1-7: the canonical MIME builder — Date, In-Reply-To, References,
+    // The canonical MIME builder — Date, In-Reply-To, References,
     // RFC 2047 headers, CSPRNG boundaries, <=998-octet encoding, real
     // attachments, ZERO Bcc by construction.
     // Never invent a different Message-ID on a retry.
@@ -285,12 +286,8 @@ pub(crate) fn book_outcome(
     Ok(())
 }
 
-fn now_ms() -> i64 {
-    chrono::Local::now().timestamp_millis()
-}
-
 /// The Network stage's outbox loop: the event-driven worker over the wired
-/// SMTP transport, woken after each committed enqueue (P1-5). Supervised (P1-14): a transient DB error
+/// SMTP transport, woken after each committed enqueue. Supervised: a transient DB error
 /// backs off and re-enters instead of killing sending until relaunch.
 pub(crate) async fn run_outbox_loop(services: Arc<LiveAppServices>, cancel: CancellationToken) {
     let mut backoff = SUPERVISE_MIN_BACKOFF;

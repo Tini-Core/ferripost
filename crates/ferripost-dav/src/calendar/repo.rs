@@ -3,6 +3,7 @@
 //!
 //! Typed SQLite operations on the schema from migrations 028/047/048.
 
+use ferripost_core::now_ms;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::ics::{ObjectFields, extract_object_fields, parse_calendar};
@@ -285,21 +286,6 @@ pub fn list_vtodo_calendars(db: &Connection) -> Result<Vec<(i64, String, String)
     Ok(rows)
 }
 
-pub fn find_object_by_uid_any_calendar(
-    db: &Connection,
-    uid: &str,
-) -> Result<Option<CalObjectRow>, RepoError> {
-    Ok(db
-        .query_row(
-            &format!(
-                "SELECT {OBJECT_COLS} FROM cal_objects WHERE uid = ?1 AND coalesce(pending_op, '') != 'delete' ORDER BY id LIMIT 1"
-            ),
-            [uid],
-            row_to_object,
-        )
-        .optional()?)
-}
-
 pub fn get_calendar(db: &Connection, id: i64) -> Result<Option<CalendarRow>, RepoError> {
     Ok(db
         .query_row(
@@ -325,20 +311,6 @@ pub fn get_object(db: &Connection, id: i64) -> Result<Option<CalObjectRow>, Repo
         .query_row(
             &format!("SELECT {OBJECT_COLS} FROM cal_objects WHERE id = ?1"),
             [id],
-            row_to_object,
-        )
-        .optional()?)
-}
-
-pub fn get_object_by_href(
-    db: &Connection,
-    calendar_id: i64,
-    href: &str,
-) -> Result<Option<CalObjectRow>, RepoError> {
-    Ok(db
-        .query_row(
-            &format!("SELECT {OBJECT_COLS} FROM cal_objects WHERE calendar_id = ?1 AND href = ?2"),
-            params![calendar_id, href],
             row_to_object,
         )
         .optional()?)
@@ -805,9 +777,4 @@ pub fn set_account_last_sync(
         params![now_ms, account_id],
     )?;
     Ok(())
-}
-
-/// Current time in milliseconds since the Unix epoch.
-pub fn now_ms() -> i64 {
-    jiff::Timestamp::now().as_millisecond()
 }

@@ -15,15 +15,13 @@
 //!   gracefully, a brief exit window is awaited, then `kill()` (SIGKILL) — no
 //!   orphan `ferripost-fm` lingers.
 //! - Stdout line buffer is bounded ([`MAX_LINE_BYTES`]).
-//! - 60-second availability cache for BOTH Apple FM (`check`) AND Apple
-//!   Speech (`stt-check`).
+//! - 60-second availability cache for `check`.
 //! - The binary path is injectable so tests exercise the real NDJSON protocol
 //!   and clean shutdown against a tiny mock process.
 
-use ferripost_core::{AppError, ServiceFuture};
+use ferripost_core::AppError;
 use serde_json::{Value, json};
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -34,16 +32,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::resource_gate::{APPLE_FM_POLICY, Lane, TwoLaneResourceGate};
 
-/// Availability cache lifetime for both `check` and `stt-check`.
+/// Availability cache lifetime of `check`.
 pub const STATUS_CACHE_TTL: Duration = Duration::from_secs(60);
 /// Timeout of one `check` probe.
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
-/// Timeout of one `stt-check` probe.
-pub const STT_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
-/// Timeout of one `transcribe` run.
-pub const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(180);
-/// Timeout of one `stt-install` run.
-pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
 /// Default per-request timeout on the serve connection.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// Bounded stdout line buffer: a helper line larger than this kills the
@@ -68,13 +60,6 @@ pub enum AppleFmState {
 pub struct AppleFmStatus {
     pub state: AppleFmState,
     pub detail: Option<String>,
-}
-
-/// Result of an `stt-check` probe.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AppleSpeechStatus {
-    pub state: String,
-    pub engine: Option<String>,
 }
 
 /// Sidecar errors; guardrail refusals get their own variant so triage can
@@ -183,9 +168,6 @@ pub struct AppleFmSidecar {
     gate: Arc<TwoLaneResourceGate>,
     serve: tokio::sync::Mutex<Option<ServeConn>>,
     status_cache: StdMutex<Option<(Instant, AppleFmStatus)>>,
-    /// P1 #27: speech availability cached PER LOCALE — alternating de-DE /
-    /// en-US within 60 s must not serve a stale cross-locale status.
-    stt_cache: StdMutex<HashMap<String, (Instant, AppleSpeechStatus)>>,
     next_id: AtomicU64,
     request_timeout: Duration,
 }
@@ -207,7 +189,6 @@ impl AppleFmSidecar {
             gate: Arc::new(TwoLaneResourceGate::new(APPLE_FM_POLICY)),
             serve: tokio::sync::Mutex::new(None),
             status_cache: StdMutex::new(None),
-            stt_cache: StdMutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             request_timeout: REQUEST_TIMEOUT,
         }
@@ -266,7 +247,7 @@ impl AppleFmSidecar {
                 detail: None,
             };
         }
-        // P1 #27: kill_on_drop(true) guarantees the child is reaped even when
+        // `kill_on_drop(true)` guarantees the child is reaped even when
         // the timeout drops the output future mid-spawn.
         let mut command = Command::new(&self.binary);
         command.arg("check").kill_on_drop(true);
@@ -316,7 +297,7 @@ impl AppleFmSidecar {
     /// One request on the long-lived serve connection, serialised through the
     /// Apple FM resource gate (one serial helper process).
     ///
-    /// P1 #27: cancellation is raced against BOTH the serve-mutex lock
+    /// Cancellation is raced against BOTH the serve-mutex lock
     /// acquisition AND the stdin/stdout IO — not just the gate acquisition.
     /// A protocol error, oversized line or mid-response cancellation retires
     /// and reaps the poisoned child immediately so the next request spawns a
@@ -337,7 +318,7 @@ impl AppleFmSidecar {
             .acquire_lane(lane, cancel)
             .await
             .map_err(|e| AppleFmError::Helper(format!("gate: {e}")))?;
-        // Race the serve-mutex lock against cancellation (P1 #27).
+        // Race the serve-mutex lock against cancellation.
         let mut guard = tokio::select! {
             guard = self.serve.lock() => guard,
             _ = cancel.cancelled() => {
@@ -384,7 +365,7 @@ impl AppleFmSidecar {
         let read_result = tokio::select! {
             result = tokio::time::timeout(self.request_timeout, read) => result,
             _ = cancel.cancelled() => {
-                // P1 #27: mid-response cancellation poisons the connection —
+                // Mid-response cancellation poisons the connection —
                 // the helper may be mid-write. Retire and reap it immediately.
                 Self::kill_conn(&mut guard).await;
                 return Err(AppleFmError::Helper("cancelled mid-response".to_owned()));
@@ -393,7 +374,7 @@ impl AppleFmSidecar {
         match read_result {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(e)) => {
-                // P1 #27: protocol errors, oversized lines and helper errors
+                // Protocol errors, oversized lines and helper errors
                 // all poison the connection. Retire and reap so the next
                 // request spawns a clean helper.
                 match &e {
@@ -465,7 +446,7 @@ impl AppleFmSidecar {
             .stdout(std::process::Stdio::piped())
             // Drain stderr so framework logging never fills the pipe.
             .stderr(std::process::Stdio::null())
-            // P1 #27: kill_on_drop guarantees the child is reaped even if the
+            // `kill_on_drop` guarantees the child is reaped even if the
             // ServeConn is dropped without an explicit shutdown.
             .kill_on_drop(true)
             .spawn()
@@ -516,104 +497,6 @@ impl AppleFmSidecar {
         gate_outcome(result)
     }
 
-    /// One-shot speech mode helper; returns the parsed JSON answer line.
-    async fn run_speech(&self, args: &[&str], timeout: Duration) -> Result<Value, AppleFmError> {
-        if !self.binary.is_file() {
-            return Err(AppleFmError::HelperMissing);
-        }
-        // P1 #27: kill_on_drop(true) guarantees the child is terminated even
-        // when the timeout drops the output future mid-run.
-        let mut command = Command::new(&self.binary);
-        command.args(args).kill_on_drop(true);
-        let output = tokio::time::timeout(timeout, command.output())
-            .await
-            .map_err(|_| AppleFmError::Timeout)?
-            .map_err(|e| AppleFmError::Io(e.to_string()))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        // The last non-empty JSON line carries the answer (framework logs
-        // may precede it).
-        let line = stdout
-            .lines()
-            .rev()
-            .find(|l| l.trim_start().starts_with('{'))
-            .ok_or_else(|| AppleFmError::Protocol("unreadable helper answer".to_owned()))?;
-        serde_json::from_str(line).map_err(|e| AppleFmError::Protocol(e.to_string()))
-    }
-
-    /// Apple Speech availability, cached PER LOCALE for [`STATUS_CACHE_TTL`]
-    /// (P1 #27: alternating de-DE / en-US within 60 s must not cross-serve).
-    pub async fn stt_check(&self, locale: &str) -> Result<AppleSpeechStatus, AppleFmError> {
-        {
-            let cache = Self::lock_cache(&self.stt_cache);
-            if let Some((at, status)) = cache.get(locale)
-                && at.elapsed() < STATUS_CACHE_TTL
-            {
-                return Ok(status.clone());
-            }
-        }
-        let reply = self
-            .run_speech(&["stt-check", locale], STT_CHECK_TIMEOUT)
-            .await?;
-        if reply.get("ok").and_then(Value::as_bool) == Some(true) {
-            let status = AppleSpeechStatus {
-                state: reply
-                    .get("state")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unavailable")
-                    .to_owned(),
-                engine: reply
-                    .get("engine")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            };
-            Self::lock_cache(&self.stt_cache)
-                .insert(locale.to_owned(), (Instant::now(), status.clone()));
-            return Ok(status);
-        }
-        Err(speech_error(&reply))
-    }
-
-    /// Installs the speech assets for a locale (one-shot, long timeout).
-    pub async fn stt_install(&self, locale: &str) -> Result<AppleSpeechStatus, AppleFmError> {
-        let reply = self
-            .run_speech(&["stt-install", locale], INSTALL_TIMEOUT)
-            .await?;
-        if reply.get("ok").and_then(Value::as_bool) == Some(true) {
-            return Ok(AppleSpeechStatus {
-                state: reply
-                    .get("state")
-                    .and_then(Value::as_str)
-                    .unwrap_or("available")
-                    .to_owned(),
-                engine: reply
-                    .get("engine")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            });
-        }
-        Err(speech_error(&reply))
-    }
-
-    /// On-device dictation. The audio goes as a temporary WAV file (0o600,
-    /// always unlinked on drop) — robust for several minutes without base64
-    /// bloat over the pipe.
-    pub async fn transcribe(&self, wav_bytes: &[u8], locale: &str) -> Result<String, AppleFmError> {
-        let wav = TempWav::new(wav_bytes)?;
-        let path = wav.path.to_string_lossy().into_owned();
-        let reply = self
-            .run_speech(&["transcribe", &path, locale], TRANSCRIBE_TIMEOUT)
-            .await?;
-        // `wav` drops here: the temp file is unlinked on every path.
-        if reply.get("ok").and_then(Value::as_bool) == Some(true) {
-            return Ok(reply
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned());
-        }
-        Err(speech_error(&reply))
-    }
-
     /// Clean shutdown: close stdin (EOF), await a brief graceful exit, then
     /// SIGKILL. Call on app exit; [`Drop`] is the backstop.
     pub async fn shutdown(&self) {
@@ -655,32 +538,6 @@ impl Drop for AppleFmSidecar {
     }
 }
 
-impl crate::AiProvider for AppleFmSidecar {
-    fn complete(&self, prompt: String) -> ServiceFuture<'_, String> {
-        Box::pin(async move {
-            let result = self
-                .triage(
-                    Lane::Foreground,
-                    "You are Ferripost's on-device mail assistant. Answer briefly.",
-                    &prompt,
-                    &CancellationToken::new(),
-                )
-                .await?;
-            Ok(result
-                .get("summary")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or_else(|| result.to_string()))
-        })
-    }
-}
-
-impl crate::AppleFmClient for AppleFmSidecar {
-    fn available(&self) -> ServiceFuture<'_, bool> {
-        Box::pin(async move { Ok(self.check().await.state == AppleFmState::Available) })
-    }
-}
-
 /// Maps a gate request outcome to the conservative yes/no answer: guardrail
 /// and context errors count as "no personal request" (ref: `appleGate`).
 fn gate_outcome(result: Result<Value, AppleFmError>) -> Result<bool, AppleFmError> {
@@ -702,83 +559,6 @@ fn classify_helper_error(error: &str) -> AppleFmError {
     } else {
         AppleFmError::Helper(error.chars().take(300).collect())
     }
-}
-
-/// Maps a speech failure reply to the typed error.
-fn speech_error(reply: &Value) -> AppleFmError {
-    AppleFmError::Speech {
-        code: reply
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("failed")
-            .to_owned(),
-        detail: reply
-            .get("detail")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .chars()
-            .take(200)
-            .collect(),
-    }
-}
-
-/// A 0o600 temporary WAV file that is always unlinked on drop.
-struct TempWav {
-    path: PathBuf,
-    _dir: tempfile::TempDir,
-}
-
-impl TempWav {
-    fn new(bytes: &[u8]) -> Result<Self, AppleFmError> {
-        let dir = tempfile::tempdir().map_err(|e| AppleFmError::Io(e.to_string()))?;
-        let path = dir.path().join("dictation.wav");
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-                .map_err(|e| AppleFmError::Io(e.to_string()))?;
-            use std::io::Write;
-            file.write_all(bytes)
-                .map_err(|e| AppleFmError::Io(e.to_string()))?;
-        }
-        Ok(Self { path, _dir: dir })
-    }
-}
-
-impl Drop for TempWav {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
-/// App language (`ui.language`: de/en/auto) → locale ID for recognition
-/// (ref: `appleSpeechLocale`).
-pub fn apple_speech_locale(language: Option<&str>) -> String {
-    let lang = language.unwrap_or("").to_lowercase();
-    if lang.starts_with("de") {
-        return "de-DE".to_owned();
-    }
-    if lang.starts_with("en") {
-        return if lang == "en-gb" { "en-GB" } else { "en-US" }.to_owned();
-    }
-    if let Some(raw) = language
-        && raw.len() == 5
-        && raw.as_bytes()[2] == b'-'
-        && raw[..2].chars().all(|c| c.is_ascii_lowercase())
-        && raw[3..].chars().all(|c| c.is_ascii_alphabetic())
-    {
-        return raw.to_owned();
-    }
-    "en-US".to_owned()
-}
-
-/// Helper path check for callers that want to test existence without
-/// spawning.
-pub fn helper_exists(path: &Path) -> bool {
-    path.is_file()
 }
 
 #[cfg(test)]

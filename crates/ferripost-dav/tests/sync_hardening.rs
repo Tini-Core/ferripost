@@ -1,9 +1,9 @@
-//! Review 3 backend hardening regression tests for `ferripost-dav`:
-//! - P0-2: partial 207 calendar-list responses (403 member) never delete local calendars
-//! - P1-9: permanently failed local creates do not poison `to_fetch` / `fully_complete`
-//! - P1-9: incomplete multiget never advances `ctag` on ctag-only calendars
-//! - P1-9: invalid/authority-changing `object_url` hrefs are rejected cleanly
-//! - P2 #17: multibyte UTF-8 error strings >500 bytes never panic on truncation
+//! Regression tests for `ferripost-dav`:
+//! - Partial 207 calendar-list responses (403 member) never delete local calendars
+//! - Permanently failed local creates do not poison `to_fetch` / `fully_complete`
+//! - Incomplete multiget never advances `ctag` on ctag-only calendars
+//! - Invalid/authority-changing `object_url` hrefs are rejected cleanly
+//! - Multibyte UTF-8 error strings >500 bytes never panic on truncation
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

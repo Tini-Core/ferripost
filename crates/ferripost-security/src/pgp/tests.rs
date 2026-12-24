@@ -8,7 +8,7 @@ use pgp::types::{KeyVersion, Password};
 use zeroize::Zeroizing;
 
 use super::keystore::PgpKeyStore as _;
-use super::{ai_policy, keystore, lookup, outgoing, process};
+use super::{keystore, lookup, outgoing, process};
 use crate::mime;
 use crate::security_types::SignatureStatus;
 use crate::vault::MemorySecretVault;
@@ -134,8 +134,12 @@ fn pgp_mime_roundtrip_signs_and_protects_subject() {
         sender_domain_verified: false,
         now: now(),
     };
-    let result = process::decrypt_pgp_mime(&mail, &incoming, Some("tim@me.example"))
-        .expect("decrypt PGP/MIME");
+    let result = process::decrypt_parsed_mime(
+        &mime::parse(&mail).expect("parse"),
+        &incoming,
+        Some("tim@me.example"),
+    )
+    .expect("decrypt PGP/MIME");
     assert_eq!(result.signature.status, SignatureStatus::Valid);
     assert_eq!(result.protected_subject.as_deref(), Some("Secret subject"));
     assert!(String::from_utf8_lossy(&result.inner_mime).contains("protected-headers=\"v1\""));
@@ -187,8 +191,12 @@ fn pgp_mime_wildcard_recipients_still_roundtrip() {
         sender_domain_verified: false,
         now: now(),
     };
-    let result = process::decrypt_pgp_mime(&mail, &incoming, Some("tim@me.example"))
-        .expect("decrypt wildcard mail");
+    let result = process::decrypt_parsed_mime(
+        &mime::parse(&mail).expect("parse"),
+        &incoming,
+        Some("tim@me.example"),
+    )
+    .expect("decrypt wildcard mail");
     assert_eq!(result.signature.status, SignatureStatus::Valid);
     assert!(String::from_utf8_lossy(&result.inner_mime).contains("Bcc body"));
 }
@@ -213,7 +221,7 @@ fn autocrypt_import_requires_verified_sender_domain() {
             .verification_keys(Some("tim@me.example"), &fields)
             .is_empty()
     );
-    assert!(store.list_peers().is_empty());
+    assert!(store.list_peers().expect("list").is_empty());
 
     let verified = process::PgpIncoming {
         store: &store,
@@ -227,8 +235,8 @@ fn autocrypt_import_requires_verified_sender_domain() {
             .len(),
         1
     );
-    assert_eq!(store.list_peers().len(), 1);
-    assert!(store.list_peers()[0].prefer_encrypt_mutual);
+    assert_eq!(store.list_peers().expect("list").len(), 1);
+    assert!(store.list_peers().expect("list")[0].prefer_encrypt_mutual);
 }
 
 #[test]
@@ -295,8 +303,12 @@ fn detached_and_inline_signatures_verify() {
         sender_domain_verified: false,
         now: now(),
     };
-    let result = process::handle_inline_pgp(source.as_bytes(), &incoming, Some("tim@me.example"))
-        .expect("inline result");
+    let result = process::handle_inline_message(
+        &mime::parse(source.as_bytes()).expect("parse"),
+        &incoming,
+        Some("tim@me.example"),
+    )
+    .expect("inline result");
     assert_eq!(result.signature.status, SignatureStatus::Valid);
     assert!(String::from_utf8_lossy(&result.inner_mime).contains("Hello inline."));
 }
@@ -375,7 +387,7 @@ fn lookup_stores_wkd_key_and_caches_misses() {
             .is_some()
     );
     assert_eq!(fetch.call_count(), 1);
-    assert_eq!(store.list_peers().len(), 1);
+    assert_eq!(store.list_peers().expect("list").len(), 1);
 
     let missing_store = keystore::MemoryPgpKeyStore::new();
     let missing_fetch = FakeFetch::new(None);
@@ -427,22 +439,6 @@ fn lookup_rejects_insecure_final_url_and_oversize_response() {
                 .find_recipient_key("tim@example.com", now())
                 .is_none()
         );
-        assert!(store.list_peers().is_empty());
+        assert!(store.list_peers().expect("list").is_empty());
     }
-}
-
-#[test]
-fn ai_policy_defaults_to_local_and_fails_closed() {
-    assert_eq!(ai_policy::parse_ai_policy(None), ai_policy::AiPolicy::Local);
-    assert_eq!(
-        ai_policy::parse_ai_policy(Some("all")),
-        ai_policy::AiPolicy::All
-    );
-    assert!(!ai_policy::profile_allowed(
-        ai_policy::AiPolicy::Local,
-        false
-    ));
-    assert!(ai_policy::profile_allowed(ai_policy::AiPolicy::Local, true));
-    assert!(!ai_policy::profile_allowed(ai_policy::AiPolicy::Off, true));
-    assert!(ai_policy::profile_allowed(ai_policy::AiPolicy::All, false));
 }

@@ -300,7 +300,7 @@ pub fn expand_resource(root: &Component, opts: &ExpandOptions) -> Vec<Occurrence
             if let Some(rrule_str) = m.prop_value("RRULE") {
                 if let Some(rule) = Recur::parse(rrule_str) {
                     // Seek directly to the requested window for unbounded old
-                    // series (P1 #23); COUNT rules always generate from DTSTART.
+                    // series; COUNT rules always generate from DTSTART.
                     let seek = if opts.all {
                         None
                     } else {

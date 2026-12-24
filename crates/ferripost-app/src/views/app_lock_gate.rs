@@ -78,8 +78,7 @@ impl UnlockFailure {
     }
 
     /// The localized lock-screen message. The wait
-    /// message renders the live countdown value. `EnrollmentLost` carries
-    /// inline bilingual copy (no renderer string key exists for it).
+    /// message renders the live countdown value.
     pub fn label(&self, env: &ComposerEnv, retry_after_secs: u32) -> String {
         match self {
             Self::WrongPassword => env.t(StringKey::AppLockWrongPassword).to_owned(),
@@ -89,10 +88,7 @@ impl UnlockFailure {
                 &[("n", &retry_after_secs.to_string())],
             ),
             Self::Unavailable => env.t(StringKey::AppLockNoTouchId).to_owned(),
-            Self::EnrollmentLost => match env.language {
-                ferripost_core::Language::De => "Die Sperr-Konfiguration fehlt oder ist beschädigt. Ferripost kann nicht still entsperrt werden — bitte wende dich an deinen Administrator.".to_owned(),
-                ferripost_core::Language::En => "The lock configuration is missing or corrupted. Ferripost cannot silently unlock — please contact your administrator.".to_owned(),
-            },
+            Self::EnrollmentLost => env.t(StringKey::AppLockConfigLost).to_owned(),
             Self::Failed => env.t(StringKey::AppLockFailed).to_owned(),
         }
     }
@@ -133,11 +129,6 @@ pub struct LockScreenState {
 impl LockScreenState {
     pub fn password_is_empty(&self) -> bool {
         self.password.is_empty()
-    }
-
-    /// Append a typed character to the password buffer (stays Zeroizing).
-    pub fn push_password_char(&mut self, c: char) {
-        self.password.push(c);
     }
 
     /// Delete the last character (Backspace).

@@ -118,7 +118,7 @@ pub async fn transcribe(
         None => None,
     };
     // Speech has one common endpoint, whatever the provider speaks for text.
-    let client = registry.chat_client(&profile.id, &model)?;
+    let client = registry.chat_client(&profile.id)?;
     let result = client.transcribe(wav, &model, ctx, cancel).await?;
     if !crate::budget::is_priced_external(&profile) {
         log_local_usage(registry.db(), &model, 0, 0)?;

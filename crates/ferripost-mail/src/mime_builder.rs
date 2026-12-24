@@ -1,4 +1,4 @@
-//! Canonical outgoing RFC 5322 MIME message builder (Review 4 P1-7).
+//! Canonical outgoing RFC 5322 MIME message builder.
 //!
 //! Replaces the hand-rolled header concatenation in `ferripost-app`'s
 //! `build_plain_wire_entity`. Security & correctness invariants:
@@ -139,7 +139,7 @@ fn generate_boundary() -> String {
 /// - Attachments → `multipart/mixed` wrapping (alternative or singlepart)
 ///   plus one `application/octet-stream` (or declared type) part each.
 pub fn build_rfc5322_message(input: &OutgoingMessageInput<'_>) -> Result<Vec<u8>, AppError> {
-    // --- Header-injection guards (P1-7) ---
+    // --- Header-injection guards ---
     reject_header_crlf(input.from_addr, "from")?;
     reject_header_crlf(input.subject, "subject")?;
     reject_header_crlf(input.message_id, "message_id")?;
@@ -238,7 +238,7 @@ pub fn build_rfc5322_message(input: &OutgoingMessageInput<'_>) -> Result<Vec<u8>
     out.push_str(&multipart("mixed", parts));
 
     let bytes = out.into_bytes();
-    // Final strict-CRLF validation before returning (P1-7).
+    // Final strict-CRLF validation before returning.
     if !ferripost_security::mime::has_strict_crlf(&bytes)
         || bytes
             .split(|b| *b == b'\n')

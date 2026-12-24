@@ -6,9 +6,7 @@ use crate::{
     shell::Shell,
 };
 use ferripost_core::i18n::{StringKey, fmt, t};
-use ferripost_core::{
-    AppError, AppEvent, Language, SecurityService, UserFacingError, is_loopback_host,
-};
+use ferripost_core::{AppError, AppEvent, Language, UserFacingError, is_loopback_host};
 use ferripost_dav::calendar::{repo, sync};
 use ferripost_dav::contacts_sync;
 use ferripost_dav::dav::{DavError, DavLocation, DavService, SignIn, find_service};
@@ -234,6 +232,8 @@ pub(super) async fn sync_account_now(
         .dedicated_connection()
         .map_err(|_| AppError::Unavailable)?;
     let now_ms = chrono::Local::now().timestamp_millis();
+    // Nothing below returns early, so the end is always announced as well.
+    services.events().publish(AppEvent::CalendarsSyncing);
     // Queues what changed here for the upload, then takes over what came back.
     reconcile_tasks(services, account_id, now_ms);
     let result = sync::sync_account(&conn, &client, &account, false, now_ms).await;

@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::budget::is_priced_external;
 use crate::providers::registry::ProfileRegistry;
-use crate::providers::systemone::{Answer, Question, SystemOneClient, noul_of, score_of};
+use crate::providers::systemone::{Answer, Question, SystemOneClient, noul_of};
 use crate::providers::{AiProfile, ApiStyle, LlmRequest, LlmResult, ProfilePreset, ProviderError};
 use crate::resource_gate::Lane;
 use crate::tasks::{is_on_device, local_gate};
@@ -179,15 +179,11 @@ async fn ask(
     };
     let result = match profile.api_style {
         ApiStyle::Chat => {
-            let client = registry
-                .chat_client(&profile.id, &request.model)
-                .map_err(build)?;
+            let client = registry.chat_client(&profile.id).map_err(build)?;
             client.complete_request(request, ctx, cancel).await
         }
         ApiStyle::Responses => {
-            let client = registry
-                .responses_client(&profile.id, &request.model)
-                .map_err(build)?;
+            let client = registry.responses_client(&profile.id).map_err(build)?;
             client.complete_request(request, ctx, cancel).await
         }
     };
@@ -290,7 +286,7 @@ pub async fn test_decision_model(
         .await
         .map_err(request_problem)?
         .answers;
-    let urgency = match score_of(&answers, "urgency") {
+    let urgency = match answers.get("urgency") {
         Some(Answer::Score { score, .. }) => Some(*score),
         _ => None,
     };

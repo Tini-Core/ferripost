@@ -56,8 +56,6 @@ pub const AES256_GCM: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.
 // Key agreement (RFC 5753).
 pub const DH_SINGLE_PASS_STDDH_SHA1KDF: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.3.133.16.840.63.0.2");
-pub const DH_SINGLE_PASS_STDDH_SHA224KDF: ObjectIdentifier =
-    ObjectIdentifier::new_unwrap("1.3.132.1.11.0");
 pub const DH_SINGLE_PASS_STDDH_SHA256KDF: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.3.132.1.11.1");
 pub const DH_SINGLE_PASS_STDDH_SHA384KDF: ObjectIdentifier =
@@ -66,11 +64,6 @@ pub const DH_SINGLE_PASS_STDDH_SHA512KDF: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.3.132.1.11.3");
 
 // X.509 extensions and usages (RFC 5280).
-pub const ID_CE_KEY_USAGE: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.15");
-pub const ID_CE_EXT_KEY_USAGE: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.37");
-pub const ID_CE_BASIC_CONSTRAINTS: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.19");
-pub const ID_CE_SUBJECT_ALT_NAME: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.17");
-pub const ID_CE_NAME_CONSTRAINTS: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.30");
 pub const ID_KP_EMAIL_PROTECTION: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.3.4");
 pub const ID_KP_ANY_EKU: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.37.0");
@@ -80,14 +73,6 @@ pub const ID_AT_EMAIL_ADDRESS: ObjectIdentifier =
 
 // PKCS#12 (RFC 7292).
 pub const ID_PKCS12_PBES2: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.5.13");
-pub const ID_PBKDF2: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.5.12");
-pub const ID_HMAC_WITH_SHA1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.2.7");
-pub const ID_HMAC_WITH_SHA256: ObjectIdentifier =
-    ObjectIdentifier::new_unwrap("1.2.840.113549.2.9");
-pub const PBE_WITH_SHA1_AND_128BIT_RC4: ObjectIdentifier =
-    ObjectIdentifier::new_unwrap("1.2.840.113549.1.12.1.1");
-pub const PBE_WITH_SHA1_AND_40BIT_RC4: ObjectIdentifier =
-    ObjectIdentifier::new_unwrap("1.2.840.113549.1.12.1.2");
 pub const PBE_WITH_SHA1_AND_3KEY_TRIPLEDES_CBC: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.2.840.113549.1.12.1.3");
 pub const PBE_WITH_SHA1_AND_2KEY_TRIPLEDES_CBC: ObjectIdentifier =

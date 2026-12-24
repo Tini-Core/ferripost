@@ -13,6 +13,7 @@ use ferripost_core::{AccountId, AppError};
 use x509_cert::Certificate;
 use zeroize::Zeroizing;
 
+use crate::vault::RetiredLabels;
 use crate::vault::SecretVault;
 
 use super::{keys::PrivateKey, pkcs12, verify::VerifiedSmimeSigner, x509};
@@ -92,7 +93,7 @@ pub struct PeerCertEntry {
 
 /// Storage for own and peer S/MIME certificates.
 pub trait CertStore: Send + Sync {
-    fn list_own(&self) -> Vec<OwnCertInfo>;
+    fn list_own(&self) -> Result<Vec<OwnCertInfo>, AppError>;
     /// Durable implementations must reserve independently of the ciphertext write.
     fn reserve_generation(&self, _fingerprint: &str, current: u32) -> Result<u32, AppError> {
         current.checked_add(1).ok_or(AppError::Unavailable)
@@ -100,8 +101,8 @@ pub trait CertStore: Send + Sync {
     fn own_entry(&self, fingerprint: &str) -> Result<Option<OwnCertEntry>, AppError>;
     fn put_own(&self, entry: OwnCertEntry) -> Result<(), AppError>;
     fn delete_own(&self, fingerprint: &str) -> Result<(), AppError>;
-    fn list_peers(&self) -> Vec<PeerCertEntry>;
-    fn put_peer(&self, entry: PeerCertEntry);
+    fn list_peers(&self) -> Result<Vec<PeerCertEntry>, AppError>;
+    fn put_peer(&self, entry: PeerCertEntry) -> Result<(), AppError>;
     /// Records a retired vault label that could not be removed immediately.
     fn record_retired_vault_label(&self, _label: &str) {}
     /// Sweeps previously recorded retired vault labels.
@@ -113,7 +114,7 @@ pub trait CertStore: Send + Sync {
 pub struct MemoryCertStore {
     own: Mutex<HashMap<String, OwnCertEntry>>,
     peers: Mutex<HashMap<(String, String), PeerCertEntry>>,
-    retired_labels: Mutex<Vec<String>>,
+    retired_labels: RetiredLabels,
 }
 
 impl MemoryCertStore {
@@ -129,11 +130,9 @@ impl std::fmt::Debug for MemoryCertStore {
 }
 
 impl CertStore for MemoryCertStore {
-    fn list_own(&self) -> Vec<OwnCertInfo> {
-        self.own
-            .lock()
-            .map(|own| own.values().map(|e| e.info.clone()).collect())
-            .unwrap_or_default()
+    fn list_own(&self) -> Result<Vec<OwnCertInfo>, AppError> {
+        let own = self.own.lock().map_err(|_| AppError::Unavailable)?;
+        Ok(own.values().map(|entry| entry.info.clone()).collect())
     }
 
     fn own_entry(&self, fingerprint: &str) -> Result<Option<OwnCertEntry>, AppError> {
@@ -161,51 +160,29 @@ impl CertStore for MemoryCertStore {
         Ok(())
     }
 
-    fn list_peers(&self) -> Vec<PeerCertEntry> {
-        self.peers
-            .lock()
-            .map(|peers| peers.values().cloned().collect())
-            .unwrap_or_default()
+    fn list_peers(&self) -> Result<Vec<PeerCertEntry>, AppError> {
+        let peers = self.peers.lock().map_err(|_| AppError::Unavailable)?;
+        Ok(peers.values().cloned().collect())
     }
 
-    fn put_peer(&self, entry: PeerCertEntry) {
-        if let Ok(mut peers) = self.peers.lock() {
-            let key = (entry.address.clone(), entry.fingerprint.clone());
-            peers
-                .entry(key)
-                .and_modify(|existing| {
-                    existing.last_seen = existing.last_seen.max(entry.last_seen);
-                })
-                .or_insert(entry);
-        }
+    fn put_peer(&self, entry: PeerCertEntry) -> Result<(), AppError> {
+        let mut peers = self.peers.lock().map_err(|_| AppError::Unavailable)?;
+        let key = (entry.address.clone(), entry.fingerprint.clone());
+        peers
+            .entry(key)
+            .and_modify(|existing| {
+                existing.last_seen = existing.last_seen.max(entry.last_seen);
+            })
+            .or_insert(entry);
+        Ok(())
     }
 
     fn record_retired_vault_label(&self, label: &str) {
-        if let Ok(mut retired) = self.retired_labels.lock()
-            && !retired.iter().any(|l| l == label)
-        {
-            retired.push(label.to_owned());
-        }
+        self.retired_labels.record(label);
     }
 
     fn sweep_retired_vault_labels(&self, vault: &dyn SecretVault) {
-        let pending = self
-            .retired_labels
-            .lock()
-            .map(|r| r.clone())
-            .unwrap_or_default();
-        if pending.is_empty() {
-            return;
-        }
-        let mut remaining = Vec::new();
-        for label in pending {
-            if vault.remove(&label).is_err() {
-                remaining.push(label);
-            }
-        }
-        if let Ok(mut retired) = self.retired_labels.lock() {
-            *retired = remaining;
-        }
+        self.retired_labels.sweep(vault);
     }
 }
 
@@ -269,7 +246,7 @@ pub fn import_p12(
 
 /// Commits a freshly sealed private key under the next seal generation.
 ///
-/// Crash-safe replacement protocol (review finding 11): the new seal key is
+/// Crash-safe replacement protocol: the new seal key is
 /// written under the NEXT immutable version label first, ciphertext plus
 /// version are committed in one store write, reopening is verified, and only
 /// then is the previous generation's label retired. Any failure before the
@@ -350,9 +327,9 @@ fn unseal_own_key(
 pub fn unlocked_own_certs(
     store: &dyn CertStore,
     vault: &dyn SecretVault,
-) -> Vec<(Vec<u8>, PrivateKey)> {
+) -> Result<Vec<(Vec<u8>, PrivateKey)>, AppError> {
     let mut out = Vec::new();
-    for info in store.list_own() {
+    for info in store.list_own()? {
         let Some(pkcs8) = unseal_own_key(store, vault, &info.fingerprint) else {
             continue;
         };
@@ -364,8 +341,11 @@ pub fn unlocked_own_certs(
         };
         out.push((entry.cert_der, private));
     }
-    out
+    Ok(out)
 }
+
+/// An own certificate, the certificates above it and its key.
+pub type SigningCert = (Vec<u8>, Vec<Vec<u8>>, PrivateKey);
 
 /// The account's current certificate with its key, for signing: valid now,
 /// longest remaining validity first.
@@ -374,9 +354,9 @@ pub fn signing_cert_for(
     vault: &dyn SecretVault,
     account_id: AccountId,
     now: SystemTime,
-) -> Option<(Vec<u8>, Vec<Vec<u8>>, PrivateKey)> {
+) -> Result<Option<SigningCert>, AppError> {
     let mut candidates: Vec<OwnCertEntry> = store
-        .list_own()
+        .list_own()?
         .iter()
         .filter(|info| info.account_id == Some(account_id) && info.not_after > now)
         .filter_map(|info| store.own_entry(&info.fingerprint).ok().flatten())
@@ -389,9 +369,9 @@ pub fn signing_cert_for(
         let Ok(private) = PrivateKey::from_pkcs8_der(&pkcs8) else {
             continue;
         };
-        return Some((entry.cert_der, entry.chain_der, private));
+        return Ok(Some((entry.cert_der, entry.chain_der, private)));
     }
-    None
+    Ok(None)
 }
 
 /// Deletes an own certificate and its vault seal keys (current generation
@@ -419,14 +399,8 @@ pub fn delete_own_cert(
     Ok(())
 }
 
-/// The certificate to encrypt to for an address: valid now, most recently
-/// seen first.
-pub fn peer_cert_for(store: &dyn CertStore, address: &str, now: SystemTime) -> Option<Vec<u8>> {
-    peer_cert_in(&store.list_peers(), address, now)
-}
-
-/// Snapshot variant of [`peer_cert_for`] so outgoing planning resolves every
-/// recipient against one consistent store read.
+/// The certificate to encrypt to for an address: valid now, seen last. Works
+/// on one list, so that a plan sees all recipients in the same state.
 pub(crate) fn peer_cert_in(
     peers: &[PeerCertEntry],
     address: &str,
@@ -477,7 +451,7 @@ pub(crate) fn remember_peer_cert(
     if not_after <= now {
         return false;
     }
-    store.put_peer(PeerCertEntry {
+    let learned = store.put_peer(PeerCertEntry {
         address: lower,
         fingerprint: x509::fingerprint_sha256_hex(cert_der),
         cert_der: cert_der.to_vec(),
@@ -485,7 +459,7 @@ pub(crate) fn remember_peer_cert(
         first_seen: now,
         last_seen: now,
     });
-    true
+    learned.is_ok()
 }
 
 /// 32 random bytes for a seal key or IV. Fails when the OS RNG is
@@ -556,7 +530,7 @@ mod tests {
             let vault = MemorySecretVault::new();
             let info = import_p12(&store, &vault, data, "test123", None).expect("import");
             assert!(!info.fingerprint.is_empty());
-            let unlocked = unlocked_own_certs(&store, &vault);
+            let unlocked = unlocked_own_certs(&store, &vault).expect("read");
             assert_eq!(unlocked.len(), 1);
         }
     }
@@ -566,7 +540,7 @@ mod tests {
         let store = MemoryCertStore::new();
         let vault = MemorySecretVault::new();
         assert!(import_p12(&store, &vault, FIXTURES.tim_rsa.as_slice(), "nope", None).is_err());
-        assert!(store.list_own().is_empty());
+        assert!(store.list_own().expect("list").is_empty());
     }
 
     #[test]
@@ -597,7 +571,7 @@ mod tests {
             &ca_der,
             now()
         ));
-        assert!(store.list_peers().is_empty());
+        assert!(store.list_peers().expect("list").is_empty());
     }
 
     #[test]
@@ -606,7 +580,11 @@ mod tests {
         let vault = MemorySecretVault::new();
         import_p12(&store, &vault, FIXTURES.tim_rsa.as_slice(), "test123", None).expect("import");
         let account = AccountId::try_from(42).expect("id");
-        assert!(signing_cert_for(&store, &vault, account, now()).is_none());
+        assert!(
+            signing_cert_for(&store, &vault, account, now())
+                .expect("read")
+                .is_none()
+        );
     }
 
     #[test]
@@ -625,7 +603,7 @@ mod tests {
         assert!(vault.get(&seal_key_label(fpr, 1)).expect("get").is_none());
         let entry = store.own_entry(fpr).expect("store read").expect("entry");
         assert_eq!(entry.seal_version, 2);
-        assert_eq!(unlocked_own_certs(&store, &vault).len(), 1);
+        assert_eq!(unlocked_own_certs(&store, &vault).expect("read").len(), 1);
     }
 
     #[test]
@@ -647,7 +625,7 @@ mod tests {
             let result = import_p12(&store, &vault, FIXTURES.tim_rsa.as_slice(), "test123", None);
             vault.allow_all();
 
-            let unlocked = unlocked_own_certs(&store, &vault);
+            let unlocked = unlocked_own_certs(&store, &vault).expect("read");
             assert_eq!(
                 unlocked.len(),
                 1,
@@ -718,6 +696,6 @@ mod tests {
             3
         );
         assert!(store2.own_entry(&fpr).expect("store read").is_some());
-        assert_eq!(unlocked_own_certs(&store2, &vault).len(), 1);
+        assert_eq!(unlocked_own_certs(&store2, &vault).expect("read").len(), 1);
     }
 }

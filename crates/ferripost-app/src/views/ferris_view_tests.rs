@@ -66,7 +66,6 @@ fn ferris_view_state_machine_and_rendering_in_both_themes(cx: &mut TestAppContex
             view
         });
         let (events, _subscription) = collect_events(&view, cx);
-        view.update(cx, |v, cx| v.set_now_ms(1_700_000_000_000, cx));
         cx.run_until_parked();
 
         // Empty: mascot + suggestion chips.
@@ -141,6 +140,11 @@ fn ferris_view_state_machine_and_rendering_in_both_themes(cx: &mut TestAppContex
             assert_eq!(answer.role, FerrisRole::Assistant);
             assert!(!answer.pending);
             assert_eq!(answer.content, "See [1].");
+            let age = chrono::Local::now().timestamp_millis() - answer.at_ms;
+            assert!(
+                (0..60_000).contains(&age),
+                "asked just now, not {age} ms ago"
+            );
             // The source was enriched from the live hits at question time.
             assert_eq!(answer.sources[0].subject.as_deref(), Some("Subject t1"));
             assert_eq!(answer.sources[0].mailbox, Some(Mailbox::Inbox));
@@ -148,17 +152,6 @@ fn ferris_view_state_machine_and_rendering_in_both_themes(cx: &mut TestAppContex
         // The cited source renders in the SOURCES footer.
         assert!(cx.debug_bounds("ferris-sources").is_some());
         assert!(cx.debug_bounds("ferris-source-1").is_some());
-
-        // [n] citation click target mapping: index → cited thread.
-        view.update(cx, |v, cx| v.jump_to_citation(1, cx));
-        cx.run_until_parked();
-        assert_eq!(
-            events.borrow().last(),
-            Some(&FerrisViewEvent::JumpToThread {
-                thread_key: "t1".to_owned(),
-                mailbox: Some(Mailbox::Inbox),
-            })
-        );
 
         // Follow-up question, then Cancel: the question returns to the field.
         view.update(cx, |v, cx| {
@@ -323,7 +316,6 @@ fn follow_up_turns_render_as_inverted_ferris_turn_you_chips(cx: &mut TestAppCont
         cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
         // A finished first exchange plus a follow-up question with its answer.
         view.update(cx, |v, cx| {
-            v.set_now_ms(1_700_000_000_000, cx);
             v.open_conversation(
                 7,
                 vec![

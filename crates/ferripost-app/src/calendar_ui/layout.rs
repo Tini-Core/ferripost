@@ -497,7 +497,7 @@ mod tests {
         assert!(map.get(&day(2026, 7, 7)).expect("day present").is_empty());
     }
 
-    // ── Timezone positioning (P1-11) ──────────────────────────────
+    // ── Timezone positioning ──────────────────────────────
 
     #[test]
     fn cet_event_positions_at_local_wall_minutes() {

@@ -378,22 +378,6 @@ fn unlock_with_biometrics_uses_the_biometric_service() {
     assert_eq!(biometric.calls.load(Ordering::SeqCst), 1);
 }
 
-#[test]
-fn security_service_trait_wires_lock_and_state() {
-    let store = MemoryLockStateStore::shared();
-    let clock = Arc::new(ManualClock::new(T0));
-    let (mgr, _) = manager(store, clock, false);
-    enable_with_password(&mgr, GOOD_PW);
-
-    // Poll the boxed future once with a no-op waker (it is always ready).
-    let waker = std::task::Waker::noop();
-    let mut cx = std::task::Context::from_waker(waker);
-    let mut fut = mgr.lock();
-    let polled = std::future::Future::poll(std::pin::Pin::as_mut(&mut fut), &mut cx);
-    assert!(matches!(polled, std::task::Poll::Ready(Ok(()))));
-    assert!(SecurityService::is_locked(&mgr));
-}
-
 // ----- P0: persist-before-publish -----
 
 #[test]
@@ -649,7 +633,7 @@ fn debug_output_redacts_password_hash() {
     assert!(dbg.contains("enabled"), "non-sensitive fields still shown");
 }
 
-// ----- P1-8: failing anchor rolls back configure() -----
+// ----- Failing anchor rolls back configure() -----
 
 struct FailingAnchor {
     fail_mark: std::sync::atomic::AtomicBool,

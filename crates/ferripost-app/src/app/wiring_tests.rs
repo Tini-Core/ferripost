@@ -1,4 +1,4 @@
-//! Headless integration tests for the Wave 5C interactive wiring.
+//! Headless integration tests for the interactive wiring.
 //!
 //! Everything runs against real migrated databases (all 56 migrations) and
 //! synthetic fixtures only — never a user profile or a real vault: a

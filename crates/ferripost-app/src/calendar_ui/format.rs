@@ -3,6 +3,7 @@
 
 use chrono::{DateTime, Datelike, NaiveDate, Timelike};
 use ferripost_core::Language;
+use ferripost_core::i18n::{StringKey, t};
 
 use crate::calendar_ui::state::CalendarViewMode;
 use ferripost_dav::calendar::Zone;
@@ -196,16 +197,6 @@ pub fn week_label(lang: Language, d: NaiveDate) -> String {
     format!("{prefix} {}", crate::calendar_ui::dates::iso_week(d))
 }
 
-/// Date for lists/agenda (`dayLabel`): "MO 5. OKT." style.
-pub fn day_label(lang: Language, d: NaiveDate) -> String {
-    let wd = weekday_short(lang, d).replace('.', "").to_uppercase();
-    let mon = month_short(lang, d.month()).replace('.', "").to_uppercase();
-    match lang {
-        Language::En => format!("{wd} {} {mon}", d.day()),
-        Language::De => format!("{wd} {}. {mon}", d.day()),
-    }
-}
-
 /// Month + year for the mini-month header: "July 2026" / "Juli 2026".
 pub fn month_year(lang: Language, d: NaiveDate) -> String {
     format!("{} {}", month_long(lang, d.month()), d.year())
@@ -268,11 +259,7 @@ pub fn format_invitation_when(
         let last = end_day
             .map(|e| crate::calendar_ui::dates::add_days(e, -1))
             .unwrap_or(start);
-        let all_day_word = if lang == Language::De {
-            "ganztägig"
-        } else {
-            "all day"
-        };
+        let all_day_word = t(lang, StringKey::IcWeekAllDay);
         if last > start {
             return format!(
                 "{} – {} ({all_day_word})",
@@ -448,11 +435,7 @@ pub fn format_suggestion_when(
         return String::new();
     };
     if all_day {
-        let all_day_word = if lang == Language::De {
-            "ganztägig"
-        } else {
-            "all day"
-        };
+        let all_day_word = t(lang, StringKey::IcWeekAllDay);
         // Exclusive end → last included day.
         let last = suggestion_day(end_local)
             .and_then(|e| e.pred_opt())

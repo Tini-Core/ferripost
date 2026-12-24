@@ -101,12 +101,12 @@ fn token_response_debug_is_redacted() {
 }
 
 #[test]
-fn html_escape_neutralizes_markup() {
+fn escape_html_neutralizes_markup() {
     assert_eq!(
-        html_escape("<script>alert(1)</script>"),
+        escape_html("<script>alert(1)</script>"),
         "&lt;script&gt;alert(1)&lt;/script&gt;"
     );
-    assert_eq!(html_escape("a&b\"c'd"), "a&amp;b&quot;c&#39;d");
+    assert_eq!(escape_html("a&b\"c'd"), "a&amp;b&quot;c&#39;d");
 }
 
 #[tokio::test]
@@ -137,7 +137,6 @@ async fn loopback_captures_code_and_redirects() {
         .parse::<u16>()
         .expect("port");
 
-    let cancel = server.cancellation_token();
     let waiter = tokio::spawn(async move { server.wait_for_code("/callback").await });
 
     tokio::time::sleep(Duration::from_millis(30)).await;
@@ -158,21 +157,6 @@ async fn loopback_captures_code_and_redirects() {
     let result = waiter.await.expect("join").expect("code");
     assert_eq!(result.code.as_deref(), Some("abc123"));
     assert_eq!(result.state.as_deref(), Some("xyz"));
-
-    cancel.cancel();
-}
-
-#[tokio::test]
-async fn loopback_cancel_aborts() {
-    let (server, _uri) = LoopbackCallbackServer::bind("/callback", "s".to_owned())
-        .await
-        .expect("bind");
-    let cancel = server.cancellation_token();
-    let waiter = tokio::spawn(async move { server.wait_for_code("/callback").await });
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    cancel.cancel();
-    let result = waiter.await.expect("join");
-    assert!(result.is_err());
 }
 
 #[tokio::test]
@@ -314,7 +298,7 @@ async fn reqwest_exchange_rejects_non_https() {
     assert!(result.is_err());
 }
 
-/// Review 3 Probe 3: dropping the singleflight leader future mid-refresh MUST
+/// Dropping the singleflight leader future mid-refresh MUST
 /// NOT wedge subsequent refreshes or stranded followers.
 #[tokio::test]
 async fn probe_3_dropped_singleflight_leader_does_not_wedge_client() {
@@ -404,7 +388,7 @@ async fn probe_3_dropped_singleflight_leader_does_not_wedge_client() {
     assert_eq!(token.as_str(), "fresh-token");
 }
 
-/// P1-3: a stale `invalid_grant` response MUST NOT delete a freshly
+/// A stale `invalid_grant` response MUST NOT delete a freshly
 /// re-authorized refresh token stored via `store_refresh_token`.
 #[tokio::test]
 async fn stale_invalid_grant_does_not_delete_reauthorized_refresh_token() {
@@ -469,7 +453,7 @@ async fn stale_invalid_grant_does_not_delete_reauthorized_refresh_token() {
     assert_eq!(stored.as_slice(), b"rt-fresh");
 }
 
-/// P1-3: a vault write failure during refresh-token rotation MUST propagate
+/// A vault write failure during refresh-token rotation MUST propagate
 /// as `Err` instead of being silently ignored.
 #[tokio::test]
 async fn rotation_write_failure_propagates() {

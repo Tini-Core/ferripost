@@ -157,8 +157,7 @@ fn inline_style_filter_drops_network_and_overlay_decls() {
 }
 
 #[test]
-fn trait_sanitize_defaults_to_fail_closed() {
-    use crate::HtmlSanitizer;
+fn sanitize_defaults_to_fail_closed() {
     let img = asm(&["<img src=\"https://x.example/a.png\">"]);
     let script = asm(&["<scr", "ipt>alert(1)</scr", "ipt>"]);
     let out = MailHtmlSanitizer::new()

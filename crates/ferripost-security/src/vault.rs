@@ -8,6 +8,24 @@ pub use ferripost_core::vault::{MemoryVault, Secret, SecretVault, VaultError};
 /// Backwards-compatible alias for [`MemoryVault`] used in tests and fixtures.
 pub type MemorySecretVault = MemoryVault;
 
+/// Vault labels an in-memory key store could not remove yet.
+#[derive(Default)]
+pub(crate) struct RetiredLabels(std::sync::Mutex<Vec<String>>);
+
+impl RetiredLabels {
+    pub(crate) fn record(&self, label: &str) {
+        let mut labels = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        if !labels.iter().any(|known| known == label) {
+            labels.push(label.to_owned());
+        }
+    }
+
+    pub(crate) fn sweep(&self, vault: &dyn SecretVault) {
+        let mut labels = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        labels.retain(|label| vault.remove(label).is_err());
+    }
+}
+
 /// Fault-injection vault for crash-safety tests: wraps a [`MemoryVault`] and
 /// fails exactly one operation (1-based across get/put/remove), then works
 /// normally again.

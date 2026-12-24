@@ -1,8 +1,7 @@
 use super::*;
-use crate::ImapSyncEngine;
 use crate::imap::{
     BodyStructurePart, ImapFlagUpdate, ImapFolderInfo, ImapSyncEngineHandle, PriorityScheduler,
-    VanishedRange,
+    SyncPriority, VanishedRange,
 };
 use ferripost_db::{DbHandle, open_in_memory};
 use std::sync::Mutex;
@@ -420,7 +419,7 @@ async fn uidvalidity_reset_relinks() {
     .expect("read");
 }
 
-/// Review 3 Probe 1: the PUBLIC `ImapSyncEngineHandle::sync` over a real
+/// The PUBLIC `ImapSyncEngineHandle::sync` over a real
 /// `Arc<DbHandle>` must ingest envelopes durably without nested `BEGIN` or
 /// nested tokio runtimes.
 #[tokio::test]
@@ -476,9 +475,13 @@ async fn probe_1_public_imap_sync_engine_handle_ingests_durably() {
     );
 
     engine
-        .sync(FolderId::try_from(folder_id).expect("fid"))
+        .sync_with_priority(
+            FolderId::try_from(folder_id).expect("fid"),
+            SyncPriority::Normal,
+            &CancellationToken::new(),
+        )
         .await
-        .expect("public ImapSyncEngineHandle::sync must succeed");
+        .expect("public sync_with_priority must succeed");
 
     let count: i64 = db
         .read(|conn| {
@@ -502,7 +505,7 @@ async fn probe_1_public_imap_sync_engine_handle_ingests_durably() {
     assert_eq!(uidnext, Some(3));
 }
 
-/// Review 3 Probe 4: no-change sync on a QRESYNC + CONDSTORE server MUST do
+/// No-change sync on a QRESYNC + CONDSTORE server MUST do
 /// ZERO envelope window fetches; first sync of 200 messages MUST do exactly 1.
 #[tokio::test]
 async fn probe_4_qresync_no_change_does_zero_envelope_fetches_and_first_sync_no_double_fetch() {
@@ -548,7 +551,10 @@ async fn probe_4_qresync_no_change_does_zero_envelope_fetches_and_first_sync_no_
     let fid = FolderId::try_from(folder_id).expect("fid");
 
     // First sync of 200 messages: MUST be exactly 1 envelope fetch round-trip.
-    engine.sync(fid).await.expect("first sync");
+    engine
+        .sync_with_priority(fid, SyncPriority::Normal, &CancellationToken::new())
+        .await
+        .expect("first sync");
     assert_eq!(
         session.fetch_envelopes_calls.load(Ordering::SeqCst),
         1,
@@ -556,7 +562,10 @@ async fn probe_4_qresync_no_change_does_zero_envelope_fetches_and_first_sync_no_
     );
 
     // Second (no-change) sync on QRESYNC+CONDSTORE server: ZERO envelope fetches.
-    engine.sync(fid).await.expect("second sync");
+    engine
+        .sync_with_priority(fid, SyncPriority::Normal, &CancellationToken::new())
+        .await
+        .expect("second sync");
     assert_eq!(
         session.fetch_envelopes_calls.load(Ordering::SeqCst),
         1,
@@ -564,7 +573,7 @@ async fn probe_4_qresync_no_change_does_zero_envelope_fetches_and_first_sync_no_
     );
 }
 
-/// P1-5: expunge reconciliation without QRESYNC must cover the FULL stored UID
+/// Expunge reconciliation without QRESYNC must cover the FULL stored UID
 /// set, including UIDs older than the newest 500.
 #[tokio::test]
 async fn expunge_reconciliation_covers_uids_older_than_500() {
@@ -617,7 +626,11 @@ async fn expunge_reconciliation_covers_uids_older_than_500() {
         Arc::clone(&db),
     );
     engine
-        .sync(FolderId::try_from(folder_id).expect("fid"))
+        .sync_with_priority(
+            FolderId::try_from(folder_id).expect("fid"),
+            SyncPriority::Normal,
+            &CancellationToken::new(),
+        )
         .await
         .expect("sync");
 

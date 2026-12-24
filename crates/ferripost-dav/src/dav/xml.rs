@@ -28,8 +28,6 @@ pub mod ns {
     pub const CARDDAV: &str = "urn:ietf:params:xml:ns:carddav";
     pub const CS: &str = "http://calendarserver.org/ns/";
     pub const APPLE: &str = "http://apple.com/ns/ical/";
-    pub const OC: &str = "http://owncloud.org/ns";
-    pub const NC: &str = "http://nextcloud.org/ns";
 }
 
 #[derive(Debug, Error)]
@@ -279,13 +277,6 @@ impl DavResponse {
         let prop = self.ok_prop(ns, name)?;
         let href = prop.child(ns::DAV, "href")?.text_trimmed()?;
         crate::dav::url::resolve_href(href, base_url).map(|(_, url)| url)
-    }
-
-    /// href child of a property → normalized path.
-    pub fn ok_prop_href(&self, ns: &str, name: &str, base_url: &str) -> Option<String> {
-        let prop = self.ok_prop(ns, name)?;
-        let href = prop.child(ns::DAV, "href")?.text_trimmed()?;
-        crate::dav::url::resolve_href(href, base_url).map(|(path, _)| path)
     }
 }
 

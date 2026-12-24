@@ -137,43 +137,6 @@ pub fn list_tasks(db: &Connection, status: TaskStatus, limit: usize) -> Result<V
     Ok(rows)
 }
 
-/// Update a task's fields.
-pub fn update_task(
-    db: &Connection,
-    id: i64,
-    title: Option<&str>,
-    notes: Option<Option<&str>>,
-    due_date: Option<Option<&str>>,
-) -> Result<bool> {
-    let mut sets: Vec<&str> = Vec::new();
-    let mut values: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
-    if let Some(t) = title {
-        sets.push("title = ?");
-        values.push(Box::new(t.to_string()));
-    }
-    if let Some(n) = &notes {
-        sets.push("notes = ?");
-        values.push(Box::new(n.map(str::to_string)));
-    }
-    if let Some(d) = &due_date {
-        sets.push("due_date = ?");
-        values.push(Box::new(d.map(str::to_string)));
-    }
-    if sets.is_empty() {
-        return Ok(false);
-    }
-    values.push(Box::new(id));
-    let id_param = values.len();
-    let sql = format!(
-        "UPDATE tasks SET {} WHERE id = ?{}",
-        sets.join(", "),
-        id_param
-    );
-    let params_refs: Vec<&dyn rusqlite::ToSql> = values.iter().map(|v| v.as_ref()).collect();
-    let changed = db.execute(&sql, params_refs.as_slice())?;
-    Ok(changed > 0)
-}
-
 /// Toggle a task between open and done.
 pub fn toggle_task_done(db: &Connection, id: i64, done: bool, at: i64) -> Result<bool> {
     let (status, completed) = if done {
@@ -185,21 +148,6 @@ pub fn toggle_task_done(db: &Connection, id: i64, done: bool, at: i64) -> Result
         "UPDATE tasks SET status = ?1, completed_at = ?2 WHERE id = ?3",
         params![status, completed, id],
     )?;
-    Ok(changed > 0)
-}
-
-/// Dismiss a task.
-pub fn dismiss_task(db: &Connection, id: i64, at: i64) -> Result<bool> {
-    let changed = db.execute(
-        "UPDATE tasks SET status = 'dismissed', completed_at = ?1 WHERE id = ?2",
-        params![at, id],
-    )?;
-    Ok(changed > 0)
-}
-
-/// Delete a task.
-pub fn delete_task(db: &Connection, id: i64) -> Result<bool> {
-    let changed = db.execute("DELETE FROM tasks WHERE id = ?1", params![id])?;
     Ok(changed > 0)
 }
 

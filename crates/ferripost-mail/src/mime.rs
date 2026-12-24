@@ -7,10 +7,8 @@
 //! linear HTML-to-text cap 2 MiB, iMIP `text/calendar` extraction (max 4
 //! parts, 256 KiB each), and safe attachment filename sanitization.
 
-use ferripost_core::{AppError, EmailAddress};
 use mail_parser::{Address, HeaderValue, MessageParser, PartType};
 
-use crate::ParsedMessage;
 use crate::mime_body::{html_body, text_body};
 
 /// Maximum MIME nesting depth (defense against deeply nested parts).
@@ -738,24 +736,6 @@ impl RichMimeParser {
             }
         }
         None
-    }
-}
-
-impl crate::MimeParser for RichMimeParser {
-    fn parse(&self, wire: &[u8]) -> Result<ParsedMessage, AppError> {
-        let rich = self.parse_rich(wire);
-        let from = rich
-            .from
-            .and_then(|f| EmailAddress::parse(&f.address).ok())
-            .ok_or(AppError::InvalidInput)?;
-        Ok(ParsedMessage {
-            message_id: rich.message_id,
-            references: rich.references,
-            from,
-            subject: rich.subject.unwrap_or_default(),
-            plain_text: rich.plain_text.unwrap_or_default(),
-            untrusted_html: rich.untrusted_html,
-        })
     }
 }
 

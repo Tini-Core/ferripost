@@ -7,7 +7,7 @@
 
 use ferripost_core::{
     AccountId, AiPolicyGate, AppError, DispatchContext, MessageId, ProtectedMailClass,
-    ServiceFuture, TargetLocality, is_ai_dispatch_allowed,
+    TargetLocality, is_ai_dispatch_allowed,
 };
 use ferripost_db::DbHandle;
 use ferripost_search::{HybridSearchQuery, QueryEmbedder, SearchCaches, search_with_conn};
@@ -396,7 +396,7 @@ impl ChatEngine {
             return Err(AppError::Cancelled);
         }
         let messages = self.retrieve(account, question).await?;
-        // P0-1: compute the most restrictive protection class across every
+        // Compute the most restrictive protection class across every
         // retrieved message and enforce the live AI policy BEFORE dispatch.
         let class = if messages.is_empty() {
             ProtectedMailClass::Plain
@@ -434,23 +434,6 @@ impl ChatEngine {
         req.messages.splice(1..1, self.history.iter().cloned());
         let result = self.chat.stream(&req, ctx, on_delta, cancel).await?;
         Ok(result.text)
-    }
-}
-
-impl crate::ChatService for ChatEngine {
-    fn ask(&self, account: AccountId, prompt: String) -> ServiceFuture<'_, String> {
-        Box::pin(async move {
-            let mut collected = String::new();
-            let text = self
-                .ask_stream(
-                    account,
-                    &prompt,
-                    &mut |delta| collected.push_str(delta),
-                    &CancellationToken::new(),
-                )
-                .await?;
-            Ok(if text.is_empty() { collected } else { text })
-        })
     }
 }
 

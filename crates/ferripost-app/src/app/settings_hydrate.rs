@@ -1,12 +1,10 @@
 //! Hydration of live Settings panels from SQLite, vault/keystores, AI
 //! registry and CalDAV/CardDAV repos.
 
-use std::time::SystemTime;
-
 use ferripost_ai::dictation::APPLE;
 use ferripost_ai::providers::ProfilePreset;
 use ferripost_ai::tasks::{AiTask, BlockReason, task_block};
-use ferripost_core::i18n::StringKey;
+use ferripost_core::i18n::{self, StringKey};
 use ferripost_core::{
     AiConnectionInput, CalendarConnectionInput, MailConnectionInput, NetworkConnectionsInput,
     NetworkTask, ORG_CONFIG, Updates, build_network_connections, parse_meeting_rooms,
@@ -15,15 +13,11 @@ use ferripost_core::{
 use ferripost_dav::calendar::repo as cal_repo;
 use ferripost_dav::contacts as card_repo;
 use ferripost_db::repos;
-use ferripost_security::pgp::keystore::{
-    KeyOrigin, PeerKeySource, PgpKeyStore, has_post_quantum_subkey,
-};
-use ferripost_security::smime::certstore::CertStore;
 use gpui::Context;
 
 use crate::settings_ui::{
-    AddressBookView, AiProfileView, CalAccountCardView, CalItemView, OwnPgpKeyView, PeerPgpKeyView,
-    RuleItemView, SmimeCertView, TaskModelAssignments, VtodoCalendarChoice, WritingStyleView,
+    AddressBookView, AiProfileView, CalAccountCardView, CalItemView, RuleItemView,
+    TaskModelAssignments, VtodoCalendarChoice, WritingStyleView,
 };
 use crate::shell::Shell;
 
@@ -250,58 +244,8 @@ impl Shell {
             })
             .collect();
 
-        // PGP & S/MIME keys
-        let own_pgp_keys: Vec<OwnPgpKeyView> = self
-            .services
-            .pgp_key_store()
-            .list_own()
-            .into_iter()
-            .map(|k| {
-                let expired = k.expires_at.is_some_and(|t| t <= SystemTime::now());
-                let has_pq = has_post_quantum_subkey(&k.armored_public);
-                OwnPgpKeyView {
-                    fingerprint: k.fingerprint,
-                    account_id: k.account_id.map(|id| id.0.get()),
-                    backed_up: k.backed_up_at.is_some(),
-                    expired,
-                    expires: k.expires_at.map(local_day),
-                    imported: k.origin == KeyOrigin::Imported,
-                    has_pq,
-                }
-            })
-            .collect();
-        let peer_pgp_keys: Vec<PeerPgpKeyView> = self
-            .services
-            .pgp_key_store()
-            .list_peers()
-            .into_iter()
-            .map(|k| PeerPgpKeyView {
-                address: k.address,
-                fingerprint: k.fingerprint,
-                source: match k.source {
-                    PeerKeySource::Autocrypt => StringKey::PgpSourceAutocrypt,
-                    PeerKeySource::Manual => StringKey::PgpSourceManual,
-                    PeerKeySource::Wkd => StringKey::PgpSourceWkd,
-                    PeerKeySource::Keyserver => StringKey::PgpSourceKeyserver,
-                },
-            })
-            .collect();
-        let smime_certs: Vec<SmimeCertView> = self
-            .services
-            .cert_store()
-            .list_own()
-            .into_iter()
-            .map(|c| SmimeCertView {
-                fingerprint: c.fingerprint,
-                name: if c.addresses.is_empty() {
-                    c.subject
-                } else {
-                    c.addresses.join(", ")
-                },
-                issuer: common_name(&c.issuer).to_owned(),
-                valid_until: local_day(c.not_after),
-            })
-            .collect();
+        let keys = super::keys_wire::stored_keys(&self.services);
+        let keys_unread = i18n::t(self.state.read(cx).language, StringKey::KeyListFailed);
 
         let st = self.settings.read(cx);
         let net_input = NetworkConnectionsInput {
@@ -317,11 +261,7 @@ impl Shell {
             },
             embeddings_cached: self.services.search_index.is_cached(),
             speech_cached: self.services.speech.state() == crate::settings_ui::ModelState::Ready,
-            pgp_key_lookup: match st.state.pgp_key_lookup {
-                0 => "off".into(),
-                1 => "wkd".into(),
-                _ => "wkd+keyserver".into(),
-            },
+            pgp_key_lookup: st.state.pgp_key_lookup,
             pgp_keyserver: "https://keys.openpgp.org".into(),
             mail_accounts: accounts
                 .iter()
@@ -417,9 +357,11 @@ impl Shell {
             v.cal_account_cards = cal_cards;
             v.vtodo_calendars = vtodo_cals;
             v.tasks_sync_calendar = tasks_sync_cal;
-            v.own_pgp_keys = own_pgp_keys;
-            v.peer_pgp_keys = peer_pgp_keys;
-            v.smime_certs = smime_certs;
+            match keys {
+                Ok(keys) => (v.own_pgp_keys, v.peer_pgp_keys, v.smime_certs) = keys,
+                // The lists on screen stay: an empty one would mean "no keys".
+                Err(_) => v.keys.error = Some(keys_unread.to_owned()),
+            }
             v.network = network;
             v.state.error_count = error_count;
             v.state.guest_updates = guest_updates;
@@ -434,19 +376,6 @@ impl Shell {
             cx.notify();
         });
     }
-}
-
-fn local_day(time: SystemTime) -> chrono::NaiveDate {
-    chrono::DateTime::<chrono::Local>::from(time).date_naive()
-}
-
-/// The `CN` of a certificate name, or all of it.
-fn common_name(name: &str) -> &str {
-    let part = name
-        .split("CN=")
-        .nth(1)
-        .and_then(|rest| rest.split(',').next());
-    part.unwrap_or(name)
 }
 
 /// What the settings page tells about a learned style.

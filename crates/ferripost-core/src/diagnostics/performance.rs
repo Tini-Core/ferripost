@@ -6,10 +6,11 @@
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use super::budgets::{Budgets, Pool};
 use super::timings::{Timings, is_plain_query};
+use crate::now_ms;
 
 /// All measurements of this run.
 #[derive(Debug)]
@@ -38,12 +39,6 @@ static WORKING: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static CAPTURED: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(0))
 }
 
 /// Reads or changes the measurements. Keep it short, because everyone who

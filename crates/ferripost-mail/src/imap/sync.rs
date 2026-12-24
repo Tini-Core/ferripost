@@ -1,4 +1,4 @@
-//! Folder sync engine (Review 3 P1-1 / P1-5 / P2 #5 hardening).
+//! Folder sync engine.
 //!
 //! Architecture:
 //! - [`sync_folder`] takes `&Arc<DbHandle>` and runs ALL network I/O outside
@@ -13,6 +13,7 @@
 //! - Expunge reconciliation for non-QRESYNC servers covers the FULL stored UID
 //!   set in chunks, without double-fetching windows.
 
+use ferripost_core::now_ms;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -41,13 +42,6 @@ fn check_stop(cancel: &CancellationToken, preempted: &CancellationToken) -> Resu
     } else {
         Ok(())
     }
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 /// Syncs a single folder against the shared [`DbHandle`].
@@ -497,21 +491,6 @@ pub fn ingest_envelopes_in_tx(
     Ok(thread_keys)
 }
 
-/// Ingests a batch of envelopes against an autocommit connection.
-pub fn ingest_envelopes(
-    db: &Connection,
-    account_id: i64,
-    folder_id: i64,
-    envelopes: &[ImapEnvelope],
-) -> Result<Vec<String>, AppError> {
-    let tx = db
-        .unchecked_transaction()
-        .map_err(|_| AppError::Unavailable)?;
-    let keys = ingest_envelopes_in_tx(&tx, account_id, folder_id, envelopes)?;
-    tx.commit().map_err(|_| AppError::Unavailable)?;
-    Ok(keys)
-}
-
 fn ingest_one_envelope_in_tx(
     tx: &Transaction<'_>,
     account_id: i64,
@@ -638,9 +617,6 @@ pub async fn sync_folder_list(
     tx.commit().map_err(|_| AppError::Unavailable)?;
     folder_repo::list_folders(db, account_id).map_err(|_| AppError::Unavailable)
 }
-
-/// Reference to a shared DB handle for production use.
-pub type SharedDb = Arc<DbHandle>;
 
 #[cfg(test)]
 #[path = "sync_tests.rs"]

@@ -24,7 +24,6 @@ pub use wire_transport::{
     probe_loopback_smtp_implicit_tls, probe_loopback_tls_mode, sign_in_rejected,
 };
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use ferripost_core::{AccountId, AppError, FolderId, ServiceFuture};
@@ -289,9 +288,6 @@ pub trait ImapSession: Send + Sync {
     -> ServiceFuture<'_, u64>;
 }
 
-/// Shared handle to an IMAP session factory (one session per account).
-pub type ImapSessionFactory = Arc<dyn Fn(AccountId) -> Arc<dyn ImapSession> + Send + Sync>;
-
 /// Folder sync priority: interactive foreground reads and user ops preempt
 /// background body backfill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -345,11 +341,6 @@ impl ImapSyncEngineHandle {
         self
     }
 
-    /// Returns the handle's cancellation token (cancelling aborts in-flight syncs).
-    pub fn cancellation_token(&self) -> CancellationToken {
-        self.cancel.clone()
-    }
-
     /// Syncs a folder at an explicit priority and cancellation token.
     pub async fn sync_with_priority(
         &self,
@@ -385,16 +376,3 @@ impl ImapSyncEngineHandle {
         .await
     }
 }
-
-impl crate::ImapSyncEngine for ImapSyncEngineHandle {
-    fn sync(&self, folder: FolderId) -> ServiceFuture<'_, ()> {
-        let cancel = self.cancel.clone();
-        Box::pin(async move {
-            self.sync_with_priority(folder, SyncPriority::Normal, &cancel)
-                .await
-        })
-    }
-}
-
-/// Helper map type for folder path → id resolution.
-pub type FolderPathMap = HashMap<String, i64>;

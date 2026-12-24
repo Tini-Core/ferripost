@@ -6,6 +6,7 @@
 //! base64 data URL.
 
 use crate::type_scale::TypeScale as _;
+use ferripost_core::i18n::StringKey;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -268,7 +269,7 @@ impl SignatureContent {
                     div()
                         .fs_xs()
                         .text_color(rgb(p.text3))
-                        .child(self.env.label("Bild", "Image")),
+                        .child(self.env.t(StringKey::SigBlockImg)),
                 )
             })
     }

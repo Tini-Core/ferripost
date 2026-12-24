@@ -47,10 +47,9 @@ pub use ferris_state::{
 };
 pub use ferris_view::{FerrisIndexStatus, FerrisView, FerrisViewEvent};
 pub use onboarding::{
-    AiChoice, AiStepCta, AiStepState, CloudKind, EnterAction, EnterContext, ObStep,
-    OnboardingBootDecision, TrainRowFlags, TrainRowState, ai_step_cta, ai_step_ready,
-    ai_training_runs, enter_action, finish_cta_enabled, local_only_default,
-    onboarding_boot_decision, row_state,
+    AiChoice, AiStepState, CloudKind, EnterAction, EnterContext, ObStep, OnboardingBootDecision,
+    TrainRowFlags, TrainRowState, ai_step_ready, ai_training_runs, enter_action,
+    finish_cta_enabled, local_only_default, onboarding_boot_decision, row_state,
 };
 pub use onboarding_wizard::{
     AccountProvider, EndpointKind, FormKind, ImapConnectForm, OAuthProvider, OnboardingAccount,

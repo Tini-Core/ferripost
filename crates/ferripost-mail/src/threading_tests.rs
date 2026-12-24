@@ -363,7 +363,7 @@ fn injected_error_rolls_back() {
     assert_eq!(key, "thread-a", "rollback must preserve original key");
 }
 
-/// P0-3: merging thread B into thread A when BOTH have drafts and followups
+/// Merging thread B into thread A when BOTH have drafts and followups
 /// MUST preserve every byte of both drafts and all followups.
 #[test]
 fn late_parent_merge_preserves_colliding_drafts_and_followups() {
@@ -457,7 +457,7 @@ fn late_parent_merge_preserves_colliding_drafts_and_followups() {
     assert_eq!(followup_count, 2);
 }
 
-/// P1-6: late-parent lookup uses `idx_message_references_lookup` instead of
+/// Late-parent lookup uses `idx_message_references_lookup` instead of
 /// scanning all messages in the account.
 #[test]
 fn late_parent_lookup_uses_message_references_index() {

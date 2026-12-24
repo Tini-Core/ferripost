@@ -7,7 +7,7 @@ use crate::providers::{DispatchContext, LlmRequest, LlmResult};
 
 /// The chat-completion port of the text models (both HTTP providers
 /// implement it). Every dispatch structurally requires a [`DispatchContext`]
-/// carrying the most restrictive [`ferripost_core::ProtectedMailClass`] (P0-1).
+/// carrying the most restrictive [`ferripost_core::ProtectedMailClass`].
 pub trait ChatComplete: Send + Sync {
     fn complete<'a>(
         &'a self,

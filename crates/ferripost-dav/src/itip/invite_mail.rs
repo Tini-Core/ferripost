@@ -8,6 +8,7 @@
 //! block that clients without support ignore. Every value from an event is
 //! HTML-escaped; the only link is the video call address, and only over https.
 
+use ferripost_core::escape_html;
 use ferripost_core::{Language, https_address};
 
 use super::Partstat;
@@ -442,21 +443,6 @@ pub(super) fn join_words<S: AsRef<str>>(items: &[S], and: &str) -> String {
     }
     let rest: Vec<&str> = rest.iter().map(AsRef::as_ref).collect();
     format!("{} {and} {}", rest.join(", "), last.as_ref())
-}
-
-pub(super) fn escape_html(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for c in value.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(c),
-        }
-    }
-    out
 }
 
 fn unix_breaks(value: &str) -> String {

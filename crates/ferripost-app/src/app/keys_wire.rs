@@ -8,15 +8,16 @@ use std::time::SystemTime;
 use ferripost_core::i18n::{StringKey, t};
 use ferripost_core::{AccountId, AppError};
 use ferripost_security::pgp::keystore::{
-    PgpKeyStore, add_post_quantum_subkey, classic_public_key, delete_own_key,
-    export_own_key_backup, extend_own_key, generate_own_key, import_own_key, import_peer_key,
+    KeyOrigin, PeerKeySource, PgpKeyStore, add_post_quantum_subkey, classic_public_key,
+    delete_own_key, export_own_key_backup, extend_own_key, generate_own_key,
+    has_post_quantum_subkey, import_own_key, import_peer_key,
 };
-use ferripost_security::smime::certstore::{CertStore, import_p12};
+use ferripost_security::smime::certstore::{CertStore, delete_own_cert, import_p12};
 use gpui::Context;
 use zeroize::Zeroizing;
 
 use super::services::LiveAppServices;
-use crate::settings_ui::KeyAction;
+use crate::settings_ui::{KeyAction, OwnPgpKeyView, PeerPgpKeyView, SmimeCertView};
 use crate::shell::Shell;
 
 impl Shell {
@@ -72,6 +73,59 @@ impl Shell {
         })
         .detach();
     }
+}
+
+/// The own keys, the keys of others and the certificates, as the settings
+/// show them.
+pub(super) type StoredKeys = (Vec<OwnPgpKeyView>, Vec<PeerPgpKeyView>, Vec<SmimeCertView>);
+
+pub(super) fn stored_keys(services: &LiveAppServices) -> Result<StoredKeys, AppError> {
+    let own = services.pgp_key_store().list_own()?.into_iter();
+    let own = own.map(|key| OwnPgpKeyView {
+        account_id: key.account_id.map(|id| id.0.get()),
+        backed_up: key.backed_up_at.is_some(),
+        expired: key.expires_at.is_some_and(|at| at <= SystemTime::now()),
+        expires: key.expires_at.map(local_day),
+        imported: key.origin == KeyOrigin::Imported,
+        has_pq: has_post_quantum_subkey(&key.armored_public),
+        fingerprint: key.fingerprint,
+    });
+    let peers = services.pgp_key_store().list_peers()?.into_iter();
+    let peers = peers.map(|key| PeerPgpKeyView {
+        address: key.address,
+        fingerprint: key.fingerprint,
+        source: match key.source {
+            PeerKeySource::Autocrypt => StringKey::PgpSourceAutocrypt,
+            PeerKeySource::Manual => StringKey::PgpSourceManual,
+            PeerKeySource::Wkd => StringKey::PgpSourceWkd,
+            PeerKeySource::Keyserver => StringKey::PgpSourceKeyserver,
+        },
+    });
+    let certificates = services.cert_store().list_own()?.into_iter();
+    let certificates = certificates.map(|certificate| SmimeCertView {
+        fingerprint: certificate.fingerprint,
+        name: if certificate.addresses.is_empty() {
+            certificate.subject
+        } else {
+            certificate.addresses.join(", ")
+        },
+        issuer: common_name(&certificate.issuer).to_owned(),
+        valid_until: local_day(certificate.not_after),
+    });
+    Ok((own.collect(), peers.collect(), certificates.collect()))
+}
+
+fn local_day(time: SystemTime) -> chrono::NaiveDate {
+    chrono::DateTime::<chrono::Local>::from(time).date_naive()
+}
+
+/// The `CN` of a certificate name, or all of it.
+fn common_name(name: &str) -> &str {
+    let part = name
+        .split("CN=")
+        .nth(1)
+        .and_then(|rest| rest.split(',').next());
+    part.unwrap_or(name)
 }
 
 /// Returns the recovery code of a saved backup.
@@ -135,7 +189,7 @@ fn run(
             import_p12(certificates.as_ref(), vault, &data, &password, None)?;
         }
         KeyAction::DeleteCertificate(fingerprint) => {
-            services.cert_store().delete_own(&fingerprint)?;
+            delete_own_cert(services.cert_store().as_ref(), vault, &fingerprint)?;
         }
     }
     Ok(None)
@@ -179,6 +233,7 @@ pub(super) fn home_folder(name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferripost_security::smime::certstore::{OwnCertEntry, OwnCertInfo};
 
     #[cfg(unix)]
     #[test]
@@ -241,7 +296,9 @@ mod tests {
             crate::app::wiring_tests::test_services(&dir).expect("services");
         let (account, ..) = crate::app::wiring_tests::seed_mail(&db).expect("mail");
         run(&services, KeyAction::Generate { account }, None).expect("generate");
-        let fingerprint = services.pgp_key_store().list_own()[0].fingerprint.clone();
+        let fingerprint = services.pgp_key_store().list_own().expect("list")[0]
+            .fingerprint
+            .clone();
         let path = dir.path().join("key.asc");
         let backup = KeyAction::SaveBackup(fingerprint);
         assert!(run(&services, backup.clone(), None).is_err(), "no file");
@@ -249,7 +306,7 @@ mod tests {
             .expect("save")
             .expect("code");
         assert!(
-            services.pgp_key_store().list_own()[0]
+            services.pgp_key_store().list_own().expect("list")[0]
                 .backed_up_at
                 .is_some()
         );
@@ -260,6 +317,54 @@ mod tests {
             password: code,
         };
         run(&services, restore, None).expect("restore");
+    }
+
+    #[test]
+    fn a_deleted_certificate_takes_its_secret_along() {
+        let dir = tempfile::tempdir().expect("folder");
+        let (services, _lock, _db) =
+            crate::app::wiring_tests::test_services(&dir).expect("services");
+        let label = "smime.seal.TEST.v1";
+        let store = services.cert_store();
+        store
+            .put_own(OwnCertEntry {
+                info: OwnCertInfo {
+                    fingerprint: "TEST".to_owned(),
+                    account_id: None,
+                    addresses: Vec::new(),
+                    subject: "CN=Test".to_owned(),
+                    issuer: "CN=Test".to_owned(),
+                    not_after: SystemTime::now(),
+                },
+                cert_der: Vec::new(),
+                chain_der: Vec::new(),
+                sealed_key: Vec::new(),
+                seal_version: 1,
+            })
+            .expect("certificate");
+        services
+            .vault()
+            .put(label, Zeroizing::new(vec![7; 32]))
+            .expect("secret");
+        run(
+            &services,
+            KeyAction::DeleteCertificate("TEST".to_owned()),
+            None,
+        )
+        .expect("delete");
+        assert!(store.list_own().expect("list").is_empty());
+        assert!(services.vault().get(label).expect("vault").is_none());
+    }
+
+    #[test]
+    fn unreadable_keys_are_not_shown_as_no_keys() {
+        let dir = tempfile::tempdir().expect("folder");
+        let (services, _lock, db) =
+            crate::app::wiring_tests::test_services(&dir).expect("services");
+        assert!(stored_keys(&services).is_ok());
+        db.write(|tx| Ok(tx.execute_batch("DROP TABLE pgp_keys_store_own")?))
+            .expect("break");
+        assert!(stored_keys(&services).is_err());
     }
 
     #[test]

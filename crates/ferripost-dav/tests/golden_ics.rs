@@ -270,7 +270,7 @@ fn golden_split_components_finds_master() {
 }
 
 // ---------------------------------------------------------------------------
-// P1 #23/#24: assert ACTUAL expanded timestamps (not just counts)
+// Assert ACTUAL expanded timestamps (not just counts)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -327,7 +327,7 @@ fn p1_24_mismatched_end_component_rejected() {
     let bad = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:x@1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     assert!(
         parse_calendar(bad).is_err(),
-        "mismatched END name must be rejected (P1 #24)"
+        "mismatched END name must be rejected"
     );
 }
 
@@ -343,7 +343,7 @@ fn p1_24_excessive_component_nesting_rejected() {
     ics.push_str("END:VCALENDAR\r\n");
     assert!(
         parse_calendar(&ics).is_err(),
-        "excessive nesting must be rejected (P1 #24)"
+        "excessive nesting must be rejected"
     );
 }
 
@@ -361,7 +361,7 @@ fn p1_24_utf8_byday_does_not_panic() {
 fn p1_23_old_hourly_series_seeks_to_window() {
     use ferripost_dav::calendar::recurrence::{ExpandOptions, expand_resource};
     // An hourly series starting in 2020 must reach a 2027 window without
-    // exhausting the 5,000-occurrence cap from DTSTART (P1 #23).
+    // exhausting the 5,000-occurrence cap from DTSTART.
     let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:hourly@old\r\nDTSTART:20200101T000000Z\r\nDTEND:20200101T010000Z\r\nRRULE:FREQ=HOURLY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     let root = parse_calendar(ics).expect("parse");
     // Window: one day in June 2027.

@@ -18,7 +18,6 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use base64::Engine as _;
-use ferripost_core::ServiceFuture;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -29,9 +28,8 @@ use super::stream::{BoundedSseDecoder, StreamProtocol, http_error_safe};
 use super::{
     AiPolicy, AiPolicyGate, AiProfile, ApiKey, CATALOG_TIMEOUT, COMPLETION_TIMEOUT,
     DispatchContext, LOCAL_STREAM_TIMEOUT, LlmRequest, LlmResult, LlmUsage, LocalOnlyGate,
-    ModelInfo, OPENROUTER_BASE_URL, ProfilePreset, ProtectedMailClass, ProviderError,
-    ReasoningEffort, TargetLocality, ai_http_client, bearer_header, map_reqwest_error,
-    secure_endpoint,
+    ModelInfo, OPENROUTER_BASE_URL, ProfilePreset, ProviderError, ReasoningEffort, TargetLocality,
+    ai_http_client, bearer_header, map_reqwest_error, secure_endpoint,
 };
 use crate::budget::{BudgetEnforcer, reserve_dispatch, today_key};
 
@@ -51,9 +49,6 @@ pub struct ChatCompletionsProvider {
     ai_policy: AiPolicyGate,
     /// P1-10: transactional budget enforcer for billable OpenRouter requests.
     budget: Option<Arc<BudgetEnforcer>>,
-    /// Model used by the [`crate::AiProvider`] impl; task call sites pass the
-    /// model per request instead.
-    default_model: String,
     client: reqwest::Client,
     catalog_client: reqwest::Client,
 }
@@ -92,16 +87,9 @@ impl ChatCompletionsProvider {
             local_only,
             ai_policy: AiPolicyGate::new(AiPolicy::Local),
             budget: None,
-            default_model: String::new(),
             client,
             catalog_client,
         })
-    }
-
-    /// Sets the model used by the [`crate::AiProvider`] impl.
-    pub fn with_default_model(mut self, model: &str) -> Self {
-        self.default_model = model.to_owned();
-        self
     }
 
     /// Attaches a live [`AiPolicyGate`] evaluated before every HTTP request.
@@ -555,26 +543,6 @@ impl ChatCompletionsProvider {
         let parsed: Value = serde_json::from_str(&text)
             .map_err(|e| ProviderError::InvalidResponse(format!("bad JSON: {e}")))?;
         Ok(parse_model_list(&parsed))
-    }
-}
-
-impl crate::AiProvider for ChatCompletionsProvider {
-    fn complete(&self, prompt: String) -> ServiceFuture<'_, String> {
-        Box::pin(async move {
-            if self.default_model.is_empty() {
-                return Err(ferripost_core::AppError::InvalidInput);
-            }
-            let req =
-                LlmRequest::single(&self.default_model, "You are a concise assistant.", &prompt);
-            let result = self
-                .complete_request(
-                    &req,
-                    DispatchContext::new(ProtectedMailClass::Unknown, TargetLocality::Remote),
-                    &CancellationToken::new(),
-                )
-                .await?;
-            Ok(result.text)
-        })
     }
 }
 

@@ -1,5 +1,5 @@
 //! Full JWZ reference-graph threading with exact transactional late-parent
-//! merge (review 2 #18).
+//! merge.
 //!
 //! Hardening:
 //! - Late-parent matching uses EXACT normalized `<message-id>` tokens parsed
@@ -14,13 +14,12 @@
 
 use std::collections::HashSet;
 
-use ferripost_core::{AccountId, AppError, ThreadKey};
+use ferripost_core::AppError;
 use ferripost_db::repos;
 use ferripost_db::repos::messages::Recipient;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 
-use crate::ParsedMessage;
 use crate::mime::normalize_subject;
 
 /// Maximum number of reference IDs used for thread lookup (SEC: binds limit).
@@ -74,18 +73,6 @@ pub struct ThreadKeyInput {
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
     pub subject: Option<String>,
-}
-
-impl From<&ParsedMessage> for ThreadKeyInput {
-    fn from(msg: &ParsedMessage) -> Self {
-        Self {
-            gm_thrid: None,
-            message_id: msg.message_id.clone(),
-            in_reply_to: None,
-            references: msg.references.clone(),
-            subject: Some(msg.subject.clone()),
-        }
-    }
 }
 
 /// Derive the account-scoped thread key for a message.
@@ -271,10 +258,7 @@ fn ensure_account_references_indexed(
                 .map_err(|_| AppError::Unavailable)?;
         }
     }
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
+    let now_ms = ferripost_core::now_ms();
     tx.execute(
         "INSERT OR REPLACE INTO message_references_state (account_id, backfilled_at)
          VALUES (?1, ?2)",
@@ -379,78 +363,6 @@ pub fn merge_late_parent(
         surviving_key,
         updated_messages: updated,
     }))
-}
-
-/// JWZ threading engine implementing `crate::ThreadingEngine`.
-pub struct JwzThreadingEngine;
-
-impl JwzThreadingEngine {
-    pub fn new() -> Self {
-        Self
-    }
-
-    pub fn thread_with_db(
-        &self,
-        db: &Connection,
-        account: AccountId,
-        input: &ThreadKeyInput,
-    ) -> Result<ThreadKey, AppError> {
-        compute_thread_key(db, account.0.get(), input).map(ThreadKey)
-    }
-
-    pub fn merge_late_parent(
-        &self,
-        tx: &Transaction<'_>,
-        account: AccountId,
-        new_message_id: &str,
-        new_thread_key: &str,
-    ) -> Result<Option<LateParentMerge>, AppError> {
-        merge_late_parent(tx, account.0.get(), new_message_id, new_thread_key)
-    }
-}
-
-impl Default for JwzThreadingEngine {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl crate::ThreadingEngine for JwzThreadingEngine {
-    fn thread(&self, account: AccountId, message: &ParsedMessage) -> ThreadKey {
-        let input = ThreadKeyInput::from(message);
-        let account_id = account.0.get();
-        if let Some(subject) = &input.subject {
-            let normalized = normalize_subject(subject);
-            if !normalized.is_empty() {
-                return ThreadKey(format!("{account_id}:sub:{}", sha256_hex(&normalized)));
-            }
-        }
-        if let Some(mid) = &input.message_id {
-            return ThreadKey(format!("{account_id}:msg:{}", sha256_hex(mid)));
-        }
-        ThreadKey(format!(
-            "{account_id}:rnd:{}",
-            sha256_hex(&uuid::Uuid::new_v4().to_string())
-        ))
-    }
-}
-
-/// Build a `ThreadKeyInput` from raw parts (for IMAP envelope ingest where
-/// Gmail X-GM-THRID is available).
-pub fn thread_input_from_envelope(
-    gm_thrid: Option<String>,
-    message_id: Option<String>,
-    in_reply_to: Option<String>,
-    references: Vec<String>,
-    subject: Option<String>,
-) -> ThreadKeyInput {
-    ThreadKeyInput {
-        gm_thrid,
-        message_id,
-        in_reply_to,
-        references,
-        subject,
-    }
 }
 
 /// Helper: build a `Recipient` list from parsed addresses for DB storage.

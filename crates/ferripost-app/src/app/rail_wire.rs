@@ -494,51 +494,10 @@ impl Shell {
             crate::calendar_ui::agenda_range(chrono::Local::now().date_naive());
         let db = self.services.db().clone();
         let read = db.read(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT i.object_id, i.calendar_id, i.recurrence_id, i.start_utc, i.end_utc,
-                        i.all_day, i.start_day, i.end_day, i.summary, i.location, i.status,
-                        o.has_rrule, i.is_override, o.pending_op IS NOT NULL, c.read_only, o.ics
-                 FROM cal_instances i JOIN cal_objects o ON o.id=i.object_id
-                 JOIN calendars c ON c.id=i.calendar_id
-                 WHERE i.start_utc < ?2 AND i.end_utc > ?1
-                   AND coalesce(i.status, '') NOT IN ('CANCELLED', 'DECLINED')
-                 ORDER BY i.start_utc",
-            )?;
-            Ok(stmt
-                .query_map([today, after_tomorrow], |row| {
-                    let object_id = row.get::<_, i64>(0)?;
-                    let recurrence_id = row.get::<_, Option<String>>(2)?;
-                    let day = |i: usize| -> rusqlite::Result<Option<chrono::NaiveDate>> {
-                        Ok(row
-                            .get::<_, Option<String>>(i)?
-                            .and_then(|date| date.parse().ok()))
-                    };
-                    Ok((
-                        CalendarInstance {
-                            key: CalendarInstance::instance_key(
-                                object_id,
-                                recurrence_id.as_deref(),
-                            ),
-                            object_id,
-                            calendar_id: row.get(1)?,
-                            recurrence_id,
-                            start_utc: row.get(3)?,
-                            end_utc: row.get(4)?,
-                            all_day: row.get(5)?,
-                            start_day: day(6)?,
-                            end_day: day(7)?,
-                            summary: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
-                            location: row.get(9)?,
-                            status: row.get(10)?,
-                            recurring: row.get(11)?,
-                            is_override: row.get(12)?,
-                            pending: row.get(13)?,
-                            read_only: row.get(14)?,
-                        },
-                        row.get::<_, Option<String>>(15)?.unwrap_or_default(),
-                    ))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?)
+            Ok(super::calendar_instances::with_ics(
+                conn,
+                (today, after_tomorrow),
+            )?)
         });
         let rows = match read {
             Ok(rows) => rows,

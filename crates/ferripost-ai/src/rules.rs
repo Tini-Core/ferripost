@@ -10,6 +10,7 @@
 //!
 //! Invalid rule JSON never matches. A malformed rule must stay inert.
 
+use ferripost_core::now_ms;
 use ferripost_core::{AppError, MessageId};
 use ferripost_db::DbHandle;
 use ferripost_db::repos::{MailAction, apply_mail_action, rules_followups};
@@ -152,7 +153,7 @@ pub struct MessageFacts {
     /// Triage annotation (post-triage phase only).
     pub category: Option<String>,
     pub priority: Option<i64>,
-    /// Mailbox identity for op-queue actions (P0 #06).
+    /// Mailbox identity for op-queue actions.
     pub account_id: i64,
     pub folder_id: i64,
     pub uid: i64,
@@ -379,16 +380,6 @@ impl RulesEngine {
     }
 }
 
-impl crate::RulesService for RulesEngine {
-    /// The trait entry point runs the ingest phase with actions.
-    fn apply(&self, message: MessageId) -> ferripost_core::ServiceFuture<'_, ()> {
-        Box::pin(async move {
-            self.apply_ingest_with_actions(message)?;
-            Ok(())
-        })
-    }
-}
-
 /// A drafted mail rule returned by [`draft_rule`] before the user activates it.
 #[derive(Clone, Debug)]
 pub struct DraftedRule {
@@ -486,7 +477,7 @@ pub async fn draft_rule(
 
 /// Executes a rule's actions on one message (inside the caller's transaction).
 ///
-/// P0 #06: mailbox-identity-changing actions (archive, flag, mark_read) are
+/// Mailbox-identity-changing actions (archive, flag, mark_read) are
 /// enqueued as real `op_queue` operations in the SAME transaction — the
 /// local `messages` row is NEVER mutated to fabricate a destination
 /// `(folder_id, uid)` pair. Destination identity is mapped only from server
@@ -513,7 +504,7 @@ fn execute_actions(
                    (message_id, category, priority, prompt_version, created_at, user_override_category)
                  VALUES (?1, ?2, 3, 0, ?3, ?2)
                  ON CONFLICT(message_id) DO UPDATE SET user_override_category = excluded.user_override_category",
-                params![message_id, category, now_millis()],
+                params![message_id, category, now_ms()],
             )?;
         }
     }
@@ -530,11 +521,11 @@ fn execute_actions(
             title: format!("Regel: {}", title.chars().take(160).collect::<String>()),
             notes: Some(format!("Automatisch durch Regel #{rule_id}")),
             due_date: None,
-            created_at: now_millis(),
+            created_at: now_ms(),
         };
         ferripost_db::repos::tasks::insert_task(tx, &task)?;
     }
-    // Mailbox-identity actions go through the op queue (P0 #06): the server
+    // Mailbox-identity actions go through the op queue: the server
     // owns destination identity, never a fabricated local (folder_id, uid).
     for (wanted, action) in [
         (actions.flag, MailAction::Flag),
@@ -546,13 +537,6 @@ fn execute_actions(
         }
     }
     Ok(())
-}
-
-fn now_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

@@ -48,9 +48,6 @@ pub const LOCAL_PROBE_TIMEOUT: Duration = Duration::from_millis(800);
 
 /// OpenRouter's OpenAI-compatible base URL.
 pub const OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
-/// Built-in OpenRouter profile id.
-pub const OPENROUTER_PROFILE_ID: &str = "openrouter";
-
 /// API style of a profile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ApiStyle {

@@ -194,7 +194,7 @@ mod tests {
 
     #[test]
     fn is_available_runs_cleanly_on_a_worker_thread() {
-        // P1-12: `LAContext` has no main-thread-only calls, so
+        // `LAContext` has no main-thread-only calls, so
         // `is_available` must be safe to invoke from a dedicated background
         // thread — this is what allows `ferripost-app` to keep biometric
         // prompts off the GPUI UI thread.

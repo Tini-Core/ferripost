@@ -13,7 +13,7 @@ use super::tz::{DAY_MS, Wall, add_days, day_of_week, days_in_month, resolve_zone
 /// Generate occurrence start times from an RRULE, in wall time of the DTSTART
 /// zone. Returns wall-clock times; the caller converts to UTC.
 ///
-/// `seek_to_utc` (P1 #23): when set AND the rule has no `COUNT`, the
+/// `seek_to_utc`: when set AND the rule has no `COUNT`, the
 /// generation cursor fast-forwards to just before that UTC instant using
 /// interval arithmetic (with a safety buffer for BYxxx filters). This lets an
 /// old unbounded hourly/daily series reach the requested window instead of

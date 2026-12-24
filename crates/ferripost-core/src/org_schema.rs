@@ -120,11 +120,12 @@ pub enum LanguageDefault {
     En,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum KeyLookup {
     Off,
     Wkd,
+    #[default]
     #[serde(rename = "wkd+keyserver")]
     WkdAndKeyserver,
 }

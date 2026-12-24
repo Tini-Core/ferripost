@@ -1,8 +1,12 @@
 use crate::smime_fixtures::FIXTURES;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
 
 use ferripost_core::{AccountId, AppError, EmailAddress, OrgPolicy};
+
+use ferripost_db::DbHandle;
+use zeroize::Zeroizing;
 
 use crate::mail_security::*;
 use crate::mime;
@@ -23,6 +27,32 @@ fn now() -> SystemTime {
 
 fn roots() -> StaticTrustRoots {
     StaticTrustRoots::from_pem(&[FIXTURES.ca_pem.as_str()]).expect("test roots")
+}
+
+/// The summary of the plan that sending uses.
+fn plan_for_sending(
+    pgp_store: &dyn PgpKeyStore,
+    vault: &dyn crate::vault::SecretVault,
+    cert_store: &dyn certstore::CertStore,
+    input: &PlanInput,
+    policy: &OrgPolicy,
+) -> Result<OutgoingSecuritySummary, AppError> {
+    let purpose = PlanPurpose::Send;
+    resolve_outgoing_plan(pgp_store, vault, cert_store, input, policy, now(), purpose)
+        .map(|plan| plan.summary)
+}
+
+fn protect(
+    pgp_store: &dyn PgpKeyStore,
+    vault: &dyn crate::vault::SecretVault,
+    cert_store: &dyn certstore::CertStore,
+    input: &PlanInput,
+    policy: &OrgPolicy,
+    mime: &[u8],
+) -> Result<Vec<u8>, AppError> {
+    let purpose = PlanPurpose::Send;
+    let plan = resolve_outgoing_plan(pgp_store, vault, cert_store, input, policy, now(), purpose)?;
+    build_protected_wire(plan, mime, now())
 }
 
 fn incoming<'a>(
@@ -62,7 +92,7 @@ fn parses_real_smime_signature_fixtures() {
     assert!(String::from_utf8_lossy(&opaque.source).contains("Hallo Tim, signed with S/MIME."));
     assert!(verdict.inner_mime.is_some());
     // A valid trusted signature teaches the peer certificate for replies.
-    assert_eq!(cert_store.list_peers().len(), 1);
+    assert_eq!(cert_store.list_peers().expect("list").len(), 1);
 }
 
 #[test]
@@ -106,6 +136,7 @@ fn nested_smime_auth_enveloped_roundtrip_preserves_signature() {
         .expect("store read")
         .expect("entry");
     let (_, private) = certstore::unlocked_own_certs(&cert_store, &vault)
+        .expect("read")
         .into_iter()
         .next()
         .expect("private key");
@@ -155,8 +186,7 @@ fn outgoing_plan_prefers_pgp_and_enforces_policy() {
         ..OrgPolicy::default()
     };
     let plan =
-        plan_outgoing_security_with_policy(&pgp_store, &vault, &cert_store, &input, &policy, now())
-            .expect("PGP plan");
+        plan_for_sending(&pgp_store, &vault, &cert_store, &input, &policy).expect("PGP plan");
     assert_eq!(plan.method, Some(SecurityMethod::Pgp));
     assert!(plan.encrypt);
 
@@ -167,28 +197,19 @@ fn outgoing_plan_prefers_pgp_and_enforces_policy() {
         ..OrgPolicy::default()
     };
     assert!(matches!(
-        plan_outgoing_security_with_policy(
+        plan_for_sending(
             &pgp_store,
             &vault,
             &cert_store,
             &wrong_sender,
-            &wrong_policy,
-            now(),
+            &wrong_policy
         ),
         Err(AppError::PolicyDenied)
     ));
 
     let mime = b"From: tim@me.example\r\nTo: tim@me.example\r\nSubject: protected\r\nContent-Type: text/plain\r\n\r\nProtected body";
-    let protected = protect_with_policy(
-        &pgp_store,
-        &vault,
-        &cert_store,
-        &input,
-        &policy,
-        now(),
-        mime,
-    )
-    .expect("protect PGP mail");
+    let protected =
+        protect(&pgp_store, &vault, &cert_store, &input, &policy, mime).expect("protect PGP mail");
     let trust_roots = roots();
     let context = incoming(&pgp_store, &vault, &cert_store, &trust_roots);
     let parsed = parse_secure_mail(&protected, &context);
@@ -211,27 +232,13 @@ fn outgoing_plan_prefers_pgp_and_enforces_policy() {
         vec!["nobody@example.com".to_owned()],
     );
     assert!(matches!(
-        plan_outgoing_security_with_policy(
-            &empty_pgp,
-            &vault,
-            &empty_certs,
-            &missing,
-            &required,
-            now(),
-        ),
+        plan_for_sending(&empty_pgp, &vault, &empty_certs, &missing, &required),
         Err(AppError::PolicyDenied)
     ));
     let mut imip = missing.clone();
     imip.imip = true;
-    let exempt = plan_outgoing_security_with_policy(
-        &empty_pgp,
-        &vault,
-        &empty_certs,
-        &imip,
-        &required,
-        now(),
-    )
-    .expect("iMIP exemption");
+    let exempt = plan_for_sending(&empty_pgp, &vault, &empty_certs, &imip, &required)
+        .expect("iMIP exemption");
     assert!(!exempt.required);
     assert!(!exempt.encrypt);
 }
@@ -256,14 +263,16 @@ fn outgoing_plan_falls_back_to_smime_and_signs_only() {
         .expect("entry");
     let (_, not_after) =
         x509::validity_window(&x509::parse_certificate(&entry.cert_der).expect("certificate"));
-    cert_store.put_peer(certstore::PeerCertEntry {
-        address: "tim@me.example".to_owned(),
-        fingerprint: info.fingerprint.clone(),
-        cert_der: entry.cert_der.clone(),
-        not_after,
-        first_seen: now(),
-        last_seen: now(),
-    });
+    cert_store
+        .put_peer(certstore::PeerCertEntry {
+            address: "tim@me.example".to_owned(),
+            fingerprint: info.fingerprint.clone(),
+            cert_der: entry.cert_der.clone(),
+            not_after,
+            first_seen: now(),
+            last_seen: now(),
+        })
+        .expect("store");
     let input = PlanInput::new(
         account,
         "tim@me.example".to_owned(),
@@ -274,8 +283,7 @@ fn outgoing_plan_falls_back_to_smime_and_signs_only() {
         ..OrgPolicy::default()
     };
     let plan =
-        plan_outgoing_security_with_policy(&pgp_store, &vault, &cert_store, &input, &policy, now())
-            .expect("S/MIME plan");
+        plan_for_sending(&pgp_store, &vault, &cert_store, &input, &policy).expect("S/MIME plan");
     assert_eq!(plan.method, Some(SecurityMethod::Smime));
     assert!(plan.encrypt);
 
@@ -285,26 +293,24 @@ fn outgoing_plan_falls_back_to_smime_and_signs_only() {
         encrypt_by_default: Some(false),
         ..OrgPolicy::default()
     };
-    let sign_plan = plan_outgoing_security_with_policy(
+    let sign_plan = plan_for_sending(
         &pgp_store,
         &vault,
         &cert_store,
         &sign_only_input,
         &sign_policy,
-        now(),
     )
     .expect("sign-only plan");
     assert!(sign_plan.sign_only_smime);
     assert!(!sign_plan.encrypt);
 
     let mime = b"From: tim@me.example\r\nTo: tim@me.example\r\nSubject: signed only\r\nContent-Type: text/plain\r\n\r\nSigned body";
-    let signed = protect_with_policy(
+    let signed = protect(
         &pgp_store,
         &vault,
         &cert_store,
         &sign_only_input,
         &sign_policy,
-        now(),
         mime,
     )
     .expect("sign-only protect");
@@ -317,7 +323,7 @@ fn outgoing_plan_falls_back_to_smime_and_signs_only() {
     assert!(!verdict.encrypted);
 }
 
-// ----- P0 #02 / P2 #2: typed outgoing envelope -----
+// ----- Typed outgoing envelope -----
 
 /// Adds a peer PGP key for `address` (generated in a side store).
 fn add_peer_pgp_key(store: &dyn PgpKeyStore, address: &str) {
@@ -334,7 +340,8 @@ fn add_peer_pgp_key(store: &dyn PgpKeyStore, address: &str) {
         false,
         now(),
     )
-    .expect("upsert peer key");
+    .expect("upsert peer key")
+    .expect("store");
 }
 
 fn addr(address: &str) -> EmailAddress {
@@ -467,6 +474,47 @@ fn bcc_privacy_in_headers_and_pgp_packets() {
     );
 }
 
+/// A key list that can't be read must stop the mail. Taken for an empty list
+/// it would mean "no keys", and the mail would leave without encryption.
+#[test]
+fn a_mail_never_loses_its_encryption_because_the_database_fails() {
+    let dir = tempfile::tempdir().expect("dir");
+    let key = Zeroizing::new([7u8; 32]);
+    let db = Arc::new(DbHandle::open(&dir.path().join("keys.db"), key).expect("open"));
+    let pgp_store = keystore::SqlitePgpKeyStore::new(Arc::clone(&db));
+    let cert_store = certstore::SqliteCertStore::new(Arc::clone(&db));
+    let vault = MemorySecretVault::new();
+    let account = AccountId::try_from(31).expect("account");
+    let me = "tim@me.example";
+    keystore::generate_own_key(&pgp_store, &vault, Some(account), None, me, now()).expect("key");
+    let input = PlanInput::new(account, me.to_owned(), vec![me.to_owned()]);
+    let plan = || {
+        plan_for_sending(
+            &pgp_store,
+            &vault,
+            &cert_store,
+            &input,
+            &OrgPolicy::default(),
+        )
+    };
+    assert!(plan().expect("plan").encrypt);
+
+    for table in [
+        "pgp_keys_store_own",
+        "pgp_keys_store_peers",
+        "smime_certs_store_peers",
+    ] {
+        let rename = |from: &str, to: &str| {
+            let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+            db.write(|tx| Ok(tx.execute_batch(&sql)?)).expect("rename");
+        };
+        rename(table, "away");
+        assert!(plan().is_err(), "{table} can't be read");
+        rename("away", table);
+    }
+    assert!(plan().expect("plan again").encrypt);
+}
+
 /// A PGP store decorator counting list calls, to prove single resolution.
 struct CountingPgpStore {
     inner: keystore::MemoryPgpKeyStore,
@@ -474,7 +522,7 @@ struct CountingPgpStore {
 }
 
 impl PgpKeyStore for CountingPgpStore {
-    fn list_own(&self) -> Vec<keystore::OwnKeyInfo> {
+    fn list_own(&self) -> Result<Vec<keystore::OwnKeyInfo>, AppError> {
         self.inner.list_own()
     }
     fn own_entry(&self, fingerprint: &str) -> Result<Option<keystore::OwnKeyEntry>, AppError> {
@@ -486,12 +534,12 @@ impl PgpKeyStore for CountingPgpStore {
     fn delete_own(&self, fingerprint: &str) -> Result<(), AppError> {
         self.inner.delete_own(fingerprint)
     }
-    fn list_peers(&self) -> Vec<keystore::PeerKeyEntry> {
+    fn list_peers(&self) -> Result<Vec<keystore::PeerKeyEntry>, AppError> {
         self.peer_reads.fetch_add(1, Ordering::SeqCst);
         self.inner.list_peers()
     }
-    fn put_peer(&self, entry: keystore::PeerKeyEntry) {
-        self.inner.put_peer(entry);
+    fn put_peer(&self, entry: keystore::PeerKeyEntry) -> Result<(), AppError> {
+        self.inner.put_peer(entry)
     }
 }
 
@@ -502,7 +550,7 @@ struct CountingCertStore {
 }
 
 impl certstore::CertStore for CountingCertStore {
-    fn list_own(&self) -> Vec<certstore::OwnCertInfo> {
+    fn list_own(&self) -> Result<Vec<certstore::OwnCertInfo>, AppError> {
         self.inner.list_own()
     }
     fn own_entry(&self, fingerprint: &str) -> Result<Option<certstore::OwnCertEntry>, AppError> {
@@ -514,12 +562,12 @@ impl certstore::CertStore for CountingCertStore {
     fn delete_own(&self, fingerprint: &str) -> Result<(), AppError> {
         self.inner.delete_own(fingerprint)
     }
-    fn list_peers(&self) -> Vec<certstore::PeerCertEntry> {
+    fn list_peers(&self) -> Result<Vec<certstore::PeerCertEntry>, AppError> {
         self.peer_reads.fetch_add(1, Ordering::SeqCst);
         self.inner.list_peers()
     }
-    fn put_peer(&self, entry: certstore::PeerCertEntry) {
-        self.inner.put_peer(entry);
+    fn put_peer(&self, entry: certstore::PeerCertEntry) -> Result<(), AppError> {
+        self.inner.put_peer(entry)
     }
 }
 

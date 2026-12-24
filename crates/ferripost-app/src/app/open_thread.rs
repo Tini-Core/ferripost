@@ -10,7 +10,7 @@ use ferripost_db::repos::{self, MailAction};
 use ferripost_mail::mime::is_visible_attachment;
 use ferripost_security::{InlineImage, ThreatLevel};
 use gpui::{AppContext, Context};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension};
 
 use crate::chrome::command_bar::ThreadState;
 use crate::lists::Mbox;
@@ -432,13 +432,13 @@ impl Shell {
             |shell, _, event: &EmailSheetEvent, cx| match event {
                 EmailSheetEvent::Message(_, MessageBoxEvent::AllowSender(addr)) => {
                     let key = format!("images.allow.{}", addr.trim().to_lowercase());
-                    let _ = shell.services.db().write(move |tx| {
-                        Ok(tx.execute(
-                            "INSERT INTO settings(key, value) VALUES(?1, '1')
-                             ON CONFLICT(key) DO UPDATE SET value = '1'",
-                            params![key],
-                        )?)
-                    });
+                    let stored = shell
+                        .services
+                        .db()
+                        .write(|tx| repos::set_setting(tx, &key, "1"));
+                    if stored.is_err() {
+                        shell.save_failed(cx);
+                    }
                     if let Some(selected) = shell.inbox_list.read(cx).selected_key.clone() {
                         shell.open_thread(selected, cx);
                     }

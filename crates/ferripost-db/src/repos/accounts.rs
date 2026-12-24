@@ -191,16 +191,6 @@ pub fn get_account(db: &Connection, id: i64) -> Result<Option<AccountRecord>> {
     Ok(row)
 }
 
-/// Find an account by case-insensitive email match.
-pub fn get_account_by_email(db: &Connection, email: &str) -> Result<Option<AccountRecord>> {
-    let sql = format!("SELECT {ACCOUNT_COLS} FROM accounts WHERE lower(email) = lower(?1)");
-    let row = db
-        .prepare(&sql)?
-        .query_row(params![email], row_to_account)
-        .optional()?;
-    Ok(row)
-}
-
 /// Returns the number of stored messages per mail account.
 pub fn message_counts_by_account(db: &Connection) -> Result<std::collections::HashMap<i64, u64>> {
     let mut stmt = db.prepare("SELECT account_id, count(*) FROM messages GROUP BY account_id")?;
@@ -323,7 +313,7 @@ pub fn delete_account(db: &Connection, id: i64) -> Result<bool> {
     Ok(changed)
 }
 
-/// Deletes one account inside an already-open transaction (P2 #15): the
+/// Deletes one account inside an already-open transaction: the
 /// explicit full-text cleanup (virtual tables do not cascade via foreign
 /// keys) plus the account row. The caller owns the transaction, so vault
 /// secret removal can be checked BEFORE the commit — no orphaned Keychain

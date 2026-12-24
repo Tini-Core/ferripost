@@ -10,7 +10,7 @@
 //! it: style sheets, the attributes of `<body>`, and the space that a removed
 //! image took.
 //!
-//! Hardening (Wave 1 review):
+//! Hardening:
 //! * CSS is parsed and written again ([`css`]), so escapes, comments and
 //!   `!important` hide nothing, and CSS `width:1px` overrides a benign HTML
 //!   `width="100"` for tracking-pixel detection.
@@ -31,8 +31,6 @@ use markup5ever::interface::QuirksMode;
 use markup5ever::tendril::TendrilSink;
 use markup5ever::{Attribute, QualName, ns};
 use markup5ever_rcdom::{Handle, Node, NodeData, RcDom, SerializableHandle};
-
-use crate::HtmlSanitizer;
 
 mod css;
 
@@ -650,11 +648,9 @@ impl MailHtmlSanitizer {
             stripped_tracking_pixels: counters.tracking,
         })
     }
-}
 
-impl HtmlSanitizer for MailHtmlSanitizer {
     /// Fail-closed default: no remote images, no inline cid images.
-    fn sanitize(&self, untrusted_html: &str) -> Result<String, AppError> {
+    pub fn sanitize(&self, untrusted_html: &str) -> Result<String, AppError> {
         Ok(self
             .sanitize_with_options(untrusted_html, &SanitizeOptions::default())?
             .html)

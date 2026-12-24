@@ -29,28 +29,6 @@ impl FolderRole {
     }
 }
 
-/// Role reported by the server's SPECIAL-USE flag; unknown flags are `Other`.
-pub fn folder_role(special_use: Option<&str>) -> FolderRole {
-    match special_use {
-        Some("\\Inbox") => FolderRole::Inbox,
-        Some("\\Sent") => FolderRole::Sent,
-        Some("\\Drafts") => FolderRole::Drafts,
-        Some("\\Archive") => FolderRole::Archive,
-        Some("\\Junk") => FolderRole::Junk,
-        Some("\\Trash") => FolderRole::Trash,
-        _ => FolderRole::Other,
-    }
-}
-
-/// Last path segment — a folder's display name.
-pub fn folder_leaf<'a>(path: &'a str, delimiter: Option<&str>) -> &'a str {
-    let Some(delimiter) = delimiter else {
-        return path;
-    };
-    let leaf = path.rsplit(delimiter).next().unwrap_or(path);
-    if leaf.is_empty() { path } else { leaf }
-}
-
 /// Known folder names (lowercase, last path segment) per role.
 static ROLE_NAMES: &[(FolderRole, &[&str])] = &[
     (
@@ -171,10 +149,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn folder_roles_from_flags_and_names() {
-        assert_eq!(folder_role(Some("\\Sent")), FolderRole::Sent);
-        assert_eq!(folder_role(Some("\\Unknown")), FolderRole::Other);
-        assert_eq!(folder_role(None), FolderRole::Other);
+    fn folder_roles_from_names() {
         assert_eq!(role_from_name("INBOX", None), FolderRole::Other);
         assert_eq!(role_from_name("Papierkorb", None), FolderRole::Trash);
         assert_eq!(role_from_name("INBOX/Sent", Some("/")), FolderRole::Sent);
@@ -184,8 +159,6 @@ mod tests {
             FolderRole::Other
         );
         assert_eq!(role_from_name("a/b/c", Some("/")), FolderRole::Other);
-        assert_eq!(folder_leaf("INBOX/Sent", Some("/")), "Sent");
-        assert_eq!(folder_leaf("INBOX", None), "INBOX");
     }
 
     #[test]

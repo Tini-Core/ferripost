@@ -19,7 +19,7 @@ mod summary;
 
 use ferripost_core::{AiPolicy, parse_ai_policy};
 use ferripost_db::repos::settings_ai;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::Connection;
 
 pub(crate) use engine::MAX_ANSWER_TOKENS;
 pub use engine::{TriageEngine, TriageOutcome, run_triage};
@@ -167,18 +167,6 @@ pub fn pgp_ai_policy(conn: &Connection) -> AiPolicy {
         .ok()
         .flatten();
     parse_ai_policy(raw.as_deref())
-}
-
-/// True when the message is PGP/S/MIME-encrypted (`message_security.encrypted`).
-pub fn is_encrypted_message(conn: &Connection, message_id: i64) -> bool {
-    conn.query_row(
-        "SELECT 1 FROM message_security WHERE message_id = ?1 AND encrypted = 1",
-        params![message_id],
-        |_| Ok(()),
-    )
-    .optional()
-    .map(|row| row.is_some())
-    .unwrap_or(false)
 }
 
 #[cfg(test)]

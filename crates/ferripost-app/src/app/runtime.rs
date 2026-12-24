@@ -32,7 +32,7 @@ use super::storage;
 
 /// A [`SensitiveResourceGuard`](ferripost_security::SensitiveResourceGuard) that
 /// publishes `AppEvent::LockChanged` on the event bus for every lock/unlock
-/// transition (P0-1). The window's GPUI listener reacts by unmounting the
+/// transition. The window's GPUI listener reacts by unmounting the
 /// `Shell` inside `AppLockGate` — so sleep, screen-lock, idle timer and the
 /// menu `LockNow` all truly hide the workspace, not just flip the manager.
 struct EventBusLockGuard {
@@ -342,7 +342,7 @@ fn boot_foundation(
         NonZeroUsize::new(64).ok_or(AppError::InvalidInput)?,
     ));
     let lock = app_lock_manager(dirs, Arc::clone(&vault), ephemeral)?;
-    // P0-1: register the event-bus guard so every lock/unlock transition
+    // Register the event-bus guard so every lock/unlock transition
     // (sleep, screen-lock, idle timer, menu LockNow, configure) publishes
     // AppEvent::LockChanged — the window unmounts the Shell on lock.
     lock.add_guard(Arc::new(EventBusLockGuard {
@@ -388,7 +388,7 @@ impl AppRuntime {
     ) -> Result<Self, AppError> {
         let tokio = background::build_tokio_runtime()?;
         let services = boot_foundation(&dirs, vault, ephemeral)?;
-        // P1-6: share the Tokio runtime with the services so Ferris chat
+        // Share the Tokio runtime with the services so Ferris chat
         // can spawn reqwest streams onto it (GPUI's executor has no reactor).
         services.set_tokio(tokio.handle().clone());
         let events = Arc::clone(services.events());

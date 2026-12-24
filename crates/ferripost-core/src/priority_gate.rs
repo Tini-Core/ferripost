@@ -79,7 +79,6 @@ struct Waiter {
 #[derive(Default)]
 struct State {
     waiters: Vec<Waiter>,
-    foreground_busy_until: Option<Instant>,
     promoted_since_foreground: bool,
     next_id: u64,
     wake_generation: u64,
@@ -176,10 +175,7 @@ impl Inner {
                     return (total < self.policy.max_in_flight && self.in_flight_promoted() == 0)
                         .then_some(Slot::Promoted);
                 }
-                if self.in_flight_foreground() > 0
-                    || state.foreground_busy_until.is_some_and(|until| now < until)
-                    || state.foreground_waiting()
-                {
+                if self.in_flight_foreground() > 0 || state.foreground_waiting() {
                     return None;
                 }
                 (total < self.policy.max_in_flight
@@ -281,12 +277,6 @@ impl Inner {
                     at = Some(promotion_at);
                 }
             }
-        }
-        if let Some(until) = state.foreground_busy_until
-            && until > now
-            && at.is_none_or(|a| until < a)
-        {
-            at = Some(until);
         }
         at
     }
@@ -464,20 +454,6 @@ impl TwoLanePriorityGate {
             .await
     }
 
-    /// Holds background starts for `duration` while interactive work is active.
-    pub fn note_foreground_activity(&self, duration: Duration) {
-        if duration.is_zero() {
-            return;
-        }
-        let until = Instant::now() + duration;
-        let mut state = self.inner.lock();
-        if state.foreground_busy_until.is_none_or(|prev| until > prev) {
-            state.foreground_busy_until = Some(until);
-        }
-        let next = self.inner.next_wake(&state, Instant::now());
-        self.inner.schedule_wake(&mut state, next);
-    }
-
     /// Signals all currently active background permits that higher-priority
     /// work wants them to yield at their next checkpoint.
     pub fn preempt_background(&self) {
@@ -595,7 +571,7 @@ mod tests {
         }
     }
 
-    /// Review 3 Probe 2a: cancelling waiter B must NOT cancel waiter A.
+    /// Cancelling waiter B must NOT cancel waiter A.
     #[tokio::test]
     async fn cancelling_waiter_b_does_not_cancel_waiter_a() {
         let gate = Arc::new(TwoLanePriorityGate::new(test_policy()));
@@ -637,7 +613,7 @@ mod tests {
         );
     }
 
-    /// Review 3 Probe 2b: aborting a queued waiter while a slot is held must
+    /// Aborting a queued waiter while a slot is held must
     /// NEVER leak the permit.
     #[tokio::test]
     async fn aborting_queued_waiter_never_leaks_permit() {

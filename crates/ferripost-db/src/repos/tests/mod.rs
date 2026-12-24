@@ -17,11 +17,7 @@ mod threads;
 // ---------------------------------------------------------------------------
 
 pub(crate) fn now() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    ferripost_core::now_ms()
 }
 
 pub(crate) fn make_account(db: &rusqlite::Connection, email: &str, name: &str) -> i64 {
@@ -95,6 +91,16 @@ pub(crate) fn insert_envelope(
         EnvelopeOutcome::Inserted { message_id, .. } => message_id,
         other => panic!("expected Inserted, got {other:?}"),
     }
+}
+
+pub(crate) fn store_body(
+    db: &rusqlite::Connection,
+    message_id: i64,
+    body: &BodyInput,
+) -> crate::Result<()> {
+    let tx = db.unchecked_transaction()?;
+    store_body_in_tx(&tx, message_id, body)?;
+    Ok(tx.commit()?)
 }
 
 pub(crate) fn make_headers(raw: &str) -> MessageHeaderDetails {

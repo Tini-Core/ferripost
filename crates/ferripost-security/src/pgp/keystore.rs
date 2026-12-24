@@ -25,6 +25,7 @@ use pgp::{
 };
 use zeroize::Zeroizing;
 
+use crate::vault::RetiredLabels;
 use crate::vault::SecretVault;
 
 #[path = "keystore_backup.rs"]
@@ -120,7 +121,7 @@ pub struct PeerKeyEntry {
 
 /// Storage for own and peer OpenPGP keys.
 pub trait PgpKeyStore: Send + Sync {
-    fn list_own(&self) -> Vec<OwnKeyInfo>;
+    fn list_own(&self) -> Result<Vec<OwnKeyInfo>, AppError>;
     /// Durable implementations must reserve independently of the ciphertext write.
     fn reserve_generation(&self, _fingerprint: &str, current: u32) -> Result<u32, AppError> {
         current.checked_add(1).ok_or(AppError::Unavailable)
@@ -128,8 +129,8 @@ pub trait PgpKeyStore: Send + Sync {
     fn own_entry(&self, fingerprint: &str) -> Result<Option<OwnKeyEntry>, AppError>;
     fn put_own(&self, entry: OwnKeyEntry) -> Result<(), AppError>;
     fn delete_own(&self, fingerprint: &str) -> Result<(), AppError>;
-    fn list_peers(&self) -> Vec<PeerKeyEntry>;
-    fn put_peer(&self, entry: PeerKeyEntry);
+    fn list_peers(&self) -> Result<Vec<PeerKeyEntry>, AppError>;
+    fn put_peer(&self, entry: PeerKeyEntry) -> Result<(), AppError>;
     /// Records a retired vault label that could not be removed immediately so
     /// a later sweep cleans it up instead of leaking it in the vault.
     fn record_retired_vault_label(&self, _label: &str) {}
@@ -142,7 +143,7 @@ pub trait PgpKeyStore: Send + Sync {
 pub struct MemoryPgpKeyStore {
     own: Mutex<HashMap<String, OwnKeyEntry>>,
     peers: Mutex<HashMap<(String, String), PeerKeyEntry>>,
-    retired_labels: Mutex<Vec<String>>,
+    retired_labels: RetiredLabels,
 }
 
 impl MemoryPgpKeyStore {
@@ -158,11 +159,9 @@ impl std::fmt::Debug for MemoryPgpKeyStore {
 }
 
 impl PgpKeyStore for MemoryPgpKeyStore {
-    fn list_own(&self) -> Vec<OwnKeyInfo> {
-        self.own
-            .lock()
-            .map(|own| own.values().map(|e| e.info.clone()).collect())
-            .unwrap_or_default()
+    fn list_own(&self) -> Result<Vec<OwnKeyInfo>, AppError> {
+        let own = self.own.lock().map_err(|_| AppError::Unavailable)?;
+        Ok(own.values().map(|entry| entry.info.clone()).collect())
     }
 
     fn own_entry(&self, fingerprint: &str) -> Result<Option<OwnKeyEntry>, AppError> {
@@ -190,53 +189,31 @@ impl PgpKeyStore for MemoryPgpKeyStore {
         Ok(())
     }
 
-    fn list_peers(&self) -> Vec<PeerKeyEntry> {
-        self.peers
-            .lock()
-            .map(|peers| peers.values().cloned().collect())
-            .unwrap_or_default()
+    fn list_peers(&self) -> Result<Vec<PeerKeyEntry>, AppError> {
+        let peers = self.peers.lock().map_err(|_| AppError::Unavailable)?;
+        Ok(peers.values().cloned().collect())
     }
 
-    fn put_peer(&self, entry: PeerKeyEntry) {
-        if let Ok(mut peers) = self.peers.lock() {
-            let key = (entry.address.clone(), entry.fingerprint.clone());
-            peers
-                .entry(key)
-                .and_modify(|existing| {
-                    existing.armored_public = entry.armored_public.clone();
-                    existing.prefer_encrypt_mutual = entry.prefer_encrypt_mutual;
-                    existing.last_seen = existing.last_seen.max(entry.last_seen);
-                })
-                .or_insert(entry);
-        }
+    fn put_peer(&self, entry: PeerKeyEntry) -> Result<(), AppError> {
+        let mut peers = self.peers.lock().map_err(|_| AppError::Unavailable)?;
+        let key = (entry.address.clone(), entry.fingerprint.clone());
+        peers
+            .entry(key)
+            .and_modify(|existing| {
+                existing.armored_public = entry.armored_public.clone();
+                existing.prefer_encrypt_mutual = entry.prefer_encrypt_mutual;
+                existing.last_seen = existing.last_seen.max(entry.last_seen);
+            })
+            .or_insert(entry);
+        Ok(())
     }
 
     fn record_retired_vault_label(&self, label: &str) {
-        if let Ok(mut retired) = self.retired_labels.lock()
-            && !retired.iter().any(|l| l == label)
-        {
-            retired.push(label.to_owned());
-        }
+        self.retired_labels.record(label);
     }
 
     fn sweep_retired_vault_labels(&self, vault: &dyn SecretVault) {
-        let pending = self
-            .retired_labels
-            .lock()
-            .map(|r| r.clone())
-            .unwrap_or_default();
-        if pending.is_empty() {
-            return;
-        }
-        let mut remaining = Vec::new();
-        for label in pending {
-            if vault.remove(&label).is_err() {
-                remaining.push(label);
-            }
-        }
-        if let Ok(mut retired) = self.retired_labels.lock() {
-            *retired = remaining;
-        }
+        self.retired_labels.sweep(vault);
     }
 }
 
@@ -290,15 +267,6 @@ pub fn key_addresses(key: &SignedPublicKey) -> Vec<String> {
         .iter()
         .filter(|user| user.verify_bindings(&key.primary_key).is_ok())
         .filter_map(|user| crate::mime::extract_address(user.id.as_str()))
-        .collect()
-}
-
-/// The user ID strings of a public key.
-pub fn user_id_strings(key: &SignedPublicKey) -> Vec<String> {
-    key.details
-        .users
-        .iter()
-        .filter_map(|user| user.id.as_str().map(str::to_owned))
         .collect()
 }
 
@@ -567,13 +535,13 @@ pub fn upsert_peer_key(
     source: PeerKeySource,
     prefer_encrypt_mutual: bool,
     seen_at: SystemTime,
-) -> Option<String> {
+) -> Result<Option<String>, AppError> {
     let lower = address.to_ascii_lowercase();
     if !key_addresses(key).contains(&lower) {
-        return None;
+        return Ok(None);
     }
     let fingerprint = fingerprint_hex(key);
-    let armored_public = armor_public_key(key).ok()?;
+    let armored_public = armor_public_key(key)?;
     store.put_peer(PeerKeyEntry {
         address: lower,
         fingerprint: fingerprint.clone(),
@@ -583,8 +551,8 @@ pub fn upsert_peer_key(
         first_seen: seen_at,
         last_seen: seen_at,
         verified: false,
-    });
-    Some(fingerprint)
+    })?;
+    Ok(Some(fingerprint))
 }
 
 /// Manual import of someone's public key (armored); one row per user-ID
@@ -597,7 +565,7 @@ pub fn import_peer_key(
     let key = parse_public_key(armored.as_bytes()).map_err(|_| invalid_key_error())?;
     let mut stored = Vec::new();
     for address in key_addresses(&key) {
-        if upsert_peer_key(store, &address, &key, PeerKeySource::Manual, false, now).is_some() {
+        if upsert_peer_key(store, &address, &key, PeerKeySource::Manual, false, now)?.is_some() {
             stored.push(address);
         }
     }
@@ -613,17 +581,6 @@ pub fn import_peer_key(
 /// When the key used for an address replaced an earlier one within the last
 /// 30 days, the time it was first seen; otherwise `None`. A key the user
 /// added by hand is no surprise and gets no notice.
-pub fn recent_key_change(
-    store: &dyn PgpKeyStore,
-    address: &str,
-    fingerprint: &str,
-    now: SystemTime,
-) -> Option<SystemTime> {
-    recent_key_change_in(&store.list_peers(), address, fingerprint, now)
-}
-
-/// Snapshot variant of [`recent_key_change`] so outgoing planning resolves
-/// every recipient against one consistent store read.
 pub(crate) fn recent_key_change_in(
     peers: &[PeerKeyEntry],
     address: &str,
@@ -653,11 +610,11 @@ pub(crate) fn recent_key_change_in(
 pub fn verification_keys_for(
     store: &dyn PgpKeyStore,
     address: Option<&str>,
-) -> Vec<SignedPublicKey> {
+) -> Result<Vec<SignedPublicKey>, AppError> {
     let mut keys = Vec::new();
     if let Some(address) = address {
         let lower = address.to_ascii_lowercase();
-        for entry in store.list_peers() {
+        for entry in store.list_peers()? {
             if entry.address == lower
                 && let Ok(key) = parse_public_key(entry.armored_public.as_bytes())
             {
@@ -665,12 +622,12 @@ pub fn verification_keys_for(
             }
         }
     }
-    for info in store.list_own() {
+    for info in store.list_own()? {
         if let Ok(key) = parse_public_key(info.armored_public.as_bytes()) {
             keys.push(key);
         }
     }
-    keys
+    Ok(keys)
 }
 
 /// The public key to encrypt to for an address: the most recently seen
@@ -680,8 +637,9 @@ pub fn encryption_key_for(
     store: &dyn PgpKeyStore,
     address: &str,
     now: SystemTime,
-) -> Option<SignedPublicKey> {
-    encryption_key_in(&store.list_peers(), &store.list_own(), address, now)
+) -> Result<Option<SignedPublicKey>, AppError> {
+    let (peers, own) = (store.list_peers()?, store.list_own()?);
+    Ok(encryption_key_in(&peers, &own, address, now))
 }
 
 /// Snapshot variant of [`encryption_key_for`]: outgoing planning fetches the
@@ -745,9 +703,9 @@ pub fn sending_key_for(
     vault: &dyn SecretVault,
     account_id: AccountId,
     now: SystemTime,
-) -> Option<(SignedSecretKey, Zeroizing<String>)> {
+) -> Result<Option<(SignedSecretKey, Zeroizing<String>)>, AppError> {
     let mut own: Vec<OwnKeyInfo> = store
-        .list_own()
+        .list_own()?
         .into_iter()
         .filter(|info| {
             info.account_id == Some(account_id) && info.expires_at.is_none_or(|expiry| expiry > now)
@@ -756,8 +714,8 @@ pub fn sending_key_for(
     own.sort_by_key(|info| std::cmp::Reverse(info.created_at));
     for info in own {
         if let Some(pair) = unlock_own_key(store, vault, &info.fingerprint) {
-            return Some(pair);
+            return Ok(Some(pair));
         }
     }
-    None
+    Ok(None)
 }

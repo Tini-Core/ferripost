@@ -397,38 +397,6 @@ fn parse_duration_part(part: &str, units: &[(char, i64)]) -> Option<i64> {
     Some(total)
 }
 
-/// Format seconds as an RFC 5545 duration.
-pub fn format_ics_duration(seconds: i64) -> String {
-    let sign = if seconds < 0 { "-" } else { "" };
-    let abs = seconds.abs();
-    if abs == 0 {
-        return "PT0S".to_owned();
-    }
-    let days = abs / 86400;
-    let rem = abs % 86400;
-    let hours = rem / 3600;
-    let rem2 = rem % 3600;
-    let minutes = rem2 / 60;
-    let secs = rem2 % 60;
-    let mut out = format!("{sign}P");
-    if days > 0 {
-        out.push_str(&format!("{days}D"));
-    }
-    if hours > 0 || minutes > 0 || secs > 0 || days == 0 {
-        out.push('T');
-        if hours > 0 {
-            out.push_str(&format!("{hours}H"));
-        }
-        if minutes > 0 {
-            out.push_str(&format!("{minutes}M"));
-        }
-        if secs > 0 || (hours == 0 && minutes == 0 && days == 0) {
-            out.push_str(&format!("{secs}S"));
-        }
-    }
-    out
-}
-
 /// Add days to a wall date (calendar arithmetic, DST-safe).
 pub fn add_days(w: Wall, days: i64) -> Wall {
     let Some(date) = Date::new(w.y, w.m, w.d).ok() else {
@@ -536,9 +504,6 @@ mod tests {
         assert_eq!(parse_ics_duration("P1D"), Some(86400));
         assert_eq!(parse_ics_duration("P1W"), Some(604800));
         assert_eq!(parse_ics_duration("PT1H30M"), Some(5400));
-        assert_eq!(format_ics_duration(900), "PT15M");
-        assert_eq!(format_ics_duration(-900), "-PT15M");
-        assert_eq!(format_ics_duration(86400), "P1D");
     }
 
     #[test]

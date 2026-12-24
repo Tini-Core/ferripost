@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{shell::Shell, views::OAuthProvider};
 use ferripost_core::i18n::{StringKey, fmt};
-use ferripost_core::{AppError, Language, ORG_CONFIG, SecurityService, UserFacingError};
+use ferripost_core::{AppError, Language, ORG_CONFIG, UserFacingError};
 use ferripost_db::{
     DbError,
     repos::{self, CredentialType, NewAccount},
@@ -333,17 +333,11 @@ impl Shell {
     }
 
     fn login_failed(&self, from: AddedFrom, missing: bool, cx: &mut Context<Self>) {
-        let error = if missing {
-            UserFacingError {
-                de: "OAuth ist in diesem Build nicht eingerichtet. IMAP verwenden.".into(),
-                en: "OAuth isn’t configured in this build. Use IMAP.".into(),
-            }
+        let error = super::accounts::both(if missing {
+            StringKey::OauthNotInBuild
         } else {
-            UserFacingError {
-                de: "Anmeldung fehlgeschlagen. Berechtigungen und IMAP-Zugriff prüfen.".into(),
-                en: "Sign-in failed. Check permissions and IMAP access.".into(),
-            }
-        };
+            StringKey::OauthSignInFailed
+        });
         self.account_failed(from, &error, cx);
     }
 }

@@ -57,11 +57,6 @@ pub fn classify_address(raw: &str) -> AddressQuality {
     AddressQuality::Invalid
 }
 
-/// May become a chip — complete AND doubtful addresses.
-pub fn is_chippable_address(raw: &str) -> bool {
-    classify_address(raw) != AddressQuality::Invalid
-}
-
 /// Doubtful: @ present, but no dot in the domain.
 pub fn is_doubtful_address(raw: &str) -> bool {
     classify_address(raw) == AddressQuality::Doubtful
@@ -676,8 +671,6 @@ mod tests {
         assert_eq!(classify_address("a@b"), AddressQuality::Doubtful);
         assert_eq!(classify_address("no-at-sign"), AddressQuality::Invalid);
         assert_eq!(classify_address(""), AddressQuality::Invalid);
-        assert!(is_chippable_address("ferris@localhost"));
-        assert!(!is_chippable_address("nope"));
         assert!(is_doubtful_address("ferris@localhost"));
         assert!(!is_doubtful_address("ferris@ferripost.example"));
     }

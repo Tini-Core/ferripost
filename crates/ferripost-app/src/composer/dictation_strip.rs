@@ -2,13 +2,10 @@
 //!
 //! Reusable in the composer, Ferris view and the palette: pulsing red live
 //! dot, `MM:SS` timer, animated audio level bars, Stop button, and a
-//! deterministic skeleton shimmer while transcribing. Dictation audio is
-//! carried as raw bytes ([`DictationAudio`]) — never as base64 JSON strings.
+//! deterministic skeleton shimmer while transcribing.
 
 use crate::corners::Corners as _;
-use std::path::Path;
 
-use ferripost_core::AppError;
 use ferripost_core::i18n::StringKey;
 use gpui::{
     AnimationExt as _, App, Context, Entity, FocusHandle, Window, actions, div, prelude::*, px,
@@ -54,57 +51,6 @@ pub fn estimate_transcript_skeleton(seconds: f64) -> TranscriptSkeleton {
         *last = final_width;
     }
     TranscriptSkeleton { line_count, widths }
-}
-
-/// Appends a finished transcript to the current text (port of
-/// `appendTranscription`): paragraphs are separated by a blank line.
-pub fn append_transcription(current: &str, transcript: &str) -> String {
-    let current = current.trim_end();
-    let spoken = transcript.trim();
-    if spoken.is_empty() {
-        return current.to_owned();
-    }
-    if current.is_empty() {
-        spoken.to_owned()
-    } else {
-        format!("{current}\n\n{spoken}")
-    }
-}
-
-/// Recorded dictation audio: raw WAV bytes (or a path to them), never base64.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DictationAudio {
-    bytes: Vec<u8>,
-}
-
-impl DictationAudio {
-    /// Validates the RIFF/WAVE magic and stores the raw bytes.
-    pub fn from_wav_bytes(bytes: &[u8]) -> Result<Self, AppError> {
-        if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-            return Err(AppError::InvalidInput);
-        }
-        Ok(Self {
-            bytes: bytes.to_vec(),
-        })
-    }
-
-    /// Loads a WAV file from disk into memory (raw bytes, no encoding bloat).
-    pub fn from_path(path: &Path) -> Result<Self, AppError> {
-        let bytes = std::fs::read(path).map_err(|_| AppError::InvalidInput)?;
-        Self::from_wav_bytes(&bytes)
-    }
-
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-
-    pub fn len(&self) -> usize {
-        self.bytes.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
-    }
 }
 
 /// Events the strip emits to its parent (composer, Ferris view, palette).
@@ -396,24 +342,6 @@ mod tests {
         assert!((38..=82).contains(&a.widths[2]));
         assert_eq!(estimate_transcript_skeleton(f64::NAN).line_count, 1);
         assert_eq!(estimate_transcript_skeleton(600.0).line_count, 12);
-    }
-
-    #[test]
-    fn transcription_appends_with_blank_line() {
-        assert_eq!(append_transcription("", "  Hallo  "), "Hallo");
-        assert_eq!(append_transcription("Text ", " "), "Text");
-        assert_eq!(append_transcription("Text", "Mehr"), "Text\n\nMehr");
-    }
-
-    #[test]
-    fn dictation_audio_is_raw_bytes() {
-        let mut wav = b"RIFF\x24\x00\x00\x00WAVEfmt ".to_vec();
-        wav.extend_from_slice(&[0u8; 16]);
-        let audio = DictationAudio::from_wav_bytes(&wav).expect("valid wav");
-        assert_eq!(audio.as_bytes(), wav.as_slice());
-        assert_eq!(audio.len(), wav.len());
-        assert!(DictationAudio::from_wav_bytes(b"not a wav").is_err());
-        assert!(DictationAudio::from_wav_bytes(b"RIFF").is_err());
     }
 
     #[gpui::test]

@@ -1,24 +1,18 @@
 //! DB-backed integration tests against the REAL migrated schema
 //! (`TestDb::open_in_memory()` runs all 56 migrations).
 //!
-//! Covers the Wave 2 review fixes:
-//! - P0 #07: versioned CalDAV edits — exhausted create preserves local ICS,
+//! Covers:
+//! - Versioned CalDAV edits — exhausted create preserves local ICS,
 //!   conflict write atomicity, second edit during a delayed PUT preserved
-//! - P0 #08: completeness proof — incomplete batches never delete local data
+//! - Completeness proof — incomplete batches never delete local data
 //!   or advance the sync token; locally-edited mirrored tasks survive
-//! - P1 #22: RSVP persistence against the real migration 050/055 schema
+//! - RSVP persistence against the real migration 050/055 schema
 //!   (record, replace, undo, restart, expiry, failed delivery)
-//! - P1 #25: atomic CardDAV contact replacement + addressbooks.enabled filter
-//! - P1 #12: concrete service structs through the public trait surfaces
+//! - Atomic CardDAV contact replacement + addressbooks.enabled filter
 
-use std::sync::Arc;
-
-use ferripost_core::CalendarService;
-use ferripost_dav::DbCalendarService;
 use ferripost_dav::calendar::repo;
 use ferripost_dav::contacts::{ParsedVCard, VCardValue};
 use ferripost_dav::itip::Partstat;
-use ferripost_db::DbHandle;
 use ferripost_test_harness::TestDb;
 use rusqlite::params;
 
@@ -57,7 +51,7 @@ const SAMPLE_ICS_V1: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nU
 const SAMPLE_ICS_V2: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:evt-1@example.invalid\r\nDTSTART:20270601T100000Z\r\nDTEND:20270601T110000Z\r\nSUMMARY:Version Two\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
 // ---------------------------------------------------------------------------
-// P0 #07: versioned CalDAV edits
+// Versioned CalDAV edits
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -90,7 +84,7 @@ fn p0_07_enqueue_create_stores_ics_payload_in_pending_op() {
     assert_eq!(
         op_ics.as_deref(),
         Some(SAMPLE_ICS_V1),
-        "pending op must store the local ICS payload (P0 #07)"
+        "pending op must store the local ICS payload"
     );
 }
 
@@ -243,7 +237,7 @@ fn p0_07_revision_hash_distinguishes_edits() {
 }
 
 // ---------------------------------------------------------------------------
-// P0 #08: completeness proof before destructive reconciliation
+// Completeness proof before destructive reconciliation
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -383,7 +377,7 @@ fn p0_08_vtodo_mirrored_task_with_newer_local_edit_survives_remote_delete() {
         .expect("count");
     assert_eq!(
         task_exists, 1,
-        "locally-edited mirrored task must survive remote deletion (P0 #08)"
+        "locally-edited mirrored task must survive remote deletion"
     );
     // A re-create should have been queued to restore the server copy.
     assert!(
@@ -448,7 +442,7 @@ fn p1_22_sender_verification_gate_at_mutation_boundary() {
 }
 
 // ---------------------------------------------------------------------------
-// P1 #25: atomic CardDAV contact replacement + addressbooks.enabled filter
+// Atomic CardDAV contact replacement + addressbooks.enabled filter
 // ---------------------------------------------------------------------------
 
 fn seed_addressbook(db: &TestDb, account_id: i64, url: &str, enabled: bool) -> i64 {
@@ -544,38 +538,5 @@ fn p1_25_contact_upsert_is_atomic_with_email_index() {
         emails,
         vec!["bob.new@example.invalid"],
         "old email index row replaced"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// P1 #12: concrete service structs through the public trait surfaces
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn p1_12_calendar_service_events_through_public_trait() {
-    let db = TestDb::open_in_memory().expect("db");
-    let account_id = seed_cal_account(&db, "cal");
-    let cal_id = seed_calendar(
-        &db,
-        account_id,
-        "https://cal.example.invalid/home/work/",
-        "Work",
-    );
-    let cal = repo::get_calendar(&db.conn, cal_id)
-        .expect("get cal")
-        .expect("cal exists");
-
-    // Create an event (materializes cal_instances rows).
-    repo::enqueue_create(&db.conn, &cal, "evt-1@example.invalid", SAMPLE_ICS_V1, 1000)
-        .expect("enqueue create");
-
-    // Exercise the public CalendarService trait surface through unified DbHandle.
-    let handle = Arc::new(DbHandle::from_connection(db.conn));
-    let service = DbCalendarService::new(Arc::clone(&handle));
-    let calendar_id = ferripost_core::CalendarId::try_from(cal_id).expect("calendar id");
-    let events = service.events(calendar_id).await.expect("events via trait");
-    assert!(
-        !events.is_empty(),
-        "CalendarService.events returns event ids"
     );
 }

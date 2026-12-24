@@ -24,7 +24,7 @@ use thiserror::Error;
 use url::Url;
 use zeroize::Zeroizing;
 
-use super::url::{ApprovedOrigin, assert_secure_url, is_loopback_host, same_origin};
+use super::url::{ApprovedOrigin, assert_secure_url, same_origin};
 use super::xml::{self, Multistatus, XmlError};
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -544,9 +544,4 @@ fn parse_multistatus_response(
         &res.url
     };
     Ok(xml::parse_multistatus(&root, base)?)
-}
-
-/// True when the host part of `url` is a loopback address (http allowed).
-pub fn url_is_loopback(url: &Url) -> bool {
-    url.host_str().is_some_and(is_loopback_host)
 }

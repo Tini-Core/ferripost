@@ -10,20 +10,13 @@
 //! rows survive restarts until [`relink_staged_metadata`] matches them or
 //! they are explicitly pruned.
 
+use ferripost_core::now_ms;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use super::messages::FULL_TEXT_TABLES;
 use crate::Result;
-
-fn now_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
 
 /// Sync mode accepted by the schema CHECK constraint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,20 +130,6 @@ pub fn get_folder(db: &Connection, id: i64) -> Result<Option<FolderRecord>> {
     Ok(row)
 }
 
-/// Find a folder by `(account_id, path)`.
-pub fn get_folder_by_path(
-    db: &Connection,
-    account_id: i64,
-    path: &str,
-) -> Result<Option<FolderRecord>> {
-    let sql = format!("SELECT {FOLDER_COLS} FROM folders WHERE account_id = ?1 AND path = ?2");
-    let row = db
-        .prepare(&sql)?
-        .query_row(params![account_id, path], row_to_folder)
-        .optional()?;
-    Ok(row)
-}
-
 /// Insert or update a folder keyed by `(account_id, path)`. Returns the id.
 pub fn upsert_folder(db: &Connection, folder: &UpsertFolder) -> Result<i64> {
     db.execute(
@@ -257,58 +236,6 @@ struct StagedRow {
     content_hash: Option<String>,
     task_id: Option<i64>,
     row_json: String,
-}
-
-/// A staged metadata row (diagnosis view of `uidvalidity_relink_staging`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StagedMetadataRecord {
-    pub id: i64,
-    pub account_id: i64,
-    pub folder_id: i64,
-    pub kind: String,
-    pub message_id_header: Option<String>,
-    pub gm_msgid: Option<String>,
-    pub task_id: Option<i64>,
-    pub created_at: i64,
-}
-
-fn row_to_staged_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<StagedMetadataRecord> {
-    Ok(StagedMetadataRecord {
-        id: row.get("id")?,
-        account_id: row.get("account_id")?,
-        folder_id: row.get("folder_id")?,
-        kind: row.get("kind")?,
-        message_id_header: row.get("message_id_header")?,
-        gm_msgid: row.get("gm_msgid")?,
-        task_id: row.get("task_id")?,
-        created_at: row.get("created_at")?,
-    })
-}
-
-const STAGED_COLS: &str = "id, account_id, folder_id, kind, message_id_header, gm_msgid, \
-     task_id, created_at";
-
-/// List an account's still-unmatched staged metadata rows (diagnosis).
-pub fn list_staged_metadata(db: &Connection, account_id: i64) -> Result<Vec<StagedMetadataRecord>> {
-    let sql = format!(
-        "SELECT {STAGED_COLS} FROM uidvalidity_relink_staging
-         WHERE account_id = ?1 ORDER BY id"
-    );
-    let mut stmt = db.prepare(&sql)?;
-    let rows = stmt
-        .query_map(params![account_id], row_to_staged_record)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
-}
-
-/// Explicitly prune staged rows created before `created_before_ms`.
-/// Unmatched rows otherwise stay durably staged until matched.
-pub fn prune_staged_metadata(db: &Connection, created_before_ms: i64) -> Result<usize> {
-    let changed = db.execute(
-        "DELETE FROM uidvalidity_relink_staging WHERE created_at < ?1",
-        params![created_before_ms],
-    )?;
-    Ok(changed)
 }
 
 /// Normalize an RFC 5322 `Message-ID` for identity matching: trim and strip

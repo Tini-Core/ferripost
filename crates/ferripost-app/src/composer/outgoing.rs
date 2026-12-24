@@ -8,13 +8,13 @@
 
 use ferripost_core::AppError;
 use ferripost_core::i18n::StringKey;
-use ferripost_security::{HtmlSanitizer, MailHtmlSanitizer};
+use ferripost_security::MailHtmlSanitizer;
 
 use super::ComposerEnv;
 use super::attachments::OutgoingAttachment;
 use super::encryption_toggle::PlannedSecurity;
-use super::rich_html::escape_html;
 use super::signature_view::{SignatureConfig, append_signature_text, render_signature_text};
+use ferripost_core::escape_html;
 
 /// Why a send was held back (the warning the composers show).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -79,37 +79,12 @@ pub fn warning_text(env: &ComposerEnv, blocker: SendBlocker) -> String {
         SendBlocker::EmptyText => ask(StringKey::ComposeEmptyText),
         SendBlocker::EmptySubject => ask(StringKey::ComposeEmptySubject),
         SendBlocker::AttachmentMentioned => ask(StringKey::ComposeForgotAttachment),
-        SendBlocker::UnusedFerrisNote => env
-            .label(
-                "Ferris hat eine Notiz, die sie nicht benutzt hat. Erneut senden zum Bestätigen.",
-                "Ferris has a note it did not use. Send again to confirm.",
-            )
-            .to_owned(),
+        SendBlocker::UnusedFerrisNote => env.t(StringKey::ComposeUnusedNote).to_owned(),
         SendBlocker::EncryptionBlocked => env.t(StringKey::PgpComposeBlocked).to_owned(),
-        SendBlocker::AttachmentTooMany => env
-            .label(
-                "Maximal 20 Anhänge pro E-Mail.",
-                "At most 20 attachments per email.",
-            )
-            .to_owned(),
-        SendBlocker::AttachmentTooLarge => env
-            .label(
-                "Anhänge zusammen maximal 18 MB.",
-                "Attachments at most 18 MB total.",
-            )
-            .to_owned(),
-        SendBlocker::DeliveryUnavailable => env
-            .label(
-                "Versand in dieser Vorschau nicht verfügbar. Die E-Mail wurde nicht gesendet.",
-                "Sending is unavailable in this preview. Your email was not sent.",
-            )
-            .to_owned(),
-        SendBlocker::SendFailed => env
-            .label(
-                "Die E-Mail konnte nicht vorbereitet werden.",
-                "The email could not be prepared.",
-            )
-            .to_owned(),
+        SendBlocker::AttachmentTooMany => env.t(StringKey::ComposeTooManyFiles).to_owned(),
+        SendBlocker::AttachmentTooLarge => env.t(StringKey::ComposeTooLarge).to_owned(),
+        SendBlocker::DeliveryUnavailable => env.t(StringKey::ComposeNoDelivery).to_owned(),
+        SendBlocker::SendFailed => env.t(StringKey::ComposeNotPrepared).to_owned(),
     }
 }
 

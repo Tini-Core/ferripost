@@ -78,7 +78,7 @@ pub enum CertUse {
 
 /// Strict RFC 8550 purpose check. The extended key usage extension MUST be
 /// present and contain `id-kp-emailProtection`: an absent EKU or an
-/// `anyExtendedKeyUsage` entry is rejected outright (review finding 21) — a
+/// `anyExtendedKeyUsage` entry is rejected outright — a
 /// certificate that names no purpose at all must not become a trusted S/MIME
 /// signer or encryption target. The key usage, when present, must allow
 /// signing or encrypting a content key respectively.
@@ -146,12 +146,6 @@ pub fn validity_window(cert: &Certificate) -> (SystemTime, SystemTime) {
     )
 }
 
-/// Is the certificate within its validity window at `now`?
-pub fn is_valid_at(cert: &Certificate, now: SystemTime) -> bool {
-    let (not_before, not_after) = validity_window(cert);
-    now >= not_before && now <= not_after
-}
-
 /// The subject public key info of a certificate.
 pub fn subject_public_key_info(cert: &Certificate) -> &spki::SubjectPublicKeyInfoOwned {
     cert.tbs_certificate().subject_public_key_info()
@@ -179,7 +173,8 @@ mod tests {
                 .expect("basic constraints")
                 .is_some_and(|(_, constraints)| constraints.ca)
         );
-        assert!(is_valid_at(&cert, SystemTime::now()));
+        let (from, until) = validity_window(&cert);
+        assert!((from..=until).contains(&SystemTime::now()));
     }
 
     #[test]
@@ -197,7 +192,7 @@ mod tests {
         assert!(certificate_allows(&enc_only, CertUse::Encrypt));
     }
 
-    // ----- P1 #21: strict EKU profile and mailbox identity -----
+    // ----- Strict EKU profile and mailbox identity -----
 
     use rcgen::{
         CertificateParams, DnType, DnValue, ExtendedKeyUsagePurpose, KeyPair, KeyUsagePurpose,

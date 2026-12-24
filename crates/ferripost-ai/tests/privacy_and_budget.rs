@@ -1,12 +1,12 @@
-//! Review 3 regression tests for `ferripost-ai`:
-//! - P0-1: Recording-backend proofs that decrypted PGP/S/MIME mail NEVER
+//! Regression tests for `ferripost-ai`:
+//! - Recording-backend proofs that decrypted PGP/S/MIME mail NEVER
 //!   reaches a remote endpoint (0 calls) under `AiPolicy::Off` or
 //!   `AiPolicy::Local` across chat, drafts, triage, embeddings, and provider
 //!   `secure_endpoint` dispatch.
-//! - P1-10: `BudgetEnforcer` wired into billable OpenRouter requests blocks
+//! - `BudgetEnforcer` wired into billable OpenRouter requests blocks
 //!   over-budget calls before hitting the network (0 HTTP requests), logs
 //!   actual usage on success, and releases holds on failure/cancellation.
-//! - P1-10: `ProfileRegistry` records failed vault removals into durable
+//! - `ProfileRegistry` records failed vault removals into durable
 //!   `vault_pending_deletes` and sweeps them cleanly once the vault recovers.
 
 use std::sync::Arc;
@@ -26,7 +26,7 @@ use ferripost_ai::providers::{
 };
 use ferripost_ai::tasks::ResolvedTask;
 use ferripost_ai::triage::{ChatComplete, PGP_AI_POLICY_KEY, TriageEngine, run_triage};
-use ferripost_core::{AccountId, AppError, MessageId, ServiceFuture, ThreadKey};
+use ferripost_core::{AccountId, AppError, MessageId, ServiceFuture};
 use ferripost_db::DbHandle;
 use ferripost_db::repos::settings_ai;
 use ferripost_db::vault::{MemoryVault, Secret, SecretVault, VaultError};
@@ -116,7 +116,7 @@ fn seed_mail_db(
     policy: &str,
     encrypted: bool,
     signature: Option<&str>,
-) -> (Arc<DbHandle>, AccountId, MessageId, ThreadKey) {
+) -> (Arc<DbHandle>, AccountId, MessageId, String) {
     let db = Arc::new(DbHandle::open_in_memory().expect("db"));
     let (account_id, message_id, thread_key) = db
         .write(|tx| {
@@ -163,7 +163,7 @@ fn seed_mail_db(
         db,
         AccountId::try_from(account_id).expect("account id"),
         MessageId::try_from(message_id).expect("message id"),
-        ThreadKey(thread_key),
+        thread_key,
     )
 }
 
@@ -206,7 +206,7 @@ async fn p0_1_chat_drafts_triage_embeddings_never_dispatch_protected_mail_to_rem
             );
             for task in [
                 DraftTask::Reply {
-                    thread_key: thread_key.0.clone(),
+                    thread_key: thread_key.clone(),
                 },
                 DraftTask::FollowUp {
                     message_id: message_id.0.get(),

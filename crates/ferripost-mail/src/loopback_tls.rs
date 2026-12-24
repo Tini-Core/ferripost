@@ -1,12 +1,10 @@
 //! Zero-TOCTOU TOFU pinning via `rustls` `ServerCertVerifier`
-
 //!
-//! `PinningLoopbackVerifier` implements BOTH `crate::LoopbackTlsVerifier`
-//! AND `rustls::client::danger::ServerCertVerifier` so loopback TLS
-//! certificate SHA-256 pinning (Proton Bridge) runs directly inside the real
+//! `PinningLoopbackVerifier` is the `ServerCertVerifier` itself, so loopback
+//! TLS certificate SHA-256 pinning (Proton Bridge) runs directly inside the real
 //! TLS handshake with ZERO separate probe socket and ZERO TOCTOU window.
 //!
-//! Hardening (review 2 #15):
+//! Hardening:
 //! - `install_hybrid_tls_provider()` installs the `aws_lc_rs` default
 //!   provider process-wide (idempotent via `Once`) so `X25519MLKEM768`
 //!   hybrid post-quantum key exchange is offered FIRST on all rustls
@@ -18,7 +16,7 @@
 //!   trusting the hostname alone.
 
 use std::fmt;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use ferripost_core::{AccountId, AppError, Sha256Fingerprint};
@@ -32,25 +30,6 @@ use sha2::{Digest, Sha256};
 pub use ferripost_core::{
     default_provider_kx_groups, ensure_hybrid_tls_provider, install_hybrid_tls_provider,
 };
-
-/// Error returned when a TLS certificate pin does not match.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PinMismatchError {
-    pub host: String,
-    pub port: u16,
-}
-
-impl fmt::Display for PinMismatchError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "TLS certificate pin mismatch for {}:{} — the certificate changed or another process is impersonating the bridge",
-            self.host, self.port
-        )
-    }
-}
-
-impl std::error::Error for PinMismatchError {}
 
 /// The decision returned by an atomic pin-store compare-or-install.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,10 +152,7 @@ impl PinStore for SqlitePinStore {
         fingerprint: Sha256Fingerprint,
     ) -> Result<PinDecision, AppError> {
         let host = host.to_ascii_lowercase();
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
+        let now_ms = ferripost_core::now_ms();
         self.db
             .write_err(|tx| {
                 let existing: Option<Vec<u8>> = tx
@@ -301,18 +277,6 @@ impl PinningLoopbackVerifier {
         }
     }
 
-    /// Verify a peer IP + fingerprint against the pin store (the
-    /// `crate::LoopbackTlsVerifier` contract). Uses the atomic
-    /// compare-or-install so competing first contacts cannot both win, and
-    /// propagates persistence failures as connection rejections.
-    pub fn verify_peer(
-        &self,
-        peer: IpAddr,
-        fingerprint: Sha256Fingerprint,
-    ) -> Result<(), AppError> {
-        <Self as crate::LoopbackTlsVerifier>::verify(self, self.account, peer, fingerprint)
-    }
-
     fn check_pin(&self, fingerprint: Sha256Fingerprint) -> Result<(), TlsError> {
         match self
             .store
@@ -326,31 +290,6 @@ impl PinningLoopbackVerifier {
             Err(_) => Err(TlsError::General(
                 "pin store persistence failure".to_owned(),
             )),
-        }
-    }
-}
-
-impl crate::LoopbackTlsVerifier for PinningLoopbackVerifier {
-    fn verify(
-        &self,
-        account: AccountId,
-        peer: IpAddr,
-        fingerprint: Sha256Fingerprint,
-    ) -> Result<(), AppError> {
-        if account != self.account {
-            return Err(AppError::PolicyDenied);
-        }
-        // Reject ANY non-loopback peer.
-        if !peer.is_loopback() {
-            return Err(AppError::PolicyDenied);
-        }
-        match self
-            .store
-            .compare_or_install(account, &self.host, self.port, fingerprint)
-        {
-            Ok(PinDecision::Match) | Ok(PinDecision::Installed) => Ok(()),
-            Ok(PinDecision::Mismatch) => Err(AppError::PolicyDenied),
-            Err(e) => Err(e),
         }
     }
 }
@@ -424,7 +363,21 @@ impl ServerCertVerifier for PinningLoopbackVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    /// One handshake with a server that shows a certificate of these bytes.
+    fn handshake(
+        verifier: &PinningLoopbackVerifier,
+        server: &str,
+        certificate: u8,
+    ) -> Result<ServerCertVerified, TlsError> {
+        verifier.verify_server_cert(
+            &CertificateDer::from(vec![certificate; 64]),
+            &[],
+            &ServerName::try_from(server.to_owned()).expect("server name"),
+            &[],
+            UnixTime::now(),
+        )
+    }
 
     fn account() -> AccountId {
         AccountId::try_from(1).expect("id")
@@ -454,20 +407,9 @@ mod tests {
     fn rejects_non_loopback_ip() {
         let store = Arc::new(MemoryPinStore::new());
         let verifier = PinningLoopbackVerifier::new(account(), "localhost".to_owned(), 993, store);
-        let fp = Sha256Fingerprint([0u8; 32]);
-        assert!(
-            verifier
-                .verify_peer(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)), fp)
-                .is_err()
-        );
-        assert!(
-            verifier
-                .verify_peer(
-                    IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
-                    fp
-                )
-                .is_err()
-        );
+        for server in ["192.168.1.1", "2001:db8::1", "mail.example.com"] {
+            assert!(handshake(&verifier, server, 1).is_err(), "{server}");
+        }
     }
 
     #[test]
@@ -487,13 +429,9 @@ mod tests {
         let store = Arc::new(MemoryPinStore::new());
         let verifier =
             PinningLoopbackVerifier::new(account(), "127.0.0.1".to_owned(), 993, store.clone());
-        let fp1 = Sha256Fingerprint([1u8; 32]);
-        let fp2 = Sha256Fingerprint([2u8; 32]);
-        let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
-
-        assert!(verifier.verify_peer(loopback, fp1).is_ok());
-        assert!(verifier.verify_peer(loopback, fp1).is_ok());
-        assert!(verifier.verify_peer(loopback, fp2).is_err());
+        assert!(handshake(&verifier, "127.0.0.1", 1).is_ok());
+        assert!(handshake(&verifier, "127.0.0.1", 1).is_ok());
+        assert!(handshake(&verifier, "127.0.0.1", 2).is_err());
     }
 
     #[test]
@@ -562,10 +500,8 @@ mod tests {
     fn persistence_failure_rejects_connection() {
         let store = Arc::new(FailingPinStore);
         let verifier = PinningLoopbackVerifier::new(account(), "localhost".to_owned(), 993, store);
-        let fp = Sha256Fingerprint([7u8; 32]);
-        let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
         assert!(
-            verifier.verify_peer(loopback, fp).is_err(),
+            handshake(&verifier, "localhost", 7).is_err(),
             "persistence failure must reject the connection"
         );
     }
@@ -575,12 +511,9 @@ mod tests {
         let store = Arc::new(MemoryPinStore::new());
         let verifier =
             PinningLoopbackVerifier::new(account(), "localhost".to_owned(), 993, store.clone());
-        let fp = Sha256Fingerprint([3u8; 32]);
-        let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
-        assert!(verifier.verify_peer(loopback, fp).is_ok());
+        assert!(handshake(&verifier, "localhost", 3).is_ok());
         store.clear(account()).expect("clear");
-        let fp_new = Sha256Fingerprint([4u8; 32]);
-        assert!(verifier.verify_peer(loopback, fp_new).is_ok());
+        assert!(handshake(&verifier, "localhost", 4).is_ok());
     }
 
     #[test]

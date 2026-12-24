@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Ferripost — the native macOS mail client (GPUI composition root, Wave 4D).
+//! Ferripost — the native macOS mail client (GPUI composition root).
 //!
 //! Boot order is security-relevant: the hybrid post-quantum TLS provider
 //! (`X25519MLKEM768`) is installed FIRST, before any network or service
@@ -8,7 +8,7 @@
 //! and only then does the first window open — wrapped in
 //! `views::AppLockGate`, which truly unmounts the shell while locked.
 //!
-//! Review 4 fixes (P0-1, P1-12, P2 #21): the `SystemLockMonitor` and the
+//! The `SystemLockMonitor` and the
 //! shared Tokio runtime live in a [`ProcessLifetime`] GPUI global for the
 //! ENTIRE process lifetime (not dropped when `Application::run`'s `FnOnce`
 //! returns); a `SensitiveResourceGuard` registered at boot publishes
@@ -43,9 +43,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Instant;
 
-use ferripost_core::{
-    AppError, AppEvent, Language, ORG_CONFIG, Pool, SecurityService, record_pool,
-};
+use ferripost_core::{AppError, AppEvent, Language, ORG_CONFIG, Pool, record_pool};
 use ferripost_security::AppLockManager;
 use gpui::{
     App, AppContext, Application, Bounds, Global, TitlebarOptions, WindowBounds, WindowOptions,
@@ -62,7 +60,7 @@ use views::{AppLockEvent, AppLockGate, UnlockFailure};
 actions!(ferripost, [Quit]);
 
 /// Process-lifetime ownership of the system lock monitor and the shared
-/// Tokio runtime (P0-1/P2 #21). Stored as a GPUI global inside
+/// Tokio runtime. Stored as a GPUI global inside
 /// `Application::run` so both live until the process exits — the old code
 /// bound the monitor to a closure-local that was dropped the moment the
 /// `FnOnce` returned, so sleep/screen-lock never reached the app.
@@ -125,7 +123,7 @@ fn main() {
     Application::new()
         .with_assets(chrome::turned_text::TurnedText)
         .run(move |cx: &mut App| {
-            // P0-1/P2 #21: own the lock monitor AND the Tokio runtime for the
+            // Own the lock monitor AND the Tokio runtime for the
             // entire process lifetime via a GPUI global. The monitor locks the
             // manager the moment the OS reports sleep or a screen lock; the
             // SensitiveResourceGuard registered at boot publishes
@@ -241,7 +239,7 @@ fn main() {
                     gate
                 });
                 // Drive the real AppLockManager from the gate's unlock events.
-                // P1-12: Touch ID runs on the background executor — the OS prompt
+                // Touch ID runs on the background executor — the OS prompt
                 // can wait up to 60 s and must NEVER block the GPUI main thread
                 // (or lock_now/configure from other threads).
                 // Subscribed BEFORE the lock-event reconcile below, so a

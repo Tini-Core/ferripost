@@ -7,8 +7,6 @@
 //! loopback HTTP, respect local-only mode and set explicit timeouts. Keep API
 //! keys in [`zeroize::Zeroizing`] and out of Debug output.
 
-use ferripost_core::{AccountId, MessageId, ServiceFuture};
-
 pub mod apple_fm;
 pub mod budget;
 pub mod chat;
@@ -29,21 +27,3 @@ pub mod task_scan;
 pub mod tasks;
 pub mod triage;
 pub mod untrusted;
-
-pub trait AiProvider: Send + Sync {
-    fn complete(&self, prompt: String) -> ServiceFuture<'_, String>;
-}
-pub trait LocalResourceGate: Send + Sync {
-    /// Dropping the returned permit releases capacity, including on cancellation.
-    fn acquire(&self) -> ServiceFuture<'_, Box<dyn ResourcePermit>>;
-}
-pub trait ResourcePermit: Send {}
-pub trait AppleFmClient: AiProvider {
-    fn available(&self) -> ServiceFuture<'_, bool>;
-}
-pub trait ChatService: Send + Sync {
-    fn ask(&self, account: AccountId, prompt: String) -> ServiceFuture<'_, String>;
-}
-pub trait RulesService: Send + Sync {
-    fn apply(&self, message: MessageId) -> ServiceFuture<'_, ()>;
-}

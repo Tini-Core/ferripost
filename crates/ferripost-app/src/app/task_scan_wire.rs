@@ -3,6 +3,7 @@
 use ferripost_ai::task_scan;
 use ferripost_core::AppEvent;
 use ferripost_core::i18n::StringKey;
+use ferripost_core::now_ms;
 use ferripost_db::repos;
 use gpui::Context;
 use tokio_util::sync::CancellationToken;
@@ -13,10 +14,6 @@ use crate::shell::Shell;
 /// More would be a second inbox. The next ones follow as these are decided.
 const SHOWN: usize = 50;
 const YEAR_MS: i64 = 365 * 24 * 3_600_000;
-
-fn now_ms() -> i64 {
-    chrono::Local::now().timestamp_millis()
-}
 
 impl Shell {
     pub(super) fn connect_task_scan(&mut self, cx: &mut Context<Self>) {

@@ -1,5 +1,5 @@
 //! Outgoing envelope protection: typed To/Cc/Bcc roles, one resolution, one
-//! immutable wire result (review findings 02 and P2 #2).
+//! immutable wire result.
 //!
 //! The flow is strictly: strip any `Bcc:` header → resolve sender and
 //! recipient key material exactly once into a [`ResolvedOutgoingPlan`] →

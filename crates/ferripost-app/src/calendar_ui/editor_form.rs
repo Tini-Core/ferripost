@@ -5,8 +5,7 @@ use chrono::NaiveDate;
 use ferripost_core::i18n::StringKey;
 
 use crate::calendar_ui::rrule::{
-    AlarmChoice, MAX_INTERVAL, NO_RECURRENCE, RecurrenceEnd, RecurrenceFreq, RecurrenceSpec,
-    WEEKDAYS,
+    AlarmChoice, NO_RECURRENCE, RecurrenceEnd, RecurrenceFreq, RecurrenceSpec, WEEKDAYS,
 };
 use crate::calendar_ui::types::{EventForm, EventSuggestionView, Transparency};
 
@@ -133,9 +132,6 @@ pub fn with_all_day(form: &EventForm, all_day: bool) -> EventForm {
     }
     next
 }
-
-/// The maximum recurrence interval (re-exported for the editor UI).
-pub const MAX_REC_INTERVAL: u32 = MAX_INTERVAL;
 
 const EPOCH: NaiveDate = match NaiveDate::from_ymd_opt(1970, 1, 1) {
     Some(d) => d,

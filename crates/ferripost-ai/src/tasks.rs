@@ -283,8 +283,8 @@ pub fn resolve_task(
         Err(reason) => return Ok(Err(reason)),
     };
     let client: Arc<dyn ChatComplete> = match profile.api_style {
-        ApiStyle::Chat => Arc::new(registry.chat_client(&profile.id, &model)?),
-        ApiStyle::Responses => Arc::new(registry.responses_client(&profile.id, &model)?),
+        ApiStyle::Chat => Arc::new(registry.chat_client(&profile.id)?),
+        ApiStyle::Responses => Arc::new(registry.responses_client(&profile.id)?),
     };
     let client = match local_gate(&profile) {
         Some(gate) => Arc::new(GatedChat {
@@ -364,11 +364,11 @@ pub async fn choose_missing_local_models(
         };
         let models = match profile.api_style {
             ApiStyle::Chat => {
-                let client = registry.chat_client(&profile.id, "")?;
+                let client = registry.chat_client(&profile.id)?;
                 client.list_models(cancel).await
             }
             ApiStyle::Responses => {
-                let client = registry.responses_client(&profile.id, "")?;
+                let client = registry.responses_client(&profile.id)?;
                 client.list_models(cancel).await
             }
         };

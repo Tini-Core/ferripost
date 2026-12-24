@@ -15,8 +15,7 @@ use gpui::{AnyElement, Context, FocusHandle, SharedString, Window, div, prelude:
 use crate::chrome::pane_frame::{COLLAPSE_WIDTH, HANDLE_WIDTH, pane_collapse_button};
 use crate::chrome::sidebar::tooltip_for;
 use crate::chrome::{
-    PaneId, PaneInput, PaneSide, SIDEBAR_COLLAPSED, SIDEBAR_OPEN, layout_panes, pane_resize_handle,
-    pane_strip,
+    PaneId, PaneSide, SIDEBAR_COLLAPSED, SIDEBAR_OPEN, layout_panes, pane_resize_handle, pane_strip,
 };
 use crate::composer::ComposerEnv;
 use crate::keyboard::Overlay;
@@ -100,54 +99,17 @@ pub(crate) fn render_panes(
     // Reconcile the shell's agenda entity into the rail's interior slot
     // (a no-op unless app/calendar.rs's loader replaced the entity).
     shell.sync_rail_agenda(cx);
-    let (
-        view,
-        sidebar_open,
-        list_open,
-        list_width,
-        rail_open,
-        rail_width,
-        theme,
-        pinned,
-        list_focus,
-        rail_focus,
-    ) = {
-        let state = shell.state.read(cx);
-        (
-            state.view,
-            state.sidebar_open,
-            state.list_open,
-            state.list_width,
-            state.rail_open(),
-            state.rail_width,
-            state.theme,
-            state.pinned_panes.clone(),
-            shell.list_handle_focus.clone(),
-            shell.rail_handle_focus.clone(),
-        )
-    };
+    let state = shell.state.read(cx);
+    let (view, sidebar_open, theme) = (state.view, state.sidebar_open, state.theme);
+    let list_focus = shell.list_handle_focus.clone();
+    let rail_focus = shell.rail_handle_focus.clone();
     let sidebar_width = if sidebar_open {
         SIDEBAR_OPEN
     } else {
         SIDEBAR_COLLAPSED
     };
     let available = f32::from(window.viewport_size().width) - sidebar_width;
-    let layout = layout_panes(
-        &[
-            PaneInput {
-                id: PaneId::List,
-                open: list_open,
-                width: list_width,
-            },
-            PaneInput {
-                id: PaneId::Rail,
-                open: rail_open,
-                width: rail_width,
-            },
-        ],
-        available,
-        &pinned,
-    );
+    let layout = layout_panes(&state.panes.inputs(view), available, state.panes.pinned());
 
     if view == ShellView::Inbox {
         let list_used = if layout.list.visible {

@@ -316,32 +316,6 @@ impl DbHandle {
         transact(&mut self.writer(), f)
     }
 
-    /// Canonical async-to-sync SQLite read bridge: runs `f` on Tokio's
-    /// blocking pool so async tasks never block reactor threads or spawn
-    /// nested runtimes.
-    pub async fn read_async<T, F>(self: &Arc<Self>, f: F) -> Result<T>
-    where
-        T: Send + 'static,
-        F: FnOnce(&Connection) -> Result<T> + Send + 'static,
-    {
-        let db = Arc::clone(self);
-        tokio::task::spawn_blocking(move || db.read(f))
-            .await
-            .map_err(|_| DbError::TaskJoin)?
-    }
-
-    /// Canonical async-to-sync SQLite transactional write bridge.
-    pub async fn write_async<T, F>(self: &Arc<Self>, f: F) -> Result<T>
-    where
-        T: Send + 'static,
-        F: FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
-    {
-        let db = Arc::clone(self);
-        tokio::task::spawn_blocking(move || db.write(f))
-            .await
-            .map_err(|_| DbError::TaskJoin)?
-    }
-
     /// Async read bridge preserving a domain error type `E`.
     pub async fn read_with<T, E, F>(self: &Arc<Self>, f: F) -> std::result::Result<T, E>
     where

@@ -1,6 +1,7 @@
 //! Structured email signature configuration, JSON serialization, plaintext
 //! rendering, and HTML rendering.
 
+use crate::escape_html;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -289,13 +290,6 @@ pub fn encode_data_uri(mime: &str, bytes: &[u8]) -> String {
 fn is_valid_hex_color(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 7 && b[0] == b'#' && b[1..].iter().all(|c| c.is_ascii_hexdigit())
-}
-
-fn escape_html(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

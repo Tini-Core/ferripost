@@ -1,4 +1,4 @@
-//! OAuth2 PKCE + loopback callback server (Review 3 P1-3 hardening).
+//! OAuth2 PKCE + loopback callback server.
 //!
 //! Hardening:
 //! - Mandatory `expected_state` on [`LoopbackCallbackServer::bind`]: BOTH code
@@ -14,6 +14,8 @@
 //! - Refresh tokens and client secrets stay in [`Zeroizing<String>`] across
 //!   the transport boundary; `Debug` is redacted.
 
+use ferripost_core::i18n::{StringKey, t};
+use ferripost_core::{Language, escape_html};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -27,7 +29,6 @@ use ferripost_db::vault::SecretVault;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 /// Both flows give up after 5 minutes without an OAuth callback.
@@ -196,23 +197,29 @@ pub struct AuthCodeResponse {
     pub params: HashMap<String, String>,
 }
 
-/// Escape a string for safe inclusion in HTML body text.
-fn html_escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
+/// The page the browser shows after a failed sign-in, in both languages
+/// because the server does not know which one the app uses.
+fn failure_page(status: &str, detail: Option<&str>) -> String {
+    let failed = |lang| t(lang, StringKey::OauthPageFailed);
+    let body = format!(
+        "<html><body style=\"font-family:sans-serif;padding:2rem\"><h3>{}</h3><h3>{}</h3>{}</body></html>",
+        failed(Language::En),
+        failed(Language::De),
+        escape_html(detail.unwrap_or_default())
+    );
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
 }
 
-/// Abortable loopback HTTP server for the OAuth redirect.
+/// Loopback HTTP server for the OAuth redirect. Dropping the wait closes it.
 ///
 /// `expected_state` is MANDATORY (never `Option`): every callback — both
 /// authorization codes and error responses — MUST carry the exact matching
 /// `state` parameter or be rejected with HTTP 400 without ending the wait.
 pub struct LoopbackCallbackServer {
     listener: TcpListener,
-    cancel: CancellationToken,
     expected_state: String,
 }
 
@@ -240,16 +247,10 @@ impl LoopbackCallbackServer {
         Ok((
             Self {
                 listener,
-                cancel: CancellationToken::new(),
                 expected_state,
             },
             redirect_uri,
         ))
-    }
-
-    /// The cancellation token for aborting the wait.
-    pub fn cancellation_token(&self) -> CancellationToken {
-        self.cancel.clone()
     }
 
     /// Wait for the OAuth callback. Callbacks with wrong/missing `state` (on
@@ -257,24 +258,16 @@ impl LoopbackCallbackServer {
     pub async fn wait_for_code(self, callback_path: &str) -> Result<AuthCodeResponse, AppError> {
         let accept = async {
             loop {
-                tokio::select! {
-                    _ = self.cancel.cancelled() => return Err(AppError::Cancelled),
-                    accepted = self.listener.accept() => {
-                        match accepted {
-                            Ok((mut stream, _)) => {
-                                let result = tokio::time::timeout(
-                                    CALLBACK_READ_TIMEOUT,
-                                    handle_callback(&mut stream, callback_path, &self.expected_state),
-                                ).await;
-                                match result {
-                                    Ok(Some(response)) => return Ok(response),
-                                    Ok(None) => continue,
-                                    Err(_) => continue,
-                                }
-                            }
-                            Err(_) => return Err(AppError::Unavailable),
-                        }
-                    }
+                let (mut stream, _) = self
+                    .listener
+                    .accept()
+                    .await
+                    .map_err(|_| AppError::Unavailable)?;
+                let answer = handle_callback(&mut stream, callback_path, &self.expected_state);
+                if let Ok(Some(response)) =
+                    tokio::time::timeout(CALLBACK_READ_TIMEOUT, answer).await
+                {
+                    return Ok(response);
                 }
             }
         };
@@ -359,36 +352,18 @@ async fn handle_callback(
     // Mandatory state validation on ALL callbacks (both code and error):
     // mismatched/missing state returns HTTP 400 and never consumes/aborts wait.
     if state.as_deref() != Some(expected_state) {
-        let body = format!(
-            "<html><body><h3>Anmeldung fehlgeschlagen.</h3>{}</body></html>",
-            html_escape("Ungültiger State-Parameter.")
-        );
-        let response = format!(
-            "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
+        let response = failure_page("400 Bad Request", None);
         let _ = stream.write_all(response.as_bytes()).await;
         return None;
     }
 
-    if code.is_some() {
-        let response =
-            "HTTP/1.1 302 Found\r\nLocation: /\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        let _ = stream.write_all(response.as_bytes()).await;
+    let response = if code.is_some() {
+        "HTTP/1.1 302 Found\r\nLocation: /\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            .to_owned()
     } else {
-        let safe_error = html_escape(error.as_deref().unwrap_or("unbekannt"));
-        let body = format!(
-            "<html><body style=\"font-family:sans-serif;padding:2rem\"><h3>Anmeldung fehlgeschlagen.</h3>{}</body></html>",
-            safe_error
-        );
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        let _ = stream.write_all(response.as_bytes()).await;
-    }
+        failure_page("200 OK", error.as_deref())
+    };
+    let _ = stream.write_all(response.as_bytes()).await;
 
     Some(AuthCodeResponse {
         code,

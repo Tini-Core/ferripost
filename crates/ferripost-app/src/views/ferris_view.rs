@@ -15,8 +15,8 @@ use gpui::{AppContext as _, Context, Entity, FocusHandle, ScrollHandle, actions}
 use crate::composer::{ComposerEnv, DictationStrip};
 
 use super::ferris_state::{
-    FerrisAskState, FerrisHistoryTurn, FerrisMessage, FerrisPhase, FerrisReadiness, FerrisRole,
-    FerrisSource, FerrisStore, Mailbox, SemanticHit, ferris_ask_state,
+    FerrisAskState, FerrisHistoryTurn, FerrisMessage, FerrisPhase, FerrisReadiness, FerrisSource,
+    FerrisStore, Mailbox, SemanticHit, ferris_ask_state,
 };
 
 mod render;
@@ -80,7 +80,6 @@ pub struct FerrisView {
     active_entry: usize,
     caret_visible: bool,
     /// Wall clock, pushed by the host (drives timestamps and time labels).
-    now_ms: i64,
     dictation: Entity<DictationStrip>,
     /// Vertical scroll of the answer/hit body.
     pub(crate) scroll: ScrollHandle,
@@ -111,7 +110,6 @@ impl FerrisView {
             index_status: None,
             active_entry: 0,
             caret_visible: true,
-            now_ms: 0,
             dictation: cx.new(|cx| DictationStrip::new(env, cx)),
             scroll: ScrollHandle::new(),
         }
@@ -143,22 +141,8 @@ impl FerrisView {
         self.active_entry
     }
 
-    /// Wall clock for timestamps and time labels (host pushes it).
-    pub fn set_now_ms(&mut self, now_ms: i64, cx: &mut Context<Self>) {
-        self.now_ms = now_ms;
-        cx.notify();
-    }
-
-    fn now(&self) -> chrono::DateTime<chrono::Local> {
-        use chrono::TimeZone;
-        chrono::Local
-            .timestamp_millis_opt(self.now_ms)
-            .single()
-            .unwrap_or_else(chrono::Local::now)
-    }
-
     fn row_time(&self, ts_ms: Option<i64>) -> String {
-        i18n::format_row_time(self.env.language, ts_ms, self.now())
+        i18n::format_row_time(self.env.language, ts_ms, chrono::Local::now())
     }
 
     /// Replaces the query text (host IME wiring calls this).
@@ -233,7 +217,7 @@ impl FerrisView {
             .take(MAX_QUERY_CHARS)
             .collect();
         let hits = self.visible_hits().to_vec();
-        let now_ms = self.now_ms;
+        let now_ms = chrono::Local::now().timestamp_millis();
         if let Some(history) = self.store.begin_ask(&question, hits, now_ms) {
             self.active_entry = 0;
             self.scroll.set_offset(Default::default());
@@ -299,20 +283,6 @@ impl FerrisView {
     pub fn set_saved(&mut self, id: i64, cx: &mut Context<Self>) {
         self.store.set_saved(id);
         cx.notify();
-    }
-
-    /// `[n]` citation click on the newest answer: jump to the cited thread.
-    pub fn jump_to_citation(&mut self, n: u32, cx: &mut Context<Self>) {
-        let sources = self
-            .store
-            .messages()
-            .iter()
-            .rev()
-            .find(|m| m.role == FerrisRole::Assistant)
-            .map(|m| m.sources.clone());
-        if let Some(sources) = sources {
-            self.jump_to_source(&sources, n, cx);
-        }
     }
 
     /// Citation/source click target mapping: index → cited thread/message.

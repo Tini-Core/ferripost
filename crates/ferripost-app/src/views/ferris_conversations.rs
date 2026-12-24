@@ -62,7 +62,6 @@ pub struct FerrisConversationsPane {
     open_id: Option<i64>,
     /// Row awaiting delete confirmation (two-step, never instant).
     pending_delete: Option<i64>,
-    now_ms: i64,
     /// Vertical scroll of the conversation list.
     scroll: ScrollHandle,
 }
@@ -82,7 +81,6 @@ impl FerrisConversationsPane {
             selected_id: None,
             open_id: None,
             pending_delete: None,
-            now_ms: 0,
             scroll: ScrollHandle::new(),
         }
     }
@@ -98,11 +96,6 @@ impl FerrisConversationsPane {
     }
     pub fn pending_delete(&self) -> Option<i64> {
         self.pending_delete
-    }
-
-    pub fn set_now_ms(&mut self, now_ms: i64, cx: &mut Context<Self>) {
-        self.now_ms = now_ms;
-        cx.notify();
     }
 
     /// Replaces the conversation list (host pushes query results).
@@ -193,12 +186,7 @@ impl FerrisConversationsPane {
     }
 
     fn row_time(&self, ts_ms: i64) -> String {
-        use chrono::TimeZone;
-        let now = chrono::Local
-            .timestamp_millis_opt(self.now_ms)
-            .single()
-            .unwrap_or_else(chrono::Local::now);
-        i18n::format_row_time(self.env.language, Some(ts_ms), now)
+        i18n::format_row_time(self.env.language, Some(ts_ms), chrono::Local::now())
     }
 }
 

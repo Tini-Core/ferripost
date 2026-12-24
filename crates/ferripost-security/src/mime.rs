@@ -298,7 +298,7 @@ pub fn parse_root_mime_structure(wire: &[u8]) -> Option<RootSignedStructure<'_>>
 
 /// Returns the message with every `Bcc:` header field removed, preserving
 /// all other bytes exactly. Bcc recipients must never reach signed or
-/// encrypted wire bytes (review finding 02); the protection path strips
+/// encrypted wire bytes; the protection path strips
 /// defensively and refuses messages whose header block does not parse.
 ///
 /// Returns `None` when the header block cannot be parsed completely —
@@ -567,7 +567,7 @@ mod tests {
         assert!(parse_autocrypt_header("addr=a@b.c; keydata=AA==; _foo=bar").is_some());
     }
 
-    // ----- P1 #20: canonical root parser -----
+    // ----- Canonical root parser -----
 
     #[test]
     fn root_structure_enforces_exact_two_part_shape() {

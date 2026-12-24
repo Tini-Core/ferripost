@@ -8,6 +8,7 @@
 
 use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
+use ferripost_core::i18n::StringKey;
 use gpui::{Context, FocusHandle, Window, actions, div, hsla, prelude::*, px, rgb};
 
 use super::ComposerEnv;
@@ -90,7 +91,6 @@ pub struct FromAccountPicker {
     selected: Option<i64>,
     manually_selected: bool,
     open: bool,
-    autopilot_note: bool,
     /// Keyboard-active entry while the menu is open (arrow navigation).
     active_index: usize,
 }
@@ -104,7 +104,6 @@ impl FromAccountPicker {
             selected: None,
             manually_selected: false,
             open: false,
-            autopilot_note: false,
             active_index: 0,
         }
     }
@@ -131,10 +130,6 @@ impl FromAccountPicker {
         self.open
     }
 
-    pub fn autopilot_note_visible(&self) -> bool {
-        self.autopilot_note
-    }
-
     /// The keyboard-active entry while the menu is open.
     pub fn active_index(&self) -> usize {
         self.active_index
@@ -152,12 +147,11 @@ impl FromAccountPicker {
         self.selected_account().map(|a| a.id)
     }
 
-    /// A manual choice wins and suppresses the autopilot note.
+    /// A manual choice wins.
     pub fn select(&mut self, account_id: i64, cx: &mut Context<Self>) {
         if self.accounts.iter().any(|a| a.id == account_id) {
             self.selected = Some(account_id);
             self.manually_selected = true;
-            self.autopilot_note = false;
         }
         self.open = false;
         cx.notify();
@@ -265,7 +259,6 @@ impl FromAccountPicker {
             return false;
         };
         self.selected = Some(plan.account_id);
-        self.autopilot_note = plan.show_note;
         cx.notify();
         plan.show_note
     }
@@ -273,13 +266,6 @@ impl FromAccountPicker {
     /// Lets the history choose again, for the next mail.
     pub fn forget_manual_choice(&mut self) {
         self.manually_selected = false;
-        self.autopilot_note = false;
-    }
-
-    /// Hides the autopilot note (after ~4 s in the live app).
-    pub fn clear_autopilot_note(&mut self, cx: &mut Context<Self>) {
-        self.autopilot_note = false;
-        cx.notify();
     }
 }
 
@@ -297,7 +283,7 @@ impl gpui::Render for FromAccountPicker {
         let label = selected
             .as_ref()
             .map(|a| format!("{} · {}", a.name, a.email))
-            .unwrap_or_else(|| self.env.label("Kein Konto", "No account").to_owned());
+            .unwrap_or_else(|| self.env.t(StringKey::MailboxFilterNone).to_owned());
         div()
             .debug_selector(|| "from-picker".into())
             .track_focus(&self.focus)
@@ -503,7 +489,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn from_picker_renders_and_autopilot_notes_in_both_themes(cx: &mut TestAppContext) {
+    fn from_picker_renders_and_autopilot_switches_in_both_themes(cx: &mut TestAppContext) {
         for theme in [Theme::Ferripost, Theme::Paper] {
             let env = ComposerEnv::new(theme, Mode::Light, Language::De);
             let (view, cx) =
@@ -514,20 +500,18 @@ mod tests {
                 assert_eq!(picker.selected_id(), Some(1));
             });
 
-            // The autopilot switches to the history account and shows the note.
+            // The autopilot switches to the history account and says so.
             view.update(cx, |picker, cx| {
                 assert!(picker.apply_autopilot(Some(2), cx));
             });
             cx.run_until_parked();
             view.read_with(cx, |picker, _| {
                 assert_eq!(picker.selected_id(), Some(2));
-                assert!(picker.autopilot_note_visible());
                 assert!(!picker.manually_selected);
             });
 
-            // A manual choice wins and suppresses the note.
+            // A manual choice wins.
             view.update(cx, |picker, cx| {
-                picker.clear_autopilot_note(cx);
                 picker.toggle_open(cx);
             });
             cx.run_until_parked();
@@ -539,7 +523,6 @@ mod tests {
             cx.run_until_parked();
             view.read_with(cx, |picker, _| {
                 assert_eq!(picker.selected_id(), Some(1));
-                assert!(!picker.autopilot_note_visible());
                 assert!(!picker.is_open());
             });
         }

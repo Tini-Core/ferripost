@@ -1,6 +1,6 @@
-//! The Network stage's IMAP side: folder discovery (P1-1), op-queue drain
-//! (P1-2), body backfill (P1-3), loopback TLS greeting probe (P1-9), and a
-//! supervised loop that never dies on a transient error (P1-14).
+//! The Network stage's IMAP side: folder discovery, op-queue drain,
+//! body backfill, loopback TLS greeting probe, and a
+//! supervised loop that never dies on a transient error.
 //!
 //! Sync up to four accounts concurrently on the local Tokio runtime.
 //! Each account has its own connection and serializes its folder operations.
@@ -57,7 +57,7 @@ fn oauth_access(
 
 /// Resolves one account's wire IMAP configuration. For loopback hosts
 /// (Proton Bridge) the TLS mode comes from the greeting probe cache
-/// (P1-9) — the port alone cannot distinguish STARTTLS from implicit TLS
+/// — the port alone cannot distinguish STARTTLS from implicit TLS
 /// on 1143/1025. Non-loopback keeps the port heuristic (993 → implicit,
 /// 143 → STARTTLS). The TOFU pin store pairs with the account id in one
 /// [`LoopbackPinning`] so the invalid combination is unrepresentable.
@@ -113,7 +113,7 @@ pub fn resolve_imap_config(
 
 /// Builds one account's SMTP configuration: implicit TLS on port 465,
 /// STARTTLS elsewhere (loopback hosts use the greeting-probe result passed
-/// by the caller, P1-9), vault credentials, loopback pin verifier for
+/// by the caller), vault credentials, loopback pin verifier for
 /// bridges.
 pub fn build_smtp_config(
     services: &LiveAppServices,

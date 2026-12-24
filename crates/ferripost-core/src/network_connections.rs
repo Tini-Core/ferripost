@@ -3,6 +3,8 @@
 //! Pure projection of every outbound host Ferripost can contact, its scope
 //! (`Local` vs `External`), and its live status under `localOnly` / settings.
 
+use crate::KeyLookup;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionKind {
     Mail,
@@ -81,7 +83,7 @@ pub struct NetworkConnectionsInput {
     pub update_url: Option<String>,
     pub embeddings_cached: bool,
     pub speech_cached: bool,
-    pub pgp_key_lookup: String,
+    pub pgp_key_lookup: KeyLookup,
     pub pgp_keyserver: String,
     pub mail_accounts: Vec<MailConnectionInput>,
     pub calendar_accounts: Vec<CalendarConnectionInput>,
@@ -204,13 +206,12 @@ pub fn build_network_connections(input: &NetworkConnectionsInput) -> Vec<Network
     }
 
     // PGP key lookup
-    let pgp_status = match input.pgp_key_lookup.as_str() {
-        "off" => ConnectionStatus::Off,
+    let pgp_status = match input.pgp_key_lookup {
+        KeyLookup::Off => ConnectionStatus::Off,
         _ if input.local_only => ConnectionStatus::Blocked,
-        "wkd" => ConnectionStatus::OnDemand,
         _ => ConnectionStatus::OnDemand,
     };
-    let pgp_host = if input.pgp_key_lookup == "wkd" {
+    let pgp_host = if input.pgp_key_lookup == KeyLookup::Wkd {
         "WKD".into()
     } else {
         url_host(&input.pgp_keyserver).unwrap_or_else(|| "keys.openpgp.org".into())
@@ -252,7 +253,7 @@ mod tests {
             local_only: true,
             ai_enabled: true,
             auto_update: true,
-            pgp_key_lookup: "wkd+keyserver".into(),
+            pgp_key_lookup: KeyLookup::WkdAndKeyserver,
             pgp_keyserver: "https://keys.openpgp.org".into(),
             ai_profiles: vec![
                 AiConnectionInput {
