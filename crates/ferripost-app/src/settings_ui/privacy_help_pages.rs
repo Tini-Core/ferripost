@@ -330,7 +330,8 @@ pub fn render_privacy(
                 p,
                 "connections",
                 s.focused_setting == "connections",
-                super::network_diag::render_network_connections_table(view, p).into_any_element(),
+                super::network_connections::render_network_connections_table(view, p)
+                    .into_any_element(),
             )
             .into_any_element(),
         );
@@ -432,7 +433,7 @@ pub fn render_help(
                 p,
                 "diagnostics",
                 s.focused_setting == "diagnostics",
-                super::network_diag::render_diagnostics_panel(view, p, cx).into_any_element(),
+                super::diagnostics_panel::render(view, p, cx).into_any_element(),
             )
             .into_any_element(),
         );

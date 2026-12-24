@@ -78,7 +78,13 @@ impl Shell {
             let search = |vector: Option<Vec<f32>>| {
                 let (engine, db, query) = (engine.clone(), db.clone(), query.clone());
                 let signal = stop.signal();
+                let kind = if vector.is_some() {
+                    "search.meaning"
+                } else {
+                    "search.words"
+                };
                 executor.spawn(async move {
+                    let _span = ferripost_core::span(kind);
                     let hits = engine.search_until(&query, vector.as_deref(), &signal)?;
                     db.read(|conn| Ok(describe_hits(conn, &query.text, &hits)?))
                         .map_err(|_| AppError::Unavailable)

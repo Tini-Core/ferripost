@@ -219,6 +219,7 @@ pub(super) async fn sync_account_now(
     account_id: i64,
 ) -> Result<(), AppError> {
     let _running = services.calendar_sync.running.lock().await;
+    let _work = ferripost_core::work("calendar.sync");
     let account = stored_account(services, account_id)?;
     // Without a password there is nothing to try.
     let Some(password) = sign_in_password(services, account_id) else {

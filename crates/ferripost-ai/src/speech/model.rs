@@ -137,7 +137,10 @@ impl<E: std::fmt::Display> From<E> for ModelError {
 fn run(files: &SpeechFiles, loaded: &mut Option<Loaded>, job: &Job) -> Result<String, ModelError> {
     let model = match loaded {
         Some(model) => model,
-        None => loaded.insert(Loaded::open(files)?),
+        None => {
+            let _span = ferripost_core::span("dictation.load");
+            loaded.insert(Loaded::open(files)?)
+        }
     };
     let mut words = Vec::new();
     for piece in pauses::split(&job.samples) {

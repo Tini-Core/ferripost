@@ -17,6 +17,13 @@ The [report dialog](../crates/ferripost-app/src/views/report_problem.rs) lets yo
 
 ## Developer checks
 
-The [metrics module](../crates/ferripost-core/src/diagnostics/metrics.rs) lists accepted timing and counter names. Use fixed metric names and numeric observations. Keep account identifiers, query text and message content out of metric labels. The [histogram implementation](../crates/ferripost-core/src/diagnostics/histogram.rs) groups samples into millisecond buckets for percentile summaries.
+Settings › Help shows the measurements in expert mode, and exports them as a ZIP archive. They stay in the `diagnostics` folder in the app's data folder.
+
+- The [measurement store](../crates/ferripost-core/src/diagnostics/performance.rs) takes the times. Wrap work in `span("fixed.name")`, or in `work("fixed.name")` when it runs in the background and could slow down clicks.
+- The [database](../crates/ferripost-db/src/lib.rs) reports every statement. [Timings](../crates/ferripost-core/src/diagnostics/timings.rs) removes the values before it keeps the text.
+- The [budgets](../crates/ferripost-core/src/diagnostics/budgets.rs) compare launches and clicks with their limits. They are always measured. Everything else follows the "Measure" switch.
+- The [monitor](../crates/ferripost-app/src/app/performance.rs) notes the load every five seconds and stores the last five sessions.
+
+Use fixed names from the code and numbers only. Keep account identifiers, folder names, query values and message content out of them.
 
 Run `cargo test --locked -p ferripost-core diagnostics` after changing redaction or metric behavior. Include both a synthetic example of sensitive data and an example of useful diagnostic text that should survive.

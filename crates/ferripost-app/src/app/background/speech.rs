@@ -58,7 +58,10 @@ impl Speech {
         wav: &[u8],
         cancel: &CancellationToken,
     ) -> Result<String, DictationProblem> {
-        let words = dictation::write_down(&self.model, wav, cancel).await;
+        let words = {
+            let _span = ferripost_core::span("dictation.write");
+            dictation::write_down(&self.model, wav, cancel).await
+        };
         let failed = matches!(words, Err(DictationProblem::Failed(_)));
         if !cancel.is_cancelled() {
             self.broken.store(failed, Ordering::Relaxed);

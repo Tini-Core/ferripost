@@ -1,5 +1,5 @@
 //! Hydration of live Settings panels from SQLite, vault/keystores, AI
-//! registry, CalDAV/CardDAV repos, and diagnostics snapshot.
+//! registry and CalDAV/CardDAV repos.
 
 use std::time::SystemTime;
 
@@ -27,13 +27,11 @@ use crate::settings_ui::{
 };
 use crate::shell::Shell;
 
-use super::diagnostics;
-
 impl Shell {
     /// Refreshes all live Settings panels (signatures, writing styles, AI
     /// profiles & task models, mail rules, CalDAV/CardDAV cards, VTODO lists,
     /// invitations prefs, PGP/S/MIME keys, AppLock capabilities, Network
-    /// connections, Diagnostics snapshot).
+    /// connections).
     pub(crate) fn hydrate_settings_panels(&mut self, cx: &mut Context<Self>) {
         let db = self.services.db().clone();
         let accounts = self.accounts.clone();
@@ -305,8 +303,6 @@ impl Shell {
             })
             .collect();
 
-        // NetworkConnections + DiagnosticsSnapshot
-        let mut diag_snap = diagnostics::collect_snapshot(&db);
         let st = self.settings.read(cx);
         let net_input = NetworkConnectionsInput {
             local_only: st.state.local_only,
@@ -368,7 +364,7 @@ impl Shell {
                 })
                 .collect(),
         };
-        diag_snap.network = build_network_connections(&net_input);
+        let network = build_network_connections(&net_input);
 
         let ai_enabled = db
             .read(|conn| repos::get_setting(conn, "ai.enabled"))
@@ -424,7 +420,7 @@ impl Shell {
             v.own_pgp_keys = own_pgp_keys;
             v.peer_pgp_keys = peer_pgp_keys;
             v.smime_certs = smime_certs;
-            v.diagnostics = diag_snap;
+            v.network = network;
             v.state.error_count = error_count;
             v.state.guest_updates = guest_updates;
             // Not over something that is being typed.

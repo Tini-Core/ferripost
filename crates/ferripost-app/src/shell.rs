@@ -232,6 +232,7 @@ pub struct Shell {
     scheduler: Arc<StartupBackgroundScheduler>,
     pub(crate) accounts: Vec<AccountRecord>,
     pub(crate) mailbox: crate::app::mailbox::Mailbox,
+    pub(crate) paint_watch: crate::app::performance::PaintWatch,
     pub(crate) reading: crate::app::open_thread::Reading,
     pub(crate) calendar: crate::app::calendar::CalendarDesk,
     pub(crate) assistant: crate::app::ai_health::Assistant,
@@ -374,6 +375,7 @@ impl Shell {
             scheduler,
             accounts,
             mailbox: Default::default(),
+            paint_watch: Default::default(),
             reading: Default::default(),
             calendar: crate::app::calendar::CalendarDesk::new(
                 calendars.clone(),
@@ -528,6 +530,7 @@ impl Shell {
             });
         }
         shell.connect_mailbox(cx);
+        shell.connect_diagnostics(cx);
         // An archive or delete still counts when the app quits right after it.
         cx.on_app_quit(|shell, cx| {
             shell.commit_removal(cx);
@@ -1216,5 +1219,6 @@ impl gpui::Render for Shell {
             .when(!onboarding, |el| el.child(self.top_bar.clone()))
             .child(body)
             .children(crate::app::shell_panes::render_overlays(self, cx, palette))
+            .children(self.paint_watch.marker())
     }
 }
