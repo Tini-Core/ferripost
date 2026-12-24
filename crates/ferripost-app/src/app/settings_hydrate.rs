@@ -408,6 +408,7 @@ impl Shell {
                 .iter()
                 .any(|profile| profile.builtin && profile.has_key);
             v.rules = rules;
+            v.calendar_templates = accounts.iter().map(super::caldav::template_of).collect();
             v.cal_account_cards = cal_cards;
             v.vtodo_calendars = vtodo_cals;
             v.tasks_sync_calendar = tasks_sync_cal;

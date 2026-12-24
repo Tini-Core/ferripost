@@ -17,7 +17,7 @@ pub mod general_page;
 mod helpers;
 mod invitations;
 pub(crate) use accounts_page::{grouped, short_time};
-pub(crate) use caldav::{CalDavInput, CalDavRequest};
+pub(crate) use caldav::{CalDavInput, CalDavRequest, CalendarTemplate, CalendarsFound};
 pub use events::{
     AccountAction, AddressBookView, AiAction, AiProfileView, BenchmarkRowView, CalAccountCardView,
     CalItemView, CalendarAction, DiagnosticsSnapshot, DraftRulePreview, KeyAction, ModelState,
@@ -91,6 +91,8 @@ pub struct SettingsView {
     pub(crate) calendar_accounts: Vec<(i64, String)>,
     pub(crate) cal_account_cards: Vec<CalAccountCardView>,
     pub(crate) caldav: Option<caldav::Setup>,
+    /// Mail accounts that can fill in the form above.
+    pub(crate) calendar_templates: Vec<CalendarTemplate>,
     pub(crate) vtodo_calendars: Vec<VtodoCalendarChoice>,
     pub(crate) tasks_sync_calendar: Option<i64>,
     pub(crate) signature_configs: std::collections::HashMap<u64, ferripost_core::SignatureConfig>,
@@ -198,6 +200,7 @@ impl SettingsView {
             calendar_accounts: Vec::new(),
             cal_account_cards: Vec::new(),
             caldav: None,
+            calendar_templates: Vec::new(),
             vtodo_calendars: Vec::new(),
             tasks_sync_calendar: None,
             signature_configs: std::collections::HashMap::new(),

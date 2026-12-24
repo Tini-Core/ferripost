@@ -27,6 +27,7 @@
 - A safety copy of the encrypted storage every day, without what the mail server has anyway. A damaged storage is repaired from it at the next start, and the damaged file is kept. If Ferripost can't start, a window says why.
 - Tasks sync with the calendar chosen in the settings, in both directions. A task that was changed here and on the server is kept in both versions.
 
+- A mail account can fill in the form for a calendar account, with its password if you want. The test says which server was found and which calendars it has.
 - Dictation can be written down by the provider chosen in the settings. Until now Apple's recognition was used whatever was chosen.
 - Models can be tested in the settings before Ferris uses them, with the exact answer when something is wrong. Any OpenRouter model can be chosen by its name, and OpenRouter's catalog is offered as a short list. A provider can be edited, tested and saved in one place.
 
