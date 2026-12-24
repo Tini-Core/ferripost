@@ -515,7 +515,10 @@ fn action_row<C: Composer>(core: &MailCore, actions: Actions, cx: &mut Context<C
             || core.ferris_bar.read(cx).is_busy(),
         attach: true,
         format_open: core.editor.read(cx).is_format_bar_visible(),
-        note: actions.note.map(|note| env.t(note)),
+        note: actions
+            .note
+            .or(core.ferris_bar.read(cx).unused_hint(cx))
+            .map(|note| env.t(note)),
         leave: actions.leave.map(|label| env.t(label)),
         width: actions.width,
     }

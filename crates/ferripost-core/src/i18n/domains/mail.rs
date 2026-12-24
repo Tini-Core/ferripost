@@ -205,6 +205,8 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::MailDetailsRawTruncated, "Header display was capped at 512 KB.", "Die Anzeige der Header ist auf 512 KB begrenzt."),
     (StringKey::Listening, "Listening", "Hört zu"),
     (StringKey::VoiceNothingHeard, "Could not hear anything — please dictate again", "Nichts zu hören – bitte diktiere noch einmal"),
+    (StringKey::DictationFailed, "Dictation failed: {error}", "Diktat fehlgeschlagen: {error}"),
+    (StringKey::DictationBlocked, "Dictation can’t use its provider right now. Settings → Ferris shows why.", "Diktieren kann seinen Anbieter gerade nicht nutzen. Unter Einstellungen → Ferris steht, warum."),
     (StringKey::VoiceQueryStart, "Dictate your question (⌘D)", "Frage diktieren (⌘D)"),
     (StringKey::VoicePrefix, "voice:", "diktat:"),
     (StringKey::Send, "↵ Send", "↵ Senden"),

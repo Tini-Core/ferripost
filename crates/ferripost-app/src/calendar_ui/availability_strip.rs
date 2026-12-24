@@ -8,11 +8,14 @@ use ferripost_core::AppError;
 use ferripost_core::i18n::StringKey;
 use ferripost_dav::itip::BusyInterval;
 use gpui::prelude::*;
-use gpui::{App, Context, Div, FontWeight, Task, div, pattern_slash, px, relative, rgb, rgba};
+use gpui::{
+    App, Context, Div, FontWeight, SharedString, Task, div, pattern_slash, px, relative, rgb, rgba,
+};
 
 use super::editor_fields::tint_card;
 use super::event_editor::EventEditor;
 use super::free_slots::{Stretch, common_free_slot, is_tentative, local_hour, local_time};
+use crate::chrome::sidebar::tooltip_for;
 use crate::one_line::one_line;
 use crate::reader::ReaderEnv;
 use crate::theme::Palette;
@@ -187,7 +190,7 @@ pub(super) fn render_availability_strip(
     let bar = |busy: Option<&Vec<BusyInterval>>| match (shown, busy) {
         (Shown::Loading(_), _) => note_bar(env, StringKey::CvFbLoading, false),
         (_, None) => note_bar(env, StringKey::CvFbUnavailable, true),
-        (_, Some(busy)) => busy_bar(p, busy, event, window),
+        (_, Some(busy)) => busy_bar(env, busy, event, window),
     };
     let times = match shown {
         Shown::Ready(times) => Some(times),
@@ -274,7 +277,14 @@ fn row(p: &Palette, name: &str, content: Div) -> Div {
                 .text_color(rgb(p.text))
                 .child(one_line(name.to_owned())),
         )
-        .child(content.flex_1().min_w_0())
+        // Names the row for the tooltip inside.
+        .child(
+            div()
+                .id(SharedString::from(name.to_owned()))
+                .flex_1()
+                .min_w_0()
+                .child(content),
+        )
 }
 
 fn frame(p: &Palette) -> Div {
@@ -302,7 +312,13 @@ fn note_bar(env: &ReaderEnv, note: StringKey, striped: bool) -> Div {
         .child(one_line(env.t(note).to_owned()))
 }
 
-fn busy_bar(p: &Palette, busy: &[BusyInterval], event: Option<Stretch>, window: (i64, i64)) -> Div {
+fn busy_bar(
+    env: &ReaderEnv,
+    busy: &[BusyInterval],
+    event: Option<Stretch>,
+    window: (i64, i64),
+) -> Div {
+    let p = env.palette();
     let stretches: Vec<_> = busy
         .iter()
         .filter_map(|busy| {
@@ -348,6 +364,12 @@ fn busy_bar(p: &Palette, busy: &[BusyInterval], event: Option<Stretch>, window: 
                 .border(px(1.5))
                 .border_color(rgb(line))
                 .bg(rgba(fill))
+                .id("fb-event")
+                .tooltip(tooltip_for(
+                    env.t(StringKey::CvFbThisEvent).to_owned(),
+                    None,
+                    env.lang,
+                ))
         }))
 }
 

@@ -224,3 +224,91 @@ func dictate(localeId: String) async throws -> [String: Any] {
   }
   return ["ok": true, "text": text]
 }
+
+/// Records for a provider that the user chose for dictation. No recognition
+/// happens here and nothing is written to disk. The app closes the pipe on
+/// cancellation and sends one byte to finish and collect the recording, a WAV
+/// file (16 kHz, mono, 16-bit) in base64.
+func record() async throws -> [String: Any] {
+  guard await AVCaptureDevice.requestAccess(for: .audio) else {
+    throw SpeechFailure("permission-denied")
+  }
+  let engine = AVAudioEngine()
+  let input = engine.inputNode
+  let format = input.outputFormat(forBus: 0)
+  guard format.sampleRate > 0, format.channelCount > 0,
+    let target = AVAudioFormat(
+      commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true),
+    let converter = AVAudioConverter(from: format, to: target)
+  else { throw SpeechFailure("unavailable") }
+  let recording = Recording()
+  input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
+    let ratio = target.sampleRate / format.sampleRate
+    let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
+    guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
+    var used = false
+    converter.convert(to: output, error: nil) { _, status in
+      if used {
+        status.pointee = .noDataNow
+        return nil
+      }
+      used = true
+      status.pointee = .haveData
+      return buffer
+    }
+    guard output.frameLength > 0, let channel = output.int16ChannelData else { return }
+    recording.append(UnsafeBufferPointer(start: channel[0], count: Int(output.frameLength)))
+  }
+  try engine.start()
+  jsonLine(["listening": true])
+  let stop: Data = await withCheckedContinuation { continuation in
+    DispatchQueue.global().async {
+      continuation.resume(returning: FileHandle.standardInput.readData(ofLength: 1))
+    }
+  }
+  engine.stop()
+  input.removeTap(onBus: 0)
+  guard !stop.isEmpty else { throw SpeechFailure("cancelled") }
+  let wav = wavFile(recording.all(), sampleRate: 16_000)
+  return ["ok": true, "audio": wav.base64EncodedString()]
+}
+
+/// The samples so far. The audio thread adds to them.
+final class Recording: @unchecked Sendable {
+  private let lock = NSLock()
+  private var samples = Data()
+
+  func append(_ more: UnsafeBufferPointer<Int16>) {
+    lock.lock()
+    defer { lock.unlock() }
+    samples.append(more)
+  }
+
+  func all() -> Data {
+    lock.lock()
+    defer { lock.unlock() }
+    return samples
+  }
+}
+
+/// 16-bit mono samples with the header of a WAV file.
+func wavFile(_ samples: Data, sampleRate: UInt32) -> Data {
+  var wav = Data()
+  func number<T: FixedWidthInteger>(_ value: T) {
+    withUnsafeBytes(of: value.littleEndian) { wav.append(contentsOf: $0) }
+  }
+  wav.append(contentsOf: "RIFF".utf8)
+  number(UInt32(36 + samples.count))
+  wav.append(contentsOf: "WAVEfmt ".utf8)
+  number(UInt32(16))
+  number(UInt16(1))  // PCM
+  number(UInt16(1))  // mono
+  number(sampleRate)
+  number(sampleRate * 2)
+  number(UInt16(2))
+  number(UInt16(16))
+  wav.append(contentsOf: "data".utf8)
+  number(UInt32(samples.count))
+  wav.append(samples)
+  return wav
+}

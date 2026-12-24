@@ -79,7 +79,11 @@ impl WaitingSheet {
         let original = item.as_ref().map(|item| {
             cx.new(|cx| OriginalMailBody::new(env.clone(), item.source.as_ref(), item.loading, cx))
         });
-        let editor = cx.new(|cx| RichEditorView::new(composer_env, cx));
+        let editor = cx.new(|cx| {
+            let mut editor = RichEditorView::new(composer_env, cx);
+            editor.set_placeholder(composer_env.t(StringKey::ComposerNudgePlaceholder));
+            editor
+        });
         let ferris_notes = FerrisNoteStore::shared(cx);
         let slot = item
             .as_ref()
@@ -219,7 +223,11 @@ impl WaitingSheet {
             busy: dictation == DictationState::Transcribing || self.ferris_bar.read(cx).is_busy(),
             attach: false,
             format_open: editor.is_format_bar_visible(),
-            note: None,
+            note: self
+                .ferris_bar
+                .read(cx)
+                .unused_hint(cx)
+                .map(|note| env.t(note)),
             leave: None,
             width: self.width,
         };

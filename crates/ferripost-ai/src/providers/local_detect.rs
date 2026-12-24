@@ -29,6 +29,16 @@ impl LocalServerKind {
             Self::LocalAi => "localai",
         }
     }
+
+    /// The name of the program, as the user knows it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ollama => "Ollama",
+            Self::LmStudio => "LM Studio",
+            Self::LlamaCpp => "llama.cpp",
+            Self::LocalAi => "LocalAI",
+        }
+    }
 }
 
 /// One detected local server.

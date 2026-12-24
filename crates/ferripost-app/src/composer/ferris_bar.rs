@@ -172,6 +172,10 @@ pub struct FerrisBar {
     original: Option<RichDocument>,
     /// Ferris wrote the text below: shows Undo and Try again.
     written: bool,
+    /// What Ferris wrote. Once the user changes it, Undo would lose that.
+    result: Option<String>,
+    /// Whose style Ferris writes in.
+    voice: String,
     failed: bool,
     dictation: Entity<DictationStrip>,
     narrow: bool,
@@ -197,7 +201,14 @@ impl FerrisBar {
             gpui::KeyBinding::new("escape", FerrisLeave, Some("FerrisNote")),
         ]);
         // An empty bar can ask as soon as the mail has text.
-        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+        cx.observe(&editor, |bar, editor, cx| {
+            let changed = |result: &String| *result != editor.read(cx).document().to_safe_html();
+            if bar.written && bar.result.as_ref().is_some_and(changed) {
+                bar.reset(cx);
+            }
+            cx.notify();
+        })
+        .detach();
         Self {
             env,
             focus: cx.focus_handle(),
@@ -208,6 +219,8 @@ impl FerrisBar {
             activity: Activity::Idle,
             original: None,
             written: false,
+            result: None,
+            voice: String::new(),
             failed: false,
             dictation,
             narrow: false,
@@ -250,6 +263,7 @@ impl FerrisBar {
     /// Forgets what Ferris wrote, for a new or another mail.
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.original = None;
+        self.result = None;
         self.written = false;
         self.failed = false;
         self.set_activity(Activity::Idle, cx);
@@ -262,6 +276,10 @@ impl FerrisBar {
         self.editor
             .update(cx, |editor, _| editor.set_locked(locked));
         cx.notify();
+    }
+
+    pub(crate) fn set_voice(&mut self, voice: String) {
+        self.voice = voice;
     }
 
     /// Ferris starts to write.
@@ -299,6 +317,7 @@ impl FerrisBar {
         if !success {
             self.restore_original(cx);
         }
+        self.result = success.then(|| self.editor.read(cx).document().to_safe_html());
         self.written = success;
         self.failed = !success;
         self.set_activity(Activity::Idle, cx);
@@ -328,6 +347,12 @@ impl FerrisBar {
     /// A note Ferris has not acted on yet (warn before sending).
     pub fn is_note_unused(&self, cx: &App) -> bool {
         self.store.read(cx).is_unused(&self.slot)
+    }
+
+    /// The hint beside Send while the note has not been used.
+    pub(crate) fn unused_hint(&self, cx: &App) -> Option<StringKey> {
+        self.is_note_unused(cx)
+            .then_some(StringKey::FerrisNoteUnused)
     }
 
     /// Enter and ⌘↵ ask Ferris — nothing in this bar sends the email.
@@ -401,15 +426,17 @@ impl FerrisBar {
     }
 
     /// What Ferris is doing right now, with an explanation if it takes long.
-    fn status(&self) -> Option<(&'static str, Option<&'static str>)> {
+    fn status(&self) -> Option<(&'static str, Option<String>)> {
         match self.activity {
             Activity::Idle => None,
             Activity::Thinking => Some((
                 self.env.t(StringKey::ComposerThinking),
-                Some(self.env.t(StringKey::ComposerThinkingNote)),
+                Some(self.env.t(StringKey::ComposerThinkingNote).to_owned()),
             )),
             Activity::Waiting | Activity::Writing => {
-                Some((self.env.t(StringKey::ComposerGenerating), None))
+                let prefix = self.env.t(StringKey::VoicePrefix);
+                let voice = (!self.voice.is_empty()).then(|| format!("{prefix} {}", self.voice));
+                Some((self.env.t(StringKey::ComposerGenerating), voice))
             }
         }
     }

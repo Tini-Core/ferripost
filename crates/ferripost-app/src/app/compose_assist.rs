@@ -3,6 +3,7 @@
 //! - Forward attachment byte resolution (`attachments.local_path` fast path +
 //!   async IMAP `fetch_raw` + `RichMimeParser::extract_attachment`)
 
+use ferripost_core::i18n::StringKey;
 use ferripost_db::repos;
 use gpui::{AppContext, Context};
 
@@ -84,6 +85,9 @@ impl Shell {
             None => self.open_inline_reply_for_thread(&thread_key, mode, cx),
         }
         if let Some(card) = self.email_sheet.read(cx).reply_card() {
+            if mode == ReplyMode::ReplyAll && !card.read(cx).has_others() {
+                self.toast_key(StringKey::ToastReplyAllAlone, cx);
+            }
             let editor = card.read(cx).editor();
             editor.update(cx, |editor, cx| editor.request_focus(cx));
         }

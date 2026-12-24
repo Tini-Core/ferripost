@@ -9,6 +9,7 @@ use gpui::{Div, FontWeight, SharedString, div, pattern_slash, px, relative, rgb,
 
 use crate::calendar_ui::format::{day_time_label, hhmm};
 use crate::calendar_ui::types::CalendarInstance;
+use crate::chrome::sidebar::tooltip_for;
 use crate::lists::mix;
 use crate::one_line::one_line;
 use crate::reader::ReaderEnv;
@@ -20,7 +21,14 @@ pub const TINY_BLOCK_PX: f32 = 96.;
 pub const NARROW_COL_PX: f32 = 80.;
 
 /// The ↻ and ● of an event, if it has any.
-fn glyphs(env: &ReaderEnv, event: &CalendarInstance) -> Option<Div> {
+pub(super) fn glyphs(env: &ReaderEnv, event: &CalendarInstance) -> Option<Div> {
+    let glyph = |id: &'static str, mark: &'static str, tip| {
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .tooltip(tooltip_for(env.t(tip).to_owned(), None, env.lang))
+            .child(mark)
+    };
     (event.recurring || event.pending).then(|| {
         div()
             .flex()
@@ -29,8 +37,12 @@ fn glyphs(env: &ReaderEnv, event: &CalendarInstance) -> Option<Div> {
             .fs_xs()
             .line_height(relative(1.))
             .text_color(rgb(env.palette().text2))
-            .when(event.recurring, |el| el.child("↻"))
-            .when(event.pending, |el| el.child("●"))
+            .when(event.recurring, |el| {
+                el.child(glyph("cal-recurring", "↻", StringKey::CvRecurring))
+            })
+            .when(event.pending, |el| {
+                el.child(glyph("cal-pending", "●", StringKey::CvPendingTip))
+            })
     })
 }
 

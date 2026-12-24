@@ -8,7 +8,10 @@
 
 use crate::corners::Corners as _;
 use crate::type_scale::TypeScale as _;
-use gpui::{AnyElement, Div, IntoElement, canvas, div, prelude::*, px, relative, rgb};
+use gpui::{
+    AnyElement, Div, IntoElement, SharedString, Stateful, canvas, div, prelude::*, px, relative,
+    rgb,
+};
 
 use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, t};
@@ -16,6 +19,7 @@ use ferripost_core::i18n::{StringKey, t};
 use crate::chrome::control_radius;
 use crate::icons::{IconKind, icon};
 use crate::theme::{Palette, Theme};
+use crate::ui_kit::Look;
 
 /// The seven settings pages, in sidebar order (`SETTINGS_ORDER`).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -452,6 +456,60 @@ pub fn link_text(p: &'static Palette, label: &str, danger: bool, disabled: bool)
         .text_color(rgb(color))
         .when(!disabled, |el| el.hover(|el| el.bg(rgb(p.hover))))
         .child(label.to_owned())
+}
+
+/// The main action inside a panel.
+pub fn strong_button(
+    look: Look,
+    id: impl Into<SharedString>,
+    label: &str,
+    enabled: bool,
+) -> Stateful<Div> {
+    let p = look.palette;
+    panel_button(id, label)
+        .rounded(look.control())
+        .when(enabled, |el| {
+            el.px(px(14.))
+                .bg(rgb(p.accent))
+                .text_color(rgb(p.on_accent))
+                .cursor_pointer()
+        })
+        .when(!enabled, |el| el.text_color(rgb(p.text3)))
+}
+
+/// Any other action inside a panel, in accent text.
+pub fn plain_button(
+    p: &'static Palette,
+    id: impl Into<SharedString>,
+    label: &str,
+    enabled: bool,
+) -> Stateful<Div> {
+    panel_button(id, label)
+        .text_color(rgb(if enabled { p.accent } else { p.text3 }))
+        .when(enabled, |el| el.cursor_pointer())
+}
+
+fn panel_button(id: impl Into<SharedString>, label: &str) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    div()
+        .id(id.clone())
+        .debug_selector(move || id.to_string())
+        .flex_none()
+        .py(px(6.))
+        .fs_md()
+        .line_tight()
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .child(label.to_owned())
+}
+
+/// An explanation inside a panel.
+pub fn help(p: &'static Palette, text: &str) -> Div {
+    div()
+        .fs_md()
+        .line_height(relative(1.5))
+        .text_color(rgb(p.text2))
+        .child(text.to_owned())
 }
 
 /// A quiet line of text inside a group (`Note` in `SettingsUi`).

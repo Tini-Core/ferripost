@@ -11,7 +11,7 @@ use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, t};
 use gpui::{TestAppContext, VisualTestContext, px};
 
-use super::events::{SettingsAction, StyleAction};
+use super::events::{AccountAction, SettingsAction, StyleAction};
 use super::rows::SettingsPageId;
 use super::search::SETTINGS_INDEX;
 use super::{AccountEntry, ConfigureLock, SettingsView, SyncState};
@@ -171,6 +171,89 @@ fn accounts_page_renders_signature_editor_and_style_controls(cx: &mut TestAppCon
             enabled: false
         })
     )));
+}
+
+#[gpui::test]
+fn the_signature_editor_arranges_blocks_and_the_image(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut v = SettingsView::new(cx);
+        v.page = SettingsPageId::Accounts;
+        v.state.accounts.push(AccountEntry {
+            id: 7,
+            name: "Jane Doe".into(),
+            email: "studio@example.com".into(),
+            color: 0xf5c6aa,
+            sync_state: SyncState::Synced,
+            error: None,
+            message_count: 142,
+            signature: String::new(),
+            sync_days: Some(90),
+            oauth: false,
+        });
+        v.state.toggle_signature_editing(7);
+        v
+    });
+    cx.simulate_resize(gpui::size(px(1200.), px(2200.)));
+    cx.run_until_parked();
+    let picked = Rc::new(RefCell::new(0));
+    let sink = Rc::clone(&picked);
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &SettingsAction, _| {
+            let pick = |action: &AccountAction| {
+                matches!(action, AccountAction::PickSignatureImage { account_id: 7 })
+            };
+            if matches!(event, SettingsAction::Account(action) if pick(action)) {
+                *sink.borrow_mut() += 1;
+            }
+        })
+        .detach();
+    });
+    let blocks = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |view, _| view.signature_configs[&7].blocks.join(" "))
+    };
+
+    click_selector(cx, "sig-block-phone-7");
+    click_selector(cx, "sig-block-rule-7");
+    assert_eq!(blocks(cx), "name phone rule");
+    click_selector(cx, "sig-up-2-7");
+    assert_eq!(blocks(cx), "name rule phone");
+    click_selector(cx, "sig-down-0-7");
+    assert_eq!(blocks(cx), "rule name phone");
+    // The first can't go further up.
+    click_selector(cx, "sig-up-0-7");
+    assert_eq!(blocks(cx), "rule name phone");
+    click_selector(cx, "sig-remove-0-7");
+    click_selector(cx, "sig-block-phone-7");
+    assert_eq!(blocks(cx), "name");
+    click_selector(cx, "sig-text-name-7");
+    cx.simulate_input("!");
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.signature_configs[&7].value("name"), "Jane Doe!");
+    });
+
+    click_selector(cx, "sig-block-img-7");
+    click_selector(cx, "signature-image");
+    assert_eq!(*picked.borrow(), 1, "the place for the image asks for one");
+    click_selector(cx, "sig-shape-Rounded-7");
+    click_selector(cx, "sig-position-Bottom-7");
+    click_selector(cx, "sig-border-7");
+    for _ in 0..6 {
+        click_selector(cx, "sig-padding-more-7");
+    }
+    click_selector(cx, "sig-padding-less-7");
+    click_selector(cx, "sig-background-1-7");
+    view.read_with(cx, |view, _| {
+        let config = &view.signature_configs[&7];
+        assert!(config.img);
+        assert_eq!(
+            config.img_shape,
+            ferripost_core::SignatureImageShape::Rounded
+        );
+        assert_eq!(config.img_pos, ferripost_core::SignatureImagePos::Bottom);
+        assert!(!config.img_border);
+        assert_eq!(config.img_padding, 12);
+        assert_eq!(config.img_background.as_deref(), Some("#F4F1EA"));
+    });
 }
 
 #[gpui::test]

@@ -45,7 +45,7 @@ impl DavService {
     }
 
     /// Servers that cannot be guessed from the mail domain.
-    fn known_server(self, domain: &str) -> Option<&'static str> {
+    pub fn known_server(self, domain: &str) -> Option<&'static str> {
         let (calendars, books) = match domain {
             "mailbox.org" => ("https://dav.mailbox.org/", "https://dav.mailbox.org/"),
             "fastmail.com" | "fastmail.fm" => (

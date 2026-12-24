@@ -102,6 +102,20 @@ pub fn render_app_lock_rows(
             .flex_col()
             .gap_2();
 
+        form = form.child(
+            div()
+                .debug_selector(|| "app-lock-why".into())
+                .fs_sm()
+                .text_color(rgb(p.text2))
+                .child(t(
+                    lang,
+                    if bio {
+                        StringKey::AppLockPasswordWhy
+                    } else {
+                        StringKey::AppLockPasswordWhyNoTouch
+                    },
+                )),
+        );
         if needs_current {
             form = form.child(field_box(2, t(lang, StringKey::AppLockPassword)));
         }

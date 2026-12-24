@@ -217,4 +217,25 @@ mod tests {
         );
         assert!(warning_text(&en, SendBlocker::AttachmentMentioned).contains("attachment"));
     }
+
+    #[test]
+    fn the_image_of_a_signature_survives_the_check_before_sending() {
+        let config = r##"{"blocks":["name"],"values":{"name":"Lena"},"img":true,
+            "imgData":"data:image/png;base64,iVBORw0KGgo=","imgShape":"rect",
+            "imgWidth":400,"imgHeight":100,"imgPadding":4,"imgBackground":"#F4F1EA"}"##;
+        let config = ferripost_core::parse_signature_config(config).expect("config");
+        let signature = crate::app::compose_wire::signature_config_to_composer(&config);
+        let (_, html) = build_bodies("Hallo", "<p>Hallo</p>", Some(&signature));
+        let sent = sanitize_outgoing_html(&html).expect("safe");
+        for part in [
+            "src=\"data:image/png;base64,iVBORw0KGgo=\"",
+            "width=\"180\"",
+            "height=\"51\"",
+            "border-radius:0",
+            "background:#f4f1ea",
+            "Lena",
+        ] {
+            assert!(sent.contains(part), "{part} is missing in {sent}");
+        }
+    }
 }

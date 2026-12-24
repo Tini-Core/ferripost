@@ -26,6 +26,12 @@
 - A mail that was still waiting when Ferripost closed or the Mac slept shows its countdown again before it goes out. If it is unclear whether a mail arrived, it is never sent again on its own: you decide in the Sent list.
 - A safety copy of the encrypted storage every day, without what the mail server has anyway. A damaged storage is repaired from it at the next start, and the damaged file is kept. If Ferripost can't start, a window says why.
 - Tasks sync with the calendar chosen in the settings, in both directions. A task that was changed here and on the server is kept in both versions.
+- The signature editor shows all blocks at a glance, their arrangement, the frame, distance and background of the image, and a preview as the recipients see it. An image can be dropped on it.
+- A mail account can fill in the form for a calendar account, with its password if you want. The test says which server was found and which calendars it has.
+- Dictation can be written down by the provider chosen in the settings. Until now Apple's recognition was used whatever was chosen.
+- Models can be tested in the settings before Ferris uses them, with the exact answer when something is wrong. Any OpenRouter model can be chosen by its name, and OpenRouter's catalog is offered as a short list. A provider can be edited, tested and saved in one place.
+- Before you send an encrypted mail, Ferripost points out a recipient whose key has changed.
+- After a dictation, "Restore original" brings the mail from before back. While Ferris writes you can see whose style it uses.
 
 ### Changed
 
@@ -55,3 +61,9 @@
 - The calendar says "Syncing…" while it talks to a server. The speed test for unread mails measures again instead of failing silently.
 - When your keys or certificates can't be read, Ferripost says so and does not send. Before, it behaved as if there were none. Deleting a certificate also removes its private key from the Keychain.
 - The page in the browser after a failed sign-in is in English and German. Until now it was only in German.
+- An image in the signature did not show in Gmail and Outlook, because they ignore images inside the HTML. It is now a part of the mail. Images above 60 KB were left out without a word and are now scaled down.
+- The end of long settings pages was cut off. "Sorting with Apple" was stored but not shown as chosen.
+- The buttons above an open mail show only their icons where the labels do not fit. Before, the last ones were cut off in a narrow window.
+- "Undo" after Ferris wrote ends once you change the text, so it no longer throws away what you typed since.
+- A new password for a mail account is checked with the server before it replaces the old one. Signing in again in the browser with another address is refused, so that no foreign mail ends up in the account.
+- More buttons explain themselves with a tooltip, and more actions say what they did, such as disconnecting an account, adding a task or no longer waiting for an answer.

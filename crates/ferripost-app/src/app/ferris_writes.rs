@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferripost_ai::drafts::{DraftEngine, DraftEvent, DraftRequest, DraftTask};
+use ferripost_ai::drafts::{DraftEngine, DraftEvent, DraftRequest, DraftTask, stored_profile};
 use ferripost_dav::itip;
 use ferripost_db::repos;
 use gpui::{App, Context, Entity, WeakEntity};
@@ -15,6 +15,7 @@ use rusqlite::Connection;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use super::rail_wire::voice_note;
 use crate::composer::{
     Composer, DictationStrip, FerrisBar, FerrisBarEvent, FerrisNoteStore, ReplyMode, RichEditorView,
 };
@@ -122,10 +123,15 @@ impl Shell {
         if parts.bar.read(cx).is_busy() {
             return;
         }
+        let strip = parts.dictation.clone();
         self.dictate(parts.dictation, cx, move |text, cx| {
+            let before = parts.editor.read(cx).document().clone();
             parts.editor.update(cx, |editor, cx| {
                 editor.append_paragraph(text, cx);
                 editor.request_focus(cx);
+            });
+            strip.update(cx, |strip, cx| {
+                strip.show_inserted(parts.editor, before, cx)
             });
         });
     }
@@ -142,6 +148,8 @@ impl Shell {
         match event {
             FerrisBarEvent::Ask { note, draft } => {
                 if let Some(task) = self.draft_task(desk, cx) {
+                    let voice = self.voice_of(&task);
+                    parts.bar.update(cx, |bar, _| bar.set_voice(voice));
                     let request = DraftRequest {
                         task,
                         note: note.clone(),
@@ -167,6 +175,35 @@ impl Shell {
                 });
             }
         }
+    }
+
+    /// Whose style the text gets, with what is known about it.
+    fn voice_of(&self, task: &DraftTask) -> String {
+        let account = match task {
+            DraftTask::New { account_id, .. } | DraftTask::Sample { account_id } => {
+                Some(*account_id)
+            }
+            DraftTask::Reply { .. } => self.drafts.reply.as_ref().map(|reply| reply.account_id),
+            DraftTask::FollowUp { message_id } => self
+                .services
+                .db()
+                .read(|conn| {
+                    let sql = "SELECT account_id FROM messages WHERE id = ?1";
+                    Ok(conn.query_row(sql, [message_id], |row| row.get(0))?)
+                })
+                .ok(),
+        };
+        let Some(account) = self.accounts.iter().find(|a| Some(a.id) == account) else {
+            return String::new();
+        };
+        let style = self
+            .services
+            .db()
+            .read(|conn| Ok(stored_profile(conn, account.id)))
+            .ok()
+            .flatten();
+        let name = Some(&account.account_name).filter(|name| !name.is_empty());
+        voice_note(name.unwrap_or(&account.email), style.as_ref())
     }
 
     fn draft_task(&self, desk: Desk, cx: &App) -> Option<DraftTask> {

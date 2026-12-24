@@ -61,7 +61,7 @@ pub struct SignatureConfig {
 impl Default for SignatureConfig {
     fn default() -> Self {
         Self {
-            blocks: vec!["name".into(), "title".into(), "studio".into()],
+            blocks: vec!["name".into()],
             values: BTreeMap::new(),
             img: false,
             img_shape: SignatureImageShape::Circle,
@@ -69,7 +69,7 @@ impl Default for SignatureConfig {
             img_data: None,
             img_width: 64,
             img_height: 64,
-            img_border: false,
+            img_border: true,
             img_padding: 0,
             img_background: None,
         }
@@ -109,8 +109,6 @@ pub fn parse_signature_config(raw: &str) -> Option<SignatureConfig> {
     let mut cfg: SignatureConfig = serde_json::from_str(trimmed).ok()?;
     cfg.blocks
         .retain(|b| ALL_SIGNATURE_BLOCKS.contains(&b.as_str()));
-    cfg.img_width = cfg.img_width.clamp(24, 240);
-    cfg.img_height = cfg.img_height.clamp(24, 240);
     cfg.img_padding = cfg.img_padding.min(16);
     if let Some(ref bg) = cfg.img_background
         && !is_valid_hex_color(bg)
@@ -144,6 +142,45 @@ pub fn render_signature_text(cfg: &SignatureConfig) -> String {
     lines.join("\n")
 }
 
+/// The size of the signature image, the same in the app and in the mail.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SignatureImageLayout {
+    pub width: u32,
+    pub height: u32,
+    pub padding: u32,
+    /// The image fills the frame (circle) instead of fitting into it.
+    pub cover: bool,
+}
+
+/// Fits an image into 180 x 80 pixels. A circle is always 64 pixels wide.
+pub fn fit_signature_image(
+    width: u32,
+    height: u32,
+    shape: SignatureImageShape,
+    padding: u32,
+) -> SignatureImageLayout {
+    let padding = padding.min(16);
+    if shape == SignatureImageShape::Circle {
+        return SignatureImageLayout {
+            width: 64,
+            height: 64,
+            padding,
+            cover: true,
+        };
+    }
+    let size = |pixels| f64::from(if pixels > 0 { pixels } else { 64 });
+    let (width, height) = (size(width), size(height));
+    let room = |max: u32| f64::from(max - padding * 2);
+    let scale = (room(180) / width).min(room(80) / height).min(1.0);
+    let fit = |pixels: f64| ((pixels * scale).round() as u32).max(1) + padding * 2;
+    SignatureImageLayout {
+        width: fit(width),
+        height: fit(height),
+        padding,
+        cover: false,
+    }
+}
+
 /// Renders a clean, email-client-compatible HTML snippet for `SignatureConfig`.
 /// When `cid_src` is `Some(cid)` (e.g. `"cid:ferripost-sig"`), uses that for the
 /// `<img>` src; otherwise embeds `img_data` directly when present.
@@ -155,7 +192,7 @@ pub fn render_signature_html(cfg: &SignatureConfig, cid_src: Option<&str>) -> St
     for block in &cfg.blocks {
         if block == "rule" {
             text_html.push_str(
-                "<div style=\"border-top:1px solid #d4d0c8;margin:6px 0;width:48px;\"></div>",
+                "<div style=\"width:220px;max-width:100%;border-top:1px solid #17150f;margin:7px 0\"></div>",
             );
             continue;
         }
@@ -165,10 +202,10 @@ pub fn render_signature_html(cfg: &SignatureConfig, cid_src: Option<&str>) -> St
         }
         let escaped = escape_html(val).replace('\n', "<br>");
         let style = match block.as_str() {
-            "name" => "font-weight:600;font-size:14px;line-height:1.35;",
-            "title" | "studio" => "font-size:13px;opacity:0.8;line-height:1.35;",
-            "claim" => "font-style:italic;font-size:12px;opacity:0.7;margin-top:4px;",
-            _ => "font-size:12px;opacity:0.75;line-height:1.4;",
+            "name" => "font-weight:600;font-size:14px;color:#17150f",
+            "title" | "claim" => "font-style:italic;font-size:12px;color:#57503f;margin-top:3px",
+            "studio" => "font-weight:600;font-size:11px;color:#17150f;margin-top:3px",
+            _ => "font-size:11px;color:#6e6759;margin-top:3px",
         };
         text_html.push_str(&format!("<div style=\"{style}\">{escaped}</div>"));
     }
@@ -180,48 +217,53 @@ pub fn render_signature_html(cfg: &SignatureConfig, cid_src: Option<&str>) -> St
     };
 
     let Some(src) = img_src else {
-        return format!("<div class=\"ferripost-signature\">{text_html}</div>");
+        return format!("<div style=\"margin-top:14px\">{text_html}</div>");
     };
 
+    let layout = fit_signature_image(
+        cfg.img_width,
+        cfg.img_height,
+        cfg.img_shape,
+        cfg.img_padding,
+    );
+    let (w, h) = (layout.width, layout.height);
     let radius = match cfg.img_shape {
         SignatureImageShape::Circle => "50%",
-        SignatureImageShape::Rounded => "8px",
+        SignatureImageShape::Rounded => "10px",
         SignatureImageShape::Rect => "0",
     };
-    let bg_css = cfg
-        .img_background
-        .as_deref()
-        .map(|c| format!("background:{c};"))
-        .unwrap_or_default();
-    let border_css = if cfg.img_border {
-        "border:1px solid #d4d0c8;"
+    let background = cfg.img_background.as_deref().unwrap_or("transparent");
+    let border = if cfg.img_border {
+        "1px solid #17150f"
     } else {
-        ""
+        "none"
     };
-    let pad = cfg.img_padding;
-    let w = cfg.img_width;
-    let h = cfg.img_height;
+    let fit = if layout.cover { "cover" } else { "contain" };
     let img_html = format!(
-        "<div style=\"display:inline-block;width:{w}px;height:{h}px;padding:{pad}px;border-radius:{radius};overflow:hidden;{bg_css}{border_css}\">\
-         <img src=\"{}\" alt=\"\" style=\"display:block;width:100%;height:100%;object-fit:{};border-radius:{radius};\" />\
-         </div>",
+        "<img src=\"{}\" width=\"{w}\" height=\"{h}\" alt=\"\" style=\"display:block;box-sizing:border-box;\
+         width:{w}px;height:{h}px;padding:{}px;border:{border};border-radius:{radius};\
+         object-fit:{fit};background:{background}\">",
         escape_html(src),
-        if pad > 0 { "contain" } else { "cover" }
+        layout.padding,
     );
 
     match cfg.img_pos {
         SignatureImagePos::Left => format!(
-            "<table class=\"ferripost-signature\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr>\
-             <td style=\"vertical-align:top;padding-right:12px;\">{img_html}</td>\
-             <td style=\"vertical-align:top;\">{text_html}</td>\
+            "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"margin-top:14px\"><tr>\
+             <td width=\"{w}\" valign=\"top\" style=\"width:{w}px;padding-right:14px\">{img_html}</td>\
+             <td valign=\"top\">{text_html}</td>\
              </tr></table>"
         ),
-        SignatureImagePos::Top => format!(
-            "<div class=\"ferripost-signature\"><div style=\"margin-bottom:8px;\">{img_html}</div>{text_html}</div>"
-        ),
-        SignatureImagePos::Bottom => format!(
-            "<div class=\"ferripost-signature\">{text_html}<div style=\"margin-top:8px;\">{img_html}</div></div>"
-        ),
+        SignatureImagePos::Top => {
+            format!(
+                "<div style=\"margin-top:14px\">{img_html}<div style=\"margin-top:10px\">{text_html}</div></div>"
+            )
+        }
+        SignatureImagePos::Bottom => {
+            format!(
+                "<div style=\"margin-top:14px\">{text_html}<div style=\"margin-top:10px\">{img_html}</div></div>"
+            )
+        }
     }
 }
 
@@ -330,5 +372,24 @@ mod tests {
         let html = render_signature_html(&parsed, Some("cid:ferripost-sig"));
         assert!(html.contains("cid:ferripost-sig"));
         assert!(html.contains("Ada Lovelace"));
+    }
+
+    #[test]
+    fn an_image_keeps_its_proportions() {
+        use SignatureImageShape::{Circle, Rect, Rounded};
+        let size = |w, h, shape, padding| {
+            let layout = fit_signature_image(w, h, shape, padding);
+            (layout.width, layout.height)
+        };
+        assert_eq!(size(512, 128, Rounded, 0), (180, 45));
+        assert_eq!(size(100, 400, Rect, 0), (20, 80));
+        assert_eq!(size(40, 20, Rect, 4), (48, 28));
+        assert_eq!(size(512, 128, Circle, 0), (64, 64));
+        assert_eq!(size(0, 0, Rect, 99), (80, 80));
+
+        let config = r#"{"img":true,"imgWidth":512,"imgHeight":128,"imgShape":"rect"}"#;
+        let parsed = parse_signature_config(config).expect("config");
+        assert!(parsed.img_border, "a border unless it was switched off");
+        assert_eq!((parsed.img_width, parsed.img_height), (512, 128));
     }
 }

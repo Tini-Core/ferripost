@@ -90,6 +90,7 @@ impl Shell {
                 password,
             } => {
                 let label = super::caldav::password_label(account_id);
+                let password = super::accounts::without_spaces(&password);
                 let secret = Zeroizing::new(password.as_bytes().to_vec());
                 let saved = self.services.vault().put(&label, secret).is_ok()
                     && self

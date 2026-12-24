@@ -18,7 +18,7 @@ pub(crate) mod calendar;
 mod calendar_instances;
 mod calendar_organizer;
 mod compose_assist;
-mod compose_wire;
+pub(crate) mod compose_wire;
 mod diagnostics;
 pub(crate) mod dictation;
 pub(crate) mod draft_store;
@@ -54,6 +54,7 @@ mod settings_style;
 mod settings_wire;
 pub(crate) mod shell_panes;
 pub(crate) mod shell_wiring;
+mod signature_image;
 mod single_keys;
 pub mod startup;
 pub(crate) mod storage;
@@ -64,6 +65,8 @@ pub(crate) mod work_wire;
 mod background_tests;
 #[cfg(test)]
 mod drafts_tests;
+#[cfg(test)]
+mod ferris_settings_tests;
 #[cfg(test)]
 mod ferris_writes_tests;
 #[cfg(test)]

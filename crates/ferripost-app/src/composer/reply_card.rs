@@ -33,12 +33,28 @@ pub enum ReplyMode {
 }
 
 impl ReplyMode {
+    /// Without anyone else, "Reply all" is a normal reply.
+    fn for_others(self, others: usize) -> Self {
+        match self {
+            Self::ReplyAll if others == 0 => Self::Reply,
+            mode => mode,
+        }
+    }
+
     fn scope(self) -> ReplyScope {
         match self {
             Self::Reply | Self::Forward => ReplyScope::Sender,
             Self::ReplyAll => ReplyScope::All,
         }
     }
+}
+
+/// How many people "Reply all" adds to the sender.
+fn count_others(messages: &[ReplyMessage], own_emails: &[String]) -> usize {
+    let count = |scope| {
+        compute_reply_recipients(messages, own_emails, scope).map_or(0, |r| r.to.len() + r.cc.len())
+    };
+    count(ReplyScope::All).saturating_sub(count(ReplyScope::Sender))
 }
 
 impl gpui::EventEmitter<ComposerEvent> for ReplyComposerCard {}
@@ -143,6 +159,8 @@ impl ReplyComposerCard {
         let extra_to = cx.new(|cx| RecipientInput::new(env, cx));
         let extra_cc = cx.new(|cx| RecipientInput::new(env, cx));
         let bcc = cx.new(|cx| RecipientInput::new(env, cx));
+        let others = count_others(&messages, &own_emails);
+        let mode = mode.for_others(others);
         let recipients = compute_reply_recipients(&messages, &own_emails, mode.scope());
         // ⌘⇧A toggles Reply vs Reply-All, ⌘↵ sends (port of the reply
         // composer shortcuts).
@@ -171,7 +189,7 @@ impl ReplyComposerCard {
             extra_to,
             extra_cc,
             bcc,
-            others: 0,
+            others,
             subject_focus: cx.focus_handle(),
             width: 600.,
             show_extras: false,
@@ -235,12 +253,6 @@ impl ReplyComposerCard {
     /// Fills the recipient chips from the computed reply set.
     fn refill_recipients(&mut self, cx: &mut Context<Self>) {
         let recipients = self.recipients.clone();
-        let count = |recipients: &Option<ReplyRecipients>| {
-            recipients.as_ref().map_or(0, |r| r.to.len() + r.cc.len())
-        };
-        let all = compute_reply_recipients(&self.messages, &self.own_emails, ReplyScope::All);
-        let sender = compute_reply_recipients(&self.messages, &self.own_emails, ReplyScope::Sender);
-        self.others = count(&all).saturating_sub(count(&sender));
         let (to, cc) = recipients.map(|r| (r.to, r.cc)).unwrap_or_default();
         self.to.update(cx, |field, cx| field.set_chips(&to, cx));
         self.cc.update(cx, |field, cx| field.set_chips(&cc, cx));
@@ -248,14 +260,22 @@ impl ReplyComposerCard {
 
     /// ⌘⇧A toggles Reply vs Reply-All (M80): the recipient set is recomputed.
     pub fn toggle_scope(&mut self, cx: &mut Context<Self>) {
-        self.mode = match self.mode {
-            ReplyMode::ReplyAll => ReplyMode::Reply,
-            _ => ReplyMode::ReplyAll,
-        };
-        self.recompute(cx);
+        self.set_mode(
+            match self.mode {
+                ReplyMode::ReplyAll => ReplyMode::Reply,
+                _ => ReplyMode::ReplyAll,
+            },
+            cx,
+        );
+    }
+
+    /// Whether "Reply all" reaches anyone besides the sender.
+    pub fn has_others(&self) -> bool {
+        self.others > 0
     }
 
     pub fn set_mode(&mut self, mode: ReplyMode, cx: &mut Context<Self>) {
+        let mode = mode.for_others(self.others);
         if self.mode != mode {
             self.mode = mode;
             self.recompute(cx);

@@ -2,6 +2,7 @@
 //! toggle, Today/Prev/Next buttons, formatted date range, New Event CTA) plus
 //! switching between `TimeGrid`, `MonthGrid` and `DeclinedList`.
 
+use crate::chrome::sidebar::tooltip_for;
 use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
 use std::rc::Rc;
@@ -529,8 +530,15 @@ impl CalendarSheet {
         Look::new(self.env.theme, self.env.palette())
     }
 
-    fn nav_button(&self, id: &'static str, glyph: &'static str) -> Stateful<Div> {
-        nav_button(id, glyph, self.look())
+    fn nav_button(
+        &self,
+        id: &'static str,
+        glyph: &'static str,
+        hint: StringKey,
+        key: &'static str,
+    ) -> Stateful<Div> {
+        let hint = self.env.t(hint).to_owned();
+        nav_button(id, glyph, self.look()).tooltip(tooltip_for(hint, Some(key), self.env.lang))
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> Div {
@@ -597,8 +605,14 @@ impl CalendarSheet {
                 div()
                     .flex()
                     .gap(px(4.))
-                    .child(self.nav_button("cal-prev", "‹").on_click(shift(-1)))
-                    .child(self.nav_button("cal-next", "›").on_click(shift(1))),
+                    .child(
+                        self.nav_button("cal-prev", "‹", StringKey::CvPrev, "k")
+                            .on_click(shift(-1)),
+                    )
+                    .child(
+                        self.nav_button("cal-next", "›", StringKey::CvNext, "j")
+                            .on_click(shift(1)),
+                    ),
             )
             .child(
                 look.small_outline("cal-today", env.t(StringKey::CvToday))
@@ -664,7 +678,11 @@ impl CalendarSheet {
                     .child(
                         look.small_primary("cal-new", env.t(StringKey::CvNew), self.can_create)
                             .child(div().opacity(0.6).child("n"))
-                            .when(self.can_create, |el| el.on_click(run(&self.on_new))),
+                            .when(self.can_create, |el| el.on_click(run(&self.on_new)))
+                            .when(!self.can_create, |el| {
+                                let why = env.t(StringKey::CvNoWritable).to_owned();
+                                el.tooltip(tooltip_for(why, None, env.lang))
+                            }),
                     ),
             )
     }

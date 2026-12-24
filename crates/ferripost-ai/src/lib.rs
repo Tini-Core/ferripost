@@ -10,10 +10,12 @@
 pub mod apple_fm;
 pub mod budget;
 pub mod chat;
+pub mod dictation;
 pub mod drafts;
 pub mod embeddings;
 pub mod events;
 pub mod followups;
+pub mod model_test;
 pub mod providers;
 pub mod queue;
 pub mod resource_gate;

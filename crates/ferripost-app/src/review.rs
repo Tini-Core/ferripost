@@ -1,5 +1,5 @@
 //! Launch the native shell with rich synthetic data or a fresh onboarding wizard.
-//! cargo run -p ferripost-app --example visual-review [-- inbox|paper|reply|compose|waiting|tasks|calendar|ferris|settings|accounts-settings|calendar-settings|privacy-settings|onboarding]
+//! cargo run -p ferripost-app --example visual-review [-- inbox|paper|reply|compose|waiting|tasks|calendar|ferris|settings|accounts-settings|ferris-settings|calendar-settings|privacy-settings|onboarding]
 #![forbid(unsafe_code)]
 pub mod app;
 pub mod calendar_ui;
@@ -301,6 +301,10 @@ fn main() {
             Some(file) => seed_from_file(runtime.services.db(), Path::new(&file)),
             None => seed_review_data(runtime.services.db()),
         }
+        // More SQL on top, such as another account or a language.
+        if let Some(file) = std::env::var_os("FERRIPOST_REVIEW_EXTRA") {
+            seed_from_file(runtime.services.db(), Path::new(&file));
+        }
     }
     Application::new()
         .with_assets(chrome::turned_text::TurnedText)
@@ -364,6 +368,14 @@ fn main() {
                             v.state.expert = true;
                             v.page = settings_ui::rows::SettingsPageId::Accounts;
                             v.state.toggle_signature_editing(1);
+                            cx.notify();
+                        });
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
+                    }
+                    Some("ferris-settings") => {
+                        view.read(cx).settings.clone().update(cx, |v, cx| {
+                            v.state.expert = true;
+                            v.page = settings_ui::rows::SettingsPageId::Ferris;
                             cx.notify();
                         });
                         view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
