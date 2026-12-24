@@ -202,7 +202,7 @@ impl RailAgenda {
                     )
                     .child(rail_text(title, p))
                     .children(
-                        crate::calendar_ui::blocks::glyphs(&env, event)
+                        crate::calendar_ui::blocks::glyphs(env, event)
                             .map(|glyphs| glyphs.text_color(rgb(p.text3))),
                     )
                     .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
