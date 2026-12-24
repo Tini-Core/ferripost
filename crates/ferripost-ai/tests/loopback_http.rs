@@ -520,3 +520,44 @@ async fn local_only_and_http_rules_hold_at_the_url_layer() {
     );
     assert!(matches!(result, Err(ProviderError::PolicyDenied(_))));
 }
+
+/// OpenRouter has no speech endpoint: the recording goes into a chat.
+#[tokio::test]
+async fn openrouter_hears_a_recording_in_a_chat() {
+    let handler = Arc::new(|_: &CapturedRequest| {
+        ScriptedResponse::json(
+            200,
+            r#"{"choices":[{"message":{"content":"Hallo"}}],
+                "usage":{"prompt_tokens":9,"completion_tokens":2,"cost":0.001}}"#,
+        )
+    });
+    let (base, captured) = spawn_server(handler).await;
+    let provider = ChatCompletionsProvider::new(
+        profile(&base, ProfilePreset::Openrouter, false),
+        Some(ferripost_ai::providers::ApiKey::new("sk-test".to_owned())),
+        test_gate(),
+    )
+    .expect("provider")
+    .with_budget(Arc::new(ferripost_ai::budget::BudgetEnforcer::new(
+        Arc::new(ferripost_db::DbHandle::open_in_memory().expect("db")),
+    )));
+    let result = provider
+        .transcribe(
+            b"RIFF",
+            "openai/gpt-audio-mini",
+            ferripost_core::DispatchContext::plain(ferripost_core::TargetLocality::Local),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("transcript");
+    assert_eq!(result.text, "Hallo");
+    assert!((result.usage.cost_usd - 0.001).abs() < 1e-12);
+
+    let requests = captured.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(requests[0].path, "/v1/chat/completions");
+    let body: serde_json::Value = serde_json::from_str(&requests[0].body).expect("body json");
+    assert_eq!(body["provider"]["data_collection"], "deny");
+    let audio = &body["messages"][0]["content"][1]["input_audio"];
+    assert_eq!(audio["data"], "UklGRg==");
+    assert_eq!(audio["format"], "wav");
+}

@@ -7,9 +7,10 @@
 
 use crate::type_scale::TypeScale as _;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{Context, Image, ImageFormat, ObjectFit, Window, div, img, prelude::*, px, rgb};
+use gpui::{App, Context, Image, ImageFormat, ObjectFit, Window, div, img, prelude::*, px, rgb};
 
 use super::ComposerEnv;
 
@@ -106,40 +107,13 @@ pub struct SignatureConfig {
 /// Delegates to the single owner in [`crate::theme::parse_hex_color`].
 pub use crate::theme::parse_hex_color;
 
-/// The fitted image layout (port of `fitSignatureImage`): consistent
-/// dimensions for the preview and the HTML mail actually sent.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SignatureImageLayout {
-    pub width: u32,
-    pub height: u32,
-    pub padding: u32,
-    /// `true` = cover (circle), `false` = contain.
-    pub cover: bool,
-}
-
-pub fn fit_signature_image(image: &SignatureImage) -> SignatureImageLayout {
-    let padding = image.padding.min(16);
-    if image.shape == SignatureImageShape::Circle {
-        return SignatureImageLayout {
-            width: 64,
-            height: 64,
-            padding,
-            cover: true,
-        };
-    }
-    let width = if image.width > 0 { image.width } else { 64 };
-    let height = if image.height > 0 { image.height } else { 64 };
-    let max_content_width = 180_u32.saturating_sub(padding * 2).max(1);
-    let max_content_height = 80_u32.saturating_sub(padding * 2).max(1);
-    let scale = (max_content_width as f64 / width as f64)
-        .min(max_content_height as f64 / height as f64)
-        .min(1.0);
-    SignatureImageLayout {
-        width: ((width as f64 * scale).round() as u32).max(1) + padding * 2,
-        height: ((height as f64 * scale).round() as u32).max(1) + padding * 2,
-        padding,
-        cover: false,
-    }
+pub fn fit_signature_image(image: &SignatureImage) -> ferripost_core::SignatureImageLayout {
+    let shape = match image.shape {
+        SignatureImageShape::Circle => ferripost_core::SignatureImageShape::Circle,
+        SignatureImageShape::Rounded => ferripost_core::SignatureImageShape::Rounded,
+        SignatureImageShape::Rect => ferripost_core::SignatureImageShape::Rect,
+    };
+    ferripost_core::fit_signature_image(image.width, image.height, shape, image.padding)
 }
 
 /// The signature as plain text (port of `renderSignatureText`): the rule
@@ -189,11 +163,24 @@ pub fn append_signature_text(body: &str, signature: &str) -> String {
 pub struct SignatureContent {
     env: ComposerEnv,
     config: SignatureConfig,
+    pick_image: Option<PickImage>,
 }
+
+type PickImage = Rc<dyn Fn(&mut Window, &mut App)>;
 
 impl SignatureContent {
     pub fn new(env: ComposerEnv, config: SignatureConfig) -> Self {
-        Self { env, config }
+        Self {
+            env,
+            config,
+            pick_image: None,
+        }
+    }
+
+    /// Clicking on the image, or on the place for one, calls this.
+    pub fn on_image_click(mut self, pick: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.pick_image = Some(Rc::new(pick));
+        self
     }
 
     pub fn config(&self) -> &SignatureConfig {
@@ -247,7 +234,8 @@ impl SignatureContent {
                 el.border_1().border_color(rgb(p.border))
             })
             .when(!has_bytes, |el| {
-                el.border_dashed()
+                el.border_1()
+                    .border_dashed()
                     .border_color(rgb(p.border))
                     .bg(rgb(image.background.unwrap_or(p.raised)))
             })
@@ -297,8 +285,8 @@ impl SignatureContent {
                     SignatureBlock::Rule => div()
                         .debug_selector(|| "signature-rule".into())
                         .w(px(220.))
-                        .border_t_1()
-                        .border_color(rgb(p.border))
+                        .h(px(1.))
+                        .bg(rgb(p.border_strong))
                         .my_2(),
                     SignatureBlock::Name => div()
                         .debug_selector(|| "signature-name".into())
@@ -344,7 +332,16 @@ impl SignatureContent {
             .map(|image| image.pos)
             .unwrap_or(SignatureImagePos::Top);
         let has_image = self.config.image.is_some();
-        let image = self.image_frame(p);
+        let image = self.image_frame(p).map(|el| match &self.pick_image {
+            Some(pick) => {
+                let pick = Rc::clone(pick);
+                el.id("signature-image-pick")
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| pick(window, cx))
+                    .into_any_element()
+            }
+            None => el.into_any_element(),
+        });
         let text = self.text_column(p);
         let root = div()
             .debug_selector(|| "signature-content".into())

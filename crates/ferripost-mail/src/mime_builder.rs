@@ -201,9 +201,12 @@ pub fn build_rfc5322_message(input: &OutgoingMessageInput<'_>) -> Result<Vec<u8>
     out.push_str("MIME-Version: 1.0\r\n");
 
     // --- Body ---
-    let mut versions = vec![("text/plain; charset=\"utf-8\"".to_owned(), input.text_body)];
+    let mut versions = vec![text_part("text/plain; charset=\"utf-8\"", input.text_body)];
     if let Some(html) = input.html_body {
-        versions.push(("text/html; charset=\"utf-8\"".to_owned(), html));
+        let (html, mut images) = detach_images(html);
+        let mut related = vec![text_part("text/html; charset=\"utf-8\"", &html)];
+        related.append(&mut images);
+        versions.push(multipart("related", related));
     }
     let mut files = Vec::new();
     for att in input.attachments {
@@ -222,22 +225,13 @@ pub fn build_rfc5322_message(input: &OutgoingMessageInput<'_>) -> Result<Vec<u8>
             "text/calendar; charset=\"utf-8\"; method={}",
             calendar.method
         );
-        versions.push((kind, &calendar.content));
+        versions.push(text_part(&kind, &calendar.content));
         files.push(attachment_part(
             "invite.ics",
             "application/ics",
             calendar.content.as_bytes(),
         ));
     }
-    let versions: Vec<String> = versions
-        .into_iter()
-        .map(|(kind, text)| {
-            format!(
-                "Content-Type: {kind}\r\nContent-Transfer-Encoding: base64\r\n\r\n{}",
-                base64_wrapped(text.as_bytes())
-            )
-        })
-        .collect();
     let body = multipart("alternative", versions);
     let mut parts = vec![body];
     parts.append(&mut files);
@@ -253,6 +247,54 @@ pub fn build_rfc5322_message(input: &OutgoingMessageInput<'_>) -> Result<Vec<u8>
         return Err(AppError::InvalidInput);
     }
     Ok(bytes)
+}
+
+fn text_part(kind: &str, text: &str) -> String {
+    format!(
+        "Content-Type: {kind}\r\nContent-Transfer-Encoding: base64\r\n\r\n{}",
+        base64_wrapped(text.as_bytes())
+    )
+}
+
+/// Takes the images out of the HTML and makes parts of them. Many mail
+/// programs, Gmail and Outlook among them, don't show a `data:` image.
+fn detach_images(html: &str) -> (String, Vec<String>) {
+    const START: &str = "src=\"data:image/";
+    let mut rest = html;
+    let mut out = String::with_capacity(html.len());
+    let mut parts = Vec::new();
+    while let Some(start) = rest.find(START) {
+        let uri = &rest[start + "src=\"data:".len()..];
+        let Some(end) = uri.find('"') else { break };
+        let image = uri[..end].split_once(";base64,").and_then(|(mime, data)| {
+            let plain = mime
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/+-.".contains(&b));
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .ok()?;
+            plain.then_some((mime, bytes))
+        });
+        let after = start + "src=\"data:".len() + end;
+        match image {
+            Some((mime, bytes)) => {
+                let id = format!("{}@ferripost", uuid::Uuid::new_v4().simple());
+                out.push_str(&rest[..start]);
+                out.push_str(&format!("src=\"cid:{id}"));
+                parts.push(format!(
+                    "Content-Type: {mime}\r\n\
+                     Content-Transfer-Encoding: base64\r\n\
+                     Content-ID: <{id}>\r\n\
+                     Content-Disposition: inline\r\n\r\n{}",
+                    base64_wrapped(&bytes)
+                ));
+            }
+            None => out.push_str(&rest[..after]),
+        }
+        rest = &rest[after..];
+    }
+    out.push_str(rest);
+    (out, parts)
 }
 
 /// Joins parts to one multipart. A single part stays as it is.
@@ -540,5 +582,39 @@ mod tests {
             ..base_input(&to, &[], &[], &[])
         };
         assert!(build_rfc5322_message(&input).is_err());
+    }
+
+    #[test]
+    fn an_image_in_the_html_becomes_a_part_of_the_mail() {
+        let to = default_to();
+        let html = "<p>Hi</p><img src=\"data:image/png;base64,iVBORw==\" alt=\"\">\
+                    <img src=\"data:image/png;base64,%%\">";
+        let input = OutgoingMessageInput {
+            html_body: Some(html),
+            ..base_input(&to, &[], &[], &[])
+        };
+        let raw = build_rfc5322_message(&input).expect("build");
+        let message = mail_parser::MessageParser::default()
+            .parse(&raw)
+            .expect("parse");
+        use mail_parser::MimeHeaders;
+        let image = message
+            .parts
+            .iter()
+            .find(|part| part.content_id().is_some())
+            .expect("image part");
+        assert_eq!(image.contents(), b"\x89PNG");
+        let id = image.content_id().expect("id");
+        let sent = message.body_html(0).expect("html");
+        assert!(sent.contains(&format!("src=\"cid:{id}\" alt")), "{sent}");
+        // What is no image stays as it was.
+        assert!(sent.contains("data:image/png;base64,%%"), "{sent}");
+        assert_eq!(
+            message
+                .attachments()
+                .filter(|p| p.content_id().is_none())
+                .count(),
+            0
+        );
     }
 }

@@ -41,6 +41,13 @@ jobs:
       - name: test
         run: cargo test --locked --workspace
 
+      # A helper that does not compile is left out of the bundle silently.
+      - name: check the Swift helper
+        run: |
+          if [ "$(xcrun --show-sdk-version | cut -d. -f1)" -ge 26 ]; then
+            swiftc -parse-as-library -typecheck native/fm-helper/*.swift
+          fi
+
       - name: build
         run: cargo build --locked -p ferripost-app
 

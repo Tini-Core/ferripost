@@ -330,6 +330,60 @@ impl CommandBar {
         self.theme.palette(self.mode)
     }
 
+    /// The density for this width. Where the labels need more room than there
+    /// is, such as the longer German ones, the bar goes one step narrower
+    /// instead of cutting off its last buttons.
+    fn density(&self, width: f32, groups: &[Vec<CmdItem>], window: &mut Window) -> CommandBarMode {
+        let mut density = mode_for_width(width);
+        while density != CommandBarMode::IconOnly
+            && self.needed_width(density, groups, window) > width
+        {
+            density = match density {
+                CommandBarMode::Full => CommandBarMode::Compact,
+                _ => CommandBarMode::IconOnly,
+            };
+        }
+        density
+    }
+
+    /// The width of all buttons, with the same measures as `render`.
+    fn needed_width(
+        &self,
+        density: CommandBarMode,
+        groups: &[Vec<CmdItem>],
+        window: &mut Window,
+    ) -> f32 {
+        let measure = |text: &str, size: f32| {
+            let style = window.text_style();
+            let run = style.to_run(text.len());
+            let line = window.text_system().shape_line(
+                SharedString::from(text.to_owned()),
+                px(size),
+                &[run],
+                None,
+            );
+            f32::from(line.width)
+        };
+        let mut needed = 20.;
+        for (index, group) in groups.iter().enumerate() {
+            // The gap, margin, line and padding before a group.
+            needed += if index > 0 { 16. } else { 0. };
+            for item in group {
+                // The button with its icon, and the gap after it.
+                needed += 35.;
+                if item.labelled && density != CommandBarMode::IconOnly {
+                    needed += 3. + measure(t(self.lang, label_for(item, &self.thread)), 14.);
+                    if let Some(key) = key_shown(item.kbd, self.single_keys)
+                        .filter(|_| density == CommandBarMode::Full)
+                    {
+                        needed += 17. + measure(key, 12.);
+                    }
+                }
+            }
+        }
+        needed
+    }
+
     fn button(
         &self,
         item: &CmdItem,
@@ -396,8 +450,8 @@ impl Render for CommandBar {
         // responsive density still engages when the host has not pushed an
         // updated width yet.
         let width = self.width.min(f32::from(window.viewport_size().width));
-        let density = mode_for_width(width);
         let groups = items_for(self.mbox);
+        let density = self.density(width, &groups, window);
         div()
             .debug_selector(|| "command-bar".into())
             .id("command-bar")
@@ -592,6 +646,31 @@ mod tests {
                 );
                 view.update(cx, |_, cx| cx.notify());
                 cx.run_until_parked();
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn no_button_is_cut_off_where_the_labels_are_long(cx: &mut TestAppContext) {
+        for lang in [Language::En, Language::De] {
+            for width in [380., 525., 535., 560., 640., 705., 760., 900.] {
+                let (view, cx) = cx.add_window_view(|_, _| {
+                    let mut bar = CommandBar::new(Theme::Ferripost, Mode::Light, lang);
+                    bar.width = width;
+                    bar
+                });
+                cx.simulate_resize(size(px(width), px(200.)));
+                cx.run_until_parked();
+                view.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let last = cx
+                    .debug_bounds("cmd-click-schedulemeeting")
+                    .expect("last button");
+                assert!(
+                    last.right() <= px(width),
+                    "{lang:?} at {width}: the bar ends at {:?}",
+                    last.right()
+                );
             }
         }
     }

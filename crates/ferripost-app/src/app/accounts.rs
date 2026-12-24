@@ -7,7 +7,7 @@
 //! `account:<id>:password` for the IMAP/SMTP password; the OAuth labels are
 //! removed on disconnect so no token survives the account row.
 
-use ferripost_core::i18n::{StringKey, t};
+use ferripost_core::i18n::{StringKey, fmt, t};
 use ferripost_core::{AppError, AppEvent, SettingsKey, UserFacingError};
 use ferripost_db::DbError;
 use ferripost_db::repos::{self, CredentialType, NewAccount, Provider};
@@ -168,7 +168,7 @@ pub(super) fn publish_account_changed(shell: &Shell, account_id: i64) {
 
 /// Providers show app passwords in groups of four letters, and copying them
 /// brings the spaces along.
-fn without_spaces(password: &str) -> Zeroizing<String> {
+pub(super) fn without_spaces(password: &str) -> Zeroizing<String> {
     let joined: Zeroizing<String> = Zeroizing::new(password.split_whitespace().collect());
     let app_password = joined.len() == 16 && joined.chars().all(|c| c.is_ascii_lowercase());
     if app_password {
@@ -268,6 +268,68 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// Checks a new password for an account with the server. Until it is
+    /// accepted, the old one stays.
+    pub(super) fn change_password(
+        &mut self,
+        account_id: i64,
+        password: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let account = self.accounts.iter().find(|a| a.id == account_id);
+        let Some((account, runtime)) = account.zip(self.services.tokio()) else {
+            self.password_checked(account_id, Err(both(StringKey::AccountServerFailed)), cx);
+            return;
+        };
+        let port = |port: i64| u16::try_from(port).unwrap_or_default();
+        let form = ImapConnectForm {
+            account_name: account.account_name.clone(),
+            email: account.email.clone(),
+            password: without_spaces(password),
+            imap_host: account.imap_host.clone(),
+            imap_port: port(account.imap_port),
+            smtp_host: account.smtp_host.clone(),
+            smtp_port: port(account.smtp_port),
+            sync_days: None,
+        };
+        let checked =
+            runtime.spawn(async move { check_login(&form).await.map(|()| form.password) });
+        cx.spawn(async move |shell, cx| {
+            let result = checked.await;
+            let result = result.unwrap_or_else(|_| Err(both(StringKey::AccountServerFailed)));
+            let _ = shell.update(cx, |shell, cx| {
+                shell.password_checked(account_id, result, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The server's answer to a new password.
+    pub(super) fn password_checked(
+        &mut self,
+        account_id: i64,
+        result: Result<Zeroizing<String>, UserFacingError>,
+        cx: &mut Context<Self>,
+    ) {
+        let stored = result.and_then(|password| {
+            let secret = Zeroizing::new(password.as_bytes().to_vec());
+            let vault = self.services.vault();
+            vault
+                .put(&password_label(account_id), secret)
+                .map_err(|_| both(StringKey::ToastNotSaved))
+        });
+        let error = stored.err();
+        if error.is_none() {
+            self.toast_key(StringKey::ToastCredUpdated, cx);
+            publish_account_changed(self, account_id);
+        }
+        let language = self.state.read(cx).language;
+        let error = error.map(|error| error.localized(language).to_owned());
+        self.settings.update(cx, |view, cx| {
+            view.reauth_finished(account_id.unsigned_abs(), error, cx);
+        });
     }
 
     /// The server accepted the password.
@@ -541,11 +603,9 @@ impl Shell {
     /// Called from the Settings accounts page (wired in Wave 5D) and
     /// exercised by the wiring tests.
     pub(crate) fn disconnect_account(&mut self, account_id: i64, cx: &mut Context<Self>) {
-        let client = self
-            .accounts
-            .iter()
-            .find(|r| r.id == account_id)
-            .and_then(|r| self.services.oauth.for_type(r.credential_type));
+        let account = self.accounts.iter().find(|r| r.id == account_id);
+        let address = account.map(|r| r.email.clone()).unwrap_or_default();
+        let client = account.and_then(|r| self.services.oauth.for_type(r.credential_type));
         let vault = self.services.vault();
         let revoked = match client {
             Some(client) => client.forget(&format!("account:{account_id}")).is_ok(),
@@ -568,6 +628,12 @@ impl Shell {
             return;
         }
         super::storage::renew_copies(&self.services);
+        let text = fmt(
+            self.state.read(cx).language,
+            StringKey::ToastDisconnected,
+            &[("addr", &address)],
+        );
+        self.push_info_toast(text, chrono::Local::now().timestamp_millis(), cx);
         publish_account_changed(self, account_id);
         reload_accounts(self, cx);
         self.settings.update(cx, |s, cx| {

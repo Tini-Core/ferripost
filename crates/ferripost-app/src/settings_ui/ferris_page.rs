@@ -6,7 +6,7 @@
 
 use crate::type_scale::TypeScale as _;
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, SharedString, Window, div, prelude::*, px,
+    AnyElement, Context, Div, FontWeight, IntoElement, SharedString, Window, div, prelude::*, px,
     relative, rgb,
 };
 
@@ -29,28 +29,110 @@ use super::{FerrisMode, SettingsState, SettingsView};
 /// The follow-up wait days (`WAIT_DAYS`).
 pub const WAIT_DAYS: [u32; 7] = [2, 3, 5, 7, 10, 14, 21];
 
-/// Save the OpenRouter API key: validate the buffer in place (no unzeroized
-/// copy), mark the key as saved, and clear the field. The saved key is never
-/// rendered back. The `Zeroizing` buffer is wiped on clear.
-fn save_api_key(view: &mut SettingsView, cx: &mut Context<SettingsView>) {
-    // Validate via &str — no plain String copy of the secret is made.
-    let valid = {
-        let key = view.api_key.content();
-        key.starts_with("sk-or-") && key.len() > 14
-    };
-    let saved = valid
-        && view.registry.as_ref().is_some_and(|registry| {
-            registry
-                .set_profile_key("openrouter", view.api_key.content())
-                .is_ok()
-        });
-    view.state.openrouter_save_failed = !saved;
-    if saved {
-        view.state.openrouter_has_key = true;
-        view.state.openrouter_editing = false;
-        view.api_key.clear();
+/// Hands the typed OpenRouter key over. The field is wiped once it is saved.
+fn save_api_key(view: &SettingsView, cx: &mut Context<SettingsView>) {
+    let key = zeroize::Zeroizing::new(view.api_key.content().trim().to_owned());
+    cx.emit(SettingsAction::Ai(AiAction::SaveOpenRouterKey(key)));
+}
+
+/// The server that Ferris writes with, unless it is OpenRouter.
+fn server_row(
+    view: &SettingsView,
+    p: &'static Palette,
+    cx: &mut Context<SettingsView>,
+) -> Option<Div> {
+    let s = &view.state;
+    let lang = s.language;
+    let writer = &view.task_models.draft_profile;
+    let profile = view.ai_profiles.iter().find(|p| p.id == *writer)?;
+    if profile.builtin || s.ferris_mode == FerrisMode::Off {
+        return None;
     }
-    cx.notify();
+    let url = url::Url::parse(&profile.base_url).ok();
+    let host = url.as_ref().and_then(|url| {
+        let host = url.host_str()?;
+        Some(
+            url.port()
+                .map_or(host.to_owned(), |port| format!("{host}:{port}")),
+        )
+    });
+    let host = host.unwrap_or_else(|| profile.base_url.clone());
+    let (label, desc) = if s.ferris_mode == FerrisMode::Local {
+        (
+            fmt(lang, StringKey::SetServerLocal, &[("name", &profile.name)]),
+            fmt(lang, StringKey::SetServerLocalDesc, &[("host", &host)]),
+        )
+    } else {
+        (profile.name.clone(), host)
+    };
+    let change = div()
+        .id("server-change")
+        .debug_selector(|| "server-change".into())
+        .cursor_pointer()
+        .on_click(cx.listener(|view, _, _, cx| {
+            let entry = super::search::SETTINGS_INDEX
+                .iter()
+                .find(|entry| entry.id == "providers");
+            if let Some(entry) = entry {
+                view.open_entry(entry, cx);
+            }
+        }))
+        .child(link_text(p, t(lang, StringKey::SetChange), false, false));
+    Some(setting_row(
+        p,
+        lang,
+        "server",
+        &label,
+        Some(&desc),
+        false,
+        s.focused_setting == "server",
+        Some(change.into_any_element()),
+        None,
+    ))
+}
+
+/// Who writes down what is said: Apple on this Mac, or a provider.
+fn dictation_row(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsView>) -> Div {
+    let s = &view.state;
+    let lang = s.language;
+    let current = match view.task_models.stt_profile.as_str() {
+        "" => "apple",
+        id => id,
+    };
+    let mut ids = Vec::new();
+    let mut names: Vec<SharedString> = Vec::new();
+    if view.apple_available || current == "apple" {
+        ids.push("apple".to_owned());
+        names.push(t(lang, StringKey::SetDictationApple).into());
+    }
+    for profile in &view.ai_profiles {
+        if !s.local_only || profile.on_device() || profile.id == current {
+            ids.push(profile.id.clone());
+            names.push(profile.name.clone().into());
+        }
+    }
+    let desc = if current == "apple" {
+        StringKey::SetDictationAppleDesc
+    } else if view.block_text(ModelTask::Dictate).is_some() {
+        StringKey::SetDictationBlocked
+    } else {
+        StringKey::SetDictationProviderDesc
+    };
+    let chosen = ids.iter().position(|id| id == current);
+    let choice = view.select("dictation-choice", p, names, chosen, cx, move |v, i, cx| {
+        v.choose_provider(ModelTask::Dictate, &ids[i], cx);
+    });
+    setting_row(
+        p,
+        lang,
+        "dictation",
+        t(lang, StringKey::SetDictation),
+        Some(t(lang, desc)),
+        false,
+        s.focused_setting == "dictation",
+        Some(choice.into_any_element()),
+        None,
+    )
 }
 
 /// A toggle row: label left, switch right.
@@ -169,7 +251,7 @@ fn status(view: &SettingsView) -> (StatusTone, String, String) {
 pub fn render(
     view: &SettingsView,
     p: &'static Palette,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<SettingsView>,
     api_key_display: &SharedString,
     api_key_focus: &gpui::FocusHandle,
@@ -269,8 +351,16 @@ pub fn render(
         ));
     }
 
-    // OpenRouter key row (cloud mode): write-only, never echoes a saved key.
-    if mode == FerrisMode::Cloud {
+    if let Some(problem) = view.models.local_problem {
+        page = page.child(
+            note_line(p, t(lang, problem), NoteTone::Danger)
+                .debug_selector(|| "no-local-models".into()),
+        );
+    }
+    page = page.children(server_row(view, p, cx));
+
+    // OpenRouter key row: write-only, never echoes a saved key.
+    if mode == FerrisMode::Cloud && view.task_models.draft_profile == "openrouter" {
         let key_control: AnyElement = if s.openrouter_has_key && !s.openrouter_editing {
             div()
                 .id("or-replace")
@@ -369,18 +459,6 @@ pub fn render(
         );
     }
 
-    if s.openrouter_save_failed {
-        let message = match lang {
-            ferripost_core::Language::En => {
-                "Could not save the key. Check the key and Keychain access."
-            }
-            ferripost_core::Language::De => {
-                "Schlüssel konnte nicht gespeichert werden. Prüfe den Schlüssel und den Schlüsselbundzugriff."
-            }
-        };
-        page = page.child(note_line(p, message, NoteTone::Danger));
-    }
-
     // ── Duties (only when Ferris is on) ────────────────────────
     if mode != FerrisMode::Off {
         page = page.child(section_header(
@@ -449,17 +527,19 @@ pub fn render(
                 None,
             )));
         }
-        page = page.child(toggle_row(
-            s,
-            p,
-            "draftCalendar",
-            t(lang, StringKey::SetDraftCalendar),
-            Some(t(lang, StringKey::SetDraftCalendarDesc)),
-            false,
-            s.draft_calendar,
-            |view| view.state.draft_calendar = !view.state.draft_calendar,
-            cx,
-        ));
+        if !(view.calendar_accounts.is_empty() && view.cal_account_cards.is_empty()) {
+            page = page.child(toggle_row(
+                s,
+                p,
+                "draftCalendar",
+                t(lang, StringKey::SetDraftCalendar),
+                Some(t(lang, StringKey::SetDraftCalendarDesc)),
+                false,
+                s.draft_calendar,
+                |view| view.state.draft_calendar = !view.state.draft_calendar,
+                cx,
+            ));
+        }
     }
 
     // ── Dictation ───────────────────────────────────────────────
@@ -469,70 +549,11 @@ pub fn render(
         t(lang, StringKey::SetDictationHead),
         false,
     ));
-    let dictation_desc = if s.dictation_apple {
-        t(lang, StringKey::SetDictationAppleDesc)
-    } else {
-        t(lang, StringKey::SetDictationProviderDesc)
-    };
-    let provider_choice_label = match lang {
-        Language::De => "KI-Anbieter",
-        Language::En => "AI provider",
-    };
-    let dictation_options: Vec<AnyElement> = [
-        (true, t(lang, StringKey::SetDictationApple)),
-        (false, provider_choice_label),
-    ]
-    .into_iter()
-    .map(|(apple, label)| {
-        let selected = s.dictation_apple == apple;
-        div()
-            .id(if apple {
-                "dictation-apple"
-            } else {
-                "dictation-provider"
-            })
-            .cursor_pointer()
-            .on_click(cx.listener(move |view, _, _, cx| {
-                view.state.dictation_apple = apple;
-                let prof_id = if apple {
-                    "apple".to_owned()
-                } else {
-                    view.ai_profiles
-                        .iter()
-                        .find(|pr| pr.is_local)
-                        .or_else(|| view.ai_profiles.first())
-                        .map(|pr| pr.id.clone())
-                        .unwrap_or_default()
-                };
-                view.set_task_assignment_local("stt", &prof_id, "");
-                cx.emit(super::events::SettingsAction::Ai(AiAction::SetTaskModel {
-                    task: "stt".to_owned(),
-                    profile_id: prof_id,
-                    model: String::new(),
-                }));
-                cx.notify();
-            }))
-            .child(segment(p, s.theme, label, selected, false))
-            .into_any_element()
-    })
-    .collect();
-    page = page.child(
-        setting_row(
-            p,
-            lang,
-            "dictation",
-            t(lang, StringKey::SetDictation),
-            Some(dictation_desc),
-            false,
-            s.focused_setting == "dictation",
-            Some(segmented_track(p, s.theme, dictation_options).into_any_element()),
-            None,
-        )
-        .into_any_element(),
-    );
+    page = page.child(dictation_row(view, p, cx));
 
     // ── Expert: Providers ───────────────────────────────────────
     if expert {
+        cx.defer_in(window, |view, _, cx| view.load_missing_models(cx));
         page = page.child(section_header(
             p,
             lang,
@@ -546,30 +567,30 @@ pub fn render(
         } else {
             None
         };
-        page = page.child(
-            setting_row(
-                p,
-                lang,
-                "providers",
-                t(lang, StringKey::SetProvidersHead),
-                None,
-                true,
-                s.focused_setting == "providers",
-                lock_badge,
-                Some(super::providers::render_providers_card(view, p, cx).into_any_element()),
-            )
-            .into_any_element(),
-        );
+        page = page.child(block_row(
+            p,
+            "providers",
+            s.focused_setting == "providers",
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .children(lock_badge)
+                .child(super::providers::render_providers_card(view, p, cx))
+                .into_any_element(),
+        ));
 
         // ── Expert: per-task models ─────────────────────────────
-        page = page.child(section_header(
-            p,
-            lang,
-            t(lang, StringKey::SetModelsHead),
-            true,
-        ));
-        for task in [ModelTask::Sort, ModelTask::Write, ModelTask::Decide] {
-            page = page.child(task_model_row(view, task, p, cx));
+        if view.ferris_on() {
+            page = page.child(section_header(
+                p,
+                lang,
+                t(lang, StringKey::SetModelsHead),
+                true,
+            ));
+            for task in [ModelTask::Sort, ModelTask::Write, ModelTask::Decide] {
+                page = page.child(task_model_row(view, task, p, cx));
+            }
         }
 
         // ── Expert: dictation model ─────────────────────────────
@@ -618,7 +639,6 @@ pub fn render(
         ));
     }
 
-    let _ = Edit::Ignored;
     page.into_any_element()
 }
 

@@ -1,7 +1,6 @@
 //! Interactive mutation helpers for `SettingsView` (rename, signature editor,
 //! writing style, AI profile editor, task models, rules, invitations, reauth).
 
-use ferripost_ai::providers::registry::is_loopback_url;
 use ferripost_core::{MeetingRoom, SignatureConfig, https_address, render_signature_text};
 use gpui::{App, Context, FocusHandle, SharedString, Window};
 use zeroize::Zeroizing;
@@ -9,7 +8,6 @@ use zeroize::Zeroizing;
 use super::events::{
     AccountAction, AiAction, CalendarAction, RuleAction, SettingsAction, StyleAction,
 };
-use super::providers::ProfileDraft;
 use super::task_models::ModelTask;
 use super::{AccountNameEdit, SettingsView};
 use crate::select::Select;
@@ -67,10 +65,22 @@ impl SettingsView {
         cx: &Context<Self>,
         pick: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static,
     ) -> Select {
+        self.boxed_select(id, p, options, chosen, cx, pick).plain()
+    }
+
+    /// The same as a box, as wide as the place it is in.
+    pub(super) fn boxed_select(
+        &self,
+        id: impl Into<SharedString>,
+        p: &'static Palette,
+        options: Vec<SharedString>,
+        chosen: Option<usize>,
+        cx: &Context<Self>,
+        pick: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static,
+    ) -> Select {
         let id: SharedString = id.into();
         let (toggle, picked) = (cx.weak_entity(), cx.weak_entity());
         Select::new(id.clone(), Look::new(self.state.theme, p), options)
-            .plain()
             .chosen(chosen)
             .open(self.state.open_select.as_ref() == Some(&id))
             .on_toggle(move |open, _, cx| {
@@ -182,7 +192,7 @@ impl SettingsView {
         );
     }
 
-    pub(super) fn mutate_sig(
+    pub(crate) fn mutate_sig(
         &mut self,
         account_id: u64,
         f: impl FnOnce(&mut SignatureConfig),
@@ -204,40 +214,24 @@ impl SettingsView {
         cx.notify();
     }
 
-    pub(super) fn move_sig_block(
+    /// A chip: takes a block out, or puts it at the end.
+    pub(super) fn toggle_sig_block(
         &mut self,
         account_id: u64,
-        idx: usize,
-        delta: isize,
+        kind: &'static str,
         cx: &mut Context<Self>,
     ) {
         self.mutate_sig(
             account_id,
             |cfg| {
-                let target = idx as isize + delta;
-                if target >= 0 && (target as usize) < cfg.blocks.len() {
-                    cfg.blocks.swap(idx, target as usize);
+                if cfg.blocks.iter().any(|block| block == kind) {
+                    cfg.blocks.retain(|block| block != kind);
+                } else {
+                    cfg.blocks.push(kind.to_owned());
                 }
             },
             cx,
         );
-    }
-
-    pub(super) fn remove_sig_block(&mut self, account_id: u64, idx: usize, cx: &mut Context<Self>) {
-        self.mutate_sig(
-            account_id,
-            |cfg| {
-                if idx < cfg.blocks.len() {
-                    cfg.blocks.remove(idx);
-                }
-            },
-            cx,
-        );
-    }
-
-    pub(super) fn add_sig_block(&mut self, account_id: u64, kind: &str, cx: &mut Context<Self>) {
-        let k = kind.to_owned();
-        self.mutate_sig(account_id, |cfg| cfg.blocks.push(k), cx);
     }
 
     fn emit_signature_save(&mut self, account_id: u64, cx: &mut Context<Self>) {
@@ -275,107 +269,44 @@ impl SettingsView {
 
     // --- Re-auth IMAP password -----------------------------------------------
 
+    /// Has the new password checked. The form stays until the answer is there.
     pub(super) fn submit_reauth_password(&mut self, account_id: u64, cx: &mut Context<Self>) {
-        if self.reauth_pw_draft.is_empty() {
+        if self.reauth_pw_draft.is_empty() || self.reauth_checking {
             return;
         }
-        let pw = std::mem::replace(&mut self.reauth_pw_draft, Zeroizing::new(String::new()));
-        self.reauth_pw_account = None;
+        self.reauth_checking = true;
+        self.reauth_error = None;
         cx.emit(SettingsAction::Account(AccountAction::UpdatePassword {
             account_id: account_id as i64,
-            password: pw,
+            password: self.reauth_pw_draft.clone(),
         }));
         cx.notify();
     }
 
-    // --- Ferris ProfileEditor CRUD ----------------------------------------------
-
-    pub(super) fn open_profile_editor(
-        &mut self,
-        id: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let draft = match id.and_then(|target| self.ai_profiles.iter().find(|p| p.id == target)) {
-            Some(p) => ProfileDraft {
-                editing_id: Some(p.id.clone()),
-                name: p.name.clone(),
-                base_url: p.base_url.clone(),
-                api_style: p.api_style,
-                is_local: p.is_local,
-                api_key: Zeroizing::new(String::new()),
-                active_field: 0,
-            },
-            None => ProfileDraft::default(),
-        };
-        self.profile_draft = Some(draft);
-        window.focus(&self.profile_editor_focus);
+    pub(super) fn close_reauth_form(&mut self, cx: &mut Context<Self>) {
+        self.reauth_pw_account = None;
+        self.reauth_pw_draft = Zeroizing::new(String::new());
+        self.reauth_checking = false;
+        self.reauth_error = None;
         cx.notify();
     }
 
-    pub(super) fn handle_profile_draft_key(
+    /// Signing in again worked, or `error` says why not.
+    pub(crate) fn reauth_finished(
         &mut self,
-        event: &gpui::KeyDownEvent,
+        account_id: u64,
+        error: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let Some(draft) = &mut self.profile_draft else {
-            return;
-        };
-        match event.keystroke.key.as_str() {
-            "escape" => {
-                cx.stop_propagation();
-                self.profile_draft = None;
-                cx.notify();
-            }
-            "tab" => {
-                cx.stop_propagation();
-                draft.active_field = (draft.active_field + 1) % 3;
-                cx.notify();
-            }
-            "enter" => {
-                cx.stop_propagation();
-                self.submit_profile_draft(cx);
-            }
-            _ => {
-                // Only the key is masked and edited here.
-                if draft.active_field == 2
-                    && crate::keyboard::edit_form_field(&mut draft.api_key, event, cx)
-                {
-                    cx.stop_propagation();
-                    cx.notify();
-                }
+        self.reauth_oauth_account = None;
+        // Meanwhile the user may have opened the form of another account.
+        if self.reauth_pw_account == Some(account_id) {
+            self.reauth_checking = false;
+            if error.is_none() {
+                self.close_reauth_form(cx);
             }
         }
-    }
-
-    pub(super) fn set_profile_field(&mut self, field: usize, text: &str) {
-        let Some(draft) = &mut self.profile_draft else {
-            return;
-        };
-        if field == 0 {
-            draft.name = text.to_owned();
-        } else {
-            draft.base_url = text.to_owned();
-            draft.is_local = is_loopback_url(text.trim());
-        }
-    }
-
-    pub(super) fn submit_profile_draft(&mut self, cx: &mut Context<Self>) {
-        let Some(draft) = self.profile_draft.take() else {
-            return;
-        };
-        if draft.name.trim().is_empty() || draft.base_url.trim().is_empty() {
-            return;
-        }
-        let key = (!draft.api_key.trim().is_empty()).then_some(draft.api_key);
-        cx.emit(SettingsAction::Ai(AiAction::SaveProfile {
-            id: draft.editing_id,
-            name: draft.name.trim().to_owned(),
-            base_url: draft.base_url.trim().to_owned(),
-            api_style: draft.api_style,
-            is_local: draft.is_local,
-            api_key: key,
-        }));
+        self.reauth_error = error.map(|error| (account_id, error));
         cx.notify();
     }
 
@@ -398,7 +329,6 @@ impl SettingsView {
             "stt" => {
                 self.task_models.stt_profile = profile_id.to_owned();
                 self.task_models.stt_model = model.to_owned();
-                self.state.dictation_apple = profile_id == "apple";
             }
             _ => {}
         }
@@ -420,10 +350,28 @@ impl SettingsView {
         self.load_models(profile, cx);
     }
 
+    pub(super) fn apply_typed_model(
+        &mut self,
+        task: ModelTask,
+        profile: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let typed = self.typed_model.take_if(|(of, _)| *of == task.key());
+        if let Some((_, text)) = typed.filter(|(_, text)| !text.trim().is_empty()) {
+            self.assign_model(task, profile, text.trim(), cx);
+        }
+        cx.notify();
+    }
+
     /// Asks for the models of a provider unless they are known.
     pub(super) fn load_models(&self, profile: &str, cx: &mut Context<Self>) {
-        let known = self.ai_profiles.iter().any(|p| p.id == profile);
-        if known && !self.profile_models.contains_key(profile) {
+        // A provider that failed is asked again.
+        let known = matches!(self.models.lists.get(profile), Some(Ok(_)));
+        let allowed = self
+            .ai_profiles
+            .iter()
+            .any(|p| p.id == profile && (p.on_device() || !self.state.local_only));
+        if allowed && !known {
             cx.emit(SettingsAction::Ai(AiAction::LoadModels {
                 profile_id: profile.to_owned(),
             }));

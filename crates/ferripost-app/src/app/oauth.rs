@@ -5,8 +5,8 @@ use super::{
     services::LiveAppServices,
 };
 use crate::{shell::Shell, views::OAuthProvider};
-use ferripost_core::i18n::StringKey;
-use ferripost_core::{AppError, ORG_CONFIG, SecurityService, UserFacingError};
+use ferripost_core::i18n::{StringKey, fmt};
+use ferripost_core::{AppError, Language, ORG_CONFIG, SecurityService, UserFacingError};
 use ferripost_db::{
     DbError,
     repos::{self, CredentialType, NewAccount},
@@ -263,6 +263,9 @@ impl Shell {
             .zip(self.services.tokio())
         else {
             self.read_failed(cx);
+            self.settings.update(cx, |view, cx| {
+                view.reauth_finished(account_id.unsigned_abs(), None, cx);
+            });
             return;
         };
         let (ready, url) = tokio::sync::oneshot::channel();
@@ -281,30 +284,52 @@ impl Shell {
             }
             let auth = result.await;
             let _ = shell.update(cx, |shell, cx| {
-                let now_ms = chrono::Local::now().timestamp_millis();
-                if let Ok(Ok((client, _email, refresh))) = auth {
-                    let key = format!("account:{account_id}");
-                    if client.store_refresh_token(&key, &refresh).is_ok() {
-                        let msg = ferripost_core::i18n::t(
-                            shell.state.read(cx).language,
-                            ferripost_core::i18n::StringKey::ToastReauthorized,
-                        )
-                        .to_owned();
-                        shell.push_info_toast(msg, now_ms, cx);
-                        publish_account_changed(shell, account_id);
-                        reload_accounts(shell, cx);
-                    } else {
-                        shell.save_failed(cx);
+                let kept = match auth {
+                    Ok(Ok((client, email, refresh))) => {
+                        shell.signed_in_again(account_id, &client, &email, &refresh)
                     }
-                } else {
-                    shell.read_failed(cx);
+                    _ => Err(both(StringKey::AddLoginFailed)),
+                };
+                let language = shell.state.read(cx).language;
+                let error = kept.err().map(|error| error.localized(language).to_owned());
+                if error.is_none() {
+                    shell.toast_key(StringKey::ToastReauthorized, cx);
+                    publish_account_changed(shell, account_id);
+                    reload_accounts(shell, cx);
                 }
-                shell.settings.update(cx, |v, cx| {
-                    v.reauth_oauth_account = None;
-                    cx.notify();
+                shell.settings.update(cx, |view, cx| {
+                    view.reauth_finished(account_id.unsigned_abs(), error, cx);
                 });
             });
         }));
+    }
+
+    /// Keeps the new sign-in, or says why not. The browser may be signed in
+    /// to another account, whose mail does not belong here.
+    pub(super) fn signed_in_again(
+        &self,
+        account_id: i64,
+        client: &PkceOAuthClient,
+        email: &str,
+        refresh: &Zeroizing<String>,
+    ) -> Result<(), UserFacingError> {
+        let account = self.accounts.iter().find(|a| a.id == account_id);
+        let Some(account) = account else {
+            return Err(both(StringKey::AddLoginFailed));
+        };
+        if !account.email.eq_ignore_ascii_case(email) {
+            let text = |lang| {
+                let values = [("addr", email), ("expected", &account.email)];
+                fmt(lang, StringKey::ReauthWrongAccount, &values)
+            };
+            return Err(UserFacingError {
+                de: text(Language::De),
+                en: text(Language::En),
+            });
+        }
+        client
+            .store_refresh_token(&format!("account:{account_id}"), refresh)
+            .map_err(|_| both(StringKey::ToastNotSaved))
     }
 
     fn login_failed(&self, from: AddedFrom, missing: bool, cx: &mut Context<Self>) {

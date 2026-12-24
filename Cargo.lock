@@ -2655,6 +2655,7 @@ dependencies = [
 name = "ferripost-ai"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "chrono",
  "ferripost-core",
  "ferripost-db",
@@ -2684,6 +2685,7 @@ dependencies = [
 name = "ferripost-app"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "chrono",
  "ferripost-ai",
  "ferripost-core",
@@ -2699,6 +2701,7 @@ dependencies = [
  "html5ever",
  "iana-time-zone",
  "icu_normalizer",
+ "image",
  "lyon",
  "markup5ever",
  "markup5ever_rcdom",
@@ -6976,6 +6979,7 @@ dependencies = [
  "js-sys",
  "log",
  "mime",
+ "mime_guess",
  "percent-encoding",
  "pin-project-lite",
  "quinn",

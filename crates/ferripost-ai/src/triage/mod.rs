@@ -21,6 +21,7 @@ use ferripost_core::{AiPolicy, parse_ai_policy};
 use ferripost_db::repos::settings_ai;
 use rusqlite::{Connection, OptionalExtension, params};
 
+pub(crate) use engine::MAX_ANSWER_TOKENS;
 pub use engine::{TriageEngine, TriageOutcome, run_triage};
 pub use ferripost_core::mail_request::{
     is_forward_without_request, is_forwarded_subject, text_before_forwarded_message,

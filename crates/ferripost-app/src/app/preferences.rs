@@ -2,6 +2,7 @@
 use crate::settings_ui::{ColorMode, SettingsState};
 use crate::shell::Shell;
 use crate::theme::Theme;
+use ferripost_core::i18n::StringKey;
 use ferripost_core::{AiPolicy, AppError, KeyLookup, ORG_CONFIG, SettingsValue};
 use ferripost_db::{DbError, repos};
 use ferripost_security::{LockChanges, Reauth};
@@ -284,8 +285,20 @@ impl Shell {
                     return;
                 }
             }
+            let local_only = |stored: &Vec<(&str, String)>| {
+                let found = stored.iter().find(|(key, _)| *key == "privacy.localOnly");
+                found.is_some_and(|(_, raw)| raw != "0")
+            };
+            let (was, on) = (local_only(&previous), local_only(&next));
             previous = next;
             shell.apply_preferences(cx);
+            if was != on {
+                let notice = match on {
+                    true => StringKey::ToastLocalOnlyOn,
+                    false => StringKey::ToastLocalOnlyOff,
+                };
+                shell.toast_key(notice, cx);
+            }
         })
         .detach();
         cx.subscribe(

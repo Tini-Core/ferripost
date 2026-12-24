@@ -10,7 +10,7 @@ use crate::{
 use ferripost_ai::providers::{
     AiProfile, ApiKey, ApiStyle, ChatCompletionsProvider, ProfilePreset, ProfileRegistry,
     ResponsesProvider,
-    local_detect::{LocalServerKind, detect_local_servers, is_decision_model_name},
+    local_detect::{detect_local_servers, is_decision_model_name},
     registry::{ProfileInput, is_loopback_url},
 };
 use ferripost_core::AppError;
@@ -345,19 +345,11 @@ impl Shell {
             let found = work.await.unwrap_or_default();
             let options: Vec<DetectedServerOption> = found
                 .into_iter()
-                .map(|s| {
-                    let label = match s.kind {
-                        LocalServerKind::Ollama => "Ollama",
-                        LocalServerKind::LmStudio => "LM Studio",
-                        LocalServerKind::LlamaCpp => "llama.cpp",
-                        LocalServerKind::LocalAi => "LocalAI",
-                    };
-                    DetectedServerOption {
-                        label: label.to_owned(),
-                        base_url: s.base_url,
-                        models: s.models,
-                        decision_models: s.decision_models,
-                    }
+                .map(|s| DetectedServerOption {
+                    label: s.kind.name().to_owned(),
+                    base_url: s.base_url,
+                    models: s.models,
+                    decision_models: s.decision_models,
                 })
                 .collect();
             let _ = wizard.update(cx, |w, cx| w.set_detected_local_servers(options, cx));

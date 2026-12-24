@@ -15,6 +15,7 @@ use super::from_picker::{AccountSummary, FROM_AUTOPILOT_NOTE_MS, FromAccountPick
 use super::mail_core::{self, Actions, Composer, ComposerEvent, Envelope, MailCore};
 use super::recipient_input::RecipientInput;
 use super::send_state::{ComposerPhase, RestoredDraft};
+use crate::chrome::sidebar::tooltip_for;
 use crate::text_edit::TextField;
 
 impl gpui::EventEmitter<ComposerEvent> for ComposeSheet {}
@@ -339,7 +340,7 @@ impl ComposeSheet {
                 .border_b_1()
                 .border_color(rgb(p.border))
         };
-        let quiet = |id: &'static str, label: &'static str| {
+        let quiet = |id: &'static str, label: &'static str, hint: StringKey| {
             div()
                 .debug_selector(move || id.into())
                 .id(id)
@@ -351,6 +352,11 @@ impl ComposeSheet {
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(rgb(p.text2))
                 .hover(|el| el.text_color(rgb(p.accent)))
+                .tooltip(tooltip_for(
+                    self.core.env.t(hint).to_owned(),
+                    None,
+                    self.core.env.language,
+                ))
                 .child(label)
         };
         let empty = |input: &Entity<RecipientInput>| {
@@ -368,20 +374,24 @@ impl ComposeSheet {
                     .child(label(StringKey::ComposeTo))
                     .child(div().flex_1().min_w_0().child(self.to.clone()))
                     .when(!cc_open, |el| {
-                        el.child(quiet("toggle-cc", "+ CC").on_click(cx.listener(
-                            |this, _: &gpui::ClickEvent, window, cx| {
-                                this.toggle_cc(cx);
-                                window.focus(&this.cc.read(cx).focus_handle());
-                            },
-                        )))
+                        el.child(
+                            quiet("toggle-cc", "+ CC", StringKey::ComposeRevealCcHint).on_click(
+                                cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
+                                    this.toggle_cc(cx);
+                                    window.focus(&this.cc.read(cx).focus_handle());
+                                }),
+                            ),
+                        )
                     })
                     .when(!bcc_open, |el| {
-                        el.child(quiet("toggle-bcc", "+ BCC").on_click(cx.listener(
-                            |this, _: &gpui::ClickEvent, window, cx| {
-                                this.toggle_bcc(cx);
-                                window.focus(&this.bcc.read(cx).focus_handle());
-                            },
-                        )))
+                        el.child(
+                            quiet("toggle-bcc", "+ BCC", StringKey::ComposeRevealBccHint).on_click(
+                                cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
+                                    this.toggle_bcc(cx);
+                                    window.focus(&this.bcc.read(cx).focus_handle());
+                                }),
+                            ),
+                        )
                     }),
             )
             .when(cc_open, |el| {
@@ -390,7 +400,7 @@ impl ComposeSheet {
                         .child(label(StringKey::ComposeCc))
                         .child(div().flex_1().min_w_0().child(self.cc.clone()))
                         .when(no_cc, |el| {
-                            el.child(quiet("hide-cc", "×").on_click(
+                            el.child(quiet("hide-cc", "×", StringKey::ComposeHideCc).on_click(
                                 cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.toggle_cc(cx)),
                             ))
                         }),
@@ -402,7 +412,7 @@ impl ComposeSheet {
                         .child(label(StringKey::ComposeBcc))
                         .child(div().flex_1().min_w_0().child(self.bcc.clone()))
                         .when(no_bcc, |el| {
-                            el.child(quiet("hide-bcc", "×").on_click(
+                            el.child(quiet("hide-bcc", "×", StringKey::ComposeHideBcc).on_click(
                                 cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
                                     this.toggle_bcc(cx)
                                 }),

@@ -10,6 +10,7 @@ use super::rows::{ROW_PY, link_text, small_switch, stack};
 use crate::corners::Corners as _;
 use crate::text_edit::TextField;
 use crate::type_scale::TypeScale as _;
+use crate::ui_kit::Look;
 use crate::{
     calendar_ui::{hhmm, input_div},
     theme::Palette,
@@ -27,7 +28,29 @@ pub(crate) struct CalDavInput {
     pub server: String,
     pub username: String,
     pub password: Zeroizing<String>,
+    /// Sign in with the password of this mail account instead.
+    pub password_of: Option<i64>,
 }
+
+/// What a mail account says about the calendars of the same address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CalendarTemplate {
+    pub account_id: i64,
+    pub name: String,
+    pub email: String,
+    /// Empty when the provider has no calendars for other apps.
+    pub server: String,
+    pub has_password: bool,
+}
+
+/// What a test found.
+pub(crate) struct CalendarsFound {
+    pub count: usize,
+    pub host: String,
+    pub sends_invitations: bool,
+    pub names: Vec<String>,
+}
+
 pub(crate) enum CalDavRequest {
     Test(CalDavInput),
     Connect(CalDavInput),
@@ -36,13 +59,124 @@ impl gpui::EventEmitter<CalDavRequest> for SettingsView {}
 
 pub(crate) struct Setup {
     fields: [FocusHandle; 4],
-    input: CalDavInput,
+    pub input: CalDavInput,
+    /// The mail account that filled in the form.
+    template: Option<i64>,
     pub task: Option<gpui::Task<()>>,
-    /// Descriptive error message on `Err(String)` instead of a bare `Err(())`.
-    pub feedback: Option<Result<(usize, String), String>>,
+    /// What the test found, or what went wrong.
+    pub feedback: Option<Result<CalendarsFound, String>>,
+}
+
+impl Setup {
+    fn ready(&self) -> bool {
+        self.task.is_none()
+            && !self.input.server.trim().is_empty()
+            && !self.input.username.trim().is_empty()
+            && (self.input.password_of.is_some() || !self.input.password.is_empty())
+    }
+
+    fn use_template(&mut self, template: Option<&CalendarTemplate>) {
+        self.feedback = None;
+        self.template = template.map(|template| template.account_id);
+        self.input.password_of = None;
+        let Some(template) = template else { return };
+        self.input.username.clone_from(&template.email);
+        self.input.server.clone_from(&template.server);
+        if self.input.name.is_empty() {
+            self.input.name.clone_from(&template.name);
+        }
+        if template.has_password {
+            self.input.password_of = self.template;
+        }
+    }
 }
 
 impl SettingsView {
+    fn submit_caldav(&self, connect: bool, cx: &mut Context<Self>) {
+        let Some(form) = self.caldav.as_ref().filter(|form| form.ready()) else {
+            return;
+        };
+        let input = form.input.clone();
+        cx.emit(if connect {
+            CalDavRequest::Connect(input)
+        } else {
+            CalDavRequest::Test(input)
+        });
+    }
+
+    /// Lets a mail account fill in the form.
+    fn template_select(
+        &self,
+        form: &Setup,
+        p: &'static Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        if self.calendar_templates.is_empty() {
+            return None;
+        }
+        let mut names = vec![t(self.state.language, StringKey::CalFromMail).into()];
+        names.extend(
+            self.calendar_templates
+                .iter()
+                .map(|mail| format!("{} · {}", mail.name, mail.email).into()),
+        );
+        let chosen = form.template.and_then(|id| {
+            self.calendar_templates
+                .iter()
+                .position(|mail| mail.account_id == id)
+        });
+        let chosen = Some(chosen.map_or(0, |i| i + 1));
+        Some(
+            self.boxed_select("caldav-template", p, names, chosen, cx, |view, i, _| {
+                let template = i
+                    .checked_sub(1)
+                    .and_then(|i| view.calendar_templates.get(i));
+                if let Some(form) = view.caldav.as_mut().filter(|form| form.task.is_none()) {
+                    form.use_template(template);
+                }
+            }),
+        )
+    }
+
+    /// "Use the password of the email account", when it has one.
+    fn reuse_password_row(
+        &self,
+        form: &Setup,
+        p: &'static Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let account_id = form.template?;
+        self.calendar_templates
+            .iter()
+            .find(|mail| mail.account_id == account_id && mail.has_password)?;
+        let on = form.input.password_of.is_some();
+        Some(
+            div()
+                .id("caldav-reuse-password")
+                .debug_selector(|| "caldav-reuse-password".into())
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .fs_sm()
+                .text_color(rgb(p.text2))
+                .cursor_pointer()
+                .child(Look::new(self.state.theme, p).check_box(on))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(t(self.state.language, StringKey::CalReusePassword)),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if let Some(form) = view.caldav.as_mut().filter(|form| form.task.is_none()) {
+                        form.input.password_of = (!on).then_some(account_id);
+                        form.feedback = None;
+                        cx.notify();
+                    }
+                })),
+        )
+    }
+
     pub(super) fn calendar_accounts_section(
         &self,
         p: &'static Palette,
@@ -97,6 +231,7 @@ impl SettingsView {
                                         view.caldav = Some(Setup {
                                             fields,
                                             input: Default::default(),
+                                            template: None,
                                             task: None,
                                             feedback: None,
                                         });
@@ -127,7 +262,18 @@ impl SettingsView {
     fn caldav_form(&self, p: &'static Palette, cx: &mut Context<Self>) -> Option<Div> {
         let form = self.caldav.as_ref()?;
         let lang = self.state.language;
-        let mut panel = div().flex().flex_col().gap(px(8.)).mb(px(10.));
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .mb(px(10.))
+            .children(self.template_select(form, p, cx));
+        // The password of the mail account takes the place of the last field.
+        let shown = if form.input.password_of.is_some() {
+            3
+        } else {
+            4
+        };
         let masked = "•".repeat(form.input.password.chars().count());
         let values = [
             &form.input.name,
@@ -141,7 +287,10 @@ impl SettingsView {
             StringKey::CalUserPh,
             StringKey::CalPassPh,
         ];
-        for (i, handle) in form.fields.iter().enumerate() {
+        for (i, handle) in form.fields.iter().enumerate().take(shown) {
+            if i == 3 {
+                panel = panel.children(self.reuse_password_row(form, p, cx));
+            }
             let focus = handle.clone();
             panel = panel.child(
                 div()
@@ -170,6 +319,9 @@ impl SettingsView {
                         // The password stays in its zeroizing buffer.
                         el.child(
                             input_div(values[i], t(lang, labels[i]), p)
+                                .bg(rgb(p.raised))
+                                .h(px(34.))
+                                .fs_md()
                                 .track_focus(&focus)
                                 .overflow_hidden()
                                 .whitespace_nowrap()
@@ -183,11 +335,14 @@ impl SettingsView {
                             let Some(form) = &mut view.caldav else { return };
                             if event.keystroke.key == "tab" {
                                 let step = if event.keystroke.modifiers.shift {
-                                    3
+                                    shown - 1
                                 } else {
                                     1
                                 };
-                                window.focus(&form.fields[(i + step) % 4]);
+                                window.focus(&form.fields[(i + step) % shown]);
+                                cx.stop_propagation();
+                            } else if event.keystroke.key == "enter" {
+                                view.submit_caldav(true, cx);
                                 cx.stop_propagation();
                             } else if i == 3 && form.task.is_none() {
                                 let password = &mut form.input.password;
@@ -201,18 +356,20 @@ impl SettingsView {
                     )),
             );
         }
-        let ready = form.task.is_none()
-            && !form.input.server.trim().is_empty()
-            && !form.input.username.trim().is_empty()
-            && !form.input.password.is_empty();
+        if shown == 3 {
+            panel = panel.children(self.reuse_password_row(form, p, cx));
+        }
+        let ready = form.ready();
         let buttons =
             [(false, StringKey::CalTest), (true, StringKey::Connect)].map(|(connect, key)| {
+                let id = if connect {
+                    "caldav-connect"
+                } else {
+                    "caldav-test"
+                };
                 div()
-                    .id(if connect {
-                        "caldav-connect"
-                    } else {
-                        "caldav-test"
-                    })
+                    .id(id)
+                    .debug_selector(|| id.into())
                     .text_color(rgb(p.accent))
                     .when(connect, |el| {
                         el.bg(rgb(p.accent))
@@ -229,18 +386,7 @@ impl SettingsView {
                     .when(!ready, |el| el.opacity(0.55))
                     .when(ready, |el| {
                         el.cursor_pointer()
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                if let Some(form) = &v.caldav
-                                    && form.task.is_none()
-                                {
-                                    let input = form.input.clone();
-                                    cx.emit(if connect {
-                                        CalDavRequest::Connect(input)
-                                    } else {
-                                        CalDavRequest::Test(input)
-                                    });
-                                }
-                            }))
+                            .on_click(cx.listener(move |v, _, _, cx| v.submit_caldav(connect, cx)))
                     })
             });
         panel = panel.child(
@@ -253,15 +399,25 @@ impl SettingsView {
         );
         if let Some(result) = &form.feedback {
             panel = panel.child(match result {
-                Ok((n, names)) => div()
-                    .debug_selector(|| "caldav-feedback-ok".into())
-                    .text_color(rgb(p.text2))
-                    .child(i18n::fmt(
+                Ok(found) => {
+                    let mut text = i18n::fmt(
                         lang,
-                        StringKey::CalTestOk,
-                        &[("n", &n.to_string())],
-                    ))
-                    .child(div().child(names.clone())),
+                        StringKey::CalFound,
+                        &[("n", &found.count.to_string()), ("host", &found.host)],
+                    );
+                    if found.sends_invitations {
+                        text = format!("{text} · {}", t(lang, StringKey::CalScheduling));
+                    }
+                    div()
+                        .debug_selector(|| "caldav-feedback-ok".into())
+                        .text_color(rgb(p.text))
+                        .child(text)
+                        .child(
+                            div()
+                                .text_color(rgb(p.text2))
+                                .child(found.names.join(" · ")),
+                        )
+                }
                 Err(msg) => div()
                     .debug_selector(|| "caldav-feedback-err".into())
                     .text_color(rgb(p.danger))
@@ -445,6 +601,7 @@ impl SettingsView {
                 .gap(px(8.))
                 .child(
                     input_div(&shown, hint, p)
+                        .bg(rgb(p.raised))
                         .id(("cal-pw-in", id as u64))
                         .debug_selector(move || format!("cal-pw-in-{id}"))
                         .w(px(180.))

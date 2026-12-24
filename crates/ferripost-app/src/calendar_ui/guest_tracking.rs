@@ -16,6 +16,7 @@ use super::editor_fields::{link_button, scope_button};
 use super::event_editor::EventEditor;
 use super::format::{hhmm, month_short, short_day_month};
 use super::types::CalendarAttendee;
+use crate::chrome::sidebar::tooltip_for;
 use crate::icons::{IconKind, icon_with_stroke};
 use crate::reader::ReaderEnv;
 use crate::type_scale::TypeScale as _;
@@ -333,10 +334,21 @@ pub fn render_guest_lines(
 
     if let Some((icon, words, failed)) = delivery_words(env, guest, tracking) {
         let color = if failed { p.danger } else { p.text2 };
+        let by_mail = icon != IconKind::Server;
         lines.push(
             note(icon, color)
                 .debug_selector(move || format!("guest-delivery-{idx}"))
-                .child(div().flex_1().min_w_0().child(words)),
+                .child(
+                    div()
+                        .id(("guest-delivery", idx))
+                        .flex_1()
+                        .min_w_0()
+                        .when(by_mail && !failed, |el| {
+                            let hint = env.t(StringKey::IvDelSentTip).to_owned();
+                            el.tooltip(tooltip_for(hint, None, env.lang))
+                        })
+                        .child(words),
+                ),
         );
     }
     if answered(guest)

@@ -2,6 +2,7 @@
 //! month for navigation and the calendar legend with visibility and color
 //! choice, plus the Declined Vault link.
 
+use crate::chrome::sidebar::tooltip_for;
 use crate::corners::Corners as _;
 use crate::icons::{IconKind, icon};
 use crate::one_line::one_line;
@@ -450,6 +451,11 @@ impl CalendarSidebar {
                             .corner_full()
                             .bg(rgb(color))
                             .cursor_pointer()
+                            .tooltip(tooltip_for(
+                                env.t(StringKey::CvColor).to_owned(),
+                                None,
+                                env.lang,
+                            ))
                             .on_click(cx.listener(move |sidebar, _, _, cx| {
                                 sidebar.toggle_picking(id, cx);
                             })),

@@ -101,6 +101,8 @@ func runSpeech(mode: String, args: [String]) async {
     switch mode {
     case "dictate":
       jsonLine(try await dictate(localeId: args.first ?? "en-US"))
+    case "record":
+      jsonLine(try await record())
     case "stt-check":
       jsonLine(await speechCheck(localeId: args.first ?? "en-US"))
     case "stt-install":
@@ -125,7 +127,7 @@ struct Helper {
     let mode = CommandLine.arguments.dropFirst().first ?? "check"
 
     // Speech recognition (speech.swift): one-shot processes, independent of the FM model
-    if ["stt-check", "stt-install", "transcribe", "dictate"].contains(mode) {
+    if ["stt-check", "stt-install", "transcribe", "dictate", "record"].contains(mode) {
       await runSpeech(mode: mode, args: Array(CommandLine.arguments.dropFirst(2)))
       return
     }
