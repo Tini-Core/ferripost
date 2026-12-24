@@ -287,6 +287,7 @@ async fn sync_with_retry(
     scope: Scope,
     cancel: &CancellationToken,
 ) -> Result<(), AppError> {
+    let _work = ferripost_core::work("mail.sync");
     let reused = connections.0.contains_key(&account.id);
     let session = connections.get(services, account, cancel).await?;
     let mut result = sync_account(services, account, &session, scope, cancel).await;
@@ -309,6 +310,7 @@ async fn load_bodies(
     session: &dyn ImapSession,
     cancel: &CancellationToken,
 ) -> Result<bool, AppError> {
+    let _work = ferripost_core::work("mail.bodies");
     let mut more = false;
     for folder in folders_of(services, account.id)?
         .iter()

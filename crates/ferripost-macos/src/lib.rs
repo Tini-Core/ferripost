@@ -12,6 +12,7 @@
 //! - [`notifications`]: native notification sink (`UNUserNotificationCenter`).
 //! - [`file_picker`]: bounded attachment picker (`NSOpenPanel`).
 //! - [`power`]: battery, heat and the time since the last input.
+//! - [`process`]: processor time and memory of the app.
 //! - [`webview`]: native `WKWebView` + `WKContentRuleListStore` bridge.
 //!
 //! All bindings fail closed: when the OS facility is unavailable (wrong
@@ -27,4 +28,5 @@ pub mod file_picker;
 pub mod lock_monitor;
 pub mod notifications;
 pub mod power;
+pub mod process;
 pub mod webview;

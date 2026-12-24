@@ -3,8 +3,8 @@
 use crate::chrome::command_bar::ThreadState;
 use crate::lists::{InboxList, MailRowData, MailboxCounts, Mbox, inbox_list::InboxEvent};
 use crate::shell::Shell;
-use ferripost_core::AppError;
 use ferripost_core::i18n::{StringKey, due_label, fmt, t};
+use ferripost_core::{AppError, Pool, span};
 use ferripost_db::repos;
 use gpui::Context;
 use std::collections::HashSet;
@@ -41,7 +41,10 @@ impl Default for Mailbox {
 impl Shell {
     pub(crate) fn connect_mailbox(&mut self, cx: &mut Context<Self>) {
         cx.subscribe(&self.inbox_list, |shell, _, event, cx| match event {
-            InboxEvent::Reload => shell.load_mailbox(cx),
+            InboxEvent::Reload => {
+                shell.paint_watch.clicked(Pool::FolderSwitch);
+                shell.load_mailbox(cx);
+            }
             InboxEvent::Select(key) => shell.open_from_list(key.clone(), cx),
             InboxEvent::Refresh => shell.sync_now(cx),
         })
@@ -88,6 +91,7 @@ impl Shell {
             None
         };
         let read = cx.background_executor().spawn(async move {
+            let _span = span("mailbox.load");
             db.read_err::<_, ferripost_db::DbError>(|conn| {
                 let threads = repos::list_threads(conn, &query)?;
                 let counts = repos::get_mailbox_counts(conn, account_id)?;
@@ -122,6 +126,7 @@ impl Shell {
                 let Ok((threads, counts, unfiltered_total, unfiltered_unread, draft_keys, tasks)) =
                     result
                 else {
+                    shell.paint_watch.failed();
                     shell.read_failed(cx);
                     return;
                 };
@@ -238,6 +243,8 @@ impl Shell {
                     bar.thread = thread_state;
                     cx.notify();
                 });
+                shell.paint_watch.list_loaded();
+                cx.notify();
                 shell.show_echoes(cx);
                 shell.refresh_sidebar_folders(cx);
                 if let Some(key) = selected {

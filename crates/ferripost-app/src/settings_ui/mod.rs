@@ -18,14 +18,16 @@ mod invitations;
 pub(crate) use accounts_page::{grouped, short_time};
 pub(crate) use caldav::{CalDavInput, CalDavRequest};
 pub use events::{
-    AccountAction, AddressBookView, AiAction, AiProfileView, BenchmarkRowView, CalAccountCardView,
-    CalItemView, CalendarAction, DiagnosticsSnapshot, DraftRulePreview, KeyAction, ModelState,
-    OwnPgpKeyView, PeerPgpKeyView, RuleAction, RuleItemView, SearchModelView, SettingsAction,
-    SmimeCertView, StyleAction, TaskModelAssignments, VtodoCalendarChoice, WritingStyleView,
+    AccountAction, AddressBookView, AiAction, AiProfileView, CalAccountCardView, CalItemView,
+    CalendarAction, DiagnosticsAction, DiagnosticsJob, DraftRulePreview, KeyAction, ModelState,
+    OwnPgpKeyView, PeerPgpKeyView, PerformanceView, RuleAction, RuleItemView, SearchModelView,
+    SettingsAction, SmimeCertView, StyleAction, TaskModelAssignments, VtodoCalendarChoice,
+    WritingStyleView,
 };
+mod diagnostics_panel;
 pub mod ferris_page;
 pub mod mail_calendar_pages;
-mod network_diag;
+mod network_connections;
 #[cfg(test)]
 mod parity_tests;
 pub mod privacy_help_pages;
@@ -104,7 +106,12 @@ pub struct SettingsView {
     pub(crate) peer_pgp_keys: Vec<PeerPgpKeyView>,
     pub(crate) smime_certs: Vec<SmimeCertView>,
     pub(crate) keys: KeyPanel,
-    pub(crate) diagnostics: DiagnosticsSnapshot,
+    pub(crate) network: Vec<ferripost_core::NetworkConnection>,
+    pub(crate) performance: PerformanceView,
+    pub(crate) benchmark: Option<ferripost_core::Benchmark>,
+    pub(crate) diagnostics_job: DiagnosticsJob,
+    /// Whether the export measures again first.
+    pub(crate) export_with_benchmark: bool,
     /// The account whose name was typed and whether it is saved.
     pub(crate) account_name: Option<AccountNameEdit>,
     pub(crate) sig_editing_block: Option<(u64, String)>,
@@ -213,7 +220,11 @@ impl SettingsView {
             peer_pgp_keys: Vec::new(),
             smime_certs: Vec::new(),
             keys: KeyPanel::default(),
-            diagnostics: DiagnosticsSnapshot::default(),
+            network: Vec::new(),
+            performance: PerformanceView::default(),
+            benchmark: None,
+            diagnostics_job: DiagnosticsJob::None,
+            export_with_benchmark: true,
             account_name: None,
             sig_editing_block: None,
             sig_field_focus: cx.focus_handle(),

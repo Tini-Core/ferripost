@@ -228,6 +228,7 @@ impl Shell {
 
     /// Shows the mail of one account, or of all.
     pub(super) fn show_account(&mut self, filter: Option<u64>, cx: &mut Context<Self>) {
+        self.paint_watch.clicked(ferripost_core::Pool::FolderSwitch);
         self.mailbox.folder_id = None;
         self.inbox_list.update(cx, |list, cx| {
             list.account_filter.filter = filter;

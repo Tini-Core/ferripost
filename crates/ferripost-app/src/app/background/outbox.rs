@@ -180,6 +180,7 @@ impl Courier for AccountCourier {
         let cancel = self.cancel.clone();
         let (row, payload) = (row.clone(), payload.clone());
         Box::pin(async move {
+            let _span = ferripost_core::span("mail.send");
             let delivery = prepare_delivery_async(
                 services,
                 row.account_id,

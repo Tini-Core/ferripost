@@ -13,9 +13,9 @@
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use ferripost_core::{AppError, EventBus, ORG_CONFIG};
+use ferripost_core::{AppError, EventBus, ORG_CONFIG, Pool, record_pool};
 #[cfg(target_os = "macos")]
 use ferripost_db::vault::KeychainVault;
 use ferripost_db::vault::SecretVault;
@@ -109,6 +109,11 @@ impl AppDataDirs {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Where the measurements of the app are stored.
+    pub fn diagnostics(&self) -> PathBuf {
+        self.root.join("diagnostics")
     }
 
     pub fn database(&self) -> &Path {
@@ -320,7 +325,10 @@ fn boot_foundation(
     dirs.ensure()?;
     let key = load_or_create_db_key(vault.as_ref(), DB_KEY_LABEL, dirs.database())
         .map_err(|_| storage::key_error(dirs.database()))?;
+    let opening = Instant::now();
     let (db, notice) = storage::open(dirs.database(), key)?;
+    record_pool(Pool::DbOpen, opening.elapsed());
+    let starting = Instant::now();
     let db = Arc::new(db);
     // Mail from an earlier run waits until its countdown is on the screen.
     // Without this a mail could go out that nobody sees, so it must work.
@@ -344,6 +352,7 @@ fn boot_foundation(
     if let Some(notice) = notice {
         services.set_storage_notice(notice);
     }
+    record_pool(Pool::Services, starting.elapsed());
     Ok(Arc::new(services))
 }
 

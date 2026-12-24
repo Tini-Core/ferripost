@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+libc.workspace = true
 ferripost-core.workspace = true
 ferripost-security = { path = "../ferripost-security" }
 serde_json.workspace = true

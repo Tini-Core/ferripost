@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use ferripost_ai::queue::{CONCURRENCY, JobReport};
 use ferripost_ai::task_scan;
-use ferripost_core::{AppError, AppEvent, MessageId};
+use ferripost_core::{AppError, AppEvent, MessageId, work};
 use ferripost_db::repos;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
@@ -84,9 +84,11 @@ pub(crate) async fn drain_queue(
                     _ = services.pace.wait_for_pause() => {}
                 }
                 let started = Instant::now();
+                let job = work("ai.job");
                 let Some(report) = queue.run_next(now_ms(), cancel).await? else {
                     break;
                 };
+                drop(job);
                 worked = true;
                 publish(services, report);
                 update_scan(services)?;
@@ -124,7 +126,10 @@ pub(crate) async fn run_ai_loop(services: Arc<LiveAppServices>, cancel: Cancella
             let mut result = drain_queue(&services, &cancel).await;
             if result.is_ok() && Instant::now() >= next_scan {
                 next_scan = Instant::now() + FOLLOWUP_SCAN_INTERVAL;
-                result = match services.ai_queue().scan_followups(now_ms(), &cancel).await {
+                let scan = work("ai.followups");
+                let scanned = services.ai_queue().scan_followups(now_ms(), &cancel).await;
+                drop(scan);
+                result = match scanned {
                     Ok(changed) => {
                         if changed {
                             services.events().publish(AppEvent::AnnotationsChanged);

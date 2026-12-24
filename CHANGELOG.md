@@ -17,7 +17,8 @@
 - Address book sync from CardDAV servers with suggestions by name. Calendar and address book servers are found from the mail address.
 - Spam and phishing warnings by local rules, real SPF, DKIM and DMARC details, and a warning before suspicious links open.
 - Notifications for important mail with hidden content, event reminders and a Dock badge.
-- An error log on the device behind "Report a problem", an overview of all network connections and a database measurement.
+- An error log on the device behind "Report a problem" and an overview of all network connections.
+- Performance diagnostics in the expert settings: live processor, memory and database load, performance budgets for the start and for clicks, the slowest operations, a benchmark with your own mailbox and a ZIP export. Only names of operations and numbers are recorded, and nothing leaves the device unless you share the file.
 - "Scan for tasks" in the task list and the palette reads the mail of the last 12 months on request, with progress and a stop button. What Ferris finds is listed as a suggestion until you add or dismiss it.
 - Search operators: `from:`, `to:`, `subject:`, `has:attachment`, `after:`, `before:`, "exact words" and `-without`, also in German (`von:`, `an:`, `betreff:`, `hat:anhang`, `nach:`, `vor:`).
 

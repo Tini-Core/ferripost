@@ -15,7 +15,7 @@ libc = "=0.2.191"
 ferripost-core = { path = "crates/ferripost-core" }
 ferripost-db = { path = "crates/ferripost-db" }
 gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "runtime_shaders"] }
-rusqlite = { version = "=0.40.2", features = ["bundled-sqlcipher-vendored-openssl"] }
+rusqlite = { version = "=0.40.2", features = ["bundled-sqlcipher-vendored-openssl", "trace"] }
 sqlite-vec = "=0.1.9"
 security-framework = "=3.7.0"
 serde = { version = "=1.0.230", features = ["derive"] }

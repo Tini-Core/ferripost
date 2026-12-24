@@ -285,13 +285,11 @@ fn window_options(cx: &gpui::App) -> WindowOptions {
 fn main() {
     ferripost_mail::loopback_tls::install_hybrid_tls_provider();
     let dir = tempfile::tempdir().expect("temporary profile");
-    let runtime = AppRuntime::boot(
-        AppDataDirs::at(dir.path().to_owned()),
-        Arc::new(MemoryVault::default()),
-        vec![],
-        true,
-    )
-    .expect("isolated services");
+    app::performance::process_start();
+    let dirs = AppDataDirs::at(dir.path().to_owned());
+    app::performance::begin_launch(&dirs.diagnostics());
+    let runtime = AppRuntime::boot(dirs, Arc::new(MemoryVault::default()), vec![], true)
+        .expect("isolated services");
     // The scenes can ask an AI server on this machine, nothing else runs.
     let tokio = app::background::build_tokio_runtime().expect("runtime");
     runtime.services.set_tokio(tokio.handle().clone());
@@ -301,10 +299,15 @@ fn main() {
             Some(file) => seed_from_file(runtime.services.db(), Path::new(&file)),
             None => seed_review_data(runtime.services.db()),
         }
+        // More SQL on top, such as another account or a language.
+        if let Some(file) = std::env::var_os("FERRIPOST_REVIEW_EXTRA") {
+            seed_from_file(runtime.services.db(), Path::new(&file));
+        }
     }
     Application::new()
         .with_assets(chrome::turned_text::TurnedText)
         .run(move |cx| {
+            app::performance::start(runtime.dirs.diagnostics(), true, cx);
             type_scale::load_fonts(cx);
             cx.set_menus(app::menus::app_menus());
             cx.bind_keys(app::menus::key_bindings());
@@ -326,6 +329,8 @@ fn main() {
             cx.open_window(window_options(cx), move |window, cx| {
                 let view = cx
                     .new(|cx| shell::Shell::with_services(cx, runtime.services, runtime.scheduler));
+                let launched = app::performance::process_start();
+                view.read(cx).paint_watch.launched(launched);
                 match arg.as_deref() {
                     Some("paper") => {
                         view.update(cx, |v, cx| {
@@ -382,6 +387,14 @@ fn main() {
                             cx.notify();
                         });
                         view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
+                    }
+                    Some("performance") => {
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
+                        view.read(cx).settings.clone().update(cx, |v, cx| {
+                            v.state.expert = true;
+                            v.page = settings_ui::rows::SettingsPageId::Help;
+                            cx.notify();
+                        });
                     }
                     Some("settings") => {
                         view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
