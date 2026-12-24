@@ -63,6 +63,8 @@ pub enum AppEvent {
     },
     CalendarChanged(CalendarId),
     /// A sync may also create or remove entire calendar collections.
+    /// One calendar account talks to its server until `CalendarsRefreshed`.
+    CalendarsSyncing,
     CalendarsRefreshed,
     /// The tasks were brought in step with the calendar chosen for them.
     TasksSynced {

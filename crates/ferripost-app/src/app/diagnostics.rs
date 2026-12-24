@@ -44,30 +44,30 @@ pub fn collect_snapshot(db: &DbHandle) -> DiagnosticsSnapshot {
     }
 }
 
+const BENCHMARKS: &[(StringKey, &str)] = &[
+    (
+        StringKey::DiagCaseInbox,
+        "SELECT thread_key, max(date) FROM messages GROUP BY thread_key ORDER BY 2 DESC LIMIT 50",
+    ),
+    (
+        StringKey::DiagCaseUnread,
+        "SELECT count(*) FROM messages WHERE seen = 0",
+    ),
+    (
+        StringKey::DiagCaseCalendar,
+        "SELECT object_id, start_utc FROM cal_instances WHERE start_utc BETWEEN 0 AND 2000000000000 LIMIT 100",
+    ),
+    (
+        StringKey::DiagCaseTasks,
+        "SELECT id, title FROM tasks WHERE status = 'open' ORDER BY id DESC LIMIT 50",
+    ),
+];
+
 /// Runs timed SQLite benchmarks with `EXPLAIN QUERY PLAN` full-scan detection.
 pub fn run_sql_benchmarks(db: &DbHandle) -> Vec<BenchmarkRowView> {
-    let cases: &[(StringKey, &str)] = &[
-        (
-            StringKey::DiagCaseInbox,
-            "SELECT thread_key, max(date) FROM messages GROUP BY thread_key ORDER BY 2 DESC LIMIT 50",
-        ),
-        (
-            StringKey::DiagCaseUnread,
-            "SELECT count(*) FROM messages WHERE is_read = 0",
-        ),
-        (
-            StringKey::DiagCaseCalendar,
-            "SELECT object_id, start_utc FROM cal_instances WHERE start_utc BETWEEN 0 AND 2000000000000 LIMIT 100",
-        ),
-        (
-            StringKey::DiagCaseTasks,
-            "SELECT id, title FROM tasks WHERE status = 'open' ORDER BY id DESC LIMIT 50",
-        ),
-    ];
-
     db.read(|conn| {
-        let mut results = Vec::with_capacity(cases.len());
-        for &(name, sql) in cases {
+        let mut results = Vec::with_capacity(BENCHMARKS.len());
+        for &(name, sql) in BENCHMARKS {
             let plan_sql = format!("EXPLAIN QUERY PLAN {sql}");
             let full_scan = conn
                 .prepare(&plan_sql)
@@ -118,4 +118,21 @@ pub fn export(
         })).collect::<Vec<_>>(),
     });
     std::fs::write(path, serde_json::to_vec_pretty(&report)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_benchmark_fits_the_current_tables() {
+        let db = DbHandle::open_in_memory().expect("db");
+        db.read(|conn| {
+            for (_, sql) in BENCHMARKS {
+                conn.prepare(sql)?;
+            }
+            Ok(())
+        })
+        .expect("a statement names a column that does not exist");
+    }
 }

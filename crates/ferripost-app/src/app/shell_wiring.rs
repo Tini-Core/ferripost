@@ -51,7 +51,13 @@ impl Shell {
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 };
                 let _ = shell.update(cx, |shell, cx| match event {
+                    AppEvent::CalendarsSyncing => shell
+                        .calendar_sidebar
+                        .update(cx, |sidebar, cx| sidebar.set_syncing(true, cx)),
                     AppEvent::CalendarsRefreshed => {
+                        shell
+                            .calendar_sidebar
+                            .update(cx, |sidebar, cx| sidebar.set_syncing(false, cx));
                         shell.reload_calendars(cx);
                         shell.refresh_mail_cards(cx);
                         shell.report_dropped_changes(cx);

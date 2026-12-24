@@ -562,8 +562,14 @@ fn discovered_calendar_accepts_editor_clicks_after_theme_change(cx: &mut TestApp
              VALUES(42,'Test','https://dav.example.invalid/','/home/','test',0)", [])?;
         Ok(tx.execute("INSERT INTO calendars(id,account_id,url,display_name) VALUES(7,42,'https://dav.example.invalid/home/work/','Work')", [])?)
     }).expect("discovery");
+    let syncing = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, cx| shell.calendar_sidebar.read(cx).syncing)
+    };
+    services.events().publish(AppEvent::CalendarsSyncing);
+    assert!(syncing(cx), "the sidebar says that a sync runs");
     services.events().publish(AppEvent::CalendarsRefreshed);
-    cx.run_until_parked();
+    assert!(!syncing(cx));
     cx.dispatch_action(crate::keyboard::GoCalendar);
     cx.run_until_parked();
     let click = |cx: &mut VisualTestContext, id: &'static str| {

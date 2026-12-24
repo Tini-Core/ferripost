@@ -47,3 +47,4 @@
 - Ferris is redrawn with more pixels and stays sharp at every size. The app icon shows the new Ferris in an open envelope on petrol.
 - Building downloads ONNX Runtime with a hash check. Set `ORT_LIB_PATH` to use your own copy.
 - Ferris shows when you asked a question. Until now every question had the time 01:00, because no time was stored.
+- The calendar says "Syncing…" while it talks to a server. The speed test for unread mails measures again instead of failing silently.

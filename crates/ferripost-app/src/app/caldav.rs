@@ -207,6 +207,8 @@ pub(super) async fn sync_account_now(
         .dedicated_connection()
         .map_err(|_| AppError::Unavailable)?;
     let now_ms = chrono::Local::now().timestamp_millis();
+    // Nothing below returns early, so the end is always announced as well.
+    services.events().publish(AppEvent::CalendarsSyncing);
     // Queues what changed here for the upload, then takes over what came back.
     reconcile_tasks(services, account_id, now_ms);
     let result = sync::sync_account(&conn, &client, &account, false, now_ms).await;
