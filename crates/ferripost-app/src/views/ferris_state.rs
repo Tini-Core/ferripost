@@ -8,8 +8,6 @@
 
 use ferripost_core::i18n::StringKey;
 
-use super::ferris_markdown::cited_source_indices;
-
 /// Which mailbox a hit or source lives in.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mailbox {
@@ -59,29 +57,18 @@ pub struct FerrisMessage {
 }
 
 impl FerrisMessage {
-    /// The source a `[n]` citation jumps to (click target mapping).
-    pub fn citation_target(&self, n: u32) -> Option<&FerrisSource> {
-        self.sources.iter().find(|s| s.index == n)
-    }
-
-    /// Sources shown under a finished answer: the cited ones when the answer
-    /// cites any, otherwise the whole retrieved basket (port of `renderTurn`).
-    /// A still-streaming answer shows none yet.
-    pub fn shown_sources(&self) -> Vec<&FerrisSource> {
-        if self.pending {
-            return Vec::new();
+    /// The sources to show, and whether the answer cites them. An answer
+    /// without citations shows everything that was read.
+    pub fn shown_sources(&self) -> (Vec<&FerrisSource>, bool) {
+        if !self.pending {
+            let cited = super::ferris_markdown::cited_source_indices(&self.content);
+            let of_these = |source: &&FerrisSource| cited.contains(&source.index);
+            let shown: Vec<_> = self.sources.iter().filter(of_these).collect();
+            if !shown.is_empty() {
+                return (shown, true);
+            }
         }
-        let cited = cited_source_indices(&self.content);
-        let cited_sources: Vec<&FerrisSource> = self
-            .sources
-            .iter()
-            .filter(|s| cited.contains(&s.index))
-            .collect();
-        if cited_sources.is_empty() {
-            self.sources.iter().collect()
-        } else {
-            cited_sources
-        }
+        (self.sources.iter().collect(), false)
     }
 }
 
