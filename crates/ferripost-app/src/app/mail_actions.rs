@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use ferripost_core::i18n::{StringKey, t};
+use ferripost_core::i18n::{StringKey, fmt, t};
 use ferripost_core::{AppEvent, MessageId};
 use ferripost_db::repos::{self, MailAction};
 use gpui::Context;
@@ -301,6 +301,7 @@ impl Shell {
         if accept {
             super::caldav::sync_tasks_soon(&self.services);
         }
+        let suggested = self.email_sheet.read(cx).suggested_task().cloned();
         self.email_sheet.update(cx, |sheet, cx| {
             if accept {
                 if let Some(mut task) = sheet.suggested_task().cloned() {
@@ -313,9 +314,12 @@ impl Shell {
         });
         let lang = self.state.read(cx).language;
         let toast = if accept {
-            t(lang, StringKey::InYourTasks).to_owned()
+            match suggested {
+                Some(task) => fmt(lang, StringKey::ToastTaskAdded, &[("label", &task.label)]),
+                None => t(lang, StringKey::InYourTasks).to_owned(),
+            }
         } else {
-            t(lang, StringKey::ToastDismiss).to_owned()
+            t(lang, StringKey::ToastTaskDismissed).to_owned()
         };
         self.push_info_toast(toast, now_ms, cx);
         self.load_tasks(cx);

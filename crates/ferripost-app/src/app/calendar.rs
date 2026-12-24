@@ -816,11 +816,14 @@ impl Shell {
             .services
             .db()
             .read(|conn| Ok(ferripost_dav::itip::meeting_from_thread(conn, thread_key)?));
-        let Ok(draft) = draft else {
-            self.read_failed(cx);
-            return;
+        let draft = match draft {
+            Ok(Some(draft)) => draft,
+            Ok(None) => return,
+            Err(error) => {
+                self.toast_error(StringKey::OtScheduleFailed, &error, cx);
+                return;
+            }
         };
-        let Some(draft) = draft else { return };
         let slot = cal::next_full_hour(Local::now().naive_local());
         let start = cal::wall_minutes(slot);
         let Some(mut form) = self.build_event_form(slot.date(), start, start + 60, false) else {

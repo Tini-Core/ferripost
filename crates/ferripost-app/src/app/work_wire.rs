@@ -14,7 +14,9 @@ use crate::chrome::folder_tree::{
     AccountEntry as TreeAccount, FolderEntry, FolderRole, UnifiedTarget,
 };
 use crate::chrome::sidebar::SidebarEvent;
-use crate::composer::{ReplyMode, RichDocument, build_bodies, sanitize_outgoing_html};
+use crate::composer::{
+    FerrisNoteStore, ReplyMode, RichDocument, build_bodies, nudge_note_slot, sanitize_outgoing_html,
+};
 use crate::lists::Mbox;
 use crate::lists::account_filter::AccountFilterEvent;
 use crate::lists::inbox_list::{InboxActionEvent, RowAction};
@@ -552,14 +554,28 @@ impl Shell {
     }
 
     pub(crate) fn stop_waiting_followup(&mut self, message_id: i64, cx: &mut Context<Self>) {
-        let result = self
-            .services
-            .db()
-            .write(|tx| repos::dismiss_followup(tx, message_id));
-        if result.is_err() {
+        let result = self.services.db().write(|tx| {
+            repos::dismiss_followup(tx, message_id)?;
+            let to = "SELECT to_json FROM messages WHERE id = ?1";
+            let to = tx.query_row(to, [message_id], |row| row.get::<_, Option<String>>(0));
+            Ok(to.optional()?.flatten())
+        });
+        let Ok(to) = result else {
             self.save_failed(cx);
             return;
-        }
+        };
+        let to: Vec<repos::Recipient> = to
+            .and_then(|to| serde_json::from_str(&to).ok())
+            .unwrap_or_default();
+        let to = to.first().map_or("?", |to| to.address.as_str());
+        let text = fmt(
+            self.state.read(cx).language,
+            StringKey::ToastStopWaiting,
+            &[("name", to)],
+        );
+        self.push_info_toast(text, chrono::Local::now().timestamp_millis(), cx);
+        FerrisNoteStore::shared(cx)
+            .update(cx, |store, _| store.clear(&nudge_note_slot(message_id)));
         self.load_waiting(cx);
         self.refresh_sidebar_folders(cx);
     }

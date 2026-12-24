@@ -545,6 +545,14 @@ impl RecipientInput {
                         .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
                             this.remove_chip(index, cx);
                         }))
+                        .when(self.fixed, |el| {
+                            let hint = fmt(
+                                self.env.language,
+                                StringKey::ReplyDropRecipient,
+                                &[("addr", chip.address.as_str())],
+                            );
+                            el.tooltip(tooltip_for(hint, None, self.env.language))
+                        })
                         .child("×"),
                 )
                 .into_any_element()
