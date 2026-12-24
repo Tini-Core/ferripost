@@ -9,6 +9,8 @@
 
 use mail_parser::{Address, HeaderValue, MessageParser, PartType};
 
+use crate::mime_body::{html_body, text_body};
+
 /// Maximum MIME nesting depth (defense against deeply nested parts).
 pub const MAX_NESTING_DEPTH: usize = 64;
 /// Maximum header block size in bytes (512 KiB).
@@ -98,7 +100,7 @@ pub use ferripost_core::normalize_subject;
 
 /// Maximum DOM depth traversed by [`html_to_text`] (defense against deeply
 /// nested HTML stack/CPU exhaustion).
-const MAX_HTML_TEXT_DEPTH: usize = 128;
+const MAX_HTML_TEXT_DEPTH: usize = ferripost_security::MAX_DOM_DEPTH;
 
 /// HTML-to-text for snippets only (never for rendering). Uses `html5ever`
 /// (the same audited HTML parser as the sanitizer) with iterative, depth-capped
@@ -257,8 +259,10 @@ pub fn is_visible_attachment(
         .trim_matches(|c: char| c == '<' || c == '>' || c.is_whitespace())
         .to_ascii_lowercase();
     match html {
+        // Some programs write the address with `%40` instead of `@`.
         Some(html) if mime_type.starts_with("image/") && !content_id.is_empty() => !html
             .to_ascii_lowercase()
+            .replace("%40", "@")
             .contains(&format!("cid:{content_id}")),
         _ => true,
     }
@@ -460,11 +464,8 @@ impl RichMimeParser {
         }
 
         // --- Body text / HTML ---
-        result.plain_text = message
-            .body_text(0)
-            .map(|t| t.trim().to_owned())
-            .filter(|t| !t.is_empty());
-        result.untrusted_html = message.body_html(0).map(|h| h.to_string());
+        result.plain_text = text_body(&message);
+        result.untrusted_html = html_body(&message);
         result.snippet = make_snippet(
             result.plain_text.as_deref(),
             result.untrusted_html.as_deref(),

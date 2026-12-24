@@ -24,7 +24,7 @@ tempfile = "=3.27.0"
 thiserror = "=2.0.21"
 tokio = { version = "=1.54.2", features = ["sync"] }
 url = "=2.5.9"
-zeroize = "=1.9.0"
+zeroize = "=1.9.2"
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

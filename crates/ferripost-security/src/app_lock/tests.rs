@@ -146,6 +146,15 @@ fn password_setup_and_scrypt_verify_roundtrip() {
     assert!(!verify_password("wrong", &stored).unwrap_or(true));
 }
 
+/// Passwords stored by earlier versions must keep unlocking the app. The hash
+/// was computed independently with OpenSSL's scrypt (N = 2^15, r = 8, p = 1).
+#[test]
+fn password_hash_from_an_earlier_version_still_verifies() {
+    let stored = "scrypt:15:AAECAwQFBgcICQoLDA0ODw==:MQVE9Z48JkEjWrEhS8tXpnwbqT7hmnsZWkbcmD6kJBg=";
+    assert_eq!(verify_password("Grüße-42", stored).ok(), Some(true));
+    assert_eq!(verify_password("Grüße-43", stored).ok(), Some(false));
+}
+
 #[test]
 fn unlock_with_password_accepts_correct_and_rejects_wrong() {
     let store = MemoryLockStateStore::shared();

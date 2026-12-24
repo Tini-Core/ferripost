@@ -17,13 +17,12 @@
 use std::cell::RefCell;
 use std::sync::LazyLock;
 
+use ferripost_security::MAX_DOM_DEPTH;
+use markup5ever::interface::QuirksMode;
 use markup5ever::tendril::TendrilSink;
 use markup5ever::{Attribute, QualName};
 use markup5ever_rcdom::{Handle, Node, NodeData, RcDom, SerializableHandle};
 use regex::Regex;
-
-/// Maximum traversal depth, mirroring `ferripost_security::html_sanitize`.
-const MAX_DOM_DEPTH: usize = 128;
 
 static TEXT_MARKERS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
@@ -96,7 +95,7 @@ fn attr_value(attrs: &RefCell<Vec<Attribute>>, name: &str) -> Option<String> {
     attrs
         .borrow()
         .iter()
-        .find(|a| a.name.local.as_ref().eq_ignore_ascii_case(name))
+        .find(|a| a.name.local.eq_str_ignore_ascii_case(name))
         .map(|a| a.value.as_ref().to_string())
 }
 
@@ -104,7 +103,7 @@ fn attr_value(attrs: &RefCell<Vec<Attribute>>, name: &str) -> Option<String> {
 /// `.gmail_quote`, `blockquote[type="cite"]`, `#divRplyFwdMsg`,
 /// `.yahoo_quoted`, `.moz-cite-prefix`, `.protonmail_quote`.
 fn is_quote_element(name: &QualName, attrs: &RefCell<Vec<Attribute>>) -> bool {
-    if name.local.as_ref().eq_ignore_ascii_case("blockquote")
+    if name.local.eq_str_ignore_ascii_case("blockquote")
         && attr_value(attrs, "type").is_some_and(|v| v.eq_ignore_ascii_case("cite"))
     {
         return true;
@@ -259,7 +258,7 @@ fn find_body(node: &Handle) -> Option<Handle> {
     let mut stack: Vec<Handle> = vec![node.clone()];
     while let Some(current) = stack.pop() {
         if let NodeData::Element { name, .. } = &current.data
-            && name.local.as_ref().eq_ignore_ascii_case("body")
+            && name.local.eq_str_ignore_ascii_case("body")
         {
             return Some(current);
         }
@@ -289,10 +288,65 @@ fn serialize_nodes(nodes: &[Handle]) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// Whether a reader would see anything of these nodes. An empty line or a
+/// style sheet is nothing.
+fn shows_something(nodes: &[Handle]) -> bool {
+    let mut stack = nodes.to_vec();
+    while let Some(node) = stack.pop() {
+        match &node.data {
+            NodeData::Text { contents } if !contents.borrow().trim().is_empty() => return true,
+            NodeData::Element { name, .. } => match name.local.as_ref() {
+                "img" => return true,
+                "style" | "script" | "title" => {}
+                _ => stack.extend(node.children.borrow().iter().cloned()),
+            },
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The `<style>` elements below a node, in their order.
+fn style_sheets(node: &Handle) -> Vec<Handle> {
+    let mut found = Vec::new();
+    let mut stack = vec![node.clone()];
+    while let Some(node) = stack.pop() {
+        if let NodeData::Element { name, .. } = &node.data
+            && name.local.eq_str_ignore_ascii_case("style")
+        {
+            found.push(deep_clone(&node, 0));
+            continue;
+        }
+        stack.extend(node.children.borrow().iter().rev().cloned());
+    }
+    found
+}
+
+/// Writes one side of the split as a mail of its own, with everything that
+/// decides about the look of the whole: its style sheets, the attributes of
+/// `<body>` and the kind of layout.
+fn part_of_mail(dom: &RcDom, body: &Handle, styles: Vec<Handle>, content: Vec<Handle>) -> String {
+    let mut nodes = styles;
+    let plain_body =
+        matches!(&body.data, NodeData::Element { attrs, .. } if attrs.borrow().is_empty());
+    if plain_body {
+        nodes.extend(content);
+    } else {
+        nodes.push(shell_with_children(body, content));
+    }
+    let html = serialize_nodes(&nodes);
+    if dom.quirks_mode.get() == QuirksMode::NoQuirks {
+        format!("<!doctype html>{}", html.trim())
+    } else {
+        html.trim().to_owned()
+    }
+}
+
 /// Splits quoted reply history off an HTML body. Returns the visible HTML
 /// and, when a quote container was found, the quoted HTML (the container plus
 /// everything after it). Falls back to the unchanged input when there is no
-/// quote or either side would be empty — exactly like the renderer.
+/// quote or nothing to see on one side, as in a forwarded mail without words of
+/// its own.
 pub fn split_html_quote(html: &str) -> (String, Option<String>) {
     let dom = html5ever::parse_document(RcDom::default(), Default::default()).one(html);
     let Some(body) = find_body(&dom.document) else {
@@ -321,14 +375,17 @@ pub fn split_html_quote(html: &str) -> (String, Option<String>) {
     if !found {
         return (html.to_owned(), None);
     }
-    let visible = serialize_nodes(&before);
-    let visible = visible.trim();
-    let quoted = serialize_nodes(&after);
-    let quoted = quoted.trim();
-    if visible.is_empty() || quoted.is_empty() {
+    if !shows_something(&before) || !shows_something(&after) {
         return (html.to_owned(), None);
     }
-    (visible.to_owned(), Some(quoted.to_owned()))
+    body.children.borrow_mut().clear();
+    // Copied for each side: a tree takes its nodes along when it is dropped.
+    let styles = style_sheets(&dom.document);
+    let mut all_styles = style_sheets(&dom.document);
+    all_styles.extend(before.iter().flat_map(style_sheets));
+    let visible = part_of_mail(&dom, &body, styles, before);
+    let quoted = part_of_mail(&dom, &body, all_styles, after);
+    (visible, Some(quoted))
 }
 
 #[cfg(test)]
@@ -448,6 +505,35 @@ mod tests {
         let quoted = quoted.expect("quoted part");
         assert!(quoted.contains("gmail_quote"), "quoted: {quoted}");
         assert!(quoted.contains("after"), "quoted: {quoted}");
+    }
+
+    #[test]
+    fn both_sides_keep_the_look_of_the_mail() {
+        let html = "<!doctype html><html><head><style>.a{color:red}</style></head>\
+            <body bgcolor=\"#eee\"><style>.b{color:blue}</style><p class=\"a\">new</p>\
+            <div class=\"gmail_quote\">old</div></body></html>";
+        let (visible, quoted) = split_html_quote(html);
+        assert_eq!(
+            visible,
+            "<!doctype html><style>.a{color:red}</style><body bgcolor=\"#eee\">\
+             <style>.b{color:blue}</style><p class=\"a\">new</p></body>"
+        );
+        assert_eq!(
+            quoted.as_deref(),
+            Some(
+                "<!doctype html><style>.a{color:red}</style><style>.b{color:blue}</style>\
+                 <body bgcolor=\"#eee\"><div class=\"gmail_quote\">old</div></body>"
+            )
+        );
+    }
+
+    #[test]
+    fn a_forwarded_mail_without_own_words_is_shown() {
+        let html = "<div dir=\"ltr\"><br>&nbsp;</div><div class=\"gmail_quote\">forwarded</div>";
+        assert_eq!(split_html_quote(html), (html.to_owned(), None));
+        // A picture is an answer as well.
+        let html = "<img src=\"cid:a\"><div class=\"gmail_quote\">old</div>";
+        assert!(split_html_quote(html).1.is_some());
     }
 
     #[test]

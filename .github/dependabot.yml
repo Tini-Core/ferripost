@@ -5,6 +5,9 @@ updates:
     schedule:
       interval: weekly
     groups:
+      # These share types and only build together.
+      html5ever:
+        patterns: [html5ever, markup5ever, markup5ever_rcdom]
       minor-and-patch:
         update-types: [minor, patch]
     open-pull-requests-limit: 5

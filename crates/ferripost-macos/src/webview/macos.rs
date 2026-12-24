@@ -30,6 +30,8 @@ use tokio::sync::oneshot;
 
 use super::{NativeWkWebViewBridge, NavigationCallback, Placement, ViewRect, uncovered};
 
+/// Fits the mail to the view and answers its height.
+const MEASURE: &str = include_str!("measure.js");
 /// Upper bound for one rule-list compile.
 const COMPILE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Run-loop slice pumped per wait iteration.
@@ -89,7 +91,7 @@ impl MountedWebView {
         unsafe { self.clip.superview() }
     }
 
-    /// Asks for the height of the mail. The script runs in a world of its
+    /// Fits the mail to its width and asks for the height. The script runs in a world of its
     /// own: the mail itself can never run any.
     #[allow(unsafe_code)]
     pub(super) fn measure(&self, send: oneshot::Sender<Option<f64>>) {
@@ -105,9 +107,7 @@ impl MountedWebView {
                     let _ = send.send(height);
                 }
             });
-        let script = NSString::from_str(
-            "document.body ? Math.ceil(document.body.getBoundingClientRect().height) : 0",
-        );
+        let script = NSString::from_str(MEASURE);
         let mtm = self.clip.mtm();
         // SAFETY: main thread by type; the script and the block are valid and
         // WebKit calls the block on the main thread.
