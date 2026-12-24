@@ -190,7 +190,7 @@ func dictate(localeId: String) async throws -> [String: Any] {
   let input = engine.inputNode
   let format = input.outputFormat(forBus: 0)
   guard format.sampleRate > 0, format.channelCount > 0 else {
-    throw SpeechFailure("unavailable")
+    throw SpeechFailure("failed")  // no microphone
   }
   input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
     request.append(buffer)

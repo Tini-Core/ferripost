@@ -320,7 +320,7 @@ fn onboarding_local_detection_api_style_dictation_and_close_form(cx: &mut TestAp
     assert!(cx.debug_bounds("ob-ai-dictation").is_some());
     assert_eq!(
         wizard.read_with(cx, |w, _| w.dictation_choice()),
-        DictationChoice::Local
+        DictationChoice::Apple
     );
 
     // Custom cloud exposes apiStyle selector

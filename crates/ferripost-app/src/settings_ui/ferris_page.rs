@@ -10,7 +10,7 @@ use gpui::{
     relative, rgb,
 };
 
-use ferripost_ai::dictation::LOCAL;
+use ferripost_ai::dictation::{APPLE, LOCAL};
 use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, fmt, t};
 
@@ -93,21 +93,21 @@ fn server_row(
     ))
 }
 
-/// Who writes down what is said: the speech model or Apple on this Mac, or a
+/// Who writes down what is said: Apple or the speech model on this Mac, or a
 /// provider.
 fn dictation_row(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsView>) -> Div {
     let s = &view.state;
     let lang = s.language;
     let current = match view.task_models.stt_profile.as_str() {
-        "" => LOCAL,
+        "" => APPLE,
         id => id,
     };
-    let mut ids = vec![LOCAL.to_owned()];
-    let mut names: Vec<SharedString> = vec![t(lang, StringKey::SetDictationLocal).into()];
-    if view.apple_available || current == "apple" {
-        ids.push("apple".to_owned());
-        names.push(t(lang, StringKey::SetDictationApple).into());
-    }
+    // Apple's recognition does not depend on Apple Intelligence.
+    let mut ids = vec![APPLE.to_owned(), LOCAL.to_owned()];
+    let mut names: Vec<SharedString> = vec![
+        t(lang, StringKey::SetDictationApple).into(),
+        t(lang, StringKey::SetDictationLocal).into(),
+    ];
     for profile in &view.ai_profiles {
         if !s.local_only || profile.on_device() || profile.id == current {
             ids.push(profile.id.clone());
@@ -116,7 +116,7 @@ fn dictation_row(view: &SettingsView, p: &'static Palette, cx: &mut Context<Sett
     }
     let desc = if current == LOCAL {
         StringKey::SetDictationLocalDesc
-    } else if current == "apple" {
+    } else if current == APPLE {
         StringKey::SetDictationAppleDesc
     } else if view.block_text(ModelTask::Dictate).is_some() {
         StringKey::SetDictationBlocked

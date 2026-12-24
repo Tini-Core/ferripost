@@ -3,7 +3,7 @@
 
 use std::time::SystemTime;
 
-use ferripost_ai::dictation::LOCAL;
+use ferripost_ai::dictation::APPLE;
 use ferripost_ai::providers::ProfilePreset;
 use ferripost_ai::tasks::{AiTask, BlockReason, task_block};
 use ferripost_core::i18n::StringKey;
@@ -116,7 +116,7 @@ impl Shell {
                     decision_profile: get("ai.decisionProfile"),
                     decision_model: get("ai.decisionModel"),
                     stt_profile: match get("ai.sttProfile") {
-                        none if none.is_empty() => LOCAL.to_owned(),
+                        none if none.is_empty() => APPLE.to_owned(),
                         profile => profile,
                     },
                     stt_model: get("ai.sttModel"),

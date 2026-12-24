@@ -129,7 +129,7 @@ fn downgrade_is_refused_and_migration_failure_restores_foreign_keys() -> Result<
 }
 
 #[test]
-fn migrations_default_ai_to_local_ollama_and_local_dictation() -> Result<()> {
+fn migration_057_defaults_ai_to_local_ollama_and_apple_dictation() -> Result<()> {
     let db = open_in_memory()?;
     let get = |key: &str| -> Result<Option<String>> {
         let mut stmt = db.prepare("SELECT value FROM settings WHERE key = ?1")?;
@@ -138,7 +138,7 @@ fn migrations_default_ai_to_local_ollama_and_local_dictation() -> Result<()> {
     };
     assert_eq!(get("ai.triageProfile")?.as_deref(), Some("ollama"));
     assert_eq!(get("ai.draftProfile")?.as_deref(), Some("ollama"));
-    assert_eq!(get("ai.sttProfile")?.as_deref(), Some("local"));
+    assert_eq!(get("ai.sttProfile")?.as_deref(), Some("apple"));
     let first_profile: String = db.query_row(
         "SELECT id FROM ai_profiles ORDER BY sort_order ASC, created_at ASC LIMIT 1",
         [],
@@ -280,24 +280,6 @@ fn the_reason_of_a_failure_survives_the_transaction() {
     assert_eq!(stored.expect("read"), None, "half a write is undone");
     let broken = db.read(|_| Ok(serde_json::from_str::<i64>("{")?));
     assert!(matches!(broken, Err(DbError::Json(_))));
-}
-
-/// Apple was the default for dictation, a provider was a choice.
-#[test]
-fn migration_062_keeps_a_provider_for_dictation() -> Result<()> {
-    for (before, after) in [("apple", "local"), ("p_whisper", "p_whisper")] {
-        let mut db = open_in_memory()?;
-        db.execute(
-            "UPDATE settings SET value = ?1 WHERE key = 'ai.sttProfile'",
-            [before],
-        )?;
-        db.execute_batch("PRAGMA user_version=61;")?;
-        migrate::run(&mut db, None)?;
-        let profile = "SELECT value FROM settings WHERE key = 'ai.sttProfile'";
-        let profile: String = db.query_row(profile, [], |row| row.get(0))?;
-        assert_eq!(profile, after);
-    }
-    Ok(())
 }
 
 /// Tables that the code made on first use are taken over with their rows.

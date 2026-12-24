@@ -332,7 +332,7 @@ fn sorting_with_apple_stays_chosen(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn dictation_is_local_unless_something_else_is_chosen(cx: &mut TestAppContext) {
+fn apple_writes_down_dictations_unless_something_else_is_chosen(cx: &mut TestAppContext) {
     let (page, cx) = page(cx);
     let shown = |cx: &mut VisualTestContext, id| {
         cx.run_until_parked();
@@ -346,24 +346,26 @@ fn dictation_is_local_unless_something_else_is_chosen(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     page.view.read_with(cx, |view, _| {
-        assert_eq!(view.task_models.stt_profile, "local");
+        assert_eq!(view.task_models.stt_profile, "apple");
         assert_eq!(view.speech_model, ModelState::Missing);
     });
-    assert_eq!(writer(), Writer::Model);
-    assert!(shown(cx, "speech-model"));
-
-    choose(cx, "apple");
     assert_eq!(writer(), Writer::Apple);
-    let name = &[("name", "Apple, on this Mac")];
-    page.says(cx, StringKey::ToastTaskProfile, name);
+    // There is nothing to download.
+    assert!(!shown(cx, "speech-model"));
+
     choose(cx, "local");
     assert_eq!(writer(), Writer::Model);
+    let name = &[("name", "Speech model, on this Mac")];
+    page.says(cx, StringKey::ToastTaskProfile, name);
+    assert!(shown(cx, "speech-model"));
     // With "Local only" a dictation fetches nothing by itself.
     page.shell
         .update(cx, |shell, cx| shell.toggle_dictation(cx));
     cx.run_until_parked();
     let state = page.services.speech.state();
     assert_eq!(state, ModelState::Missing);
+    choose(cx, "apple");
+    assert_eq!(writer(), Writer::Apple);
 }
 
 #[gpui::test]

@@ -50,7 +50,7 @@ Workspace architecture and dependency boundaries are documented in `crates/ARCHI
 - Code comments, AI prompts and docs are in English; UI copy is bilingual (DE/EN) in
   `crates/ferripost-core/src/i18n/domains/`.
 - Security defaults stay safe: new options that weaken privacy or security are off by default
-  and switchable in the settings. Local-first AI defaults (Ollama + the on-device speech model)
+  and switchable in the settings. Local-first AI defaults (Ollama + on-device Apple dictation)
   stay the default; writable settings are allowlisted in `crates/ferripost-core/src/settings.rs`.
 - SQL values are always bound, never interpolated. Schema changes are a new numbered migration
   in `crates/ferripost-db/migrations/` (append to `MIGRATIONS` in `crates/ferripost-db/src/migrate.rs`).

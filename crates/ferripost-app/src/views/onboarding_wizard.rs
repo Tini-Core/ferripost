@@ -42,10 +42,11 @@ pub struct DetectedServerOption {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum DictationChoice {
-    /// The speech model on this device.
+    /// The speech recognition of macOS.
     #[default]
-    Local,
     Apple,
+    /// The speech model on this device.
+    Local,
     Whisper,
 }
 
@@ -398,8 +399,8 @@ impl OnboardingWizard {
         cx.emit(OnboardingEvent::Notice(self.env.t(key).to_owned()));
     }
 
-    /// How the user wants to dictate: with the speech model on this device
-    /// unless something else is chosen.
+    /// How the user wants to dictate: with the recognition of macOS unless
+    /// something else is chosen.
     pub fn dictation_choice(&self) -> DictationChoice {
         self.dict_choice.unwrap_or_default()
     }

@@ -31,8 +31,8 @@ pub enum AiTask {
     Draft,
     /// Typed decisions by a System One model (optional).
     Decision,
-    /// Writing down what the user says. Without a provider the speech model on
-    /// this device does it, see [`crate::dictation`].
+    /// Writing down what the user says. Without a provider it stays on this
+    /// device, see [`crate::dictation`].
     Dictate,
 }
 

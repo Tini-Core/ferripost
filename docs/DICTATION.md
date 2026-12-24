@@ -2,7 +2,7 @@
 
 Use a bundled build on macOS 26 or later. Run `scripts/build-rust-mac.sh` with the macOS 26 SDK installed and check that the build reports a speech helper. Launch `target/bundle/Ferripost.app`. The unbundled development executable lacks the resource path that live recording uses.
 
-By default a speech model on the Mac writes down what is said. [Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) knows 25 European languages, German and English among them, and hears by itself which one is spoken. Settings → Ferris offers Apple's recognition and any provider instead.
+By default the speech recognition of macOS writes down what is said, in the language of the app. The helper demands recognition on the Mac, so the voice never goes to Apple's servers. If macOS can't recognize the language on the Mac, dictation says so instead: add the language in System Settings → Keyboard → Dictation. Settings → Ferris offers a speech model on the Mac and any provider instead.
 
 Start dictation with the microphone control or **⌘D**. Allow microphone and speech recognition access when macOS asks. Stop when you finish speaking, then review the transcript before sending.
 
@@ -12,7 +12,7 @@ The [app](../crates/ferripost-app/src/app/dictation.rs) starts one bundled `ferr
 
 ## The speech model
 
-The first dictation downloads the model from Hugging Face, about 670 MB, in a fixed version whose SHA-256 is checked. With "Local only" the download waits for a click in Settings → Ferris. Until the model is there, and if it does not start, Apple's recognition writes down. A dictation never moves on to a provider by itself.
+[Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) is an option. It knows 25 European languages, German and English among them, and hears by itself which one is spoken. The first dictation with it downloads the model from Hugging Face, about 670 MB, in a fixed version whose SHA-256 is checked. With "Local only" the download waits for a click in Settings → Ferris. Until the model is there, and if it does not start, Apple's recognition writes down. A dictation never moves on to a provider by itself.
 
 The [model](../crates/ferripost-ai/src/speech/model.rs) runs on ONNX Runtime, as the search model does. It loads while the user speaks and makes room again after five minutes. Recordings longer than 15 seconds are cut in a pause. Where the model has no words for two seconds that are as loud as the rest, it hears that stretch a second time: it can leave out a sentence where the language changes.
 

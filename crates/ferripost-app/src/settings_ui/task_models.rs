@@ -55,7 +55,7 @@ pub fn task_model_row(
         ModelTask::Sort => ("modelSort", SetModelSort, SetModelSortDesc),
         ModelTask::Write => ("modelWrite", SetModelWrite, SetModelWriteDesc),
         ModelTask::Decide => ("modelDecision", SetModelDecision, SetModelDecisionDesc),
-        ModelTask::Dictate => ("modelDictation", SetDictation, SetDictationLocalDesc),
+        ModelTask::Dictate => ("modelDictation", SetDictation, SetDictationAppleDesc),
     };
     let below = if task == ModelTask::Decide {
         super::decision_model::card(view, p, cx)
@@ -158,18 +158,20 @@ fn provider(
         ids.push(String::new());
         names.push(t(lang, StringKey::DecisionOff).into());
     }
-    if task == ModelTask::Dictate {
-        ids.push(LOCAL.to_owned());
-        names.push(t(lang, StringKey::SetDictationLocal).into());
-    }
     let apple = match task {
         ModelTask::Sort => Some(StringKey::FmProviderApple),
         ModelTask::Dictate => Some(StringKey::SttProviderApple),
         _ => None,
     };
-    if let Some(label) = apple.filter(|_| view.apple_available || current == "apple") {
+    // Apple's speech recognition does not depend on Apple Intelligence.
+    let there = view.apple_available || current == "apple" || task == ModelTask::Dictate;
+    if let Some(label) = apple.filter(|_| there) {
         ids.push("apple".to_owned());
         names.push(t(lang, label).into());
+    }
+    if task == ModelTask::Dictate {
+        ids.push(LOCAL.to_owned());
+        names.push(t(lang, StringKey::SetDictationLocal).into());
     }
     for profile in &view.ai_profiles {
         let hidden = (view.state.local_only && !profile.on_device())

@@ -26,6 +26,9 @@ const MAX_HELPER_OUTPUT: u64 = 4 * 1024 * 1024;
 enum Failure {
     /// The microphone helper is missing, or macOS refused.
     Helper,
+    /// macOS has no recognition on this Mac for the language. Its servers are
+    /// never asked instead.
+    NoRecognition,
     Provider(DictationProblem),
 }
 
@@ -53,8 +56,17 @@ fn answer(line: &str, field: &str) -> Option<String> {
     Some(value[field].as_str()?.trim().to_owned())
 }
 
+/// Why the helper could not do it.
+fn error(line: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    Some(value["error"].as_str()?.to_owned())
+}
+
 fn transcript(line: &str) -> Result<String, Failure> {
-    let text = answer(line, "text").ok_or(Failure::Helper)?;
+    let text = answer(line, "text").ok_or_else(|| match error(line).as_deref() {
+        Some("unavailable") => Failure::NoRecognition,
+        _ => Failure::Helper,
+    })?;
     if text.is_empty() {
         return Err(DictationProblem::NothingHeard.into());
     }
@@ -100,7 +112,8 @@ async fn listen(
     let mut lines = BufReader::new(child.stdout.take()?.take(MAX_HELPER_OUTPUT)).lines();
     let first = lines.next_line().await.ok()??;
     if serde_json::from_str::<serde_json::Value>(&first).ok()?["listening"] != true {
-        return None;
+        // It gave up, and this line says why.
+        return Some(first);
     }
     let mut seconds = 0;
     let mut timer = tokio::time::interval(Duration::from_secs(1));
@@ -179,6 +192,7 @@ fn failure_text(lang: Language, failure: &Failure) -> String {
                 "Dictation failed. Check the speech helper and microphone permissions.",
             )
             .to_owned(),
+        Failure::NoRecognition => t(lang, StringKey::DictationNoRecognition).to_owned(),
         Failure::Provider(DictationProblem::NothingHeard) => {
             t(lang, StringKey::VoiceNothingHeard).to_owned()
         }
@@ -253,7 +267,7 @@ impl Shell {
         });
     }
 
-    /// The first dictation fetches the speech model. With "Local only" the
+    /// The first dictation with the speech model fetches it. With "Local only" the
     /// download waits for a click in the settings, and without a microphone
     /// helper it would be of no use.
     fn fetch_missing_speech_model(&mut self, cx: &mut Context<Self>) {
@@ -394,6 +408,10 @@ mod tests {
         ] {
             assert!(matches!(transcript(line), Err(Failure::Helper)), "{line}");
         }
+        assert!(matches!(
+            transcript(r#"{"ok":false,"error":"unavailable"}"#),
+            Err(Failure::NoRecognition)
+        ));
         assert!(matches!(
             transcript(r#"{"ok":true,"text":" "}"#),
             Err(Failure::Provider(DictationProblem::NothingHeard))

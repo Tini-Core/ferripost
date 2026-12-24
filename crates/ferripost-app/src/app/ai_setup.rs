@@ -283,7 +283,7 @@ fn choice_writes(
                 };
                 assign("stt", &id, model)?;
             }
-            // Without an address the model on this device stays.
+            // Without an address nothing changes.
             DictationChoice::Whisper => {}
         }
     }

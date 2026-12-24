@@ -1,7 +1,7 @@
 //! Who writes down what the user says.
 //!
-//! The speech model on this device is the default. Apple's recognition and any
-//! provider can be chosen instead. The recording lives in memory only and goes
+//! Apple's recognition on this Mac is the default. A speech model on this device
+//! and any provider can be chosen instead. The recording lives in memory only and goes
 //! to the one that was chosen.
 
 use ferripost_core::{AppError, DispatchContext, ProtectedMailClass};
@@ -58,12 +58,12 @@ pub enum Writer {
     Provider,
 }
 
-/// The speech model does it unless something else was chosen.
+/// Apple does it unless something else was chosen.
 pub fn writer(registry: &ProfileRegistry) -> Result<Writer, AppError> {
     let [profile] = settings(registry, [AiTask::Dictate.profile_key()])?;
     Ok(match profile.as_str() {
-        "" | LOCAL => Writer::Model,
-        APPLE => Writer::Apple,
+        "" | APPLE => Writer::Apple,
+        LOCAL => Writer::Model,
         _ => Writer::Provider,
     })
 }
