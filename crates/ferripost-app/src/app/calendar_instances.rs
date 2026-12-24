@@ -5,12 +5,13 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::calendar_ui::CalendarInstance;
 
-const SELECT: &str = "SELECT i.object_id, i.calendar_id, i.recurrence_id, i.start_utc, i.end_utc,
+const COLUMNS: &str = "i.object_id, i.calendar_id, i.recurrence_id, i.start_utc, i.end_utc,
             i.all_day, i.start_day, i.end_day, i.summary, i.location, i.status,
-            o.has_rrule, i.is_override, o.pending_op IS NOT NULL, c.read_only
-     FROM cal_instances i JOIN cal_objects o ON o.id = i.object_id
+            o.has_rrule, i.is_override, o.pending_op IS NOT NULL, c.read_only";
+const FROM: &str = "FROM cal_instances i JOIN cal_objects o ON o.id = i.object_id
      JOIN calendars c ON c.id = i.calendar_id";
 
+/// Reads a row that starts with [`COLUMNS`].
 fn instance(row: &Row<'_>) -> rusqlite::Result<CalendarInstance> {
     let object_id = row.get(0)?;
     let recurrence_id: Option<String> = row.get(2)?;
@@ -47,7 +48,7 @@ pub(super) fn in_ranges(
     with_declined: bool,
 ) -> rusqlite::Result<Vec<CalendarInstance>> {
     conn.prepare(&format!(
-        "{SELECT}
+        "SELECT {COLUMNS} {FROM}
          WHERE ((i.start_utc < ?2 AND i.end_utc > ?1) OR (i.start_utc < ?4 AND i.end_utc > ?3))
            AND coalesce(i.status, '') != 'CANCELLED'
            AND (?5 OR coalesce(i.status, '') != 'DECLINED')
@@ -57,6 +58,24 @@ pub(super) fn in_ranges(
         params![shown.0, shown.1, agenda.0, agenda.1, with_declined],
         instance,
     )?
+    .collect()
+}
+
+/// What happens in a time range and was not declined, each with its event file.
+pub(super) fn with_ics(
+    conn: &Connection,
+    range: (i64, i64),
+) -> rusqlite::Result<Vec<(CalendarInstance, String)>> {
+    conn.prepare(&format!(
+        "SELECT {COLUMNS}, o.ics {FROM}
+         WHERE i.start_utc < ?2 AND i.end_utc > ?1
+           AND coalesce(i.status, '') NOT IN ('CANCELLED', 'DECLINED')
+         ORDER BY i.start_utc"
+    ))?
+    .query_map([range.0, range.1], |row| {
+        let ics: Option<String> = row.get(15)?;
+        Ok((instance(row)?, ics.unwrap_or_default()))
+    })?
     .collect()
 }
 
@@ -70,7 +89,7 @@ pub(super) fn of_event(
 ) -> rusqlite::Result<Option<CalendarInstance>> {
     conn.query_row(
         &format!(
-            "{SELECT}
+            "SELECT {COLUMNS} {FROM}
              WHERE i.object_id = ?1 AND (?2 IS NULL OR i.recurrence_id = ?2)
              ORDER BY i.end_utc <= ?3,
                       CASE WHEN i.end_utc > ?3 THEN i.start_utc ELSE -i.start_utc END
