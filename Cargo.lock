@@ -2704,7 +2704,7 @@ dependencies = [
 name = "ferripost-dav"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "ferripost-core",
  "ferripost-db",
@@ -2771,7 +2771,7 @@ dependencies = [
 name = "ferripost-mail"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "ferripost-core",
  "ferripost-db",
@@ -2822,7 +2822,7 @@ dependencies = [
  "aes-gcm 0.11.1",
  "aes-kw 0.3.1",
  "ansi-x963-kdf",
- "base64 0.22.1",
+ "base64 0.23.1",
  "cbc 0.2.1",
  "cms",
  "const-oid 0.10.3",
