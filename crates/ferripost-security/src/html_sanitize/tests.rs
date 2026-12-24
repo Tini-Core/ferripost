@@ -13,13 +13,13 @@ fn inline_image_mime_allowlist_is_raster_only() {
 
 #[test]
 fn srcdoc_emits_strict_csp_and_paper_typography() {
-    let doc = build_mail_srcdoc("<p>hi</p>", false, 1.0);
+    let mail = clean("<p>hi</p>");
+    let doc = build_mail_srcdoc(&mail, false, 1.0);
     assert!(doc.contains("default-src 'none'"));
     assert!(doc.contains("img-src data: cid:;"));
     assert!(doc.contains("style-src 'unsafe-inline'"));
-    assert!(doc.contains("max-width:680px"));
     assert!(doc.contains("background:#ffffff"));
-    let remote = build_mail_srcdoc("<p>hi</p>", true, 1.0);
+    let remote = build_mail_srcdoc(&mail, true, 1.0);
     assert!(remote.contains("img-src data: cid: https:;"));
 }
 
@@ -146,14 +146,14 @@ fn inline_style_filter_drops_network_and_overlay_decls() {
     let url = asm(&["background:", "url(http://evil)"]);
     assert_eq!(
         sanitize_inline_style(&format!("color:red; {url}")),
-        "color:red"
+        "color:red; background:none"
     );
     let expr = asm(&["width:expr", "ession(alert(1))"]);
     assert_eq!(sanitize_inline_style(&expr), "");
     let pos = asm(&["position:", "fixed; top:0"]);
     assert_eq!(sanitize_inline_style(&pos), "top:0");
     let esc = asm(&["background:\\75", "rl(http://evil)"]);
-    assert_eq!(sanitize_inline_style(&esc), "");
+    assert_eq!(sanitize_inline_style(&esc), "background:none");
 }
 
 #[test]
@@ -170,25 +170,6 @@ fn trait_sanitize_defaults_to_fail_closed() {
 }
 
 // ----- P1: effective CSS style parsing (all declarations, !important) -----
-
-#[test]
-fn display_none_important_overrides_earlier_display_block() {
-    // Later declaration wins; !important is stripped cleanly.
-    assert_eq!(
-        style_prop("display:block; display:none !important", "display").as_deref(),
-        Some("none")
-    );
-    assert_eq!(
-        style_prop("display:none!important; display:block", "display").as_deref(),
-        Some("block"),
-        "later declaration overrides even an earlier !important for detection"
-    );
-    assert_eq!(
-        style_prop("color:red; DISPLAY : None !IMPORTANT ", "display").as_deref(),
-        Some("none"),
-        "case/whitespace-insensitive property and !important"
-    );
-}
 
 #[test]
 fn tracking_pixel_display_none_important_is_stripped() {
@@ -272,7 +253,7 @@ fn disguised_svg_bytes_labeled_png_are_rejected() {
             bytes: png_bytes(),
         },
     );
-    // MIME mismatch: real GIF bytes labeled image/png must be rejected.
+    // A real GIF with a wrong label is shown as what it is.
     map.insert(
         "mismatch".to_string(),
         InlineImage {
@@ -291,8 +272,8 @@ fn disguised_svg_bytes_labeled_png_are_rejected() {
     let out = MailHtmlSanitizer::new()
         .sanitize_with_options(&html, &opts)
         .unwrap_or_else(|e| panic!("{e}"));
-    // Only the genuine PNG is inlined; the disguised/mismatched ones have
-    // their src dropped.
+    assert_eq!(out.html.matches("data:image/gif;base64,").count(), 1);
+    // The disguised ones have their src dropped.
     assert_eq!(
         out.html.matches("data:image/png;base64,").count(),
         1,
@@ -335,24 +316,16 @@ fn magic_byte_detection_covers_all_allowed_rasters() {
 
 #[test]
 fn deep_nesting_is_bounded_without_stack_overflow() {
-    // 500 levels of nested divs — far beyond MAX_DOM_DEPTH (128). The
-    // sanitizer must truncate fail-closed, not overflow the stack.
-    let mut html = String::new();
-    for _ in 0..500 {
-        html.push_str("<div>");
-    }
-    html.push_str("core");
-    for _ in 0..500 {
-        html.push_str("</div>");
-    }
-    let out = clean(&html);
-    // Depth-bound truncation drops the over-deep subtree; the result is
-    // still well-formed and bounded.
-    assert!(
-        out.html.len() < html.len(),
-        "deep subtree must be truncated"
-    );
-    assert!(out.html.len() <= MAX_OUTPUT_BYTES);
+    let nested = |levels: usize| {
+        let html = format!("{}core{}", "<div>".repeat(levels), "</div>".repeat(levels));
+        clean(&html).html
+    };
+    // A long exchange of mails, each with a few levels.
+    assert!(nested(500).contains("core"));
+    // Far beyond MAX_DOM_DEPTH: truncated fail-closed, no stack overflow.
+    let deep = nested(3_000);
+    assert!(!deep.contains("core"));
+    assert!(deep.len() < 3_000 * "<div></div>".len());
 }
 
 #[test]
@@ -468,4 +441,176 @@ fn raw_text_elements_cannot_carry_markup_through() {
 fn text_after_a_raw_text_element_stays_formatted() {
     let out = clean("<div><xmp>1 < 2</xmp><b>bold</b></div>");
     assert_eq!(out.html, "<div><pre>1 &lt; 2</pre><b>bold</b></div>");
+}
+
+// ----- Complex mail looks as its sender made it -----
+
+fn clean_with_remote_images(html: &str) -> SanitizedMailHtml {
+    let opts = SanitizeOptions {
+        remote_images_allowed: true,
+        ..Default::default()
+    };
+    MailHtmlSanitizer::new()
+        .sanitize_with_options(html, &opts)
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[test]
+fn style_sheets_and_the_look_of_the_body_stay() {
+    let out = clean(
+        "<html><head><style>.a{color:red}</style></head>\
+         <body bgcolor=\"#eee\" class='x\"><b' onload=\"alert(1)\" style=\"margin:0;height:9px\">\
+         <p class=a>hi</p><style media=\"(max-width:9px)\">.a{color:blue}</style></body></html>",
+    );
+    assert_eq!(out.html, "<p class=\"a\">hi</p>");
+    assert_eq!(
+        out.style_sheet,
+        ".a{color:red}\n@media (max-width:9px){.a{color:blue}}\n"
+    );
+    assert_eq!(
+        out.body_attributes,
+        " bgcolor=\"#eee\" class=\"x&quot;&gt;&lt;b\""
+    );
+    let doc = build_mail_srcdoc(&out, false, 1.0);
+    // The last declaration wins: a mail cannot set the height of its view.
+    assert!(doc.contains("style=\"margin:0; height:9px;display:flow-root!important"));
+    assert!(doc.contains(".a{color:red}"));
+    assert!(!doc.contains("alert"));
+}
+
+#[test]
+fn the_layout_follows_the_kind_of_document() {
+    let kind = |html: &str| build_mail_srcdoc(&clean(html), false, 1.0);
+    assert!(kind("<!doctype html><p>x</p>").starts_with("<!doctype html>"));
+    for old in [
+        "<p>x</p>",
+        "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" \
+         \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd\"><p>x</p>",
+    ] {
+        assert!(kind(old).contains("XHTML 1.0 Transitional"), "{old}");
+    }
+}
+
+#[test]
+fn a_mail_inside_of_a_form_is_shown() {
+    let out = clean(
+        "<form action=\"https://x.example\" class=\"f\"><p>text</p>\
+         <button type=\"submit\" onclick=\"x()\">Go</button><input name=\"a\"></form>\
+         <video src=\"https://x.example/v\"><img src=\"data:image/gif;base64,AA\"></video>",
+    );
+    assert_eq!(
+        out.html,
+        "<div class=\"f\"><p>text</p><span type=\"submit\">Go</span></div>\
+         <span><img src=\"data:image/gif;base64,AA\"></span>"
+    );
+}
+
+#[test]
+fn images_behind_the_text_wait_for_the_user_as_well() {
+    let html = "<table background=\"http://x.example/a.png\"><tr>\
+        <td style=\"background:#123 url(//x.example/b.png)\">x</td></tr></table>";
+    let blocked = clean(html);
+    assert_eq!(blocked.blocked_remote_images, 2);
+    assert!(!blocked.html.contains("x.example"));
+    assert!(blocked.html.contains("background:#123 none"));
+    let shown = clean_with_remote_images(html);
+    assert_eq!(shown.blocked_remote_images, 0);
+    assert!(
+        shown
+            .html
+            .contains("background=\"https://x.example/a.png\"")
+    );
+    assert!(
+        shown
+            .html
+            .contains("url(&quot;https://x.example/b.png&quot;)")
+    );
+}
+
+#[test]
+fn old_image_addresses_load_encrypted() {
+    for src in [
+        "http://x.example/a.png",
+        "//x.example/a.png",
+        "HTTP://x.example/a.png",
+    ] {
+        let html = format!("<img src=\"{src}\">");
+        assert_eq!(clean(&html).blocked_remote_images, 1, "{src}");
+        assert_eq!(
+            clean_with_remote_images(&html).html,
+            "<img src=\"https://x.example/a.png\">",
+            "{src}"
+        );
+    }
+}
+
+/// A gap in the layout could report as well as a pixel, so it never loads,
+/// but the layout keeps it.
+#[test]
+fn spacers_keep_their_place_without_loading() {
+    let out = clean_with_remote_images(
+        "<img src=\"https://x.example/s.gif\" width=\"600\" height=\"1\">\
+         <img src=\"https://x.example/s.gif\" width=\"600\" height=\"0\">\
+         <img src=\"cid:a\" width=\"1\" height=\"1\">",
+    );
+    assert_eq!(
+        out.html,
+        format!(
+            "<img width=\"600\" height=\"1\" src=\"{EMPTY_IMAGE}\"><img width=\"1\" height=\"1\">"
+        )
+    );
+    assert_eq!(out.stripped_tracking_pixels, 2);
+}
+
+#[test]
+fn inline_images_are_found_by_any_spelling_of_their_name() {
+    let mut opts = SanitizeOptions::default();
+    opts.inline_cid_images.insert(
+        "Image001.png@01DA".to_owned(),
+        InlineImage {
+            mime_type: "application/octet-stream".to_owned(),
+            bytes: png_bytes(),
+        },
+    );
+    for src in [
+        "Image001.png@01DA",
+        "Image001.png%4001DA",
+        "image001.PNG@01da",
+    ] {
+        let out = MailHtmlSanitizer::new()
+            .sanitize_with_options(&format!("<img src=\"cid:{src}\">"), &opts)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(out.html.contains("data:image/png;base64,"), "{src}");
+    }
+}
+
+/// Photos count apart from the text, so many of them do not hide the mail.
+#[test]
+fn large_inline_images_do_not_hide_the_mail() {
+    let mut bytes = png_bytes();
+    bytes.resize(MAX_OUTPUT_BYTES, 0);
+    let mut opts = SanitizeOptions::default();
+    opts.inline_cid_images.insert(
+        "photo".to_owned(),
+        InlineImage {
+            mime_type: "image/png".to_owned(),
+            bytes,
+        },
+    );
+    let out = MailHtmlSanitizer::new()
+        .sanitize_with_options(
+            &format!("<p>hi</p>{}", "<img src=cid:photo>".repeat(5)),
+            &opts,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(out.html.starts_with("<p>hi</p>"));
+    assert_eq!(out.html.matches("base64").count(), 3);
+}
+
+#[test]
+fn outgoing_mail_never_carries_foreign_style_sheets() {
+    let out = MailHtmlSanitizer::new()
+        .sanitize("<style>.a{color:red}</style><p>hi</p>")
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(out, "<p>hi</p>");
 }

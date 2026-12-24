@@ -9,6 +9,7 @@ use ferripost_core::{
 pub mod imap;
 pub mod loopback_tls;
 pub mod mime;
+mod mime_body;
 pub mod mime_builder;
 pub mod oauth;
 pub mod outbox;

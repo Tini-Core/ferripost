@@ -1,0 +1,15 @@
+From: Shop <shop@shop.example>
+To: Kim Beispiel <kim@example.org>
+Subject: Bestellung 4711
+Date: Mon, 21 Dec 2026 09:15:00 +0100
+Message-ID: <bestellung@mails.example>
+MIME-Version: 1.0
+Content-Transfer-Encoding: 8bit
+Content-Type: text/html
+
+<html><head><meta http-equiv="Content-Type" content="text/html; charset=windows-1252">
+<style>.o td, .o th { border: 1px solid #b7c0c7; padding: 6px 10px; font: 13px Arial } .o th { background: #24323d; color: #fff } .sum { float: right; background: #fef3c7; padding: 8px 14px; font-weight: bold }</style></head>
+<body><form action="https://shop.example/konto" method="post"><h2>Danke für Ihre Bestellung</h2>
+<p>Schöne Grüße aus Köln – Ihr Müller &amp; Söhne Team</p>
+<table class=o width=980 cellspacing=0><tr><th>Pos</th><th>Größe</th><th>Artikel</th><th>Lagerort</th><th>Lieferzeit</th><th>Preis</th></tr><tr><td>1</td><td>Größe 1</td><td nowrap>Wollmütze „Förde“, handgestrickt, Farbe Nr. 1</td><td nowrap>Lager Süd, Regal 1</td><td nowrap>versandfertig in 2–3 Tagen</td><td align=right nowrap>7,90 €</td></tr><tr><td>2</td><td>Größe 2</td><td nowrap>Wollmütze „Förde“, handgestrickt, Farbe Nr. 2</td><td nowrap>Lager Süd, Regal 2</td><td nowrap>versandfertig in 2–3 Tagen</td><td align=right nowrap>14,90 €</td></tr><tr><td>3</td><td>Größe 3</td><td nowrap>Wollmütze „Förde“, handgestrickt, Farbe Nr. 3</td><td nowrap>Lager Süd, Regal 3</td><td nowrap>versandfertig in 2–3 Tagen</td><td align=right nowrap>21,90 €</td></tr><tr><td>4</td><td>Größe 4</td><td nowrap>Wollmütze „Förde“, handgestrickt, Farbe Nr. 4</td><td nowrap>Lager Süd, Regal 4</td><td nowrap>versandfertig in 2–3 Tagen</td><td align=right nowrap>28,90 €</td></tr><tr><td>5</td><td>Größe 5</td><td nowrap>Wollmütze „Förde“, handgestrickt, Farbe Nr. 5</td><td nowrap>Lager Süd, Regal 5</td><td nowrap>versandfertig in 2–3 Tagen</td><td align=right nowrap>35,90 €</td></tr></table>
+<p class=sum>Summe: 118,50 €</p><p><button type=submit style="background:#0b6e8f;color:#fff;padding:8px 16px">Bestellung ansehen</button><input type=hidden name=t value=1></p></form></body></html>

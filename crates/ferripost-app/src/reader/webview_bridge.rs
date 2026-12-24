@@ -13,7 +13,7 @@
 //!    raster-only. No second sanitizer lives in this crate.
 //! 2. **Document** is built with `ferripost_security::build_mail_srcdoc`: its own
 //!    CSP (`default-src 'none'`), a light `#ffffff` reading sheet even in dark
-//!    mode and `max-width: 680px`.
+//!    mode.
 //! 3. **Network layer**: [`wk_content_rule_list_json`] produces the
 //!    `WKContentRuleList` a macOS host installs on the `WKWebView` — all
 //!    `http:` traffic is always blocked, `https:` subresources are blocked
@@ -254,7 +254,7 @@ pub fn prepare_mail_frame(
         inline_cid_images: inline_cid_images.clone(),
     };
     let sanitized = MailHtmlSanitizer::new().sanitize_with_options(html, &options)?;
-    let srcdoc = build_mail_srcdoc(&sanitized.html, config.remote_allowed, config.text_scale);
+    let srcdoc = build_mail_srcdoc(&sanitized, config.remote_allowed, config.text_scale);
     Ok(PreparedMailFrame {
         srcdoc: srcdoc.into(),
         blocked_remote_images: sanitized.blocked_remote_images,
@@ -543,9 +543,8 @@ mod tests {
         assert_eq!(frame.stripped_tracking_pixels, 1);
         assert_eq!(frame.blocked_remote_images, 1);
         assert!(!frame.remote_allowed);
-        // Light reading sheet even in dark mode, 680px max width, own CSP.
+        // Light reading sheet even in dark mode, own CSP.
         assert!(frame.srcdoc.contains("background:#ffffff"));
-        assert!(frame.srcdoc.contains("max-width:680px"));
         assert!(frame.srcdoc.contains("default-src 'none'"));
         assert!(!frame.srcdoc.contains("https://tracker.example/pixel.png"));
     }

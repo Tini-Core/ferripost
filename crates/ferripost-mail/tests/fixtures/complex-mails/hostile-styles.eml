@@ -1,0 +1,29 @@
+From: Evil <evil@evil.example>
+To: Kim Beispiel <kim@example.org>
+Subject: Gewinn
+Date: Mon, 21 Dec 2026 09:15:00 +0100
+Message-ID: <gewinn@mails.example>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><head><style>
+@import "https://evil.example/a.css"; @import url(//evil.example/b.css);
+@font-face{font-family:x;src:url(https://evil.example/f.woff)}
+.a{background:#fff7ed url("https://evil.example/bg.png") no-repeat;color:#9a3412}
+.b{background-image:\75 rl(https://evil.example/esc.png)}
+.c::after{content:"\3c /style><img src=https://evil.example/breakout.png onerror=alert(1)>"}
+.d{background:image-set("https://evil.example/set.png" 1x);position:fixed;top:0;left:0;height:100vh}
+.e:hover{background:url(https://evil.example/hover.png)}
+@media print{.a{background:url(https://evil.example/print.png)}}
+@supports (display:grid){.f{list-style-image:url('https://evil.example/li.png')}}
+.g{behavior:url(x.htc);-moz-binding:url(x.xml#y);width:expression(alert(1))}
+@media (min-width:1px){@import url(https://evil.example/nested.css);.h{color:#166534}}
+</style></head><body onload="alert(1)" background="https://evil.example/body.png" style="height:100%!important;background-color:#fafaf9">
+<div class=a>Orange Schrift auf hellem Grund</div><div class=b>b</div><div class=c>c</div><div class=d>d</div><div class=e>e</div><ul class=f><li>f</li></ul><div class=g>g</div><div class=h>Grüne Schrift</div>
+<div style="background:url(https://evil.example/inline.png) #ecfccb;padding:4px">Inline</div>
+<table background="https://evil.example/table.png"><tr><td>Tabelle</td></tr></table>
+<svg><style>.a{background:url(https://evil.example/svg.png)}</style></svg>
+<video poster="https://evil.example/poster.png"><source src="https://evil.example/v.mp4">Ersatztext zum Video</video>
+<iframe src="https://evil.example/frame"></iframe><script>alert(1)</script>
+<img src="https://evil.example/px" width=1 height=1><img src="https://evil.example/line" width=600 height=1>
+<a href="javascript:alert(1)">Link</a></body></html>

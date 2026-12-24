@@ -1,0 +1,10 @@
+From: Hanako <hanako@example.jp>
+To: Kim Beispiel <kim@example.org>
+Subject: Kaigi
+Date: Mon, 21 Dec 2026 09:15:00 +0100
+Message-ID: <kaigi@mails.example>
+MIME-Version: 1.0
+Content-Transfer-Encoding: 7bit
+Content-Type: text/html; charset=iso-2022-jp
+
+<html><body><p>こんにちは、キムさん。</p><p>会議は<b>月曜日</b>です。</p></body></html>

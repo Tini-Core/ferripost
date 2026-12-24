@@ -20,6 +20,8 @@ serde.workspace = true
 serde_json.workspace = true
 base64 = "0.23"
 getrandom = "0.2"
+cssparser = "0.38"
+percent-encoding = "=2.3.2"
 regex = "1.13"
 scrypt = "0.12"
 subtle = "2.6"
