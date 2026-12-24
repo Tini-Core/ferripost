@@ -118,7 +118,10 @@ fn first_recipient(to_json: Option<String>) -> String {
 }
 
 /// Whose style Ferris writes in, with what is known about it.
-fn voice_note(account: &str, style: Option<&ferripost_ai::drafts::StyleProfile>) -> String {
+pub(super) fn voice_note(
+    account: &str,
+    style: Option<&ferripost_ai::drafts::StyleProfile>,
+) -> String {
     let known = style.map(|style| {
         let mut parts: Vec<String> = style.style_notes.iter().take(2).cloned().collect();
         let languages = &style.languages[..style.languages.len().min(2)];

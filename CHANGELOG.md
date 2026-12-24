@@ -27,6 +27,12 @@
 - A mail that was still waiting when Ferripost closed or the Mac slept shows its countdown again before it goes out. If it is unclear whether a mail arrived, it is never sent again on its own: you decide in the Sent list.
 - A safety copy of the encrypted storage every day, without what the mail server has anyway. A damaged storage is repaired from it at the next start, and the damaged file is kept. If Ferripost can't start, a window says why.
 - Tasks sync with the calendar chosen in the settings, in both directions. A task that was changed here and on the server is kept in both versions.
+- The signature editor shows all blocks at a glance, their arrangement, the frame, distance and background of the image, and a preview as the recipients see it. An image can be dropped on it.
+- A mail account can fill in the form for a calendar account, with its password if you want. The test says which server was found and which calendars it has.
+- Dictation can be written down by the provider chosen in the settings. Until now Apple's recognition was used whatever was chosen.
+- Models can be tested in the settings before Ferris uses them, with the exact answer when something is wrong. Any OpenRouter model can be chosen by its name, and OpenRouter's catalog is offered as a short list. A provider can be edited, tested and saved in one place.
+- Before you send an encrypted mail, Ferripost points out a recipient whose key has changed.
+- After a dictation, "Restore original" brings the mail from before back. While Ferris writes you can see whose style it uses.
 
 ### Changed
 
@@ -38,6 +44,11 @@
 - Background AI waits for a pause in your typing, rests between mails while you use the Mac, and slows down on battery or when the Mac is hot.
 - Every saved change is on the disk before Ferripost reports it as saved, also after a power cut (`synchronous=FULL` with `fullfsync`).
 - The windows, dialogs, settings and welcome steps follow Noctua in layout, wording and keyboard shortcuts, in all five themes.
+- Mails look the way their sender designed them: style sheets, background colors and images, and layouts for narrow windows are kept, a mail that is too wide shrinks to fit, and nothing in a mail can load before you allow images.
+- Mails that were cut off or empty are shown in full: mails inside a form, long exchanges, mails in several parts, forwarded mails without own words, and letters whose charset is missing or wrong.
+- Images inside a mail appear also when they are large, or when the sender's program names them carelessly. Images with an old `http:` address load encrypted once you allow them.
+- Plain text mails are shown as text again, with links and a folded quote.
+- Old HTML tags that show raw text (`<xmp>`, `<plaintext>`) are shown as preformatted text, so no markup inside them can reach the mail view.
 - Ferripost says so when a changed setting could not be saved. A calendar account keeps its password until it is really removed.
 - A reply also shows it in the card when a file is too large or one too many, and "Send to" counts nobody twice.
 - The daily safety copy now includes your own OpenPGP and S/MIME keys, the keys and certificates of others, and the trusted server certificates. Before, a repair from the copy lost them.
@@ -47,3 +58,9 @@
 - AI servers without encryption are only allowed on this device. The check for updates is off until you turn it on.
 - Ferris is redrawn with more pixels and stays sharp at every size. The app icon shows the new Ferris in an open envelope on petrol.
 - Building downloads ONNX Runtime with a hash check. Set `ORT_LIB_PATH` to use your own copy.
+- An image in the signature did not show in Gmail and Outlook, because they ignore images inside the HTML. It is now a part of the mail. Images above 60 KB were left out without a word and are now scaled down.
+- The end of long settings pages was cut off. "Sorting with Apple" was stored but not shown as chosen.
+- The buttons above an open mail show only their icons where the labels do not fit. Before, the last ones were cut off in a narrow window.
+- "Undo" after Ferris wrote ends once you change the text, so it no longer throws away what you typed since.
+- A new password for a mail account is checked with the server before it replaces the old one. Signing in again in the browser with another address is refused, so that no foreign mail ends up in the account.
+- More buttons explain themselves with a tooltip, and more actions say what they did, such as disconnecting an account, adding a task or no longer waiting for an answer.

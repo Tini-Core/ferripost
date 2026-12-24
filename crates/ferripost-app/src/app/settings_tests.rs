@@ -232,3 +232,94 @@ fn a_name_or_address_that_is_taken_is_named_as_the_reason(cx: &mut TestAppContex
             .any(|account| account.account_name == "Renamed")
     );
 }
+
+#[gpui::test]
+fn a_mail_password_changes_only_once_it_is_accepted(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("dir");
+    let (services, _lock, db) = test_services(&dir).expect("services");
+    let (account_id, ..) = seed_mail(&db).expect("seed");
+    let label = super::accounts::password_label(account_id);
+    let old = Zeroizing::new(b"synthetic-old".to_vec());
+    services.vault().put(&label, old).expect("password");
+    let (shell, cx) = test_shell(cx, services.clone());
+    cx.run_until_parked();
+    let settings = shell.read_with(cx, |shell, _| shell.settings.clone());
+    let id = account_id.unsigned_abs();
+    let stored = || {
+        let password = services.vault().get(&label).expect("vault");
+        String::from_utf8(password.expect("stored").to_vec()).expect("text")
+    };
+    let type_password = |cx: &mut VisualTestContext| {
+        settings.update(cx, |view, cx| {
+            view.reauth_pw_account = Some(id);
+            view.reauth_pw_draft = Zeroizing::new("synthetic-new".to_owned());
+            cx.notify();
+        });
+    };
+    notice(&shell, cx);
+
+    // Without a network nobody can check it. It stays in the form.
+    type_password(cx);
+    emit(
+        &shell,
+        cx,
+        SettingsAction::Account(AccountAction::UpdatePassword {
+            account_id,
+            password: Zeroizing::new("synthetic-new".to_owned()),
+        }),
+    );
+    assert_eq!(stored(), "synthetic-old");
+    settings.read_with(cx, |view, _| {
+        assert_eq!(view.reauth_pw_account, Some(id));
+        assert_eq!(view.reauth_pw_draft.as_str(), "synthetic-new");
+        assert!(view.reauth_error.as_ref().is_some_and(|(of, _)| *of == id));
+        assert!(!view.reauth_checking);
+    });
+    assert_eq!(notice(&shell, cx), None);
+
+    shell.update(cx, |shell, cx| {
+        let password = Zeroizing::new("synthetic-new".to_owned());
+        shell.password_checked(account_id, Ok(password), cx);
+    });
+    assert_eq!(stored(), "synthetic-new");
+    settings.read_with(cx, |view, _| {
+        assert_eq!(view.reauth_pw_account, None);
+        assert!(view.reauth_pw_draft.is_empty());
+        assert!(view.reauth_error.is_none());
+    });
+    let language = shell.read_with(cx, |shell, cx| shell.state.read(cx).language);
+    let updated = t(language, StringKey::ToastCredUpdated);
+    assert_eq!(notice(&shell, cx).as_deref(), Some(updated));
+}
+
+#[gpui::test]
+fn signing_in_again_with_another_address_changes_nothing(cx: &mut TestAppContext) {
+    use ferripost_mail::oauth::{OAuthEndpoints, PkceOAuthClient};
+    let dir = tempfile::tempdir().expect("dir");
+    let (services, _lock, db) = test_services(&dir).expect("services");
+    let (account_id, ..) = seed_mail(&db).expect("seed");
+    let (shell, cx) = test_shell(cx, services.clone());
+    cx.run_until_parked();
+    let vault = services.vault().clone();
+    let client = PkceOAuthClient::new(
+        OAuthEndpoints::google(),
+        "client".to_owned(),
+        String::new(),
+        vault,
+    );
+    let refresh = Zeroizing::new("synthetic".to_owned());
+    let label = super::accounts::oauth_refresh_label(account_id);
+    let has_token = || services.vault().get(&label).expect("vault").is_some();
+    shell.read_with(cx, |shell, _| {
+        let address = shell.accounts[0].email.to_uppercase();
+        let other = shell
+            .signed_in_again(account_id, &client, "other@example.com", &refresh)
+            .expect_err("another account");
+        assert!(other.en.contains("other@example.com"));
+        assert!(!has_token());
+        shell
+            .signed_in_again(account_id, &client, &address, &refresh)
+            .expect("the same account");
+        assert!(has_token());
+    });
+}

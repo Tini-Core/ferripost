@@ -4,6 +4,7 @@
 use std::time::SystemTime;
 
 use ferripost_ai::providers::ProfilePreset;
+use ferripost_ai::tasks::{AiTask, BlockReason, task_block};
 use ferripost_core::i18n::StringKey;
 use ferripost_core::{
     AiConnectionInput, CalendarConnectionInput, MailConnectionInput, NetworkConnectionsInput,
@@ -65,9 +66,11 @@ impl Shell {
                     let instr =
                         repos::get_setting(conn, &format!("ai.styleInstructions.{}", a.id))?
                             .unwrap_or_default();
-                    let traits = ferripost_ai::drafts::stored_profile(conn, a.id)
-                        .map(style_traits)
-                        .unwrap_or_default();
+                    let profile = ferripost_ai::drafts::stored_profile(conn, a.id);
+                    let closing = profile
+                        .as_ref()
+                        .and_then(|profile| profile.closings.first().cloned());
+                    let traits = profile.map(style_traits).unwrap_or_default();
                     let learned = repos::get_setting(conn, &format!("ai.styleMeta.{}", a.id))?
                         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
                         .and_then(|v| Some((v["replies"].as_u64()?, v["updatedAt"].as_i64()?)));
@@ -77,6 +80,7 @@ impl Shell {
                             learn_enabled: learn,
                             learned,
                             traits,
+                            closing,
                             instructions: instr,
                             ..WritingStyleView::default()
                         },
@@ -89,11 +93,23 @@ impl Shell {
                         .flatten()
                         .unwrap_or_default()
                 };
+                // OpenRouter works without a choice, so its default shows.
+                let model = |task: AiTask| match get(task.model_key()) {
+                    none if none.is_empty() && get(task.profile_key()) == "openrouter" => {
+                        task.openrouter_default().unwrap_or_default().to_owned()
+                    }
+                    model => model,
+                };
+                let sorts_with_apple = get("ai.triageProvider") == "apple";
                 let task_models = TaskModelAssignments {
-                    triage_profile: get("ai.triageProfile"),
-                    triage_model: get("ai.triageModel"),
+                    triage_profile: if sorts_with_apple {
+                        "apple".to_owned()
+                    } else {
+                        get("ai.triageProfile")
+                    },
+                    triage_model: model(AiTask::Triage),
                     draft_profile: get("ai.draftProfile"),
-                    draft_model: get("ai.draftModel"),
+                    draft_model: model(AiTask::Draft),
                     decision_profile: get("ai.decisionProfile"),
                     decision_model: get("ai.decisionModel"),
                     stt_profile: get("ai.sttProfile"),
@@ -226,7 +242,6 @@ impl Shell {
                     builtin: p.preset == ProfilePreset::Openrouter,
                     managed: p.managed,
                     has_key,
-                    test_status: None,
                 }
             })
             .collect();
@@ -364,6 +379,20 @@ impl Shell {
         };
 
         let ferris_block = self.resolve_drafting().err();
+        let mut task_blocks = std::collections::HashMap::new();
+        for (key, task) in [
+            ("triage", AiTask::Triage),
+            ("draft", AiTask::Draft),
+            ("decision", AiTask::Decision),
+        ] {
+            let block = registry
+                .as_deref()
+                .and_then(|registry| task_block(registry, task).ok().flatten());
+            let apple = key == "triage" && task_models.triage_profile == "apple";
+            if let Some(block) = block.filter(|block| !apple || *block == BlockReason::Off) {
+                task_blocks.insert(key, block);
+            }
+        }
         let error_count = self.report_problem.read(cx).log_len();
 
         self.settings.update(cx, |v, cx| {
@@ -372,7 +401,13 @@ impl Shell {
             v.writing_styles = styles;
             v.ai_profiles = ai_profiles;
             v.task_models = task_models;
+            v.models.blocks = task_blocks;
+            v.state.openrouter_has_key = v
+                .ai_profiles
+                .iter()
+                .any(|profile| profile.builtin && profile.has_key);
             v.rules = rules;
+            v.calendar_templates = accounts.iter().map(super::caldav::template_of).collect();
             v.cal_account_cards = cal_cards;
             v.vtodo_calendars = vtodo_cals;
             v.tasks_sync_calendar = tasks_sync_cal;
@@ -390,8 +425,6 @@ impl Shell {
             v.state.app_lock_biometrics = biometrics;
             v.state.app_lock_has_password = has_pw;
             v.state.ferris_mode = derived_ferris_mode;
-            v.state.dictation_apple =
-                v.task_models.stt_profile == "apple" || v.task_models.stt_profile.is_empty();
             cx.notify();
         });
     }

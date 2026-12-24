@@ -335,7 +335,10 @@ impl Shell {
         });
         match done {
             Ok(()) if held => self.watch_held_answers(cx),
-            Ok(()) if action == DeclinedAction::RestoreNow => self.answers_carried_out(),
+            Ok(()) if action == DeclinedAction::RestoreNow => {
+                self.answers_carried_out();
+                self.toast_key(StringKey::DcRestored, cx);
+            }
             Ok(()) => {}
             Err(error) => self.show_invitation_error(&error.into(), cx),
         }

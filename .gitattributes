@@ -1,2 +1,4 @@
 # Golden iCalendar files are compared byte for byte and must keep their CRLF line ends
 crates/ferripost-dav/tests/golden/*.ics -text
+# Mails keep their CRLF line ends and old charsets
+crates/ferripost-mail/tests/fixtures/complex-mails/*.eml -text

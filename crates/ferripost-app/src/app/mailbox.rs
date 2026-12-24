@@ -295,6 +295,22 @@ impl Shell {
         }
     }
 
+    /// The same with the reason why something did not work, for texts with
+    /// an `{err}`.
+    pub(crate) fn toast_error(
+        &mut self,
+        key: StringKey,
+        error: &dyn std::fmt::Display,
+        cx: &mut Context<Self>,
+    ) {
+        let text = fmt(
+            self.state.read(cx).language,
+            key,
+            &[("err", &error.to_string())],
+        );
+        self.push_info_toast(text, chrono::Local::now().timestamp_millis(), cx);
+    }
+
     /// A short notice at the bottom of the window.
     pub(crate) fn toast_key(&mut self, key: StringKey, cx: &mut Context<Self>) {
         let text = t(self.state.read(cx).language, key);

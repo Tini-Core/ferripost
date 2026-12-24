@@ -1,6 +1,7 @@
 //! The rows that the new-message sheet, the reply card and the follow-up
 //! editor share: actions, attachments, signature, messages.
 
+use crate::chrome::sidebar::tooltip_for;
 use crate::icons::{IconKind, icon_with_stroke};
 use crate::one_line::one_line;
 use crate::type_scale::{LETTER_FONT, TypeScale as _};
@@ -96,6 +97,8 @@ impl ActionRow {
                         .on_click(move |_, window, cx| press(window, cx))
                 })
         };
+        let env = self.env;
+        let tip = |label, keys| tooltip_for(env.t(label).to_owned(), keys, env.language);
         let format_color = if self.format_open { p.accent } else { p.text2 };
         div()
             .debug_selector(move || id("footer"))
@@ -141,6 +144,7 @@ impl ActionRow {
                     .when(self.attach, |el| {
                         el.child(
                             tool("attach", false, idle, ComposerAction::Attach)
+                                .tooltip(tip(StringKey::ComposeAttach, None))
                                 .child(icon_with_stroke(IconKind::Clip, 18., 1.75, rgb(p.text2))),
                         )
                     })
@@ -151,6 +155,7 @@ impl ActionRow {
                             idle,
                             ComposerAction::Format,
                         )
+                        .tooltip(tip(StringKey::ComposerFormat, Some("⌘⇧F")))
                         .child(
                             div()
                                 .font_family(LETTER_FONT)

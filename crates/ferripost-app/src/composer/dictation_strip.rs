@@ -11,11 +11,12 @@ use std::path::Path;
 use ferripost_core::AppError;
 use ferripost_core::i18n::StringKey;
 use gpui::{
-    AnimationExt as _, Context, FocusHandle, Window, actions, div, prelude::*, px, relative, rgb,
+    AnimationExt as _, App, Context, Entity, FocusHandle, Window, actions, div, prelude::*, px,
+    relative, rgb,
 };
 
-use super::ComposerEnv;
 use super::parts::{notice_action, notice_row};
+use super::{ComposerEnv, RichDocument, RichEditorView};
 use crate::ui_kit::ListenerAction as _;
 
 /// Dictation lifecycle of one input field.
@@ -124,6 +125,14 @@ pub struct DictationStrip {
     state: DictationState,
     seconds: u32,
     bars: Vec<f32>,
+    inserted: Option<Inserted>,
+}
+
+/// A dictation that was put into the mail, for the way back.
+struct Inserted {
+    editor: Entity<RichEditorView>,
+    before: RichDocument,
+    after: String,
 }
 
 impl DictationStrip {
@@ -134,7 +143,43 @@ impl DictationStrip {
             state: DictationState::Idle,
             seconds: 0,
             bars: Vec::new(),
+            inserted: None,
         }
+    }
+
+    /// Says that the dictation is in the mail, until the mail changes.
+    pub(crate) fn show_inserted(
+        &mut self,
+        editor: Entity<RichEditorView>,
+        before: RichDocument,
+        cx: &mut Context<Self>,
+    ) {
+        self.inserted = Some(Inserted {
+            after: editor.read(cx).document().to_safe_html(),
+            editor,
+            before,
+        });
+        cx.notify();
+    }
+
+    /// Whether the mail still is what the dictation made of it. After any
+    /// other change the way back would lose text.
+    fn can_restore(&self, cx: &App) -> bool {
+        self.inserted
+            .as_ref()
+            .is_some_and(|it| it.editor.read(cx).document().to_safe_html() == it.after)
+    }
+
+    fn restore_original(&mut self, cx: &mut Context<Self>) {
+        if self.can_restore(cx)
+            && let Some(Inserted { editor, before, .. }) = self.inserted.take()
+        {
+            editor.update(cx, |editor, cx| {
+                editor.set_document(before, cx);
+                editor.request_focus(cx);
+            });
+        }
+        cx.notify();
     }
 
     pub fn state(&self) -> DictationState {
@@ -143,6 +188,9 @@ impl DictationStrip {
 
     pub fn set_state(&mut self, state: DictationState, cx: &mut Context<Self>) {
         self.state = state;
+        if state != DictationState::Idle {
+            self.inserted = None;
+        }
         cx.notify();
     }
 
@@ -187,6 +235,19 @@ impl gpui::Render for DictationStrip {
                 .child(text)
         };
         match self.state {
+            DictationState::Idle if self.can_restore(cx) => root.child(
+                notice_row(self.env, false)
+                    .debug_selector(|| "dictation-inserted".into())
+                    .child(label(
+                        self.env.t(StringKey::ComposerDictationInserted).to_owned(),
+                    ))
+                    .child(notice_action(
+                        self.env,
+                        "dictation-restore",
+                        self.env.t(StringKey::ComposerRestoreOriginal),
+                        cx.listener_action(|strip: &mut Self, cx| strip.restore_original(cx)),
+                    )),
+            ),
             DictationState::Idle => root,
             DictationState::Transcribing => {
                 let skeleton = estimate_transcript_skeleton(f64::from(self.seconds));
@@ -284,6 +345,41 @@ mod tests {
     use crate::theme::{Mode, Theme};
     use ferripost_core::Language;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn an_inserted_dictation_can_be_taken_back_until_the_mail_changes(cx: &mut TestAppContext) {
+        let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
+        let editor = cx.new(|cx| RichEditorView::new(env, cx));
+        let (view, cx) = cx.add_window_view(|_, cx| DictationStrip::new(env, cx));
+        let dictate = |cx: &mut gpui::VisualTestContext| {
+            let before = editor.update(cx, |editor, cx| {
+                let before = editor.document().clone();
+                editor.append_paragraph("Spoken.", cx);
+                before
+            });
+            view.update(cx, |strip, cx| {
+                strip.show_inserted(editor.clone(), before, cx)
+            });
+            cx.run_until_parked();
+        };
+        let text = |cx: &gpui::VisualTestContext| {
+            editor.read_with(cx, |editor, _| editor.document().to_plain_text().to_owned())
+        };
+        editor.update(cx, |editor, cx| editor.insert_text("Typed.", cx));
+        dictate(cx);
+        let button = cx.debug_bounds("dictation-restore").expect("restore");
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        assert_eq!(text(cx), "Typed.");
+
+        dictate(cx);
+        editor.update(cx, |editor, cx| editor.insert_text(" More.", cx));
+        view.update(cx, |strip, cx| {
+            assert!(!strip.can_restore(cx));
+            strip.restore_original(cx);
+        });
+        assert!(text(cx).contains("Spoken."));
+        assert!(text(cx).contains("More."));
+    }
 
     #[test]
     fn skeleton_is_deterministic() {

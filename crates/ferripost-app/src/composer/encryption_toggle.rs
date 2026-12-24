@@ -12,11 +12,12 @@ use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::{self, StringKey};
 use ferripost_core::{AppError, ORG_CONFIG};
 use ferripost_security::mail_security::{
-    OutgoingSecuritySummary, RecipientKeyState, SecurityMethod,
+    OutgoingSecuritySummary, RecipientKeyState, RecipientSecurity, SecurityMethod,
 };
 use gpui::{Context, FocusHandle, Window, actions, div, prelude::*, px, rgb};
 
 use super::ComposerEnv;
+use crate::chrome::sidebar::tooltip_for;
 use crate::text_edit::TextField;
 
 /// The planned security the composer displays.
@@ -63,6 +64,8 @@ pub struct RecipientKeyPlan {
     /// Recipients without a key.
     pub missing: Vec<String>,
     pub missing_own_key: bool,
+    /// Recipients whose key is new since the last mail.
+    pub changed: Vec<String>,
 }
 
 impl RecipientKeyPlan {
@@ -71,12 +74,10 @@ impl RecipientKeyPlan {
     /// security crate; only this summary crosses into the composer, so the
     /// toggle stops showing "Checking encryption…" once a plan is resolved.
     pub fn from_summary(summary: &OutgoingSecuritySummary) -> Self {
-        let missing = summary
-            .recipients
-            .iter()
-            .filter(|r| r.state == RecipientKeyState::Missing)
-            .map(|r| r.address.clone())
-            .collect();
+        let addresses = |wanted: fn(&RecipientSecurity) -> bool| {
+            let found = summary.recipients.iter().filter(|r| wanted(r));
+            found.map(|r| r.address.clone()).collect()
+        };
         Self {
             possible: summary.possible,
             encrypt: summary.encrypt,
@@ -86,8 +87,9 @@ impl RecipientKeyPlan {
             post_quantum: false,
             smime: summary.method == Some(SecurityMethod::Smime),
             sign_only: summary.sign_only_smime,
-            missing,
+            missing: addresses(|r| r.state == RecipientKeyState::Missing),
             missing_own_key: summary.missing_own_key,
+            changed: addresses(|r| r.key_changed_at.is_some()),
         }
     }
 }
@@ -364,7 +366,16 @@ impl EncryptionToggle {
                     None
                 }
             }
-            _ => None,
+            EncryptionToggleState::Encrypted { .. } | EncryptionToggleState::Off => {
+                let changed = &self.plan.as_ref()?.changed;
+                (!changed.is_empty()).then(|| {
+                    i18n::fmt(
+                        self.env.language,
+                        StringKey::PgpComposeKeyChanged,
+                        &[("addrs", &changed.join(", "))],
+                    )
+                })
+            }
         }
     }
 }
@@ -497,19 +508,31 @@ impl gpui::Render for EncryptionToggle {
                             })
                             .when(off, |el| {
                                 let label = self.env.t(StringKey::PgpComposeEncrypt).to_owned();
-                                el.child(action("encryption-switch-on", label, false).on_click(
-                                    cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                                        let _ = this.set_encrypt(Some(true), cx);
-                                    }),
-                                ))
+                                let hint = self.env.t(StringKey::PgpComposeSwitchOn).to_owned();
+                                el.child(
+                                    action("encryption-switch-on", label, false)
+                                        .tooltip(tooltip_for(hint, None, self.env.language))
+                                        .on_click(cx.listener(
+                                            |this, _: &gpui::ClickEvent, _, cx| {
+                                                let _ = this.set_encrypt(Some(true), cx);
+                                            },
+                                        )),
+                                )
                             })
                             .when((encrypted || blocked) && !locked, |el| {
                                 let label = self.env.t(StringKey::PgpComposeSendPlain).to_owned();
-                                el.child(action("encryption-switch-off", label, true).on_click(
-                                    cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                                        let _ = this.set_encrypt(Some(false), cx);
-                                    }),
-                                ))
+                                let hint = self.env.t(StringKey::PgpComposeSwitchOff).to_owned();
+                                el.child(
+                                    action("encryption-switch-off", label, true)
+                                        .when(encrypted, |el| {
+                                            el.tooltip(tooltip_for(hint, None, self.env.language))
+                                        })
+                                        .on_click(cx.listener(
+                                            |this, _: &gpui::ClickEvent, _, cx| {
+                                                let _ = this.set_encrypt(Some(false), cx);
+                                            },
+                                        )),
+                                )
                             }),
                     ),
             )
@@ -647,6 +670,7 @@ mod tests {
             sign_only: false,
             missing: vec![],
             missing_own_key: false,
+            changed: vec![],
         }
     }
 
@@ -766,7 +790,6 @@ mod tests {
 
     #[test]
     fn from_summary_maps_the_security_projection() {
-        use ferripost_security::mail_security::RecipientSecurity;
         let summary = OutgoingSecuritySummary {
             possible: true,
             encrypt: true,
@@ -777,7 +800,7 @@ mod tests {
                 RecipientSecurity {
                     address: "a@x.example".to_owned(),
                     state: RecipientKeyState::Key,
-                    key_changed_at: None,
+                    key_changed_at: Some(std::time::SystemTime::UNIX_EPOCH),
                 },
                 RecipientSecurity {
                     address: "b@x.example".to_owned(),
@@ -796,9 +819,35 @@ mod tests {
         assert!(!plan.sign_only);
         assert!(!plan.post_quantum);
         assert_eq!(plan.missing, vec!["b@x.example".to_owned()]);
+        assert_eq!(plan.changed, ["a@x.example"]);
         assert!(!plan.missing_own_key);
         // The mapped plan resolves the toggle out of "Checking…".
         assert!(encryption_toggle_state(Some(&plan), None).is_some());
+    }
+
+    #[gpui::test]
+    fn a_new_key_of_a_recipient_is_pointed_out(cx: &mut TestAppContext) {
+        let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
+        let (view, cx) = cx.add_window_view(|_, cx| EncryptionToggle::new(env, false, cx));
+        for encrypt in [true, false] {
+            let reason = view.update(cx, |toggle, cx| {
+                let changed = vec!["anna@x.example".to_owned()];
+                toggle.set_plan(
+                    Some(RecipientKeyPlan {
+                        possible: true,
+                        encrypt,
+                        changed,
+                        missing: Vec::new(),
+                        ..plan()
+                    }),
+                    cx,
+                );
+                toggle.reason()
+            });
+            assert!(reason.is_some_and(|text| text.starts_with("new key for anna@x.example")));
+        }
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("encryption-reason").is_some());
     }
 
     #[gpui::test]

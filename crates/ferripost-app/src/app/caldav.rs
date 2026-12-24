@@ -2,16 +2,19 @@
 use super::calendar_organizer::InvitationOutbox;
 use super::services::LiveAppServices;
 use crate::{
-    settings_ui::{CalDavInput, CalDavRequest},
+    settings_ui::{CalDavInput, CalDavRequest, CalendarTemplate, CalendarsFound},
     shell::Shell,
 };
 use ferripost_core::i18n::{StringKey, fmt, t};
-use ferripost_core::{AppError, AppEvent, Language, SecurityService, UserFacingError};
+use ferripost_core::{
+    AppError, AppEvent, Language, SecurityService, UserFacingError, is_loopback_host,
+};
 use ferripost_dav::calendar::{repo, sync};
 use ferripost_dav::contacts_sync;
 use ferripost_dav::dav::{DavError, DavLocation, DavService, SignIn, find_service};
 use ferripost_dav::vtodo;
 use ferripost_db::DbError;
+use ferripost_db::repos::{AccountRecord, CredentialType, Provider};
 use gpui::Context;
 use rusqlite::params;
 use zeroize::Zeroizing;
@@ -31,6 +34,29 @@ impl CalendarSync {
 
     pub(super) async fn requested(&self) {
         self.wanted.notified().await;
+    }
+}
+
+/// What the mail account says about the calendars of the same address: the
+/// known server of its provider, or else its mail server, where the search
+/// starts. Google, Microsoft and the Proton Bridge have none.
+pub(super) fn template_of(mail: &AccountRecord) -> CalendarTemplate {
+    let domain = mail.email.rsplit_once('@').map_or("", |(_, domain)| domain);
+    let host = mail.imap_host.trim();
+    let server = match DavService::Calendars.known_server(&domain.to_lowercase()) {
+        Some(known) => known,
+        None if mail.provider != Provider::Imap || is_loopback_host(host) => "",
+        None => host,
+    };
+    CalendarTemplate {
+        account_id: mail.id,
+        name: mail.account_name.clone(),
+        email: mail.email.clone(),
+        server: server.to_owned(),
+        has_password: matches!(
+            mail.credential_type,
+            CredentialType::Password | CredentialType::Bridge
+        ),
     }
 }
 
@@ -332,118 +358,183 @@ impl Shell {
     }
 
     pub(super) fn connect_caldav(&self, cx: &mut Context<Self>) {
-        cx.subscribe(
-            &self.settings,
-            |shell, settings, event: &CalDavRequest, cx| {
-                let (input, connect) = match event {
-                    CalDavRequest::Connect(input) => (input.clone(), true),
-                    CalDavRequest::Test(input) => (input.clone(), false),
-                };
-                let runtime = shell.services.tokio();
-                settings.update(cx, |v, cx| {
-                    let Some(form) = &mut v.caldav else { return };
-                    if form.task.is_some() {
-                        return;
-                    }
-                    let Some(runtime) = runtime else {
-                        form.feedback = Some(Err(t(v.state.language, StringKey::SyncFailed).to_owned()));
-                        cx.notify();
-                        return;
-                    };
-                    form.feedback = None;
-                    let services = shell.services.clone();
-                    let work = runtime.spawn(async move {
-                        let result = discover(&input).await?;
-                        Ok::<_, DavError>((input, result))
-                    });
-                    form.task = Some(cx.spawn(async move |settings, cx| {
-                        let outcome = work.await.ok();
-                        let _ = settings.update(cx, |v, cx| {
-                            let Some(form) = &mut v.caldav else { return };
+        cx.subscribe(&self.settings, |shell, _, event: &CalDavRequest, cx| {
+            let (input, connect) = match event {
+                CalDavRequest::Connect(input) => (input.clone(), true),
+                CalDavRequest::Test(input) => (input.clone(), false),
+            };
+            shell.look_for_calendars(input, connect, cx);
+        })
+        .detach();
+    }
+
+    /// Signs in with what the form says. `connect` keeps the account.
+    fn look_for_calendars(
+        &mut self,
+        mut input: CalDavInput,
+        connect: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let busy = self.settings.read(cx).caldav.as_ref();
+        if busy.is_none_or(|form| form.task.is_some()) {
+            return;
+        }
+        if let Some(mail_account) = input.password_of {
+            let label = super::accounts::password_label(mail_account);
+            // Without it the sign-in fails, and the form says so.
+            input.password = super::background::vault_string(&self.services, &label)
+                .map(Zeroizing::new)
+                .unwrap_or_default();
+        }
+        let work = self.services.tokio().map(|runtime| {
+            runtime.spawn(async move {
+                let result = discover(&input).await?;
+                Ok::<_, DavError>((input, result))
+            })
+        });
+        let task = cx.spawn(async move |shell, cx| {
+            let outcome = match work {
+                Some(work) => work.await.ok(),
+                None => None,
+            };
+            let _ = shell.update(cx, |shell, cx| {
+                let result = shell.calendars_found(outcome, connect, cx);
+                shell.settings.update(cx, |view, cx| {
+                    match (result, &mut view.caldav) {
+                        (Ok(None), form) => *form = None,
+                        (Ok(Some(found)), Some(form)) => {
                             form.task = None;
-                            match outcome {
-                                Some(Ok((input, info)))
-                                    if !services.lock_manager().is_locked() =>
-                                {
-                                    if !connect {
-                                        // Test: report the calendars and surface
-                                        // the auto_schedule capability.
-                                        let calendars = info.calendars.calendars();
-                                        let mut names = calendars
-                                            .iter()
-                                            .filter_map(|c| c.display_name.as_deref())
-                                            .collect::<Vec<_>>()
-                                            .join(" · ");
-                                        if info.auto_schedule {
-                                            let label = ferripost_core::i18n::t(
-                                                v.state.language,
-                                                ferripost_core::i18n::StringKey::CalScheduling,
-                                            );
-                                            names = format!("{names}  ·  {label}");
-                                        }
-                                        form.feedback = Some(Ok((calendars.len(), names)));
-                                    } else {
-                                        match store(&services, &input, info) {
-                                            Ok(account_id) => {
-                                                v.caldav = None;
-                                                services
-                                                    .events()
-                                                    .publish(AppEvent::CalendarsRefreshed);
-                                                // Trigger an immediate sync of the
-                                                // new account instead of waiting for
-                                                // the background tick. A dedicated
-                                                // thread is used because the sync
-                                                // holds a !Send &Connection across
-                                                // awaits (same as the background
-                                                // calendar stage).
-                                                let sync_services = services.clone();
-                                                super::background::spawn_dedicated(
-                                                    "ferripost-caldav-connect",
-                                                    move || async move {
-                                                        if let Err(e) =
-                                                            sync_account_now(&sync_services, account_id).await
-                                                        {
-                                                            eprintln!(
-                                                                "ferripost caldav initial sync failed: {e:?}"
-                                                            );
-                                                        }
-                                                    },
-                                                );
-                                            }
-                                            Err(e) => {
-                                                eprintln!("ferripost caldav store failed: {e:?}");
-                                                let text = t(v.state.language, StringKey::SyncFailed);
-                                                form.feedback = Some(Err(text.to_owned()));
-                                            }
-                                        }
-                                    }
-                                }
-                                Some(Err(e)) => {
-                                    eprintln!("ferripost caldav discover failed: {e:?}");
-                                    form.feedback =
-                                        Some(Err(describe_dav_error(v.state.language, &e)));
-                                }
-                                // None (join failed) or locked out.
-                                _ => {
-                                    let text = t(v.state.language, StringKey::SyncFailed);
-                                    form.feedback = Some(Err(text.to_owned()));
-                                }
-                            }
-                            cx.notify();
-                        });
-                    }));
+                            form.feedback = Some(Ok(found));
+                        }
+                        (Err(problem), Some(form)) => {
+                            form.task = None;
+                            form.feedback = Some(Err(problem));
+                        }
+                        (_, None) => {}
+                    }
                     cx.notify();
                 });
-            },
-        )
-        .detach();
+            });
+        });
+        self.settings.update(cx, |view, cx| {
+            if let Some(form) = &mut view.caldav {
+                form.feedback = None;
+                form.task = Some(task);
+            }
+            cx.notify();
+        });
+    }
+
+    /// What the form shows next. `None` when the account is connected.
+    fn calendars_found(
+        &mut self,
+        outcome: Option<Result<(CalDavInput, Discovery), DavError>>,
+        connect: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<CalendarsFound>, String> {
+        let lang = self.state.read(cx).language;
+        let failed = || t(lang, StringKey::SyncFailed).to_owned();
+        let (input, info) = match outcome {
+            Some(Ok(found)) if !self.services.lock_manager().is_locked() => found,
+            Some(Err(error)) => {
+                eprintln!("ferripost caldav discover failed: {error:?}");
+                return Err(describe_dav_error(lang, &error));
+            }
+            _ => return Err(failed()),
+        };
+        let calendars = info.calendars.calendars();
+        let count = calendars.len();
+        if !connect {
+            let server = url::Url::parse(&info.location.server).ok();
+            let host = server.as_ref().and_then(url::Url::host_str);
+            return Ok(Some(CalendarsFound {
+                names: calendars
+                    .iter()
+                    .filter_map(|calendar| calendar.display_name.clone())
+                    .collect(),
+                count,
+                host: host.unwrap_or_default().to_owned(),
+                sends_invitations: info.auto_schedule,
+            }));
+        }
+        let account_id = store(&self.services, &input, info).map_err(|error| {
+            eprintln!("ferripost caldav store failed: {error:?}");
+            failed()
+        })?;
+        self.services.events().publish(AppEvent::CalendarsRefreshed);
+        // The new account does not wait for the next round. The sync holds a
+        // connection that must stay on one thread.
+        let services = self.services.clone();
+        super::background::spawn_dedicated("ferripost-caldav-connect", move || async move {
+            if let Err(error) = sync_account_now(&services, account_id).await {
+                eprintln!("ferripost caldav initial sync failed: {error:?}");
+            }
+        });
+        let text = fmt(lang, StringKey::CalConnected, &[("n", &count.to_string())]);
+        self.push_info_toast(text, chrono::Local::now().timestamp_millis(), cx);
+        Ok(None)
     }
 }
 
 #[cfg(test)]
 mod provisioning {
     use super::*;
+    use crate::app::wiring_tests::{seed_mail, test_services, test_shell};
+    use crate::settings_ui::rows::SettingsPageId;
+    use crate::shell::ShellView;
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, px, size};
+    use std::time::{Duration, Instant};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    /// A server with one calendar that sends invitations itself.
+    async fn serve_calendar(server: tokio::net::TcpListener) {
+        loop {
+            let (mut socket, _) = server.accept().await.expect("accept");
+            let mut first = String::new();
+            BufReader::new(&mut socket)
+                .read_line(&mut first)
+                .await
+                .expect("request");
+            let body = match first
+                .split_whitespace()
+                .take(2)
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                ["PROPFIND", "/"] => Some((
+                    "/",
+                    "<d:current-user-principal><d:href>/principal/</d:href></d:current-user-principal>",
+                )),
+                ["PROPFIND", "/principal/"] => Some((
+                    "/principal/",
+                    "<c:calendar-home-set><d:href>/home/</d:href></c:calendar-home-set><c:calendar-user-address-set><d:href>mailto:owner@example.invalid</d:href></c:calendar-user-address-set>",
+                )),
+                ["PROPFIND", "/home/"] => Some((
+                    "/home/work/",
+                    "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Work</d:displayname>",
+                )),
+                ["OPTIONS", "/home/"] => None,
+                _ => {
+                    let gone =
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    socket.write_all(gone).await.expect("reply");
+                    continue;
+                }
+            };
+            let (status, content) = if let Some((href, props)) = body {
+                (
+                    "207 Multi-Status",
+                    format!(
+                        r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>{href}</d:href><d:propstat><d:prop>{props}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#
+                    ),
+                )
+            } else {
+                ("200 OK", String::new())
+            };
+            socket.write_all(format!("HTTP/1.1 {status}\r\nDAV: 1, calendar-auto-schedule\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{content}",content.len()).as_bytes()).await.expect("reply");
+        }
+    }
+
     #[tokio::test]
     async fn discovers_principal_home_calendars_and_scheduling_before_commit() {
         let dir = tempfile::tempdir().expect("temporary directory");
@@ -453,57 +544,13 @@ mod provisioning {
             .await
             .expect("bind");
         let base = format!("http://{}", server.local_addr().expect("address"));
-        let responder = tokio::spawn(async move {
-            loop {
-                let (mut socket, _) = server.accept().await.expect("accept");
-                let mut first = String::new();
-                BufReader::new(&mut socket)
-                    .read_line(&mut first)
-                    .await
-                    .expect("request");
-                let body = match first
-                    .split_whitespace()
-                    .take(2)
-                    .collect::<Vec<_>>()
-                    .as_slice()
-                {
-                    ["PROPFIND", "/"] => Some((
-                        "/",
-                        "<d:current-user-principal><d:href>/principal/</d:href></d:current-user-principal>",
-                    )),
-                    ["PROPFIND", "/principal/"] => Some((
-                        "/principal/",
-                        "<c:calendar-home-set><d:href>/home/</d:href></c:calendar-home-set><c:calendar-user-address-set><d:href>mailto:owner@example.invalid</d:href></c:calendar-user-address-set>",
-                    )),
-                    ["PROPFIND", "/home/"] => Some((
-                        "/home/work/",
-                        "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Work</d:displayname>",
-                    )),
-                    ["OPTIONS", "/home/"] => None,
-                    _ => {
-                        let gone = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                        socket.write_all(gone).await.expect("reply");
-                        continue;
-                    }
-                };
-                let (status, content) = if let Some((href, props)) = body {
-                    (
-                        "207 Multi-Status",
-                        format!(
-                            r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>{href}</d:href><d:propstat><d:prop>{props}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#
-                        ),
-                    )
-                } else {
-                    ("200 OK", String::new())
-                };
-                socket.write_all(format!("HTTP/1.1 {status}\r\nDAV: 1, calendar-auto-schedule\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{content}",content.len()).as_bytes()).await.expect("reply");
-            }
-        });
+        let responder = tokio::spawn(serve_calendar(server));
         let input = CalDavInput {
             name: String::new(),
             server: base.clone(),
             username: "owner".into(),
             password: Zeroizing::new("synthetic".into()),
+            password_of: None,
         };
         let result = discover(&input).await.expect("discover");
         responder.abort();
@@ -528,5 +575,139 @@ mod provisioning {
             Ok(())
         })
         .expect("verify discovery");
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        cx.run_until_parked();
+        let at = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(at.center(), Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_mail_account_fills_in_the_form_with_its_password(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().expect("dir");
+        let (services, _, db) = test_services(&dir).expect("services");
+        let (mail_account, ..) = seed_mail(&db).expect("seed");
+        let secret = Zeroizing::new(b"synthetic".to_vec());
+        let label = crate::app::accounts::password_label(mail_account);
+        services.vault().put(&label, secret).expect("vault");
+        let runtime = crate::app::background::build_tokio_runtime().expect("runtime");
+        services.set_tokio(runtime.handle().clone());
+        let server = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .expect("bind");
+        let base = format!("http://{}", server.local_addr().expect("address"));
+        runtime.spawn(serve_calendar(server));
+
+        let (shell, cx) = test_shell(cx, services.clone());
+        cx.simulate_resize(size(px(1200.), px(1600.)));
+        shell.update(cx, |shell, cx| shell.set_view(ShellView::Settings, cx));
+        let view = shell.read_with(cx, |shell, _| shell.settings.clone());
+        view.update(cx, |view, cx| {
+            view.page = SettingsPageId::Calendar;
+            cx.notify();
+        });
+        click(cx, "calendar-add");
+        click(cx, "caldav-template");
+        click(cx, "caldav-template-1");
+        view.update(cx, |view, _| {
+            let input = &mut view.caldav.as_mut().expect("form").input;
+            assert_eq!(input.name, "synthetic");
+            assert_eq!(input.username, "synthetic@example.invalid");
+            assert_eq!(input.password_of, Some(mail_account));
+            // The mail server is on this computer, so nothing is suggested.
+            assert_eq!(input.server, "");
+            input.server.clone_from(&base);
+        });
+
+        let wait = |cx: &mut VisualTestContext| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                cx.run_until_parked();
+                let form = |view: &crate::settings_ui::SettingsView, _: &gpui::App| {
+                    view.caldav.as_ref().is_some_and(|form| form.task.is_some())
+                };
+                if !view.read_with(cx, form) {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "nothing happened");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        view.update(cx, |_, cx| cx.notify());
+        click(cx, "caldav-test");
+        wait(cx);
+        view.read_with(cx, |view, _| {
+            let form = view.caldav.as_ref().expect("a test keeps the form");
+            let found = form.feedback.as_ref().expect("feedback").as_ref();
+            let found = found.expect("found");
+            assert_eq!((found.count, found.host.as_str()), (1, "127.0.0.1"));
+            assert_eq!(found.names, ["Work"]);
+            assert!(found.sends_invitations);
+        });
+        click(cx, "caldav-connect");
+        wait(cx);
+        assert!(view.read_with(cx, |view, _| view.caldav.is_none()));
+        let toast = shell.update(cx, |shell, _| shell.toasts.current.take());
+        assert!(toast.expect("notice").text.contains('1'));
+        // Its own copy: the calendar goes on when the mail account is gone.
+        assert!(sign_in_password(&services, 1).is_some());
+    }
+
+    #[test]
+    fn a_template_knows_the_server_of_the_provider() {
+        let mail = |email: &str, provider, credential_type, imap_host: &str| AccountRecord {
+            id: 1,
+            email: email.to_owned(),
+            account_name: "Mail".to_owned(),
+            display_name: None,
+            provider,
+            credential_type,
+            imap_host: imap_host.to_owned(),
+            imap_port: 993,
+            smtp_host: String::new(),
+            smtp_port: 465,
+            tls_fingerprint256: None,
+            ai_enabled: true,
+            color: None,
+            signature: None,
+            sync_days: None,
+            created_at: 0,
+        };
+        let password = CredentialType::Password;
+        let imap = Provider::Imap;
+        for (account, server, has_password) in [
+            (
+                mail("a@Posteo.de", imap, password, "posteo.de"),
+                "https://posteo.de:8443/",
+                true,
+            ),
+            (
+                mail("a@example.org", imap, password, "imap.example.org"),
+                "imap.example.org",
+                true,
+            ),
+            (
+                mail(
+                    "a@gmail.com",
+                    Provider::Gmail,
+                    CredentialType::OauthGoogle,
+                    "imap.gmail.com",
+                ),
+                "",
+                false,
+            ),
+            (
+                mail("a@proton.me", imap, CredentialType::Bridge, "127.0.0.1"),
+                "",
+                true,
+            ),
+        ] {
+            let template = template_of(&account);
+            assert_eq!(template.server, server, "{}", account.email);
+            assert_eq!(template.has_password, has_password, "{}", account.email);
+        }
     }
 }

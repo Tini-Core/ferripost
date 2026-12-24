@@ -692,6 +692,7 @@ impl SettingsView {
         let focus = self.field(id, cx);
         let shown = "•".repeat(value.chars().count());
         input_div(&shown, t(self.state.language, hint), p)
+            .bg(rgb(p.raised))
             .id(id)
             .debug_selector(move || id.into())
             .overflow_hidden()

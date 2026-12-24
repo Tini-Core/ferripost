@@ -113,6 +113,7 @@ objc2-web-kit = { version = "=0.3.2", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+ferripost-mail = { path = "../ferripost-mail" }
 tempfile.workspace = true
 
 # WebKit's `WKContentRuleListStore` is main-thread only, and libtest never

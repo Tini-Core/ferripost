@@ -12,6 +12,7 @@
 //!   [`AppError::PolicyDenied`].
 //! - API keys are held in [`Zeroizing`] and redacted from `Debug`.
 
+pub mod catalog;
 pub mod chat_completions;
 pub mod local_detect;
 pub mod registry;
@@ -29,6 +30,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use zeroize::Zeroizing;
 
+pub use catalog::ModelInfo;
 pub use chat_completions::ChatCompletionsProvider;
 pub use local_detect::{DetectedLocalServer, LocalServerKind, detect_local_servers};
 pub use registry::ProfileRegistry;
@@ -226,13 +228,6 @@ pub struct LlmResult {
     pub finish_reason: Option<String>,
     /// Characters of reasoning ("thinking") that are NOT part of `text`.
     pub reasoning_chars: usize,
-}
-
-/// One model of a `/models` list or the OpenRouter catalog.
-#[derive(Clone, Debug)]
-pub struct ModelInfo {
-    pub id: String,
-    pub context: Option<u64>,
 }
 
 /// An API key that zeroizes on drop and never appears in `Debug` output.
