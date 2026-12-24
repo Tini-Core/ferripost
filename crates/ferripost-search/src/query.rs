@@ -206,18 +206,6 @@ pub fn query_terms(query: &str) -> Vec<String> {
     terms
 }
 
-/// FTS5 trigram-eligible terms: folded and at least three characters long.
-/// Shorter terms cannot hit the trigram index and go to [`short_terms`].
-pub fn fts_terms(query: &str) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
-    query_terms(query)
-        .iter()
-        .map(|term| fold_for_search(term))
-        .filter(|term| term.chars().count() >= 3)
-        .filter(|term| seen.insert(term.clone()))
-        .collect()
-}
-
 /// Terms too short for the trigram index (fewer than three folded
 /// characters), capped at [`MAX_SHORT_TERMS`]. They are matched with one
 /// bound-parameter `LIKE` fallback query instead of MATCH, so they can never
@@ -240,16 +228,6 @@ pub fn short_terms(query: &str) -> Vec<String> {
 /// cause an FTS5 syntax error.
 pub fn quote_fts5(term: &str) -> String {
     format!("\"{}\"", term.replace('"', "\"\""))
-}
-
-/// A complete, safe MATCH expression: every trigram-eligible term quoted and
-/// OR-joined. Empty when the query has no eligible term.
-pub fn build_fts_match(query: &str) -> String {
-    fts_terms(query)
-        .iter()
-        .map(|term| quote_fts5(term))
-        .collect::<Vec<_>>()
-        .join(" OR ")
 }
 
 #[cfg(test)]
@@ -302,13 +280,6 @@ mod tests {
     }
 
     #[test]
-    fn splits_terms_by_trigram_eligibility() {
-        assert_eq!(fts_terms("garten al straße"), vec!["garten", "strasse"]);
-        assert_eq!(short_terms("garten al straße"), vec!["al"]);
-        assert!(fts_terms("a an").is_empty());
-    }
-
-    #[test]
     fn quoting_neutralizes_fts5_syntax() {
         assert_eq!(quote_fts5("garten"), "\"garten\"");
         assert_eq!(quote_fts5("a\"b"), "\"a\"\"b\"");
@@ -330,12 +301,14 @@ mod tests {
             "column:filter",
             "{}",
         ] {
-            let expression = build_fts_match(hostile);
-            // Every term in the expression is quoted; no bare syntax leaks.
-            if !expression.is_empty() {
-                assert!(expression.starts_with('"'), "hostile: {hostile:?}");
-                assert!(expression.ends_with('"'), "hostile: {hostile:?}");
-            }
+            let quoted = quote_fts5(hostile);
+            let inner = quoted
+                .strip_prefix('"')
+                .and_then(|rest| rest.strip_suffix('"'))
+                .expect("wrapped in quotes");
+            // Every quote inside is doubled, so none of them ends the phrase.
+            assert_eq!(inner.replace("\"\"", "").matches('"').count(), 0);
+            assert_eq!(inner.replace("\"\"", "\""), hostile);
         }
     }
 }

@@ -131,10 +131,6 @@ impl ProfileRegistry {
         self.ai_policy.set(policy);
     }
 
-    pub fn budget_enforcer(&self) -> Arc<BudgetEnforcer> {
-        Arc::clone(&self.budget)
-    }
-
     /// Retries any previously failed vault key deletions recorded in
     /// `vault_pending_deletes`. Returns the number of labels successfully swept.
     pub fn sweep_pending_vault_deletes(&self) -> Result<usize, AppError> {
@@ -403,16 +399,11 @@ impl ProfileRegistry {
     /// authoritative profile + current-generation key by ID at dispatch time
     /// (P0 #03: never accepts a stale caller snapshot). The client gets a
     /// LIVE [`LocalOnlyGate`] (P0 #04), not a snapshotted bool.
-    pub fn chat_client(
-        &self,
-        profile_id: &str,
-        model: &str,
-    ) -> Result<ChatCompletionsProvider, AppError> {
+    pub fn chat_client(&self, profile_id: &str) -> Result<ChatCompletionsProvider, AppError> {
         let (profile, key) = self.resolve_for_dispatch(profile_id)?;
         ChatCompletionsProvider::new(profile, key, self.local_only_gate())
             .map(|c| {
-                c.with_default_model(model)
-                    .with_ai_policy(self.ai_policy_gate())
+                c.with_ai_policy(self.ai_policy_gate())
                     .with_budget(Arc::clone(&self.budget))
             })
             .map_err(AppError::from)
@@ -420,16 +411,11 @@ impl ProfileRegistry {
 
     /// Builds the Responses-style client for a profile, resolving the
     /// authoritative profile + current-generation key by ID at dispatch time.
-    pub fn responses_client(
-        &self,
-        profile_id: &str,
-        model: &str,
-    ) -> Result<ResponsesProvider, AppError> {
+    pub fn responses_client(&self, profile_id: &str) -> Result<ResponsesProvider, AppError> {
         let (profile, key) = self.resolve_for_dispatch(profile_id)?;
         ResponsesProvider::new(profile, key, self.local_only_gate())
             .map(|c| {
-                c.with_default_model(model)
-                    .with_ai_policy(self.ai_policy_gate())
+                c.with_ai_policy(self.ai_policy_gate())
                     .with_budget(Arc::clone(&self.budget))
             })
             .map_err(AppError::from)
@@ -684,7 +670,7 @@ mod tests {
         // api_key_for must ERR (deny), not return Ok(None).
         assert!(registry.api_key_for(&profile.id).is_err());
         // chat_client must also deny.
-        assert!(registry.chat_client(&profile.id, "m").is_err());
+        assert!(registry.chat_client(&profile.id).is_err());
     }
 
     #[test]
@@ -752,9 +738,9 @@ mod tests {
                 is_local: false,
             })
             .expect("create");
-        assert!(registry.chat_client(&profile.id, "m").is_ok());
+        assert!(registry.chat_client(&profile.id).is_ok());
         registry.set_local_only(true);
-        let result = registry.chat_client(&profile.id, "m");
+        let result = registry.chat_client(&profile.id);
         assert!(matches!(result, Err(AppError::PolicyDenied)));
         // Loopback profiles still work under local_only.
         let local = registry
@@ -765,7 +751,7 @@ mod tests {
                 is_local: true,
             })
             .expect("create local");
-        assert!(registry.chat_client(&local.id, "m").is_ok());
+        assert!(registry.chat_client(&local.id).is_ok());
     }
 
     #[test]

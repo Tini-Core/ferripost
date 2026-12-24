@@ -196,16 +196,6 @@ pub fn week_label(lang: Language, d: NaiveDate) -> String {
     format!("{prefix} {}", crate::calendar_ui::dates::iso_week(d))
 }
 
-/// Date for lists/agenda (`dayLabel`): "MO 5. OKT." style.
-pub fn day_label(lang: Language, d: NaiveDate) -> String {
-    let wd = weekday_short(lang, d).replace('.', "").to_uppercase();
-    let mon = month_short(lang, d.month()).replace('.', "").to_uppercase();
-    match lang {
-        Language::En => format!("{wd} {} {mon}", d.day()),
-        Language::De => format!("{wd} {}. {mon}", d.day()),
-    }
-}
-
 /// Month + year for the mini-month header: "July 2026" / "Juli 2026".
 pub fn month_year(lang: Language, d: NaiveDate) -> String {
     format!("{} {}", month_long(lang, d.month()), d.year())

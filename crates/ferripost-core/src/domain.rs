@@ -18,8 +18,6 @@ row_ids!(
 );
 
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub struct ThreadKey(pub String);
-#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct EmailAddress(String);
 
 impl EmailAddress {
@@ -44,11 +42,6 @@ impl EmailAddress {
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub struct Sha256Fingerprint(pub [u8; 32]);
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
-pub enum PgpFingerprint {
-    V4([u8; 20]),
-    V6([u8; 32]),
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {

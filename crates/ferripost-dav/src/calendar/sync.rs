@@ -22,7 +22,6 @@ use super::repo::{self, CalAccountRow, CalendarRow, RepoError};
 
 pub const ICS_CONTENT_TYPE: &str = "text/calendar; charset=utf-8";
 pub const CALDAV_MULTIGET_BATCH: usize = 40;
-pub const CARDDAV_MULTIGET_BATCH: usize = 25;
 /// Maximum calendars fetched concurrently per account sync run.
 const MAX_CONCURRENT_CALENDAR_SYNCS: usize = 4;
 
@@ -37,12 +36,6 @@ pub const PROPFIND_CALENDARS: &str = concat!(
     "<c:calendar-description/><c:supported-calendar-component-set/><cs:getctag/>",
     "<d:sync-token/><d:current-user-privilege-set/><d:supported-report-set/>",
     "</d:prop></d:propfind>"
-);
-
-pub const PROPFIND_STATE: &str = concat!(
-    "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
-    "<d:propfind xmlns:d=\"DAV:\" xmlns:cs=\"http://calendarserver.org/ns/\">",
-    "<d:prop><cs:getctag/><d:sync-token/></d:prop></d:propfind>"
 );
 
 pub const QUERY_ETAGS: &str = concat!(
@@ -229,21 +222,6 @@ fn parse_calendar_response(r: &crate::dav::xml::DavResponse) -> CalendarParse {
             .map(str::to_owned),
         order,
     })
-}
-
-/// ctag + sync-token of a calendar (cheap change check).
-pub async fn get_calendar_state(
-    client: &DavHttpClient,
-    calendar_url: &str,
-) -> Result<(Option<String>, Option<String>), DavError> {
-    let ms = client.propfind(calendar_url, PROPFIND_STATE, "0").await?;
-    let r = ms.responses.first();
-    Ok((
-        r.and_then(|r| r.ok_prop_text(ns::CS, "getctag"))
-            .map(str::to_owned),
-        r.and_then(|r| r.ok_prop_text(ns::DAV, "sync-token"))
-            .map(str::to_owned),
-    ))
 }
 
 /// All objects of a calendar with ETag (calendar-query without data).

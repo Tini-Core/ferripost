@@ -1,6 +1,6 @@
 //! Outbox and op-queue repositories.
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use ferripost_core::LATEST_START_MS;
@@ -707,15 +707,4 @@ pub fn bury_undeliverable_ops(db: &Connection, account_id: i64, now_ms: i64) -> 
         dead_letter_op(db, id, DeadReason::Attempts, "unreadable")?;
     }
     Ok(())
-}
-
-/// Run a function inside a transaction on the connection.
-pub fn in_transaction<T>(
-    db: &mut Connection,
-    f: impl FnOnce(&Transaction<'_>) -> Result<T>,
-) -> Result<T> {
-    let tx = db.transaction()?;
-    let result = f(&tx)?;
-    tx.commit()?;
-    Ok(result)
 }

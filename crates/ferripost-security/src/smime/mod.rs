@@ -13,6 +13,3 @@ pub mod verify;
 pub mod x509;
 
 mod block_mode;
-mod service;
-
-pub use service::*;

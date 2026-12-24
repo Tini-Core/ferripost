@@ -146,12 +146,6 @@ pub fn validity_window(cert: &Certificate) -> (SystemTime, SystemTime) {
     )
 }
 
-/// Is the certificate within its validity window at `now`?
-pub fn is_valid_at(cert: &Certificate, now: SystemTime) -> bool {
-    let (not_before, not_after) = validity_window(cert);
-    now >= not_before && now <= not_after
-}
-
 /// The subject public key info of a certificate.
 pub fn subject_public_key_info(cert: &Certificate) -> &spki::SubjectPublicKeyInfoOwned {
     cert.tbs_certificate().subject_public_key_info()
@@ -179,7 +173,8 @@ mod tests {
                 .expect("basic constraints")
                 .is_some_and(|(_, constraints)| constraints.ca)
         );
-        assert!(is_valid_at(&cert, SystemTime::now()));
+        let (from, until) = validity_window(&cert);
+        assert!((from..=until).contains(&SystemTime::now()));
     }
 
     #[test]

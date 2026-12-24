@@ -34,8 +34,8 @@ pub use attachments::{
 };
 pub use compose_sheet::{ComposeSheet, RecipientField};
 pub use dictation_strip::{
-    DictationAudio, DictationEvent, DictationState, DictationStrip, TranscriptSkeleton,
-    append_transcription, estimate_transcript_skeleton,
+    DictationEvent, DictationState, DictationStrip, TranscriptSkeleton,
+    estimate_transcript_skeleton,
 };
 pub use encryption_toggle::{
     EncryptionToggle, EncryptionToggleState, PlannedSecurity, RecipientKeyPlan,
@@ -53,13 +53,13 @@ pub use outgoing::{
     OutgoingDraft, SendBlocker, build_bodies, sanitize_outgoing_html, warning_text,
 };
 pub use recipient_input::{
-    AddressQuality, RecipientChip, RecipientInput, classify_address, is_chippable_address,
-    is_doubtful_address, parse_addresses,
+    AddressQuality, RecipientChip, RecipientInput, classify_address, is_doubtful_address,
+    parse_addresses,
 };
 pub use reply_card::{ReplyComposerCard, ReplyMode};
 pub use reply_logic::{
     ForwardMessage, ReplyMessage, ReplyRecipients, ReplyScope, compute_reply_recipients,
-    drop_recipients, forward_body, forward_subject, html_to_plain_text, merge_recipient_fields,
+    forward_body, forward_subject, html_to_plain_text,
 };
 pub use rich_document::{FontSizeStep, Format, RichDocument, TextRun};
 pub use rich_editor::RichEditorView;

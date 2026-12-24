@@ -4,8 +4,6 @@ use std::borrow::Cow;
 
 use icu_normalizer::DecomposingNormalizerBorrowed;
 
-use crate::chrome::command_bar::Mbox;
-
 /// One command of the palette (`PaletteCommandDescriptor` + the renderer's
 /// `Cmd`).
 #[derive(Clone, Debug, PartialEq)]
@@ -154,16 +152,6 @@ pub fn reconcile_palette_selection(
     }
 }
 
-/// Only real visible mailboxes are switched to on open
-/// (`visibleMailboxForSearchHit`).
-pub fn visible_mailbox_for_search_hit(mailbox: MailboxKind) -> Option<Mbox> {
-    match mailbox {
-        MailboxKind::Inbox => Some(Mbox::Inbox),
-        MailboxKind::Sent => Some(Mbox::Sent),
-        MailboxKind::Archive | MailboxKind::Other => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,19 +266,5 @@ mod tests {
         );
         assert_eq!(selection.id.as_deref(), Some("c"));
         assert!(!selection.manual);
-    }
-
-    #[test]
-    fn only_visible_mailboxes_are_switched_to() {
-        assert_eq!(
-            visible_mailbox_for_search_hit(MailboxKind::Inbox),
-            Some(Mbox::Inbox)
-        );
-        assert_eq!(
-            visible_mailbox_for_search_hit(MailboxKind::Sent),
-            Some(Mbox::Sent)
-        );
-        assert_eq!(visible_mailbox_for_search_hit(MailboxKind::Archive), None);
-        assert_eq!(visible_mailbox_for_search_hit(MailboxKind::Other), None);
     }
 }

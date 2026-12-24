@@ -179,8 +179,6 @@ fn noul_of_helpers() {
         .collect();
     assert_eq!(noul_of(&answers, "q"), 0.6);
     assert_eq!(noul_of(&answers, "missing"), 0.0);
-    assert!(choice_of(&answers, "q").is_none());
-    assert!(score_of(&answers, "q").is_none());
 }
 
 #[test]

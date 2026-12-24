@@ -83,11 +83,6 @@ impl WireError {
             Self::Rejected(e) => e,
         }
     }
-
-    /// True when this error means the connection must be dropped.
-    pub fn drops_connection(&self) -> bool {
-        !matches!(self, Self::Rejected(_))
-    }
 }
 
 impl From<WireError> for AppError {

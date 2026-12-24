@@ -4,17 +4,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Result;
 
-/// A row of `contact_stats`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContactStatRecord {
-    pub account_id: i64,
-    pub addr: String,
-    pub sent_count: i64,
-    pub received_count: i64,
-    pub last_interaction: Option<i64>,
-    pub display_name: Option<String>,
-}
-
 /// Normalize an address for storage: extract from `<>`, lowercase, validate.
 pub fn normalize_contact_addr(raw: &str) -> Option<String> {
     // Checked bounds: a `>` before the `<` (reversed brackets) must never
@@ -37,39 +26,6 @@ pub fn normalize_contact_addr(raw: &str) -> Option<String> {
         }
     };
     if valid { Some(addr) } else { None }
-}
-
-/// Record a sent interaction with a contact (upsert, increments sent_count).
-pub fn record_contact_interaction(
-    db: &Connection,
-    account_id: i64,
-    addr: &str,
-    sent: bool,
-    at: i64,
-) -> Result<()> {
-    let Some(normalized) = normalize_contact_addr(addr) else {
-        return Ok(());
-    };
-    if sent {
-        db.execute(
-            "INSERT INTO contact_stats (account_id, addr, sent_count, received_count, last_interaction)
-             VALUES (?1, ?2, 1, 0, ?3)
-             ON CONFLICT(account_id, addr) DO UPDATE SET
-               sent_count = contact_stats.sent_count + 1,
-               last_interaction = max(coalesce(contact_stats.last_interaction, 0), excluded.last_interaction)",
-            params![account_id, normalized, at],
-        )?;
-    } else {
-        db.execute(
-            "INSERT INTO contact_stats (account_id, addr, sent_count, received_count, last_interaction)
-             VALUES (?1, ?2, 0, 1, ?3)
-             ON CONFLICT(account_id, addr) DO UPDATE SET
-               received_count = contact_stats.received_count + 1,
-               last_interaction = max(coalesce(contact_stats.last_interaction, 0), excluded.last_interaction)",
-            params![account_id, normalized, at],
-        )?;
-    }
-    Ok(())
 }
 
 /// A contact suggestion for autocomplete.
@@ -163,21 +119,6 @@ pub fn suggest_contacts(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     found.extend(from_books);
     Ok(found)
-}
-
-/// True when the address is a known contact (has any interaction).
-pub fn is_known_contact(db: &Connection, account_id: i64, addr: &str) -> Result<bool> {
-    let Some(normalized) = normalize_contact_addr(addr) else {
-        return Ok(false);
-    };
-    let found: Option<i64> = db
-        .query_row(
-            "SELECT 1 FROM contact_stats WHERE account_id = ?1 AND addr = ?2 LIMIT 1",
-            params![account_id, normalized],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(found.is_some())
 }
 
 /// Most recently used sender account for a contact already written to.

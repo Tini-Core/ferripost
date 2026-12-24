@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use rusqlite::{Connection, params};
 
 pub const MAX_CARD_BYTES: usize = 64 * 1024;
-pub const MAX_CARDS_PER_BOOK: usize = 50_000;
 pub const MAX_VALUES: usize = 20;
 pub const MAX_VALUE_LEN: usize = 500;
 
@@ -452,24 +451,6 @@ pub fn strip_binary_properties(text: &str) -> String {
 }
 
 // --- SQLite repo ---------------------------------------------------------------
-
-#[derive(Debug, Clone)]
-pub struct DavContactRow {
-    pub id: i64,
-    pub addressbook_id: i64,
-    pub href: String,
-    pub etag: Option<String>,
-    pub uid: String,
-    pub full_name: String,
-    pub given_name: Option<String>,
-    pub family_name: Option<String>,
-    pub org: Option<String>,
-    pub emails_json: String,
-    pub phones_json: String,
-    pub search_text: String,
-    pub raw_vcard: Option<String>,
-    pub updated_at: i64,
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ContactsError {

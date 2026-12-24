@@ -291,15 +291,6 @@ fn rsa_digest_for(sig_alg: const_oid::ObjectIdentifier) -> Option<DigestAlg> {
     }
 }
 
-/// The CMS signatureAlgorithm OID for a private key signing with SHA-256.
-pub fn cms_signature_algorithm_oid(kind: PrivateKeyKind) -> const_oid::ObjectIdentifier {
-    match kind {
-        PrivateKeyKind::Rsa => oids::SHA256_WITH_RSA,
-        PrivateKeyKind::P256 => oids::ECDSA_WITH_SHA256,
-        PrivateKeyKind::P384 => oids::ECDSA_WITH_SHA256,
-    }
-}
-
 /// Signs `data` with SHA-256 (RSA: PKCS#1 v1.5; EC: ECDSA over the matching hash).
 pub fn sign_sha256(private: &PrivateKey, data: &[u8]) -> Result<Vec<u8>, AppError> {
     match private.kind() {
@@ -359,24 +350,6 @@ pub fn rsa_decrypt_key(
         .map_err(|_| AppError::InvalidInput)?;
         Ok(Zeroizing::new(plain))
     })
-}
-
-/// The named curve of an EC public key, as its OID.
-pub fn ec_curve_oid(public: &PublicKey) -> Option<const_oid::ObjectIdentifier> {
-    match public {
-        PublicKey::P256(_) => Some(oids::SECP256R1),
-        PublicKey::P384(_) => Some(oids::SECP384R1),
-        PublicKey::Rsa(_) => None,
-    }
-}
-
-/// The uncompressed SEC1 point of an EC public key.
-pub fn ec_public_point(public: &PublicKey) -> Option<Vec<u8>> {
-    match public {
-        PublicKey::P256(key) => Some(p256::PublicKey::from(key).to_sec1_bytes().to_vec()),
-        PublicKey::P384(key) => Some(p384::PublicKey::from(key).to_sec1_bytes().to_vec()),
-        PublicKey::Rsa(_) => None,
-    }
 }
 
 /// Shared secret, ephemeral public point, and curve OID from ECDH.

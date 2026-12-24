@@ -135,11 +135,6 @@ impl LockScreenState {
         self.password.is_empty()
     }
 
-    /// Append a typed character to the password buffer (stays Zeroizing).
-    pub fn push_password_char(&mut self, c: char) {
-        self.password.push(c);
-    }
-
     /// Delete the last character (Backspace).
     pub fn pop_password_char(&mut self) {
         self.password.pop();

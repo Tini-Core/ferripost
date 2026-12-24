@@ -225,11 +225,6 @@ impl BudgetEnforcer {
         }
     }
 
-    pub fn with_missing_usage_policy(mut self, policy: MissingUsagePolicy) -> Self {
-        self.missing_usage_policy = policy;
-        self
-    }
-
     pub fn reserve(
         self: &Arc<Self>,
         profile: &AiProfile,

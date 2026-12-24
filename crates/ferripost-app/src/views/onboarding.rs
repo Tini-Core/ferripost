@@ -140,21 +140,6 @@ pub fn local_only_default(choice: AiChoice) -> bool {
     matches!(choice, AiChoice::Local | AiChoice::Apple)
 }
 
-/// Step 3 CTA: active as soon as the chosen option is ready (skip always).
-/// `train` says what the click does: start training, or continue paused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AiStepCta {
-    pub enabled: bool,
-    pub train: bool,
-}
-
-pub fn ai_step_cta(choice: AiChoice, s: &AiStepState) -> AiStepCta {
-    AiStepCta {
-        enabled: ai_step_ready(choice, s),
-        train: ai_training_runs(choice, s),
-    }
-}
-
 /// Step 4 CTA (»ENTER YOUR MAIL«): active as soon as no row is running or
 /// still pending. Paused and failed rows deliberately don't block entry —
 /// mail works without Ferris too.
@@ -334,21 +319,9 @@ mod tests {
         assert!(local_only_default(AiChoice::Apple));
         assert!(!local_only_default(AiChoice::Cloud));
         assert!(!local_only_default(AiChoice::Skip));
-        let s = AiStepState::default();
-        assert_eq!(
-            ai_step_cta(AiChoice::Skip, &s),
-            AiStepCta {
-                enabled: true,
-                train: false,
-            }
-        );
-        assert_eq!(
-            ai_step_cta(AiChoice::Local, &s),
-            AiStepCta {
-                enabled: false,
-                train: false,
-            }
-        );
+        let empty = AiStepState::default();
+        assert!(ai_step_ready(AiChoice::Skip, &empty));
+        assert!(!ai_step_ready(AiChoice::Local, &empty));
     }
 
     #[test]

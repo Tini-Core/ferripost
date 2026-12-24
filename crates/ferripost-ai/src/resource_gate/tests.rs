@@ -49,33 +49,6 @@ async fn foreground_jumps_ahead_of_queued_background() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn activity_hold_blocks_background_until_it_ends() {
-    let policy = GatePolicy {
-        max_in_flight: 2,
-        max_background_in_flight: 1,
-        background_max_wait: Duration::from_secs(60),
-        max_waiters: None,
-    };
-    let gate = Arc::new(TwoLaneResourceGate::new(policy));
-    let p1 = gate.acquire_foreground().await.expect("p1");
-    gate.note_foreground_activity(Duration::from_secs(5));
-    let bg = spawn_acquire(&gate, Lane::Background, CancellationToken::new());
-    tokio::task::yield_now().await;
-    assert_eq!(gate.queued(), 1);
-    drop(p1);
-    tokio::task::yield_now().await;
-    assert!(!bg.is_finished(), "activity hold still blocks background");
-    tokio::time::advance(Duration::from_secs(6)).await;
-    let permit = tokio::time::timeout(Duration::from_secs(1), bg)
-        .await
-        .expect("bg timeout")
-        .expect("bg join")
-        .expect("bg permit");
-    drop(permit);
-    assert_eq!(gate.in_flight(), 0);
-}
-
-#[tokio::test(start_paused = true)]
 async fn anti_starvation_promotes_old_background_ahead_of_foreground() {
     let gate = Arc::new(TwoLaneResourceGate::new(fast_policy()));
     let p1 = gate.acquire_foreground().await.expect("p1");
@@ -152,29 +125,6 @@ async fn abandoned_acquire_leaves_no_queue_entry() {
     assert_eq!(gate.queued(), 0);
     drop(p1);
     drop(p2);
-    assert_eq!(gate.in_flight(), 0);
-}
-
-#[tokio::test(start_paused = true)]
-async fn embed_policy_allows_unbounded_foreground() {
-    let gate = TwoLaneResourceGate::new(EMBED_POLICY);
-    let mut permits = Vec::new();
-    for _ in 0..16 {
-        permits.push(gate.acquire_foreground().await.expect("permit"));
-    }
-    assert_eq!(gate.in_flight(), 16);
-    drop(permits);
-    assert_eq!(gate.in_flight(), 0);
-}
-
-#[tokio::test(start_paused = true)]
-async fn trait_acquire_releases_on_drop() {
-    let gate = TwoLaneResourceGate::new(APPLE_FM_POLICY);
-    let permit = crate::LocalResourceGate::acquire(&gate)
-        .await
-        .expect("permit");
-    assert_eq!(gate.in_flight(), 1);
-    drop(permit);
     assert_eq!(gate.in_flight(), 0);
 }
 

@@ -21,26 +21,6 @@ pub fn get_setting(db: &Connection, key: &str) -> Result<Option<String>> {
     Ok(row)
 }
 
-/// Get many settings at once. Returns a map of the keys that exist.
-pub fn get_many_settings(
-    db: &Connection,
-    keys: &[&str],
-) -> Result<std::collections::HashMap<String, String>> {
-    if keys.is_empty() {
-        return Ok(std::collections::HashMap::new());
-    }
-    let keys_json = serde_json::to_string(keys).unwrap_or_else(|_| "[]".to_string());
-    let mut stmt = db.prepare(
-        "SELECT key, value FROM settings WHERE key IN (SELECT value FROM json_each(?1))",
-    )?;
-    let rows = stmt
-        .query_map(params![keys_json], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows.into_iter().collect())
-}
-
 /// Set a setting value (upsert).
 pub fn set_setting(db: &Connection, key: &str, value: &str) -> Result<()> {
     db.execute(
@@ -277,30 +257,6 @@ fn row_to_ai_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiJobRecord> {
         last_error: row.get("last_error")?,
         requested: row.get("requested")?,
     })
-}
-
-/// Enqueue an AI job (dedupe via `UNIQUE(message_id, kind)`). Returns the
-/// job's id — for a duplicate, the *existing* row's id, never
-/// `last_insert_rowid()` (which would be an unrelated earlier insert).
-pub fn enqueue_ai_job(db: &Connection, message_id: i64, kind: AiJobKind) -> Result<i64> {
-    let inserted: Option<i64> = db
-        .query_row(
-            "INSERT INTO ai_jobs (message_id, kind, status) VALUES (?1, ?2, 'pending')
-             ON CONFLICT(message_id, kind) DO NOTHING
-             RETURNING id",
-            params![message_id, kind.as_str()],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if let Some(id) = inserted {
-        return Ok(id);
-    }
-    let existing = db.query_row(
-        "SELECT id FROM ai_jobs WHERE message_id = ?1 AND kind = ?2",
-        params![message_id, kind.as_str()],
-        |r| r.get(0),
-    )?;
-    Ok(existing)
 }
 
 /// Claim the next pending AI job (atomic transition to `running`).

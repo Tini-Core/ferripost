@@ -179,7 +179,7 @@ impl OnboardingWizard {
         endpoint.url = url.to_owned();
     }
 
-    /// The user typed the names of the models.
+    #[cfg(test)]
     pub fn type_models(&mut self, kind: EndpointKind, triage: &str, draft: &str) {
         let endpoint = self.endpoint_mut(kind);
         endpoint.triage = triage.to_owned();

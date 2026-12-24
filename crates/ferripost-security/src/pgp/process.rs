@@ -155,15 +155,6 @@ pub fn import_autocrypt(
     Some(key)
 }
 
-/// Decrypts a complete `multipart/encrypted` PGP/MIME message.
-pub fn decrypt_pgp_mime(
-    source: &[u8],
-    incoming: &PgpIncoming<'_>,
-    from_addr: Option<&str>,
-) -> Option<PgpProcessResult> {
-    decrypt_parsed_mime(&mime::parse(source)?, incoming, from_addr)
-}
-
 pub(crate) fn decrypt_parsed_mime(
     outer: &MimeMessage<'_>,
     incoming: &PgpIncoming<'_>,
@@ -233,16 +224,6 @@ pub fn verify_pgp_multipart_signed(
         verification_keys,
         from_addr,
     )
-}
-
-/// Handles a body consisting solely of an inline armored PGP message or a
-/// cleartext-signed message. Mixed content is deliberately not interpreted.
-pub fn handle_inline_pgp(
-    source: &[u8],
-    incoming: &PgpIncoming<'_>,
-    from_addr: Option<&str>,
-) -> Option<PgpProcessResult> {
-    handle_inline_message(&mime::parse(source)?, incoming, from_addr)
 }
 
 pub(crate) fn handle_inline_message(

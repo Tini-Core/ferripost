@@ -137,7 +137,6 @@ async fn loopback_captures_code_and_redirects() {
         .parse::<u16>()
         .expect("port");
 
-    let cancel = server.cancellation_token();
     let waiter = tokio::spawn(async move { server.wait_for_code("/callback").await });
 
     tokio::time::sleep(Duration::from_millis(30)).await;
@@ -158,21 +157,6 @@ async fn loopback_captures_code_and_redirects() {
     let result = waiter.await.expect("join").expect("code");
     assert_eq!(result.code.as_deref(), Some("abc123"));
     assert_eq!(result.state.as_deref(), Some("xyz"));
-
-    cancel.cancel();
-}
-
-#[tokio::test]
-async fn loopback_cancel_aborts() {
-    let (server, _uri) = LoopbackCallbackServer::bind("/callback", "s".to_owned())
-        .await
-        .expect("bind");
-    let cancel = server.cancellation_token();
-    let waiter = tokio::spawn(async move { server.wait_for_code("/callback").await });
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    cancel.cancel();
-    let result = waiter.await.expect("join");
-    assert!(result.is_err());
 }
 
 #[tokio::test]

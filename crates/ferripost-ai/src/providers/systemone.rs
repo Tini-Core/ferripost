@@ -647,17 +647,5 @@ pub fn noul_of(answers: &BTreeMap<String, Answer>, name: &str) -> f64 {
     answers.get(name).map(Answer::noul_value).unwrap_or(0.0)
 }
 
-pub fn choice_of<'a>(answers: &'a BTreeMap<String, Answer>, name: &str) -> Option<&'a Answer> {
-    answers
-        .get(name)
-        .filter(|a| matches!(a, Answer::Choice { .. }))
-}
-
-pub fn score_of<'a>(answers: &'a BTreeMap<String, Answer>, name: &str) -> Option<&'a Answer> {
-    answers
-        .get(name)
-        .filter(|a| matches!(a, Answer::Score { .. }))
-}
-
 #[cfg(test)]
 mod tests;

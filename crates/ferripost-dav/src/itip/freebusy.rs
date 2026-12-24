@@ -143,58 +143,6 @@ pub fn build_freebusy_request(opts: &FreeBusyRequestOptions) -> String {
     crate::calendar::ics::serialize_calendar(&root)
 }
 
-/// VFREEBUSY reply (METHOD:REPLY) with busy periods.
-pub fn build_freebusy_reply(
-    organizer: &str,
-    attendee: &str,
-    busy: &[BusyInterval],
-    range_start: i64,
-    range_end: i64,
-    uid: &str,
-    now_ms: i64,
-) -> String {
-    let mut root = new_calendar(Some(ItipMethod::Reply.as_str()));
-    let mut fb = Component::new("VFREEBUSY");
-    fb.set_prop("UID", uid);
-    fb.set_prop("DTSTAMP", &format_utc_ics(now_ms));
-    fb.set_prop("DTSTART", &format_utc_ics(range_start));
-    fb.set_prop("DTEND", &format_utc_ics(range_end));
-    fb.add_prop(crate::calendar::ics::Property::new(
-        "ORGANIZER",
-        &format!("mailto:{organizer}"),
-    ));
-    fb.add_prop(crate::calendar::ics::Property::new(
-        "ATTENDEE",
-        &format!("mailto:{attendee}"),
-    ));
-    // Group consecutive periods by type into FREEBUSY lines.
-    let merged = merge_busy(busy.to_vec());
-    let mut by_type: std::collections::HashMap<BusyType, Vec<&BusyInterval>> =
-        std::collections::HashMap::new();
-    for b in &merged {
-        by_type.entry(b.busy_type).or_default().push(b);
-    }
-    for (btype, intervals) in by_type {
-        let periods: Vec<String> = intervals
-            .iter()
-            .map(|b| {
-                format!(
-                    "{}/{}",
-                    format_utc_ics(b.start_utc),
-                    format_utc_ics(b.end_utc)
-                )
-            })
-            .collect();
-        let mut prop = crate::calendar::ics::Property::new("FREEBUSY", &periods.join(","));
-        if btype != BusyType::Busy {
-            prop.set_param("FBTYPE", btype.as_str());
-        }
-        fb.add_prop(prop);
-    }
-    root.children.push(fb);
-    crate::calendar::ics::serialize_calendar(&root)
-}
-
 pub struct SelfBusyInput {
     pub range_start: i64,
     pub range_end: i64,
@@ -440,27 +388,5 @@ mod tests {
         let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VFREEBUSY\r\nFREEBUSY:20270625T100000Z/20270625T110000Z,20270625T140000Z/PT1H\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n";
         let busy = parse_freebusy(ics);
         assert_eq!(busy.len(), 2);
-    }
-
-    #[test]
-    fn freebusy_roundtrip() {
-        let busy = vec![BusyInterval {
-            start_utc: 1_000_000,
-            end_utc: 2_000_000,
-            busy_type: BusyType::Busy,
-        }];
-        let ics = build_freebusy_reply(
-            "org@example.com",
-            "att@example.com",
-            &busy,
-            0,
-            3_000_000,
-            "uid-1",
-            500_000,
-        );
-        let parsed = parse_freebusy(&ics);
-        assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0].start_utc, 1_000_000);
-        assert_eq!(parsed[0].end_utc, 2_000_000);
     }
 }

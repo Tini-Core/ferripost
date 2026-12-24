@@ -27,7 +27,6 @@ use ferripost_db::vault::SecretVault;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 /// Both flows give up after 5 minutes without an OAuth callback.
@@ -205,14 +204,13 @@ fn html_escape(text: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-/// Abortable loopback HTTP server for the OAuth redirect.
+/// Loopback HTTP server for the OAuth redirect. Dropping the wait closes it.
 ///
 /// `expected_state` is MANDATORY (never `Option`): every callback — both
 /// authorization codes and error responses — MUST carry the exact matching
 /// `state` parameter or be rejected with HTTP 400 without ending the wait.
 pub struct LoopbackCallbackServer {
     listener: TcpListener,
-    cancel: CancellationToken,
     expected_state: String,
 }
 
@@ -240,16 +238,10 @@ impl LoopbackCallbackServer {
         Ok((
             Self {
                 listener,
-                cancel: CancellationToken::new(),
                 expected_state,
             },
             redirect_uri,
         ))
-    }
-
-    /// The cancellation token for aborting the wait.
-    pub fn cancellation_token(&self) -> CancellationToken {
-        self.cancel.clone()
     }
 
     /// Wait for the OAuth callback. Callbacks with wrong/missing `state` (on
@@ -257,24 +249,16 @@ impl LoopbackCallbackServer {
     pub async fn wait_for_code(self, callback_path: &str) -> Result<AuthCodeResponse, AppError> {
         let accept = async {
             loop {
-                tokio::select! {
-                    _ = self.cancel.cancelled() => return Err(AppError::Cancelled),
-                    accepted = self.listener.accept() => {
-                        match accepted {
-                            Ok((mut stream, _)) => {
-                                let result = tokio::time::timeout(
-                                    CALLBACK_READ_TIMEOUT,
-                                    handle_callback(&mut stream, callback_path, &self.expected_state),
-                                ).await;
-                                match result {
-                                    Ok(Some(response)) => return Ok(response),
-                                    Ok(None) => continue,
-                                    Err(_) => continue,
-                                }
-                            }
-                            Err(_) => return Err(AppError::Unavailable),
-                        }
-                    }
+                let (mut stream, _) = self
+                    .listener
+                    .accept()
+                    .await
+                    .map_err(|_| AppError::Unavailable)?;
+                let answer = handle_callback(&mut stream, callback_path, &self.expected_state);
+                if let Ok(Some(response)) =
+                    tokio::time::timeout(CALLBACK_READ_TIMEOUT, answer).await
+                {
+                    return Ok(response);
                 }
             }
         };

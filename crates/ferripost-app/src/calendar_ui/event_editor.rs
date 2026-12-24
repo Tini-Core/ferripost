@@ -374,10 +374,6 @@ impl EventEditor {
         cx.notify();
     }
 
-    pub fn focus_video_call_paste(&self, window: &mut Window) {
-        window.focus(&self.vc_paste_focus);
-    }
-
     pub fn handle_video_call_paste_key(
         &mut self,
         event: &gpui::KeyDownEvent,

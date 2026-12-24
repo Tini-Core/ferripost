@@ -30,8 +30,6 @@ use markup5ever::tendril::TendrilSink;
 use markup5ever::{Attribute, QualName, ns};
 use markup5ever_rcdom::{Handle, NodeData, RcDom, SerializableHandle};
 
-use crate::HtmlSanitizer;
-
 /// Maximum DOM traversal depth during sanitization; deeper subtrees are
 /// dropped (fail-closed) instead of risking stack overflow.
 const MAX_DOM_DEPTH: usize = 128;
@@ -641,11 +639,9 @@ impl MailHtmlSanitizer {
             stripped_tracking_pixels: counters.tracking,
         })
     }
-}
 
-impl HtmlSanitizer for MailHtmlSanitizer {
     /// Fail-closed default: no remote images, no inline cid images.
-    fn sanitize(&self, untrusted_html: &str) -> Result<String, AppError> {
+    pub fn sanitize(&self, untrusted_html: &str) -> Result<String, AppError> {
         Ok(self
             .sanitize_with_options(untrusted_html, &SanitizeOptions::default())?
             .html)

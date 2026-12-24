@@ -21,17 +21,6 @@ pub trait QueryEmbedder: Send + Sync {
     fn embed_query(&self, query: &str) -> ServiceFuture<'_, Vec<f32>>;
 }
 
-/// Embedder used when no model is available: always returns an empty vector,
-/// so the vector channel is skipped cleanly.
-#[derive(Default)]
-pub struct NoopEmbedder;
-
-impl QueryEmbedder for NoopEmbedder {
-    fn embed_query(&self, _query: &str) -> ServiceFuture<'_, Vec<f32>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-}
-
 /// Test mock returning one fixed embedding for every query. Gated to tests
 /// and the `test-util` feature so release builds never compile test mocks.
 #[cfg(any(test, feature = "test-util"))]
@@ -359,7 +348,6 @@ mod tests {
         synthetic_embedding,
     };
     use ferripost_test_harness::TestDb;
-    use std::future::Future;
 
     fn candidates(
         conn: &Connection,
@@ -546,20 +534,5 @@ mod tests {
         let same = similarity(&vector, &encode_vector(&vector));
         assert!((same - 1.0).abs() < 1e-3, "{same}");
         assert_eq!(similarity(&vector, &encode_vector(&[0.0; 768])), 0.0);
-    }
-
-    #[test]
-    fn noop_embedder_returns_empty() {
-        let future = NoopEmbedder.embed_query("garten");
-        // The future is immediately ready; poll it once with a noop waker.
-        let waker = std::task::Waker::noop();
-        let mut cx = std::task::Context::from_waker(waker);
-        let mut future = std::pin::pin!(future);
-        match future.as_mut().poll(&mut cx) {
-            std::task::Poll::Ready(result) => {
-                assert!(result.expect("noop embedder never fails").is_empty());
-            }
-            std::task::Poll::Pending => panic!("noop embedder must not pend"),
-        }
     }
 }

@@ -104,17 +104,16 @@ impl PriorityScheduler {
     pub fn preempt_background(&self) {
         self.gate.preempt_background();
     }
-
-    /// Number of background tasks currently active.
-    pub fn background_active(&self) -> usize {
-        let snap = self.gate.snapshot();
-        snap.in_flight_background + snap.in_flight_promoted
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn background_active(scheduler: &PriorityScheduler) -> usize {
+        let snapshot = scheduler.gate.snapshot();
+        snapshot.in_flight_background + snapshot.in_flight_promoted
+    }
 
     #[tokio::test]
     async fn interactive_preempts_background() {
@@ -125,7 +124,7 @@ mod tests {
             .acquire(SyncPriority::Background, &CancellationToken::new())
             .await
             .expect("bg permit");
-        assert_eq!(scheduler.background_active(), 1);
+        assert_eq!(background_active(&scheduler), 1);
 
         let interactive_permit = scheduler
             .acquire(SyncPriority::Interactive, &CancellationToken::new())
@@ -139,7 +138,7 @@ mod tests {
 
         drop(interactive_permit);
         drop(bg_permit);
-        assert_eq!(scheduler.background_active(), 0);
+        assert_eq!(background_active(&scheduler), 0);
     }
 
     #[tokio::test]
@@ -253,7 +252,7 @@ mod tests {
             .expect("join a")
             .expect("waiter A must NOT be cancelled when waiter B is cancelled");
         drop(permit_a);
-        assert_eq!(scheduler.background_active(), 0);
+        assert_eq!(background_active(&scheduler), 0);
     }
 
     /// Review 3 Probe 2b: aborting/dropping a queued waiter while a slot is
@@ -285,8 +284,8 @@ mod tests {
         .await
         .expect("permit leaked after aborted waiter")
         .expect("acquire next");
-        assert_eq!(scheduler.background_active(), 1);
+        assert_eq!(background_active(&scheduler), 1);
         drop(next);
-        assert_eq!(scheduler.background_active(), 0);
+        assert_eq!(background_active(&scheduler), 0);
     }
 }

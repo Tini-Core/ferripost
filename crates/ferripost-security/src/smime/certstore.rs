@@ -419,14 +419,8 @@ pub fn delete_own_cert(
     Ok(())
 }
 
-/// The certificate to encrypt to for an address: valid now, most recently
-/// seen first.
-pub fn peer_cert_for(store: &dyn CertStore, address: &str, now: SystemTime) -> Option<Vec<u8>> {
-    peer_cert_in(&store.list_peers(), address, now)
-}
-
-/// Snapshot variant of [`peer_cert_for`] so outgoing planning resolves every
-/// recipient against one consistent store read.
+/// The certificate to encrypt to for an address: valid now, seen last. Works
+/// on one list, so that a plan sees all recipients in the same state.
 pub(crate) fn peer_cert_in(
     peers: &[PeerCertEntry],
     address: &str,

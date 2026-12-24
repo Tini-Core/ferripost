@@ -10,6 +10,33 @@ use rusqlite::params;
 // Accounts
 // ---------------------------------------------------------------------------
 
+struct Staged {
+    kind: String,
+    message_id_header: Option<String>,
+    gm_msgid: Option<String>,
+    task_id: Option<i64>,
+}
+
+/// What an account still keeps for mail that the server numbered anew.
+fn staged_metadata(db: &rusqlite::Connection, account: i64) -> Vec<Staged> {
+    db.prepare(
+        "SELECT kind, message_id_header, gm_msgid, task_id
+         FROM uidvalidity_relink_staging WHERE account_id = ?1 ORDER BY id",
+    )
+    .and_then(|mut rows| {
+        rows.query_map([account], |row| {
+            Ok(Staged {
+                kind: row.get(0)?,
+                message_id_header: row.get(1)?,
+                gm_msgid: row.get(2)?,
+                task_id: row.get(3)?,
+            })
+        })?
+        .collect()
+    })
+    .expect("staged metadata")
+}
+
 #[test]
 fn accounts_crud_and_unique_nocase() {
     let db = open_in_memory().expect("open db");
@@ -27,11 +54,6 @@ fn accounts_crud_and_unique_nocase() {
     assert_eq!(acc.email, "alice@example.com");
     assert_eq!(acc.provider, Provider::Imap);
     assert!(acc.ai_enabled);
-
-    let by_email = get_account_by_email(&db, "ALICE@example.com")
-        .expect("get by email")
-        .expect("exists");
-    assert_eq!(by_email.id, id1);
 
     // unique nocase on account_name
     let dup = insert_account(
@@ -382,7 +404,7 @@ fn uidvalidity_reset_stages_metadata_durably_and_detaches_tasks() {
     assert_eq!(task.title, "Reply to Alice");
 
     // Staging rows are durable and keyed by RFC identity, not row ids.
-    let staged = list_staged_metadata(&db, acc).expect("list staged");
+    let staged = staged_metadata(&db, acc);
     assert_eq!(staged.len(), 4);
     let kinds: Vec<&str> = staged.iter().map(|s| s.kind.as_str()).collect();
     assert!(kinds.contains(&"ai_annotation"));
@@ -502,7 +524,7 @@ fn uidvalidity_relink_matches_within_account_by_message_id() {
     assert_eq!(task_count, 1, "relink must not duplicate tasks");
 
     // Staging rows consumed.
-    assert!(list_staged_metadata(&db, acc).expect("staged").is_empty());
+    assert!(staged_metadata(&db, acc).is_empty());
 }
 
 #[test]
@@ -528,7 +550,7 @@ fn uidvalidity_relink_rejects_ambiguous_and_keeps_unmatched_staged() {
         reset_folder_uidvalidity(&tx, folder, 200).expect("reset");
         tx.commit().expect("commit");
     }
-    assert_eq!(list_staged_metadata(&db, acc).expect("staged").len(), 2);
+    assert_eq!(staged_metadata(&db, acc).len(), 2);
 
     // Resync: TWO current rows share <dup@example.com> (ambiguous), and no
     // row carries <solo@example.com> (unmatched).
@@ -547,18 +569,13 @@ fn uidvalidity_relink_rejects_ambiguous_and_keeps_unmatched_staged() {
     };
     assert_eq!(linked, 0, "ambiguous and unmatched rows must not relink");
 
-    // Both staging rows survive (durable across restarts until matched or
-    // pruned), and no annotation was attached to either ambiguous candidate.
-    assert_eq!(list_staged_metadata(&db, acc).expect("staged").len(), 2);
+    // Both staging rows survive (durable across restarts until
+    // matched), and no annotation was attached to either ambiguous candidate.
+    assert_eq!(staged_metadata(&db, acc).len(), 2);
     let ann_count: i64 = db
         .query_row("SELECT count(*) FROM ai_annotations", [], |r| r.get(0))
         .expect("ann count");
     assert_eq!(ann_count, 0);
-
-    // Explicit pruning removes them.
-    let pruned = prune_staged_metadata(&db, now() + 1_000).expect("prune");
-    assert_eq!(pruned, 2);
-    assert!(list_staged_metadata(&db, acc).expect("staged").is_empty());
 }
 
 #[test]
@@ -624,7 +641,7 @@ fn uidvalidity_relink_message_security_requires_content_hash_match() {
         )
         .expect("sec count");
     assert_eq!(sec_count, 0);
-    assert_eq!(list_staged_metadata(&db, acc).expect("staged").len(), 1);
+    assert_eq!(staged_metadata(&db, acc).len(), 1);
 
     // Resync with IDENTICAL content: hash match restores the row.
     let mut env_same = make_envelope(2, "thread-a", "Hello", now());
@@ -661,7 +678,7 @@ fn uidvalidity_relink_message_security_requires_content_hash_match() {
         )
         .expect("signature");
     assert_eq!(signature, "valid");
-    assert!(list_staged_metadata(&db, acc).expect("staged").is_empty());
+    assert!(staged_metadata(&db, acc).is_empty());
 }
 
 #[test]

@@ -3,7 +3,7 @@
 use super::*;
 use crate::providers::{LlmRequest, LlmResult};
 use crate::triage::models::ChatComplete;
-use ferripost_core::AccountId;
+use ferripost_core::{AccountId, ServiceFuture};
 
 #[test]
 fn temporal_question_detection() {
@@ -248,17 +248,6 @@ async fn ask_stream_streams_grounded_answer() {
     assert_eq!(requests.len(), 1);
     assert!(requests[0].contains("<<<BEGIN MAIL (UNTRUSTED DATA)>>>"));
     assert!(requests[0].contains("Wintergarten"));
-}
-
-#[tokio::test]
-async fn chat_service_trait_asks() {
-    let fixture = Fixture::new();
-    let chat = Arc::new(StubChat::new());
-    let engine = ChatEngine::new(Arc::clone(&fixture.db), chat, "model");
-    let answer = crate::ChatService::ask(&engine, fixture.account, "Wintergarten?".to_owned())
-        .await
-        .expect("ask");
-    assert_eq!(answer, "Antwort [1]");
 }
 
 #[tokio::test]

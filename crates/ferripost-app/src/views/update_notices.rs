@@ -51,10 +51,6 @@ impl UpdateNotices {
         Self::new(updates_suppressed(config, local_only))
     }
 
-    pub fn is_suppressed(&self) -> bool {
-        self.suppressed
-    }
-
     pub fn current(&self) -> Option<&UpdateNotice> {
         self.current.as_ref()
     }
@@ -287,7 +283,6 @@ mod tests {
         assert_eq!(notices.current(), None);
 
         let mut suppressed = UpdateNotices::from_org_config(&off, false);
-        assert!(suppressed.is_suppressed());
         assert!(!suppressed.push_ready("1.1.0"));
         assert_eq!(suppressed.current(), None);
     }

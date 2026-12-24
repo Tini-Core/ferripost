@@ -97,6 +97,16 @@ pub(crate) fn insert_envelope(
     }
 }
 
+pub(crate) fn store_body(
+    db: &rusqlite::Connection,
+    message_id: i64,
+    body: &BodyInput,
+) -> crate::Result<()> {
+    let tx = db.unchecked_transaction()?;
+    store_body_in_tx(&tx, message_id, body)?;
+    Ok(tx.commit()?)
+}
+
 pub(crate) fn make_headers(raw: &str) -> MessageHeaderDetails {
     MessageHeaderDetails {
         message_id: 1,

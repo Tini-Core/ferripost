@@ -292,16 +292,8 @@ impl AddAccountDialog {
         self.imap_host = host.to_owned();
         cx.notify();
     }
-    pub fn set_imap_port(&mut self, port: &str, cx: &mut Context<Self>) {
-        self.imap_port = port.to_owned();
-        cx.notify();
-    }
     pub fn set_smtp_host(&mut self, host: &str, cx: &mut Context<Self>) {
         self.smtp_host = host.to_owned();
-        cx.notify();
-    }
-    pub fn set_smtp_port(&mut self, port: &str, cx: &mut Context<Self>) {
-        self.smtp_port = port.to_owned();
         cx.notify();
     }
     pub fn set_sync_range(&mut self, range: SyncRange, cx: &mut Context<Self>) {

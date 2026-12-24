@@ -91,9 +91,6 @@ pub fn confirm_after(event: ConfirmEvent) -> bool {
     event == ConfirmEvent::Arm
 }
 
-/// The disconnect confirm window (`DISCONNECT_CONFIRM_WINDOW_MS`).
-pub const DISCONNECT_CONFIRM_WINDOW_MS: u64 = 5_000;
-
 /// All settings values the view edits. Local to the view until the shell
 /// wires real services; every field mirrors a renderer setting key.
 pub struct SettingsState {

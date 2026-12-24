@@ -8,7 +8,7 @@
 
 use ferripost_core::AppError;
 use ferripost_core::i18n::StringKey;
-use ferripost_security::{HtmlSanitizer, MailHtmlSanitizer};
+use ferripost_security::MailHtmlSanitizer;
 
 use super::ComposerEnv;
 use super::attachments::OutgoingAttachment;

@@ -13,10 +13,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ferripost_core::{
-    AccountId, AppError, AppServices, EventBus, FolderId, Language, MessageId, SecurityService,
-    SettingsKey, SettingsValue,
-};
+use ferripost_core::{AccountId, AppError, EventBus, FolderId, Language, MessageId};
 use ferripost_db::DbHandle;
 use ferripost_db::repos;
 use ferripost_db::vault::{MemoryVault, SecretVault};
@@ -48,16 +45,6 @@ use crate::views::{AppLockGate, UnlockFailure};
 // ---------------------------------------------------------------------------
 // Fixtures
 // ---------------------------------------------------------------------------
-
-/// Polls a service future to completion on a current-thread runtime. The
-/// composition root's service futures do their short WAL reads inline (the
-/// `ferripost_dav::DbCalendarService` pattern), so no I/O driver is needed.
-fn block_on<F: std::future::Future>(future: F) -> F::Output {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .expect("current-thread runtime");
-    runtime.block_on(future)
-}
 
 fn event_bus() -> Arc<EventBus> {
     Arc::new(EventBus::new(NonZeroUsize::new(64).expect("nonzero")))
@@ -235,21 +222,17 @@ fn harness_db_applies_all_migrations_and_seeds() -> Result<(), AppError> {
 fn live_services_read_seeded_accounts_folders_messages_threads() -> Result<(), AppError> {
     let dir = tempfile::tempdir().map_err(|_| AppError::Unavailable)?;
     let (services, _lock, db) = test_services(&dir)?;
-    let (account, folder, message) = seed_mail(&db)?;
+    let (account, _folder, message) = seed_mail(&db)?;
 
-    // Accounts through the AppServices contract.
-    let accounts = block_on(services.accounts().accounts())?;
-    assert_eq!(accounts, vec![account]);
+    let accounts = services.account_records()?;
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].id, account.0.get());
 
-    // Folders and messages through the shared handle and the mail service.
     let folders = db
         .read(|conn| repos::list_folders(conn, account.0.get()))
         .map_err(|_| AppError::Unavailable)?;
     assert_eq!(folders.len(), 1);
     assert_eq!(folders[0].path, "INBOX");
-    let messages = block_on(services.mail().messages(folder))?;
-    assert_eq!(messages.len(), 2, "both seeded messages listed");
-    assert!(messages.contains(&message));
 
     // Threads through the typed repo on the migrated schema.
     let threads = db
@@ -257,10 +240,6 @@ fn live_services_read_seeded_accounts_folders_messages_threads() -> Result<(), A
         .map_err(|_| AppError::Unavailable)?;
     assert_eq!(threads.len(), 1, "both messages share one thread");
     assert_eq!(threads[0].message_count, 2);
-
-    // The AI service summarizes from the real row (extractive, fully local).
-    let summary = block_on(services.ai().summarize(message))?;
-    assert!(!summary.is_empty(), "extractive summary of the seeded mail");
 
     // The hybrid search engine finds the seeded subject via FTS.
     let hits = services.search_engine().search_blocking(
@@ -274,13 +253,6 @@ fn live_services_read_seeded_accounts_folders_messages_threads() -> Result<(), A
     assert!(
         hits.iter().any(|hit| hit.message == message),
         "hybrid search finds the seeded message"
-    );
-
-    // Settings round-trip through the system service (allowlist-checked).
-    block_on(services.system().set(SettingsValue::SidebarOpen(false)))?;
-    assert_eq!(
-        block_on(services.system().setting(SettingsKey::SidebarOpen))?,
-        Some(SettingsValue::SidebarOpen(false))
     );
     Ok(())
 }

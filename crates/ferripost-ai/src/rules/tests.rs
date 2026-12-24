@@ -306,7 +306,7 @@ fn post_triage_category_rules_use_annotation() {
 }
 
 #[test]
-fn rules_service_trait_runs_ingest() {
+fn a_flag_rule_shows_at_once_and_reaches_the_server() {
     let fixture = Fixture::new();
     fixture.add_rule(
         "Flag-Regel",
@@ -315,15 +315,7 @@ fn rules_service_trait_runs_ingest() {
     );
     let engine = RulesEngine::new(Arc::clone(&fixture.db));
     let message = MessageId::try_from(fixture.message).expect("id");
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
-    runtime.block_on(async {
-        crate::RulesService::apply(&engine, message)
-            .await
-            .expect("apply");
-    });
+    engine.apply_ingest_with_actions(message).expect("apply");
     fixture
         .db
         .read(|conn| {

@@ -1,13 +1,12 @@
 //! The hybrid 3-channel search engine: words, meaning and fuzzy sender, fused
 //! with RRF and deduplicated per thread.
 
-use ferripost_core::{AppError, HybridSearchQuery, SearchHit, SearchService, ServiceFuture};
+use ferripost_core::{AppError, HybridSearchQuery, SearchHit};
 use ferripost_db::DbHandle;
 use rusqlite::{Connection, InterruptHandle};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread::ThreadId;
 
 use crate::fts::word_candidates;
 use crate::fuzzy_sender::{SenderIndexCache, fuzzy_sender_candidates};
@@ -39,25 +38,15 @@ pub enum DegradationEvent {
     InvalidEmbedding,
     /// A database failure surfaced as `AppError::Unavailable`.
     DbFailed,
-    /// The background worker thread could not be spawned.
-    WorkerSpawnFailed,
 }
 
-/// Listener invoked on every degraded-search event.
-type DegradationListener = Arc<dyn Fn(DegradationEvent) + Send + Sync>;
-
-/// Observability for degraded search paths: atomic counters, the thread that
-/// ran the last blocking read, and an optional listener — so embedder
-/// degradation and DB failures are observable instead of silently swallowed.
-/// Debug builds without a listener also log each event to stderr.
+/// Counts degraded searches, so that a failing embedder or database is not
+/// silently swallowed. Debug builds also log each event to stderr.
 #[derive(Default)]
 pub struct SearchDiagnostics {
     embedder_failures: AtomicU64,
     invalid_embeddings: AtomicU64,
     db_failures: AtomicU64,
-    worker_spawn_failures: AtomicU64,
-    last_blocking_thread: Mutex<Option<ThreadId>>,
-    listener: Mutex<Option<DegradationListener>>,
 }
 
 impl SearchDiagnostics {
@@ -73,21 +62,9 @@ impl SearchDiagnostics {
             DegradationEvent::DbFailed => {
                 self.db_failures.fetch_add(1, Ordering::Relaxed);
             }
-            DegradationEvent::WorkerSpawnFailed => {
-                self.worker_spawn_failures.fetch_add(1, Ordering::Relaxed);
-            }
         }
-        let listener = self
-            .listener
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        if let Some(listener) = listener {
-            listener(event);
-        } else {
-            #[cfg(debug_assertions)]
-            eprintln!("ferripost-search: degraded search: {event:?}");
-        }
+        #[cfg(debug_assertions)]
+        eprintln!("ferripost-search: degraded search: {event:?}");
     }
 
     /// Total embedder errors seen.
@@ -103,24 +80,6 @@ impl SearchDiagnostics {
     /// Total database failures seen.
     pub fn db_failures(&self) -> u64 {
         self.db_failures.load(Ordering::Relaxed)
-    }
-
-    /// Total worker-spawn failures seen.
-    pub fn worker_spawn_failures(&self) -> u64 {
-        self.worker_spawn_failures.load(Ordering::Relaxed)
-    }
-
-    /// The thread that ran the most recent blocking database read.
-    pub fn last_blocking_thread(&self) -> Option<ThreadId> {
-        *self
-            .last_blocking_thread
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-    }
-
-    /// Install (or clear, with `None`) a listener invoked on every event.
-    pub fn set_listener(&self, listener: Option<DegradationListener>) {
-        *self.listener.lock().unwrap_or_else(|p| p.into_inner()) = listener;
     }
 }
 
@@ -197,7 +156,7 @@ pub struct SearchCaches {
 }
 
 /// Hybrid search over one shared database handle with an optional query
-/// embedder. Implements the object-safe [`SearchService`] contract.
+/// embedder.
 pub struct HybridSearchEngine {
     db: Arc<DbHandle>,
     embedder: Option<Arc<dyn QueryEmbedder>>,
@@ -251,9 +210,7 @@ impl HybridSearchEngine {
         }
     }
 
-    /// Synchronous search for blocking callers: validates the embedding and
-    /// runs the whole hybrid search on the caller's thread. Async callers must
-    /// use [`SearchService::search`], which moves this work off the polling
+    /// Searches on the caller's thread and blocks it, so not for the main
     /// thread.
     pub fn search_blocking(
         &self,
@@ -272,66 +229,40 @@ impl HybridSearchEngine {
         query_embedding: Option<&[f32]>,
         stop: &StopSignal,
     ) -> Result<Vec<SearchHit>, AppError> {
-        run_blocking(
-            &self.db,
-            &self.diagnostics,
-            &self.caches,
-            query,
-            query_embedding,
-            stop,
-        )
-    }
-}
-
-/// The blocking workhorse behind [`HybridSearchEngine::search_blocking`] and
-/// the background worker of [`SearchService::search`]: trim and validate the
-/// query, degrade an invalid embedding to the lexical channels, then run all
-/// channels on one read connection.
-fn run_blocking(
-    db: &DbHandle,
-    diagnostics: &SearchDiagnostics,
-    caches: &SearchCaches,
-    query: &HybridSearchQuery,
-    query_embedding: Option<&[f32]>,
-    stop: &StopSignal,
-) -> Result<Vec<SearchHit>, AppError> {
-    *diagnostics
-        .last_blocking_thread
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = Some(std::thread::current().id());
-    if query.text.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    // An empty embedding means "no vector channel" (model not downloaded).
-    // A wrong-dimension or non-finite vector is invalid input that must not
-    // fail the whole search — degrade to FTS + fuzzy sender instead.
-    let embedding = match query_embedding {
-        Some([]) => None,
-        Some(vector)
-            if vector.len() == EMBEDDING_DIMENSIONS && vector.iter().all(|x| x.is_finite()) =>
-        {
+        if query.text.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        // An empty embedding means "no vector channel" (model not downloaded).
+        // A wrong-dimension or non-finite vector is invalid input that must not
+        // fail the whole search — degrade to FTS + fuzzy sender instead.
+        let embedding = match query_embedding {
+            Some([]) => None,
             Some(vector)
-        }
-        Some(_) => {
-            diagnostics.record(DegradationEvent::InvalidEmbedding);
-            None
-        }
-        None => None,
-    };
-    let found = db.read(|conn| {
-        let search = || search_with_conn(conn, query, embedding, caches);
-        Ok(stop.run(conn, search).unwrap_or(Err(AppError::Cancelled)))
-    });
-    match found {
-        Ok(Ok(hits)) => Ok(hits),
-        _ if stop.is_stopped() => Err(AppError::Cancelled),
-        Ok(Err(error)) => {
-            diagnostics.record(DegradationEvent::DbFailed);
-            Err(error)
-        }
-        Err(_) => {
-            diagnostics.record(DegradationEvent::DbFailed);
-            Err(AppError::Unavailable)
+                if vector.len() == EMBEDDING_DIMENSIONS && vector.iter().all(|x| x.is_finite()) =>
+            {
+                Some(vector)
+            }
+            Some(_) => {
+                self.diagnostics.record(DegradationEvent::InvalidEmbedding);
+                None
+            }
+            None => None,
+        };
+        let found = self.db.read(|conn| {
+            let search = || search_with_conn(conn, query, embedding, &self.caches);
+            Ok(stop.run(conn, search).unwrap_or(Err(AppError::Cancelled)))
+        });
+        match found {
+            Ok(Ok(hits)) => Ok(hits),
+            _ if stop.is_stopped() => Err(AppError::Cancelled),
+            Ok(Err(error)) => {
+                self.diagnostics.record(DegradationEvent::DbFailed);
+                Err(error)
+            }
+            Err(_) => {
+                self.diagnostics.record(DegradationEvent::DbFailed);
+                Err(AppError::Unavailable)
+            }
         }
     }
 }
@@ -400,54 +331,6 @@ pub fn search_with_conn(
     Ok(hits)
 }
 
-impl SearchService for HybridSearchEngine {
-    fn search(&self, query: HybridSearchQuery) -> ServiceFuture<'_, Vec<SearchHit>> {
-        let db = Arc::clone(&self.db);
-        let diagnostics = Arc::clone(&self.diagnostics);
-        let caches = Arc::clone(&self.caches);
-        Box::pin(async move {
-            let mut query = query;
-            query.text = query.text.trim().to_string();
-            if query.text.is_empty() {
-                return Ok(Vec::new());
-            }
-            // Embedding starts before the database work so model I/O overlaps
-            // the lexical channels. A failing embedder degrades to FTS + fuzzy
-            // sender instead of failing the whole search; invalid vectors are
-            // caught in `run_blocking`.
-            let embedding = self.embed_query(&query.text).await;
-            // DbHandle::read blocks; run it on a background OS thread so
-            // polling this future never blocks the executor's thread (GPUI
-            // foreground). The oneshot needs no Tokio runtime, so this future
-            // is safe to poll on any executor.
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            let worker_diagnostics = Arc::clone(&diagnostics);
-            let spawn = std::thread::Builder::new()
-                .name("ferripost-search".to_string())
-                .spawn(move || {
-                    let never = SearchStop::default();
-                    let result = run_blocking(
-                        &db,
-                        &worker_diagnostics,
-                        &caches,
-                        &query,
-                        embedding.as_deref(),
-                        &never.signal(),
-                    );
-                    let _ = tx.send(result);
-                });
-            if spawn.is_err() {
-                diagnostics.record(DegradationEvent::WorkerSpawnFailed);
-                return Err(AppError::Unavailable);
-            }
-            match rx.await {
-                Ok(result) => result,
-                Err(_) => Err(AppError::Unavailable),
-            }
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,8 +338,9 @@ mod tests {
         seed_account, seed_folder, seed_message, seed_unsearchable_messages, seed_vector,
         synthetic_embedding,
     };
-    use crate::vector::{MockEmbedder, NoopEmbedder};
+    use crate::vector::MockEmbedder;
     use ferripost_core::AccountId;
+    use ferripost_core::ServiceFuture;
     use ferripost_test_harness::TestDb;
     use std::num::NonZeroUsize;
 
@@ -754,37 +638,12 @@ mod tests {
     }
 
     #[test]
-    fn engine_implements_search_service() -> Result<(), AppError> {
-        let (_dir, _db, engine, hit) = file_backed_engine(Some(Arc::new(NoopEmbedder)))?;
-        let hits = block_on(engine.search(query("garten", None)))?;
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].message, hit);
-        Ok(())
-    }
-
-    #[test]
     fn failing_embedder_still_returns_lexical_hits() -> Result<(), AppError> {
         let (_dir, _db, engine, hit) = file_backed_engine(Some(Arc::new(FailingEmbedder)))?;
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let captured = Arc::clone(&events);
-        engine
-            .diagnostics()
-            .set_listener(Some(Arc::new(move |event| {
-                captured
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .push(event);
-            })));
-
-        let hits = block_on(engine.search(query("garten muller", None)))?;
+        let hits = embed_and_search(&engine, &query("garten muller", None))?;
         assert_eq!(hits.len(), 1, "FTS + fuzzy sender must still answer");
         assert_eq!(hits[0].message, hit);
         assert_eq!(engine.diagnostics().embedder_failures(), 1);
-        assert_eq!(
-            events.lock().unwrap_or_else(|p| p.into_inner()).as_slice(),
-            &[DegradationEvent::EmbedderFailed],
-            "the listener must observe the degradation"
-        );
         Ok(())
     }
 
@@ -793,7 +652,7 @@ mod tests {
         // Wrong dimension (384 instead of 768).
         let (_dir, _db, engine, hit) =
             file_backed_engine(Some(Arc::new(MockEmbedder::new(vec![0.0; 384]))))?;
-        let hits = block_on(engine.search(query("garten muller", None)))?;
+        let hits = embed_and_search(&engine, &query("garten muller", None))?;
         assert_eq!(hits.len(), 1, "a 384-dim embedder must not fail the search");
         assert_eq!(hits[0].message, hit);
         assert_eq!(engine.diagnostics().invalid_embeddings(), 1);
@@ -801,7 +660,7 @@ mod tests {
         // Non-finite values at the right dimension.
         let (_dir, _db, engine, hit) =
             file_backed_engine(Some(Arc::new(MockEmbedder::new(vec![f32::NAN; 768]))))?;
-        let hits = block_on(engine.search(query("garten muller", None)))?;
+        let hits = embed_and_search(&engine, &query("garten muller", None))?;
         assert_eq!(
             hits.len(),
             1,
@@ -813,58 +672,22 @@ mod tests {
     }
 
     #[test]
-    fn empty_query_returns_no_hits_without_embedding() -> Result<(), AppError> {
+    fn empty_query_returns_no_hits() -> Result<(), AppError> {
         let (_dir, _db, engine, _hit) = file_backed_engine(Some(Arc::new(FailingEmbedder)))?;
-        let hits = block_on(engine.search(query("   ", None)))?;
-        assert!(hits.is_empty());
-        assert_eq!(
-            engine.diagnostics().embedder_failures(),
-            0,
-            "the embedder must not run for an empty query"
-        );
-        // The synchronous path agrees.
-        let hits = engine.search_blocking(&query("  ", None), None)?;
+        let hits = engine.search_blocking(&query("   ", None), None)?;
         assert!(hits.is_empty());
         Ok(())
     }
 
     #[test]
     fn db_failures_surface_as_unavailable_and_are_counted() -> Result<(), AppError> {
-        let (_dir, db, engine, _hit) = file_backed_engine(Some(Arc::new(NoopEmbedder)))?;
+        let (_dir, db, engine, _hit) = file_backed_engine(None)?;
         // Break the FTS table so the next search hits a real SQL error.
         db.write(|tx| Ok(tx.execute("DROP TABLE message_words", [])?))
             .map_err(|_| AppError::Unavailable)?;
-        let result = block_on(engine.search(query("garten", None)));
+        let result = embed_and_search(&engine, &query("garten", None));
         assert!(matches!(result, Err(AppError::Unavailable)));
         assert_eq!(engine.diagnostics().db_failures(), 1);
-        Ok(())
-    }
-
-    #[test]
-    fn blocking_db_work_runs_off_the_polling_thread() -> Result<(), AppError> {
-        let (_dir, _db, engine, hit) = file_backed_engine(Some(Arc::new(NoopEmbedder)))?;
-        let polling_thread = std::thread::current().id();
-
-        let hits = block_on(engine.search(query("garten", None)))?;
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].message, hit);
-        let worker_thread = engine
-            .diagnostics()
-            .last_blocking_thread()
-            .expect("the blocking read ran");
-        assert_ne!(
-            worker_thread, polling_thread,
-            "DbHandle::read must run on a background thread, not the polling thread"
-        );
-
-        // Direct synchronous callers run on their own thread.
-        let hits = engine.search_blocking(&query("garten", None), None)?;
-        assert_eq!(hits.len(), 1);
-        assert_eq!(
-            engine.diagnostics().last_blocking_thread(),
-            Some(polling_thread),
-            "search_blocking runs on the caller's thread"
-        );
         Ok(())
     }
 
@@ -936,8 +759,15 @@ mod tests {
         Ok(())
     }
 
-    /// The engine future pends until the background worker answers, so a
-    /// noop-waker poll loop with yields drives it without a runtime.
+    /// The way the app asks: first the question as a vector, then the search.
+    fn embed_and_search(
+        engine: &HybridSearchEngine,
+        query: &HybridSearchQuery,
+    ) -> Result<Vec<SearchHit>, AppError> {
+        let embedding = block_on(engine.embed_query(&query.text));
+        engine.search_blocking(query, embedding.as_deref())
+    }
+
     fn block_on<F: std::future::Future>(future: F) -> F::Output {
         let waker = std::task::Waker::noop();
         let mut cx = std::task::Context::from_waker(waker);

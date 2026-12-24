@@ -25,6 +25,32 @@ fn roots() -> StaticTrustRoots {
     StaticTrustRoots::from_pem(&[FIXTURES.ca_pem.as_str()]).expect("test roots")
 }
 
+/// The summary of the plan that sending uses.
+fn plan_for_sending(
+    pgp_store: &dyn PgpKeyStore,
+    vault: &dyn crate::vault::SecretVault,
+    cert_store: &dyn certstore::CertStore,
+    input: &PlanInput,
+    policy: &OrgPolicy,
+) -> Result<OutgoingSecuritySummary, AppError> {
+    let purpose = PlanPurpose::Send;
+    resolve_outgoing_plan(pgp_store, vault, cert_store, input, policy, now(), purpose)
+        .map(|plan| plan.summary)
+}
+
+fn protect(
+    pgp_store: &dyn PgpKeyStore,
+    vault: &dyn crate::vault::SecretVault,
+    cert_store: &dyn certstore::CertStore,
+    input: &PlanInput,
+    policy: &OrgPolicy,
+    mime: &[u8],
+) -> Result<Vec<u8>, AppError> {
+    let purpose = PlanPurpose::Send;
+    let plan = resolve_outgoing_plan(pgp_store, vault, cert_store, input, policy, now(), purpose)?;
+    build_protected_wire(plan, mime, now())
+}
+
 fn incoming<'a>(
     pgp_store: &'a dyn PgpKeyStore,
     vault: &'a dyn crate::vault::SecretVault,
@@ -155,8 +181,7 @@ fn outgoing_plan_prefers_pgp_and_enforces_policy() {
         ..OrgPolicy::default()
     };
     let plan =
-        plan_outgoing_security_with_policy(&pgp_store, &vault, &cert_store, &input, &policy, now())
-            .expect("PGP plan");
+        plan_for_sending(&pgp_store, &vault, &cert_store, &input, &policy).expect("PGP plan");
     assert_eq!(plan.method, Some(SecurityMethod::Pgp));
     assert!(plan.encrypt);
 
@@ -167,28 +192,19 @@ fn outgoing_plan_prefers_pgp_and_enforces_policy() {
         ..OrgPolicy::default()
     };
     assert!(matches!(
-        plan_outgoing_security_with_policy(
+        plan_for_sending(
             &pgp_store,
             &vault,
             &cert_store,
             &wrong_sender,
-            &wrong_policy,
-            now(),
+            &wrong_policy
         ),
         Err(AppError::PolicyDenied)
     ));
 
     let mime = b"From: tim@me.example\r\nTo: tim@me.example\r\nSubject: protected\r\nContent-Type: text/plain\r\n\r\nProtected body";
-    let protected = protect_with_policy(
-        &pgp_store,
-        &vault,
-        &cert_store,
-        &input,
-        &policy,
-        now(),
-        mime,
-    )
-    .expect("protect PGP mail");
+    let protected =
+        protect(&pgp_store, &vault, &cert_store, &input, &policy, mime).expect("protect PGP mail");
     let trust_roots = roots();
     let context = incoming(&pgp_store, &vault, &cert_store, &trust_roots);
     let parsed = parse_secure_mail(&protected, &context);
@@ -211,27 +227,13 @@ fn outgoing_plan_prefers_pgp_and_enforces_policy() {
         vec!["nobody@example.com".to_owned()],
     );
     assert!(matches!(
-        plan_outgoing_security_with_policy(
-            &empty_pgp,
-            &vault,
-            &empty_certs,
-            &missing,
-            &required,
-            now(),
-        ),
+        plan_for_sending(&empty_pgp, &vault, &empty_certs, &missing, &required),
         Err(AppError::PolicyDenied)
     ));
     let mut imip = missing.clone();
     imip.imip = true;
-    let exempt = plan_outgoing_security_with_policy(
-        &empty_pgp,
-        &vault,
-        &empty_certs,
-        &imip,
-        &required,
-        now(),
-    )
-    .expect("iMIP exemption");
+    let exempt = plan_for_sending(&empty_pgp, &vault, &empty_certs, &imip, &required)
+        .expect("iMIP exemption");
     assert!(!exempt.required);
     assert!(!exempt.encrypt);
 }
@@ -274,8 +276,7 @@ fn outgoing_plan_falls_back_to_smime_and_signs_only() {
         ..OrgPolicy::default()
     };
     let plan =
-        plan_outgoing_security_with_policy(&pgp_store, &vault, &cert_store, &input, &policy, now())
-            .expect("S/MIME plan");
+        plan_for_sending(&pgp_store, &vault, &cert_store, &input, &policy).expect("S/MIME plan");
     assert_eq!(plan.method, Some(SecurityMethod::Smime));
     assert!(plan.encrypt);
 
@@ -285,26 +286,24 @@ fn outgoing_plan_falls_back_to_smime_and_signs_only() {
         encrypt_by_default: Some(false),
         ..OrgPolicy::default()
     };
-    let sign_plan = plan_outgoing_security_with_policy(
+    let sign_plan = plan_for_sending(
         &pgp_store,
         &vault,
         &cert_store,
         &sign_only_input,
         &sign_policy,
-        now(),
     )
     .expect("sign-only plan");
     assert!(sign_plan.sign_only_smime);
     assert!(!sign_plan.encrypt);
 
     let mime = b"From: tim@me.example\r\nTo: tim@me.example\r\nSubject: signed only\r\nContent-Type: text/plain\r\n\r\nSigned body";
-    let signed = protect_with_policy(
+    let signed = protect(
         &pgp_store,
         &vault,
         &cert_store,
         &sign_only_input,
         &sign_policy,
-        now(),
         mime,
     )
     .expect("sign-only protect");

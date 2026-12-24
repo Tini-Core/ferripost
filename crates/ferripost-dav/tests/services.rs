@@ -9,16 +9,10 @@
 //! - P1 #22: RSVP persistence against the real migration 050/055 schema
 //!   (record, replace, undo, restart, expiry, failed delivery)
 //! - P1 #25: atomic CardDAV contact replacement + addressbooks.enabled filter
-//! - P1 #12: concrete service structs through the public trait surfaces
 
-use std::sync::Arc;
-
-use ferripost_core::CalendarService;
-use ferripost_dav::DbCalendarService;
 use ferripost_dav::calendar::repo;
 use ferripost_dav::contacts::{ParsedVCard, VCardValue};
 use ferripost_dav::itip::Partstat;
-use ferripost_db::DbHandle;
 use ferripost_test_harness::TestDb;
 use rusqlite::params;
 
@@ -544,38 +538,5 @@ fn p1_25_contact_upsert_is_atomic_with_email_index() {
         emails,
         vec!["bob.new@example.invalid"],
         "old email index row replaced"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// P1 #12: concrete service structs through the public trait surfaces
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn p1_12_calendar_service_events_through_public_trait() {
-    let db = TestDb::open_in_memory().expect("db");
-    let account_id = seed_cal_account(&db, "cal");
-    let cal_id = seed_calendar(
-        &db,
-        account_id,
-        "https://cal.example.invalid/home/work/",
-        "Work",
-    );
-    let cal = repo::get_calendar(&db.conn, cal_id)
-        .expect("get cal")
-        .expect("cal exists");
-
-    // Create an event (materializes cal_instances rows).
-    repo::enqueue_create(&db.conn, &cal, "evt-1@example.invalid", SAMPLE_ICS_V1, 1000)
-        .expect("enqueue create");
-
-    // Exercise the public CalendarService trait surface through unified DbHandle.
-    let handle = Arc::new(DbHandle::from_connection(db.conn));
-    let service = DbCalendarService::new(Arc::clone(&handle));
-    let calendar_id = ferripost_core::CalendarId::try_from(cal_id).expect("calendar id");
-    let events = service.events(calendar_id).await.expect("events via trait");
-    assert!(
-        !events.is_empty(),
-        "CalendarService.events returns event ids"
     );
 }

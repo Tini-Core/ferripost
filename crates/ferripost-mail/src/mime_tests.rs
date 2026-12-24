@@ -118,17 +118,6 @@ fn preserves_signed_part_raw_span() {
 }
 
 #[test]
-fn mime_parser_trait_impl() {
-    use crate::MimeParser;
-    let raw = b"From: a@b.c\r\nSubject: Hi\r\n\r\nBody text";
-    let parser = RichMimeParser::new();
-    let parsed = parser.parse(raw).expect("parse");
-    assert_eq!(parsed.subject, "Hi");
-    assert_eq!(parsed.from.as_str(), "a@b.c");
-    assert_eq!(parsed.plain_text, "Body text");
-}
-
-#[test]
 fn html_to_text_bounds_deep_dom_nesting_without_stack_overflow() {
     let mut deep = String::new();
     deep.push_str("<p>top</p>");

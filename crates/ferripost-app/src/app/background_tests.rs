@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ferripost_core::{AppError, AppEvent, EventBus, MessageId, SecurityService};
+use ferripost_core::{AppError, AppEvent, EventBus, MessageId};
 use ferripost_db::DbHandle;
 use ferripost_db::vault::{MemoryVault, SecretVault};
 use ferripost_macos::file_picker::StubFilePicker;

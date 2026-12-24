@@ -340,24 +340,6 @@ fn apply_patch(
     Ok(())
 }
 
-/// Create a new VEVENT resource. Returns (ics, uid).
-pub fn create_event_ics(
-    summary: &str,
-    time: &EventTimePatch,
-    uid: &str,
-    now_ms: i64,
-) -> Result<String, EditError> {
-    create_patched_event(
-        &EventPatch {
-            summary: Some(summary.to_owned()),
-            time: Some(time.clone()),
-            ..Default::default()
-        },
-        uid,
-        now_ms,
-    )
-}
-
 /// The finished calendar, with a definition of each zone it uses.
 fn with_zones(mut root: Component) -> String {
     super::vtimezone::define_zones(&mut root);

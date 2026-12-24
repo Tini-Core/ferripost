@@ -27,9 +27,6 @@ type RailIndexHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 /// A rail callback passing a task id.
 type RailTaskHandler = Rc<dyn Fn(i64, &mut Window, &mut App)>;
 
-/// The rail is 290px wide, like the renderer's `--rail` column.
-pub const RAIL_WIDTH: f32 = 290.;
-
 /// How many drafts the rail shows before "+ n more".
 pub const RAIL_DRAFT_LIMIT: usize = 5;
 

@@ -243,10 +243,6 @@ impl EncryptionToggle {
         self.focus.clone()
     }
 
-    pub fn is_locked_on(&self) -> bool {
-        self.required
-    }
-
     /// The composer's encryption choice (`None` = automatic).
     pub fn encrypt(&self) -> Option<bool> {
         self.encrypt
@@ -730,7 +726,6 @@ mod tests {
                 assert!(toggle.blocks_send());
                 toggle.set_plan(Some(plan()), cx);
                 assert!(!toggle.blocks_send());
-                assert!(toggle.is_locked_on());
                 assert_eq!(toggle.planned_security(), PlannedSecurity::OpenPgpPq);
                 // Locked ON: switching off is refused.
                 assert!(toggle.set_encrypt(Some(false), cx).is_err());

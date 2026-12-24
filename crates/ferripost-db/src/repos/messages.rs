@@ -68,38 +68,6 @@ pub struct BodyInput {
     pub has_visible_attachments: bool,
 }
 
-/// A row of the `messages` table (subset used by the repos).
-#[derive(Debug, Clone, PartialEq)]
-pub struct MessageRecord {
-    pub id: i64,
-    pub account_id: i64,
-    pub folder_id: i64,
-    pub uid: i64,
-    pub gm_msgid: Option<String>,
-    pub gm_thrid: Option<String>,
-    pub message_id: Option<String>,
-    pub thread_key: String,
-    pub subject: Option<String>,
-    pub from_addr: Option<String>,
-    pub from_name: Option<String>,
-    pub date: Option<i64>,
-    pub internal_date: Option<i64>,
-    pub seen: bool,
-    pub flagged: bool,
-    pub answered: bool,
-    pub has_attachments: bool,
-    pub body_state: String,
-    pub snippet: Option<String>,
-}
-
-/// A row of `message_bodies` joined with its message.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MessageBodyRecord {
-    pub message_id: i64,
-    pub text_plain: Option<String>,
-    pub html_raw: Option<String>,
-}
-
 /// Outcome of [`upsert_envelope`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnvelopeOutcome {
@@ -586,16 +554,6 @@ pub fn upsert_envelope(
         message_id,
         thread_key: env.thread_key.clone(),
     })
-}
-
-/// Body phase: store text/HTML, replace attachment metadata, mark
-/// `body_state = 'full'`, and refresh FTS5 + embedding state. Runs in the
-/// caller's transaction when supplied via [`store_body_in_tx`].
-pub fn store_body(db: &Connection, message_id: i64, body: &BodyInput) -> Result<()> {
-    let tx = db.unchecked_transaction()?;
-    store_body_in_tx(&tx, message_id, body)?;
-    tx.commit()?;
-    Ok(())
 }
 
 /// [`store_body`] inside an existing transaction.

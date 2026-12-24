@@ -2,7 +2,7 @@
 //! Everything uses `NaiveDate` calendar arithmetic, never 24-h milliseconds —
 //! so days stay correct across DST changes (23/25 h). The week starts Monday.
 
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, Weekday};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
 
 /// Minutes in a day.
 pub const DAY_MIN: i64 = 1440;
@@ -139,16 +139,6 @@ pub fn next_full_hour(now: NaiveDateTime) -> NaiveDateTime {
     base + Duration::hours(now.hour() as i64 + 1)
 }
 
-/// Weekday abbreviation index (0 = Monday) of a date.
-pub fn weekday_index(d: NaiveDate) -> usize {
-    d.weekday().num_days_from_monday() as usize
-}
-
-/// The `Weekday` of a date.
-pub fn weekday_of_date(d: NaiveDate) -> Weekday {
-    d.weekday()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,8 +173,8 @@ mod tests {
     fn month_grid_covers_full_weeks() {
         let grid = month_grid(d(2026, 7, 15));
         assert!((4..=6).contains(&grid.len()));
-        assert_eq!(grid[0][0].weekday(), Weekday::Mon);
-        assert_eq!(grid[0][6].weekday(), Weekday::Sun);
+        assert_eq!(grid[0][0].weekday(), chrono::Weekday::Mon);
+        assert_eq!(grid[0][6].weekday(), chrono::Weekday::Sun);
         // July 2026: 1st is a Wednesday, 31st a Friday → 5 rows
         assert_eq!(grid.len(), 5);
         assert!(grid.iter().flatten().any(|&day| day == d(2026, 7, 1)));

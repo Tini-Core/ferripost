@@ -16,7 +16,7 @@ mod vtimezone;
 
 pub use edit::{
     DeleteResult, EditError, EditScope, EventPatch, EventTimePatch, PatchAttendee, PatchOrganizer,
-    UpdateArgs, UpdateResult, create_event_ics, delete_from_ics, https_address, update_ics,
+    UpdateArgs, UpdateResult, delete_from_ics, https_address, update_ics,
 };
 pub use ics::{
     CalendarAlarm, CalendarAttendee, Component, EventTimes, IcsError, ObjectFields, PRODID,

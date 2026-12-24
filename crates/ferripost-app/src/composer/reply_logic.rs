@@ -142,52 +142,6 @@ fn strip_reply_prefix(subject: &str) -> String {
     RE_PREFIX.replace(subject, "").into_owned()
 }
 
-/// Removes recipients the user struck from the reply row (M97).
-/// Case-insensitive on the address; the remaining order is untouched.
-pub fn drop_recipients(addresses: &[String], dropped: &[String]) -> Vec<String> {
-    let keys: HashSet<String> = dropped
-        .iter()
-        .map(|a| normalized(a))
-        .filter(|a| !a.is_empty())
-        .collect();
-    if keys.is_empty() {
-        return addresses.to_vec();
-    }
-    addresses
-        .iter()
-        .filter(|address| !keys.contains(&normalized(address)))
-        .cloned()
-        .collect()
-}
-
-/// Merges extra recipients (M90: the + button in the reply row) into the
-/// computed reply set. Each address ends up in exactly one field — to beats
-/// cc beats bcc — and blank entries are dropped.
-pub fn merge_recipient_fields(
-    to: &[String],
-    cc: &[String],
-    bcc: &[String],
-) -> (Vec<String>, Vec<String>, Vec<String>) {
-    let mut seen = HashSet::new();
-    let mut take_unique = |list: &[String]| -> Vec<String> {
-        list.iter()
-            .filter(|address| {
-                let key = normalized(address);
-                if key.is_empty() || seen.contains(&key) {
-                    return false;
-                }
-                seen.insert(key);
-                true
-            })
-            .map(|address| address.trim().to_owned())
-            .collect()
-    };
-    let to = take_unique(to);
-    let cc = take_unique(cc);
-    let bcc = take_unique(bcc);
-    (to, cc, bcc)
-}
-
 /// The message data the forward builders need.
 #[derive(Clone, Debug, Default)]
 pub struct ForwardMessage {
@@ -464,27 +418,6 @@ mod tests {
         let reply =
             compute_reply_recipients(&messages, &own(), ReplyScope::Sender).expect("recipients");
         assert_eq!(reply.subject, "Re: Re: Plan");
-    }
-
-    #[test]
-    fn drop_and_merge_recipients() {
-        let addresses = vec![
-            "lena@ferripost.example".to_owned(),
-            "jonas@ferripost.example".to_owned(),
-        ];
-        assert_eq!(
-            drop_recipients(&addresses, &["LENA@ferripost.example".to_owned()]),
-            ["jonas@ferripost.example"]
-        );
-        assert_eq!(drop_recipients(&addresses, &[]), addresses);
-        let (to, cc, bcc) = merge_recipient_fields(
-            &["a@x.example".to_owned(), "  ".to_owned()],
-            &["a@x.example".to_owned(), "b@x.example".to_owned()],
-            &["b@x.example".to_owned(), "c@x.example".to_owned()],
-        );
-        assert_eq!(to, ["a@x.example"]);
-        assert_eq!(cc, ["b@x.example"]);
-        assert_eq!(bcc, ["c@x.example"]);
     }
 
     #[test]

@@ -1,15 +1,7 @@
-//! The composition root's service layer: [`LiveAppServices`] implements
-//! `ferripost_core::AppServices` backed by the real crates — one shared
-//! `Arc<DbHandle>` (SQLCipher, all migrations), the `Arc<EventBus>`, the
-//! `SecretVault` (Keychain on disk, `MemoryVault` in tests), the hardened
-//! `AppLockManager`, the `HybridSearchEngine` and the mail/Dav/AI domain
-//! engines. The shell shares the same handle for local view queries.
-//!
-//! The DB-backed `MailService`/`CalendarService`/`AiService`/
-//! `AccountsService`/`SystemService` implementations run their short WAL
-//! reads inside the returned future, the same pattern
-//! `ferripost_dav::DbCalendarService` uses; the heavy hybrid search moves its
-//! work off the polling thread inside `ferripost_search` itself.
+//! What the running app shares between its window and its background work:
+//! one database handle (SQLCipher, all migrations), the event bus, the vault
+//! (Keychain on disk, `MemoryVault` in tests), the app lock, the search engine
+//! and the mail, calendar and AI engines.
 
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -22,17 +14,13 @@ use ferripost_ai::apple_fm::AppleFmSidecar;
 use ferripost_ai::providers::registry::ProfileRegistry;
 use ferripost_ai::queue::AiQueue;
 use ferripost_core::{
-    AccountId, AccountsService, AiService, AppError, AppEvent, AppServices, CalendarService,
-    ErrorLog, ErrorRecordInput, EventBus, FolderId, Language, MailService, MessageId,
-    SearchService, SecurityService, ServiceFuture, SettingsKey, SettingsValue, SharedErrorLog,
-    SystemService,
+    AppError, ErrorLog, ErrorRecordInput, EventBus, Language, SettingsValue, SharedErrorLog,
 };
 use ferripost_db::repos;
 use ferripost_db::{DbHandle, vault::SecretVault};
 use ferripost_macos::file_picker::{FilePicker, MacOsFilePicker};
 use ferripost_macos::notifications::{MacOsNotificationSink, NativeNotification, NotificationSink};
 use ferripost_mail::loopback_tls::SqlitePinStore;
-use ferripost_mail::{JwzThreadingEngine, RichMimeParser};
 use ferripost_search::{HybridSearchEngine, QueryEmbedder};
 use ferripost_security::AppLockManager;
 use ferripost_security::pgp::keystore::SqlitePgpKeyStore;
@@ -41,69 +29,6 @@ use zeroize::Zeroizing;
 
 fn unavailable<T>(result: Result<T, ferripost_db::DbError>) -> Result<T, AppError> {
     result.map_err(|_| AppError::Unavailable)
-}
-
-/// `MailService` over the shared handle: the message IDs of one folder,
-/// newest first (the renderer's `[...messages].reverse()` reading order).
-struct DbMailService {
-    db: Arc<DbHandle>,
-}
-
-impl MailService for DbMailService {
-    fn messages(&self, folder: FolderId) -> ServiceFuture<'_, Vec<MessageId>> {
-        let db = Arc::clone(&self.db);
-        Box::pin(async move {
-            let ids = unavailable(db.read(|conn| {
-                let mut stmt = conn.prepare(
-                    "SELECT id FROM messages WHERE folder_id = ?1 ORDER BY date DESC, id DESC",
-                )?;
-                let rows = stmt.query_map([folder.0.get()], |row| row.get::<_, i64>(0))?;
-                Ok(rows.collect::<Result<Vec<_>, _>>()?)
-            }))?;
-            ids.into_iter()
-                .map(MessageId::try_from)
-                .collect::<Result<Vec<_>, _>>()
-        })
-    }
-}
-
-/// `AiService` over the shared handle: the deterministic extractive summary
-/// from `ferripost_ai::triage` — no model dispatch, so it works fully local.
-struct DbAiService {
-    db: Arc<DbHandle>,
-}
-
-impl AiService for DbAiService {
-    fn summarize(&self, message: MessageId) -> ServiceFuture<'_, String> {
-        let db = Arc::clone(&self.db);
-        Box::pin(async move {
-            let input = db
-                .read_err(|conn| ferripost_ai::triage::load_input(conn, message.0.get()))?
-                .ok_or(AppError::InvalidInput)?;
-            Ok(ferripost_ai::triage::extractive_summary(
-                input.subject.as_deref(),
-                Some(&input.body),
-            ))
-        })
-    }
-}
-
-/// `AccountsService` over the shared handle, via the typed accounts repo.
-struct DbAccountsService {
-    db: Arc<DbHandle>,
-}
-
-impl AccountsService for DbAccountsService {
-    fn accounts(&self) -> ServiceFuture<'_, Vec<AccountId>> {
-        let db = Arc::clone(&self.db);
-        Box::pin(async move {
-            let records = unavailable(db.read(repos::list_accounts))?;
-            records
-                .into_iter()
-                .map(|record| AccountId::try_from(record.id))
-                .collect::<Result<Vec<_>, _>>()
-        })
-    }
 }
 
 /// The stored string of a typed setting — the exact inverse of
@@ -145,49 +70,8 @@ fn bool_str(on: bool) -> &'static str {
     if on { "1" } else { "0" }
 }
 
-/// `SystemService` over the shared handle and the settings repo. Every write
-/// passes the renderer allowlist (`check_set`) first and publishes
-/// `AppEvent::SettingsChanged` after the commit so cached views invalidate.
-struct DbSystemService {
-    db: Arc<DbHandle>,
-    events: Arc<EventBus>,
-}
-
-impl SystemService for DbSystemService {
-    fn setting(&self, key: SettingsKey) -> ServiceFuture<'_, Option<SettingsValue>> {
-        let db = Arc::clone(&self.db);
-        Box::pin(async move {
-            let raw = unavailable(db.read(|conn| repos::get_setting(conn, key.as_str())))?;
-            Ok(raw.and_then(|raw| SettingsValue::parse(key, &raw)))
-        })
-    }
-
-    fn set(&self, value: SettingsValue) -> ServiceFuture<'_, ()> {
-        let db = Arc::clone(&self.db);
-        let events = Arc::clone(&self.events);
-        Box::pin(async move {
-            let key = value.key();
-            let Some(stored) = stored_str(value) else {
-                // Language(None): reset to the system default by removing the key.
-                unavailable(db.write(|tx| {
-                    Ok(tx.execute("DELETE FROM settings WHERE key = ?1", [key.as_str()])?)
-                }))?;
-                events.publish(AppEvent::SettingsChanged(key));
-                return Ok(());
-            };
-            ferripost_core::check_set(key.as_str(), stored)?;
-            unavailable(db.write(|tx| repos::set_setting(tx, key.as_str(), stored)))?;
-            events.publish(AppEvent::SettingsChanged(key));
-            Ok(())
-        })
-    }
-}
-
-/// The live, real-crate backing of `ferripost_core::AppServices`.
-///
 /// Constructed once at the composition root ([`crate::app::runtime`]) and
-/// shared with the views as `Arc<dyn AppServices>`; the concrete engines
-/// stay reachable through the accessors for the shell's direct wiring.
+/// shared with the views.
 pub struct LiveAppServices {
     pub(super) oauth: super::oauth::Clients,
     pub(crate) outbox: ferripost_mail::outbox::EventDrivenOutboxWorker,
@@ -206,13 +90,6 @@ pub struct LiveAppServices {
     pub(crate) pace: Pace,
     pub(crate) index_pace: Pace,
     pub(crate) error_log: SharedErrorLog,
-    mime: RichMimeParser,
-    threading: JwzThreadingEngine,
-    mail: DbMailService,
-    calendar: ferripost_dav::DbCalendarService,
-    ai: DbAiService,
-    accounts: DbAccountsService,
-    system: DbSystemService,
     /// Providers and keys; views and background work share one instance, so a
     /// privacy switch applies to both at once.
     ai_registry: Arc<ProfileRegistry>,
@@ -290,20 +167,6 @@ impl LiveAppServices {
             oauth: super::oauth::Clients::new(&vault),
             outbox: ferripost_mail::outbox::EventDrivenOutboxWorker::new(),
             calendar_sync: super::caldav::CalendarSync::default(),
-            mail: DbMailService {
-                db: Arc::clone(&db),
-            },
-            calendar: ferripost_dav::DbCalendarService::new(Arc::clone(&db)),
-            ai: DbAiService {
-                db: Arc::clone(&db),
-            },
-            accounts: DbAccountsService {
-                db: Arc::clone(&db),
-            },
-            system: DbSystemService {
-                db: Arc::clone(&db),
-                events: Arc::clone(&events),
-            },
             pin_store,
             pgp_key_store,
             cert_store,
@@ -322,8 +185,6 @@ impl LiveAppServices {
             events,
             vault,
             lock,
-            mime: RichMimeParser::new(),
-            threading: JwzThreadingEngine::new(),
             notification_sink,
             file_picker,
             mail_sessions: super::intake::MailSessions::default(),
@@ -386,7 +247,7 @@ impl LiveAppServices {
         &self.vault
     }
 
-    /// The hardened app-lock manager (also the `SecurityService`).
+    /// The hardened app-lock manager.
     pub fn lock_manager(&self) -> &Arc<AppLockManager> {
         &self.lock
     }
@@ -409,16 +270,6 @@ impl LiveAppServices {
     /// The hybrid (FTS + vector + fuzzy sender) search engine.
     pub fn search_engine(&self) -> &Arc<HybridSearchEngine> {
         &self.search
-    }
-
-    /// The unified MIME parser (`ferripost_mail`).
-    pub fn mime_parser(&self) -> &RichMimeParser {
-        &self.mime
-    }
-
-    /// The JWZ threading engine (`ferripost_mail`).
-    pub fn threading_engine(&self) -> &JwzThreadingEngine {
-        &self.threading
     }
 
     /// The native notification sink (macOS `UNUserNotificationCenter` in
@@ -532,36 +383,6 @@ impl LiveAppServices {
             }));
         }
         Ok(summaries)
-    }
-}
-
-impl AppServices for LiveAppServices {
-    fn mail(&self) -> &dyn MailService {
-        &self.mail
-    }
-
-    fn calendar(&self) -> &dyn CalendarService {
-        &self.calendar
-    }
-
-    fn ai(&self) -> &dyn AiService {
-        &self.ai
-    }
-
-    fn security(&self) -> &dyn SecurityService {
-        &*self.lock
-    }
-
-    fn search(&self) -> &dyn SearchService {
-        &*self.search
-    }
-
-    fn accounts(&self) -> &dyn AccountsService {
-        &self.accounts
-    }
-
-    fn system(&self) -> &dyn SystemService {
-        &self.system
     }
 }
 

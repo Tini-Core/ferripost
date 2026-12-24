@@ -9,11 +9,7 @@
 //! file paths.
 
 mod error_log;
-mod histogram;
-mod metrics;
 mod scrub;
 
 pub use error_log::*;
-pub use histogram::*;
-pub use metrics::*;
 pub use scrub::*;

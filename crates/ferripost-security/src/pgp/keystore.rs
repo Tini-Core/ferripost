@@ -293,15 +293,6 @@ pub fn key_addresses(key: &SignedPublicKey) -> Vec<String> {
         .collect()
 }
 
-/// The user ID strings of a public key.
-pub fn user_id_strings(key: &SignedPublicKey) -> Vec<String> {
-    key.details
-        .users
-        .iter()
-        .filter_map(|user| user.id.as_str().map(str::to_owned))
-        .collect()
-}
-
 /// The user ID strings of a secret key.
 pub fn secret_user_id_strings(key: &SignedSecretKey) -> Vec<String> {
     key.details

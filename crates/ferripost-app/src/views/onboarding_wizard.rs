@@ -434,9 +434,6 @@ impl OnboardingWizard {
     pub fn paused(&self) -> bool {
         self.paused
     }
-    pub fn train_rows(&self) -> &[TrainRow] {
-        &self.train
-    }
     pub fn key_error(&self) -> Option<&str> {
         self.key_error.as_deref()
     }
@@ -534,12 +531,6 @@ impl OnboardingWizard {
     /// The OpenRouter key exists already.
     pub fn set_openrouter_key_saved(&mut self, saved: bool, cx: &mut Context<Self>) {
         self.openrouter_key = saved;
-        cx.notify();
-    }
-
-    pub fn set_key_input(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.key_input = Zeroizing::new(key.to_owned());
-        self.key_error = None;
         cx.notify();
     }
 

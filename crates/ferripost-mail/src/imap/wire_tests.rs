@@ -13,9 +13,10 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use super::{ImapAuth, ImapTlsMode, LoopbackPinning, WireImapConfig, WireImapSession};
-use crate::ImapSyncEngine;
 use crate::imap::wire_parse::testkit::{extract_parens, in_ranges, parse_set, split_tokens};
-use crate::imap::{ImapSession, ImapSyncBatch, ImapSyncEngineHandle, PriorityScheduler};
+use crate::imap::{
+    ImapSession, ImapSyncBatch, ImapSyncEngineHandle, PriorityScheduler, SyncPriority,
+};
 use crate::loopback_tls::MemoryPinStore;
 
 const USER: &str = "user@example.com";
@@ -736,7 +737,11 @@ async fn end_to_end_sync_ingests_into_db() {
         Arc::clone(&db),
     );
     ok(engine
-        .sync(FolderId::try_from(folder_id).expect("fid"))
+        .sync_with_priority(
+            FolderId::try_from(folder_id).expect("fid"),
+            SyncPriority::Normal,
+            &CancellationToken::new(),
+        )
         .await);
 
     let (count, uidnext, subject, from_addr) = db

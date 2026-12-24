@@ -1,6 +1,6 @@
 //! Thread detail view, mailbox counts and thread-level helpers
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 use crate::Result;
 use crate::repos::messages::Recipient;
@@ -252,21 +252,4 @@ pub fn override_thread_category(
         crate::repos::settings_ai::set_user_override_category(db, id, category)?;
     }
     Ok(())
-}
-
-/// Find a message id by `(account_id, message_id header)` for thread-key
-/// lookup on ingest (uses index `idx_msg_account_msgid`).
-pub fn find_message_by_header_id(
-    db: &Connection,
-    account_id: i64,
-    message_id: &str,
-) -> Result<Option<i64>> {
-    let row = db
-        .query_row(
-            "SELECT id FROM messages WHERE account_id = ?1 AND message_id = ?2 LIMIT 1",
-            params![account_id, message_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(row)
 }

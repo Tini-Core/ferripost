@@ -16,6 +16,6 @@ pub(crate) use palette::PaletteAction;
 pub use palette::{PaletteEntry, PaletteSection, PaperPalette, SearchHit};
 pub use palette_router::{
     MailboxKind, PaletteCommand, PaletteQueryRoute, PaletteSelection, reconcile_palette_selection,
-    route_palette_query, searchable, visible_mailbox_for_search_hit,
+    route_palette_query, searchable,
 };
 pub use sheet_empty::sheet_empty;

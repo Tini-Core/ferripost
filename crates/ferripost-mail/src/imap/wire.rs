@@ -30,15 +30,15 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferripost_core::{AccountId, AppError, ServiceFuture};
-use tokio::sync::{Mutex, OnceCell};
+use ferripost_core::{AppError, ServiceFuture};
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use super::wire_parse;
 use super::{
-    BodyStructurePart, ImapEnvelope, ImapFlagUpdate, ImapFolderInfo, ImapSession,
-    ImapSessionFactory, ImapSyncBatch, MailboxStatus, VanishedRange,
+    BodyStructurePart, ImapEnvelope, ImapFlagUpdate, ImapFolderInfo, ImapSession, ImapSyncBatch,
+    MailboxStatus, VanishedRange,
 };
 use crate::loopback_tls::PinStore;
 
@@ -246,42 +246,17 @@ type ConnFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, AppError>> + Send
 /// Mandatory-TLS wire IMAP session. The connection is established lazily on
 /// first use; I/O failures drop the stream so the next call reconnects.
 pub struct WireImapSession {
-    config: OnceCell<WireImapConfig>,
-    /// Used only when `config` is empty (lazy construction via
-    /// [`wire_session_factory`]); resolution errors surface from every
-    /// operation until one succeeds.
-    resolve: Arc<dyn Fn() -> Result<WireImapConfig, AppError> + Send + Sync>,
+    config: WireImapConfig,
     state: Mutex<ConnState>,
 }
 
 impl WireImapSession {
     /// Create a session from a ready configuration.
     pub fn new(config: WireImapConfig) -> Self {
-        let cell = OnceCell::new();
-        // The cell is fresh, so set cannot fail.
-        let _ = cell.set(config);
         Self {
-            config: cell,
-            resolve: Arc::new(|| Err(AppError::InvalidInput)),
+            config,
             state: Mutex::new(ConnState::default()),
         }
-    }
-
-    /// Create a session that resolves its configuration on first use.
-    pub fn lazy(resolve: Arc<dyn Fn() -> Result<WireImapConfig, AppError> + Send + Sync>) -> Self {
-        Self {
-            config: OnceCell::new(),
-            resolve,
-            state: Mutex::new(ConnState::default()),
-        }
-    }
-
-    async fn config(&self) -> Result<&WireImapConfig, AppError> {
-        if let Some(config) = self.config.get() {
-            return Ok(config);
-        }
-        let resolved = (self.resolve)()?;
-        Ok(self.config.get_or_init(|| async move { resolved }).await)
     }
 
     /// Run `op` with the secured stream and the selected-mailbox slot,
@@ -301,8 +276,7 @@ impl WireImapSession {
             guard = self.state.lock() => guard,
         };
         if state.stream.is_none() {
-            let config = self.config().await?;
-            state.stream = Some(connect_secured(config, cancel).await?);
+            state.stream = Some(connect_secured(&self.config, cancel).await?);
             state.selected = None;
         }
         let ConnState { stream, selected } = &mut *state;
@@ -855,18 +829,6 @@ impl ImapSession for WireImapSession {
             Ok(status.uidvalidity)
         })
     }
-}
-
-/// Build an [`ImapSessionFactory`] that resolves each account's wire config on
-/// first use. Resolution failures surface cleanly from every operation until
-/// a config becomes available.
-pub fn wire_session_factory(
-    resolve_config: Arc<dyn Fn(AccountId) -> Result<WireImapConfig, AppError> + Send + Sync>,
-) -> ImapSessionFactory {
-    Arc::new(move |account: AccountId| {
-        let resolve = resolve_config.clone();
-        Arc::new(WireImapSession::lazy(Arc::new(move || resolve(account)))) as Arc<dyn ImapSession>
-    })
 }
 
 #[cfg(test)]

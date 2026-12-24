@@ -104,10 +104,6 @@ impl FerrisNoteStore {
         self.pending_focus = true;
     }
 
-    pub fn clear_focus_request(&mut self) {
-        self.pending_focus = false;
-    }
-
     /// Takes a pending ⌘J focus request (the mounting bar focuses itself).
     pub fn take_pending_focus(&mut self) -> bool {
         std::mem::take(&mut self.pending_focus)
@@ -251,10 +247,6 @@ impl FerrisBar {
         self.activity != Activity::Idle
     }
 
-    pub fn is_written(&self) -> bool {
-        self.written
-    }
-
     /// Forgets what Ferris wrote, for a new or another mail.
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.original = None;
@@ -336,12 +328,6 @@ impl FerrisBar {
     /// A note Ferris has not acted on yet (warn before sending).
     pub fn is_note_unused(&self, cx: &App) -> bool {
         self.store.read(cx).is_unused(&self.slot)
-    }
-
-    /// Clears the slot's note (sent or discarded).
-    pub fn clear_note(&mut self, cx: &mut Context<Self>) {
-        self.store.update(cx, |store, _| store.clear(&self.slot));
-        cx.notify();
     }
 
     /// Enter and ⌘↵ ask Ferris — nothing in this bar sends the email.
@@ -863,7 +849,6 @@ mod tests {
                 bar.finish(true, cx);
                 bar.undo(cx);
                 assert_eq!(mail(bar, cx), "mein Text");
-                assert!(!bar.is_written());
             });
         }
     }

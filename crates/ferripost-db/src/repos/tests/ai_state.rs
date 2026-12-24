@@ -131,7 +131,11 @@ fn ai_job_queue_lifecycle() {
         &make_envelope(1, "thread-a", "Hello", now()),
     );
 
-    enqueue_ai_job(&db, mid, AiJobKind::Triage).expect("enqueue");
+    db.execute(
+        "INSERT INTO ai_jobs (message_id, kind, status) VALUES (?1, 'triage', 'pending')",
+        [mid],
+    )
+    .expect("enqueue");
 
     let job = claim_next_ai_job(&db, now()).expect("claim").expect("job");
     assert_eq!(job.message_id, mid);
@@ -159,53 +163,8 @@ fn ai_job_queue_lifecycle() {
         .expect("job after backoff");
     assert_eq!(job.attempts, 1);
 
-    // A finished job stays, so discovery does not add it again.
     finish_ai_job(&db, job.id, AiJobResult::Done(None)).expect("complete");
-    assert_eq!(
-        enqueue_ai_job(&db, mid, AiJobKind::Triage).expect("enqueue 2"),
-        job.id
-    );
     assert!(claim_next_ai_job(&db, i64::MAX).expect("claim").is_none());
-}
-
-#[test]
-fn ai_job_enqueue_duplicate_returns_existing_id() {
-    let db = open_in_memory().expect("open db");
-    let acc = make_account(&db, "alice@example.com", "Personal");
-    let folder = make_folder(&db, acc, "INBOX", Some("\\Inbox"));
-
-    let mid1 = insert_envelope(
-        &db,
-        acc,
-        folder,
-        &make_envelope(1, "thread-a", "One", now()),
-    );
-    let mid2 = insert_envelope(
-        &db,
-        acc,
-        folder,
-        &make_envelope(2, "thread-b", "Two", now()),
-    );
-
-    let id1 = enqueue_ai_job(&db, mid1, AiJobKind::Triage).expect("enqueue 1");
-    // An unrelated insert in between (would corrupt last_insert_rowid).
-    let id2 = enqueue_ai_job(&db, mid2, AiJobKind::Draft).expect("enqueue 2");
-    assert_ne!(id1, id2);
-
-    // Duplicate enqueue must return the EXISTING job's id — not the id of
-    // the unrelated insert that happened in between.
-    let dup = enqueue_ai_job(&db, mid1, AiJobKind::Triage).expect("enqueue dup");
-    assert_eq!(dup, id1, "duplicate must return the existing row id");
-
-    // And only one job row exists for (mid1, triage).
-    let count: i64 = db
-        .query_row(
-            "SELECT count(*) FROM ai_jobs WHERE message_id = ?1 AND kind = 'triage'",
-            params![mid1],
-            |r| r.get(0),
-        )
-        .expect("job count");
-    assert_eq!(count, 1);
 }
 
 #[test]

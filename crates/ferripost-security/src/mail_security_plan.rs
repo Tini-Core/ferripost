@@ -3,7 +3,7 @@
 use std::time::SystemTime;
 
 use ::pgp::composed::{SignedPublicKey, SignedSecretKey};
-use ferripost_core::{AccountId, AppError, EmailAddress, ORG_CONFIG, OrgPolicy};
+use ferripost_core::{AccountId, AppError, EmailAddress, OrgPolicy};
 use zeroize::Zeroizing;
 
 use crate::pgp::keystore::{self, PgpKeyStore};
@@ -124,9 +124,6 @@ pub struct OutgoingSecuritySummary {
     pub bcc_present: bool,
 }
 
-/// Backwards-compatible name for the policy decision projection.
-pub type OutgoingSecurityPlan = OutgoingSecuritySummary;
-
 /// Sender key material, resolved once per plan.
 pub(crate) type PgpSender = (SignedSecretKey, Zeroizing<String>);
 pub(crate) type SmimeSender = (Vec<u8>, Vec<Vec<u8>>, PrivateKey);
@@ -145,37 +142,6 @@ pub(crate) struct ResolvedOutgoingPlan {
     pub smime_keys: Vec<Option<Vec<u8>>>,
     /// Precomputed Autocrypt header value for the PGP encrypt path.
     pub autocrypt: Option<String>,
-}
-
-/// Plans with the process-wide organization configuration.
-pub fn plan_outgoing_security(
-    pgp_store: &dyn PgpKeyStore,
-    vault: &dyn SecretVault,
-    cert_store: &dyn CertStore,
-    input: &PlanInput,
-    now: SystemTime,
-) -> Result<OutgoingSecurityPlan, AppError> {
-    plan_outgoing_security_with_policy(
-        pgp_store,
-        vault,
-        cert_store,
-        input,
-        &ORG_CONFIG.encryption,
-        now,
-    )
-}
-
-/// Injectable-policy variant used by deterministic tests and embedded clients.
-pub fn plan_outgoing_security_with_policy(
-    pgp_store: &dyn PgpKeyStore,
-    vault: &dyn SecretVault,
-    cert_store: &dyn CertStore,
-    input: &PlanInput,
-    policy: &OrgPolicy,
-    now: SystemTime,
-) -> Result<OutgoingSecurityPlan, AppError> {
-    let purpose = PlanPurpose::Send;
-    Ok(resolve_outgoing_plan(pgp_store, vault, cert_store, input, policy, now, purpose)?.summary)
 }
 
 /// What a resolved plan is for.

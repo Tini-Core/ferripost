@@ -269,11 +269,6 @@ pub fn domain_skeleton(domain: &str) -> String {
         .replace("vv", "w")
 }
 
-/// Does the text contain homoglyphs that become Latin in the skeleton?
-pub fn has_confusable_chars(text: &str) -> bool {
-    text.chars().any(|c| confusable_to_latin(c).is_some())
-}
-
 /// Invisible characters that can hide text from spam filters and readers:
 /// zero-width spaces, word joiners, soft hyphens, combining grapheme joiner,
 /// invisible operators, Hangul fillers, braille blank, and a mid-text BOM.
@@ -388,8 +383,6 @@ mod tests {
         assert_eq!(domain_skeleton("g00gle.com"), "google.com");
         assert_eq!(domain_skeleton("rnicrosoft.com"), "microsoft.com");
         assert_eq!(domain_skeleton("vvells.com"), "wells.com");
-        assert!(has_confusable_chars("P\u{0430}ypal"));
-        assert!(!has_confusable_chars("Paypal"));
     }
 
     #[test]

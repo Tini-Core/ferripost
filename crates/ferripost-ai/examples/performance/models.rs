@@ -268,7 +268,7 @@ impl Bench {
             return Ok(());
         };
         let request = LlmRequest::single(&task.model, "Answer briefly.", "Hello");
-        let client = self.registry.chat_client(&task.profile.id, &task.model)?;
+        let client = self.registry.chat_client(&task.profile.id)?;
         let context = DispatchContext::plain(TargetLocality::Local);
         match client
             .complete_request(&request, context, &self.cancel)

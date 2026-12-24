@@ -21,11 +21,7 @@ use super::ComposerEnv;
 use super::ferris_bar::{FerrisVariant, reply_note_slot};
 use super::mail_core::{self, Actions, Composer, ComposerEvent, Envelope, MailCore};
 use super::recipient_input::RecipientInput;
-use super::reply_logic::{
-    ForwardMessage, ReplyMessage, ReplyRecipients, ReplyScope, compute_reply_recipients,
-    forward_body, forward_subject,
-};
-use super::rich_document::RichDocument;
+use super::reply_logic::{ReplyMessage, ReplyRecipients, ReplyScope, compute_reply_recipients};
 use super::send_state::RestoredDraft;
 
 /// The card's mode.
@@ -207,10 +203,6 @@ impl ReplyComposerCard {
         .to_vec()
     }
 
-    pub fn bcc_input(&self) -> Entity<RecipientInput> {
-        self.bcc.clone()
-    }
-
     /// Whether the `+` extras drawer (Cc/Bcc) is open.
     pub fn show_extras(&self) -> bool {
         self.show_extras
@@ -309,18 +301,6 @@ impl ReplyComposerCard {
             .as_ref()
             .map(|r| r.subject.clone())
             .unwrap_or_default();
-        cx.notify();
-    }
-
-    /// Forward mode: prefills the folded subject and the quoted body.
-    pub fn set_forward(&mut self, message: &ForwardMessage, cx: &mut Context<Self>) {
-        self.mode = ReplyMode::Forward;
-        self.core.subject = forward_subject(message.subject.as_deref());
-        self.subject_edited = true;
-        let body = forward_body(message, self.core.env.language);
-        self.core.editor.update(cx, |editor, cx| {
-            editor.set_document(RichDocument::from_plain_text(&body), cx);
-        });
         cx.notify();
     }
 
@@ -792,37 +772,5 @@ mod tests {
                 assert!(send.html_body.contains("Hallo Lena"));
             }
         }
-    }
-
-    #[gpui::test]
-    fn forward_mode_prefills_subject_and_quote(cx: &mut TestAppContext) {
-        let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::De);
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            ReplyComposerCard::new(env, "thread-1", messages(), own(), ReplyMode::Reply, cx)
-        });
-        cx.run_until_parked();
-        view.update(cx, |card, cx| {
-            card.set_forward(
-                &ForwardMessage {
-                    subject: Some("Re: Plan".to_owned()),
-                    from_name: Some("Lena".to_owned()),
-                    from_addr: Some("lena@ferripost.example".to_owned()),
-                    to: vec![(None, "ferris@ferripost.example".to_owned())],
-                    cc: vec![],
-                    date_label: Some("5. Jan. 2026, 10:00".to_owned()),
-                    body_text: Some("Ursprünglicher Text".to_owned()),
-                    body_html: None,
-                },
-                cx,
-            );
-        });
-        cx.run_until_parked();
-        view.read_with(cx, |card, cx| {
-            assert_eq!(card.mode(), ReplyMode::Forward);
-            assert_eq!(card.subject(), "Fwd: Plan");
-            let text = card.editor().read(cx).document().to_plain_text();
-            assert!(text.contains("---------- Weitergeleitete Nachricht ----------"));
-            assert!(text.contains("Ursprünglicher Text"));
-        });
     }
 }

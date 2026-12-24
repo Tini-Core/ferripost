@@ -8,7 +8,6 @@
 use std::time::SystemTime;
 
 use der::Decode;
-use ferripost_core::{AccountId, AppError, EmailAddress, ORG_CONFIG, OrgPolicy, ServiceFuture};
 
 use crate::mime;
 use crate::pgp::{self, keystore::PgpKeyStore, process::PgpIncoming};
@@ -33,15 +32,16 @@ pub use outgoing::{build_smime_encrypted_mail, build_smime_signed_mail};
 #[path = "mail_security_plan.rs"]
 mod plan;
 pub use plan::{
-    OutgoingRecipients, OutgoingSecurityPlan, OutgoingSecuritySummary, PlanInput,
-    RecipientKeyState, RecipientSecurity, SecurityMethod, plan_outgoing_security,
-    plan_outgoing_security_with_policy, preview_outgoing_security,
+    OutgoingRecipients, OutgoingSecuritySummary, PlanInput, RecipientKeyState, RecipientSecurity,
+    SecurityMethod, preview_outgoing_security,
 };
 
 #[path = "mail_security_envelope.rs"]
 mod envelope;
+#[cfg(test)]
 pub(crate) use envelope::build_protected_wire;
 pub use envelope::{EnvelopeOptions, ProtectedWireMessage, protect_envelope_with_policy};
+#[cfg(test)]
 pub(crate) use plan::{PlanPurpose, resolve_outgoing_plan};
 
 /// Maximum nested S/MIME encryption layers opened by [`parse_secure_mail`].
@@ -374,111 +374,5 @@ fn remember_peer(
     // plain verdict struct cannot be forged into a trusted signer.
     if let (Some(from), Some(signer)) = (from_addr, verified.signer.as_ref()) {
         certstore::learn_peer_cert(incoming.cert_store, from, signer, incoming.now);
-    }
-}
-
-/// Builds the outgoing message according to a plan. Plaintext is returned only
-/// when policy and the composer explicitly permit it.
-///
-/// Recipients are resolved exactly once (inside `resolve_outgoing_plan`) and
-/// the wire bytes are built from that single resolution; any `Bcc:` header is
-/// stripped before signing or encrypting.
-pub fn protect_with_policy(
-    pgp_store: &dyn PgpKeyStore,
-    vault: &dyn SecretVault,
-    cert_store: &dyn CertStore,
-    input: &PlanInput,
-    policy: &OrgPolicy,
-    now: SystemTime,
-    mime_bytes: &[u8],
-) -> Result<Vec<u8>, AppError> {
-    let resolved = resolve_outgoing_plan(
-        pgp_store,
-        vault,
-        cert_store,
-        input,
-        policy,
-        now,
-        PlanPurpose::Send,
-    )?;
-    build_protected_wire(resolved, mime_bytes, now)
-}
-
-/// Object-safe service adapter. Cryptographic work is completed before the
-/// boxed future is created, so no secret material is captured by the future.
-pub struct MailSecurityServiceImpl<'a> {
-    pgp_store: &'a dyn PgpKeyStore,
-    vault: &'a dyn SecretVault,
-    cert_store: &'a dyn CertStore,
-}
-
-impl<'a> MailSecurityServiceImpl<'a> {
-    pub fn new(
-        pgp_store: &'a dyn PgpKeyStore,
-        vault: &'a dyn SecretVault,
-        cert_store: &'a dyn CertStore,
-    ) -> Self {
-        Self {
-            pgp_store,
-            vault,
-            cert_store,
-        }
-    }
-}
-
-impl crate::MailSecurityService for MailSecurityServiceImpl<'_> {
-    /// Backwards-compatible flattening: every recipient lands in To, so no
-    /// Bcc privacy is claimed (`bcc_present` stays false) — exactly the
-    /// historical behavior of this adapter.
-    fn protect(
-        &self,
-        account: AccountId,
-        recipients: Vec<EmailAddress>,
-        mime_bytes: Vec<u8>,
-    ) -> ServiceFuture<'_, Vec<u8>> {
-        let envelope = OutgoingRecipients {
-            to: recipients,
-            cc: Vec::new(),
-            bcc: Vec::new(),
-        };
-        let result = self
-            .protect_envelope_sync(account, &envelope, &mime_bytes)
-            .map(|message| message.raw_bytes);
-        Box::pin(async move { result })
-    }
-
-    /// Typed-envelope variant: Bcc roles are honored, `bcc_present` is
-    /// derived accurately, and the result is the immutable final wire message.
-    fn plan_and_protect_envelope(
-        &self,
-        account: AccountId,
-        recipients: &OutgoingRecipients,
-        mime_without_bcc: &[u8],
-    ) -> ServiceFuture<'_, ProtectedWireMessage> {
-        let result = self.protect_envelope_sync(account, recipients, mime_without_bcc);
-        Box::pin(async move { result })
-    }
-}
-
-impl MailSecurityServiceImpl<'_> {
-    /// Synchronous core: all cryptographic work completes before the boxed
-    /// future is created, so no secret material is captured by the future.
-    fn protect_envelope_sync(
-        &self,
-        account: AccountId,
-        recipients: &OutgoingRecipients,
-        mime_bytes: &[u8],
-    ) -> Result<ProtectedWireMessage, AppError> {
-        protect_envelope_with_policy(
-            self.pgp_store,
-            self.vault,
-            self.cert_store,
-            account,
-            recipients,
-            &EnvelopeOptions::default(),
-            &ORG_CONFIG.encryption,
-            SystemTime::now(),
-            mime_bytes,
-        )
     }
 }

@@ -10,16 +10,11 @@ use gpui::prelude::*;
 use gpui::{Div, FontWeight, div, px, rgb};
 
 use crate::calendar_ui::rrule::RecurrenceFreq;
-use crate::calendar_ui::types::{CalendarEditScope, EventForm};
 use crate::reader::ReaderEnv;
 use crate::ui_kit::Look;
 
 /// An editor callback.
 pub type EditorHandler = Rc<dyn Fn(&mut gpui::Window, &mut gpui::App)>;
-/// An editor callback passing a form.
-pub type FormHandler = Rc<dyn Fn(&EventForm, &mut gpui::Window, &mut gpui::App)>;
-/// An editor callback passing a scope choice.
-pub type ScopeHandler = Rc<dyn Fn(CalendarEditScope, &mut gpui::Window, &mut gpui::App)>;
 /// An editor callback passing an attendee email.
 pub type AttendeeHandler = Rc<dyn Fn(&str, &mut gpui::Window, &mut gpui::App)>;
 

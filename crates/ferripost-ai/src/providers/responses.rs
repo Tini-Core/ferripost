@@ -13,7 +13,6 @@
 
 use std::sync::Arc;
 
-use ferripost_core::ServiceFuture;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -22,8 +21,8 @@ use super::stream::{BoundedSseDecoder, StreamProtocol, http_error_safe};
 use super::{
     AiPolicy, AiPolicyGate, AiProfile, ApiKey, CATALOG_TIMEOUT, COMPLETION_TIMEOUT,
     DispatchContext, LlmMessage, LlmRequest, LlmResult, LlmUsage, LocalOnlyGate, ModelInfo,
-    ProfilePreset, ProtectedMailClass, ProviderError, ReasoningEffort, Role, TargetLocality,
-    ai_http_client, bearer_header, map_reqwest_error, secure_endpoint,
+    ProfilePreset, ProviderError, ReasoningEffort, Role, TargetLocality, ai_http_client,
+    bearer_header, map_reqwest_error, secure_endpoint,
 };
 use crate::budget::{BudgetEnforcer, reserve_dispatch, today_key};
 
@@ -37,7 +36,6 @@ pub struct ResponsesProvider {
     ai_policy: AiPolicyGate,
     /// P1-10: transactional budget enforcer for billable OpenRouter requests.
     budget: Option<Arc<BudgetEnforcer>>,
-    default_model: String,
     client: reqwest::Client,
     catalog_client: reqwest::Client,
 }
@@ -88,15 +86,9 @@ impl ResponsesProvider {
             local_only,
             ai_policy: AiPolicyGate::new(AiPolicy::Local),
             budget: None,
-            default_model: String::new(),
             client,
             catalog_client,
         })
-    }
-
-    pub fn with_default_model(mut self, model: &str) -> Self {
-        self.default_model = model.to_owned();
-        self
     }
 
     pub fn with_ai_policy(mut self, ai_policy: AiPolicyGate) -> Self {
@@ -426,26 +418,6 @@ impl ResponsesProvider {
             }
         }
         Ok(models)
-    }
-}
-
-impl crate::AiProvider for ResponsesProvider {
-    fn complete(&self, prompt: String) -> ServiceFuture<'_, String> {
-        Box::pin(async move {
-            if self.default_model.is_empty() {
-                return Err(ferripost_core::AppError::InvalidInput);
-            }
-            let req =
-                LlmRequest::single(&self.default_model, "You are a concise assistant.", &prompt);
-            let result = self
-                .complete_request(
-                    &req,
-                    DispatchContext::new(ProtectedMailClass::Unknown, TargetLocality::Remote),
-                    &CancellationToken::new(),
-                )
-                .await?;
-            Ok(result.text)
-        })
     }
 }
 

@@ -6,7 +6,7 @@ use crate::{
     shell::Shell,
 };
 use ferripost_core::i18n::{StringKey, fmt, t};
-use ferripost_core::{AppError, AppEvent, Language, SecurityService, UserFacingError};
+use ferripost_core::{AppError, AppEvent, Language, UserFacingError};
 use ferripost_dav::calendar::{repo, sync};
 use ferripost_dav::contacts_sync;
 use ferripost_dav::dav::{DavError, DavLocation, DavService, SignIn, find_service};

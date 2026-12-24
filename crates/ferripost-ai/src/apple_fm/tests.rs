@@ -44,7 +44,7 @@ case "$mode" in
 esac
 "#;
 
-fn counter(path: &Path) -> usize {
+fn counter(path: &std::path::Path) -> usize {
     std::fs::read_to_string(path.parent().expect("parent").join("counter"))
         .map(|s| s.lines().count())
         .unwrap_or(0)
@@ -200,59 +200,6 @@ fn gate_outcome_is_conservative() {
     assert!(gate_outcome(Err(AppleFmError::Timeout)).is_err());
 }
 
-#[tokio::test]
-async fn stt_check_is_cached_and_transcribe_uses_0600_temp_wav() {
-    let (_dir, binary) = mock_helper(MOCK);
-    let sidecar = AppleFmSidecar::new(binary.clone());
-    let first = sidecar.stt_check("de-DE").await.expect("stt-check");
-    assert_eq!(first.state, "available");
-    let _ = sidecar.stt_check("de-DE").await.expect("stt-check cached");
-    // One stt-check invocation for two calls (60 s cache).
-    assert_eq!(counter(&binary), 1);
-
-    let text = sidecar
-        .transcribe(b"RIFF....WAVEfmt mock", "de-DE")
-        .await
-        .expect("transcribe");
-    assert_eq!(text, "mock transcript");
-    // The temp WAV was 0o600…
-    let perms = std::fs::read_to_string(binary.parent().expect("parent").join("wav_perms"))
-        .expect("wav_perms")
-        .trim()
-        .to_owned();
-    assert_eq!(perms, "600");
-    // …and unlinked after the call.
-    let wav_path = std::fs::read_to_string(binary.parent().expect("parent").join("wav_path"))
-        .expect("wav_path");
-    assert!(!Path::new(wav_path.trim()).exists());
-}
-
-#[test]
-fn speech_locale_mapping() {
-    assert_eq!(apple_speech_locale(Some("de")), "de-DE");
-    assert_eq!(apple_speech_locale(Some("de-CH")), "de-DE");
-    assert_eq!(apple_speech_locale(Some("en")), "en-US");
-    assert_eq!(apple_speech_locale(Some("en-GB")), "en-GB");
-    assert_eq!(apple_speech_locale(Some("fr-FR")), "fr-FR");
-    assert_eq!(apple_speech_locale(None), "en-US");
-    assert_eq!(apple_speech_locale(Some("auto")), "en-US");
-}
-
-#[tokio::test]
-async fn apple_fm_client_trait_available() {
-    let (_dir, binary) = mock_helper(MOCK);
-    let sidecar = AppleFmSidecar::new(binary);
-    let available = crate::AppleFmClient::available(&sidecar)
-        .await
-        .expect("available");
-    assert!(available);
-    let text = crate::AiProvider::complete(&sidecar, "hello".to_owned())
-        .await
-        .expect("complete");
-    assert_eq!(text, "mock summary");
-    sidecar.shutdown().await;
-}
-
 // --- P1 #27 regression tests ------------------------------------------------
 
 /// P1 #27: cancellation mid-response must retire and reap the poisoned
@@ -312,42 +259,4 @@ async fn poisoned_connection_recovers_on_next_request() {
         "next request after protocol error must succeed on a clean helper"
     );
     sidecar.shutdown().await;
-}
-
-/// P1 #27: the speech availability cache is keyed by locale. Alternating
-/// de-DE / en-US within 60 s must produce separate cache entries (one helper
-/// invocation per locale), not a single global timestamp.
-#[tokio::test]
-async fn stt_cache_is_keyed_by_locale() {
-    // Mock returns a locale-specific engine name so we can tell them apart.
-    const LOCALE_MOCK: &str = r#"
-counter="$(dirname "$0")/counter"
-echo x >> "$counter"
-mode="$1"
-case "$mode" in
-  stt-check)
-    case "$2" in
-      de-DE) echo '{"ok":true,"state":"available","engine":"speech-de"}' ;;
-      en-US) echo '{"ok":true,"state":"available","engine":"speech-en"}' ;;
-      *) echo '{"ok":false,"error":"unknown-locale"}' ;;
-    esac
-    ;;
-esac
-"#;
-    let (_dir, binary) = mock_helper(LOCALE_MOCK);
-    let sidecar = AppleFmSidecar::new(binary.clone());
-
-    let de1 = sidecar.stt_check("de-DE").await.expect("de-DE");
-    assert_eq!(de1.engine.as_deref(), Some("speech-de"));
-    let en1 = sidecar.stt_check("en-US").await.expect("en-US");
-    assert_eq!(en1.engine.as_deref(), Some("speech-en"));
-    // Two distinct locales = two helper invocations (NOT one shared cache).
-    assert_eq!(counter(&binary), 2, "each locale needs its own probe");
-
-    // Cached within 60 s: repeating either locale adds no invocation.
-    let de2 = sidecar.stt_check("de-DE").await.expect("de-DE cached");
-    assert_eq!(de2.engine.as_deref(), Some("speech-de"));
-    let en2 = sidecar.stt_check("en-US").await.expect("en-US cached");
-    assert_eq!(en2.engine.as_deref(), Some("speech-en"));
-    assert_eq!(counter(&binary), 2, "cached locales must not re-probe");
 }

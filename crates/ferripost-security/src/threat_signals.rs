@@ -18,7 +18,12 @@ use analyzers::{
 };
 pub use analyzers::{extract_links, link_texts};
 
-use crate::ThreatLevel;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreatLevel {
+    Clear,
+    Suspicious,
+    Dangerous,
+}
 
 /// Result of an SPF, DKIM or DMARC check.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

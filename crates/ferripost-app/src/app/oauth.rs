@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{shell::Shell, views::OAuthProvider};
 use ferripost_core::i18n::StringKey;
-use ferripost_core::{AppError, ORG_CONFIG, SecurityService, UserFacingError};
+use ferripost_core::{AppError, ORG_CONFIG, UserFacingError};
 use ferripost_db::{
     DbError,
     repos::{self, CredentialType, NewAccount},

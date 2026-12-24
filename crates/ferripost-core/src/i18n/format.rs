@@ -151,16 +151,6 @@ fn local(ts_ms: i64) -> Option<DateTime<Local>> {
     Local.timestamp_millis_opt(ts_ms).single()
 }
 
-/// Date line in the masthead: "Tue, 7 July 2026" / "Di., 7. Juli 2026".
-pub fn format_masthead_date(lang: Language, now: DateTime<Local>) -> String {
-    let weekday = weekday_short(lang, now.weekday());
-    let month = month_long(lang, now.month());
-    match lang {
-        Language::En => format!("{weekday}, {} {month} {}", now.day(), now.year()),
-        Language::De => format!("{weekday}, {}. {month} {}", now.day(), now.year()),
-    }
-}
-
 /// Relative time for list rows: "09:41" today, the weekday within six days,
 /// otherwise "7 Jul" / "7. Juli". Missing or epoch-zero timestamps stay empty.
 pub fn format_row_time(lang: Language, ts_ms: Option<i64>, now: DateTime<Local>) -> String {
@@ -320,13 +310,6 @@ mod tests {
             .with_ymd_and_hms(y, mo, d, h, mi, 0)
             .single()
             .expect("valid local time")
-    }
-
-    #[test]
-    fn masthead_date_matches_both_locales() {
-        let now = at(2026, 7, 7, 12, 0); // a Tuesday
-        assert_eq!(format_masthead_date(Language::En, now), "Tue, 7 July 2026");
-        assert_eq!(format_masthead_date(Language::De, now), "Di., 7. Juli 2026");
     }
 
     #[test]

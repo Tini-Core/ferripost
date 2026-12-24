@@ -41,7 +41,7 @@ pub mod views;
 
 use std::sync::Arc;
 
-use ferripost_core::{AppError, AppEvent, Language, ORG_CONFIG, SecurityService};
+use ferripost_core::{AppError, AppEvent, Language, ORG_CONFIG};
 use ferripost_security::AppLockManager;
 use gpui::{
     App, AppContext, Application, Bounds, Global, TitlebarOptions, WindowBounds, WindowOptions,

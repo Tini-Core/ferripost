@@ -379,16 +379,6 @@ impl RulesEngine {
     }
 }
 
-impl crate::RulesService for RulesEngine {
-    /// The trait entry point runs the ingest phase with actions.
-    fn apply(&self, message: MessageId) -> ferripost_core::ServiceFuture<'_, ()> {
-        Box::pin(async move {
-            self.apply_ingest_with_actions(message)?;
-            Ok(())
-        })
-    }
-}
-
 /// A drafted mail rule returned by [`draft_rule`] before the user activates it.
 #[derive(Clone, Debug)]
 pub struct DraftedRule {
