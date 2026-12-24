@@ -4,8 +4,8 @@
 use chrono::NaiveDate;
 use ferripost_ai::providers::ApiStyle;
 use ferripost_ai::providers::registry::is_loopback_url;
-use ferripost_core::NetworkConnection;
 use ferripost_core::i18n::StringKey;
+use ferripost_core::{BudgetReport, LoadSample, SlowEvent, TimingSummary};
 use zeroize::Zeroizing;
 
 /// All user-initiated actions emitted by `SettingsView` to the Shell.
@@ -21,8 +21,7 @@ pub enum SettingsAction {
     Rule(RuleAction),
     Calendar(CalendarAction),
     Keys(KeyAction),
-    DiagnosticsRunBenchmark,
-    DiagnosticsExport,
+    Diagnostics(DiagnosticsAction),
 }
 
 /// Changes to a mail account.
@@ -410,19 +409,32 @@ pub struct SmimeCertView {
     pub valid_until: NaiveDate,
 }
 
-#[derive(Clone, Debug)]
-pub struct BenchmarkRowView {
-    pub name: StringKey,
-    pub elapsed_ms: f64,
-    pub full_scan: bool,
+/// The panel with the measurements, for experts.
+#[derive(Clone, Debug, Default)]
+pub struct PerformanceView {
+    pub measuring: bool,
+    pub latest: Option<LoadSample>,
+    pub samples: usize,
+    pub earlier_sessions: usize,
+    pub budgets: BudgetReport,
+    /// Those that took most of the time.
+    pub operations: Vec<TimingSummary>,
+    pub slow: Vec<SlowEvent>,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct DiagnosticsSnapshot {
-    pub message_count: u64,
-    pub calendar_event_count: u64,
-    pub db_size_kb: u64,
-    pub benchmark_running: bool,
-    pub benchmarks: Vec<BenchmarkRowView>,
-    pub network: Vec<NetworkConnection>,
+/// What runs right now, because the user asked for it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DiagnosticsJob {
+    #[default]
+    None,
+    Benchmark,
+    Export,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum DiagnosticsAction {
+    Measure(bool),
+    RunBenchmark,
+    Export { with_benchmark: bool },
+    Clear,
 }

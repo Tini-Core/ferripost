@@ -8,12 +8,39 @@
 //! keys, folder names, account identifiers, subjects, addresses, content or
 //! file paths.
 
+mod budgets;
 mod error_log;
-mod histogram;
-mod metrics;
+mod performance;
+mod readings;
 mod scrub;
+mod timings;
 
+pub use budgets::*;
 pub use error_log::*;
-pub use histogram::*;
-pub use metrics::*;
+pub use performance::*;
+pub use readings::*;
 pub use scrub::*;
+pub use timings::*;
+
+/// Replaces a file that only its owner can read. It is complete or untouched.
+pub fn write_private(file: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+
+    if let Some(folder) = file.parent() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(folder)?;
+    }
+    let new = file.with_extension("new");
+    let mut target = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&new)?;
+    target.write_all(bytes)?;
+    drop(target);
+    std::fs::rename(&new, file)
+}

@@ -20,6 +20,7 @@ mod calendar_organizer;
 mod compose_assist;
 pub(crate) mod compose_wire;
 mod diagnostics;
+mod diagnostics_wire;
 pub(crate) mod dictation;
 pub(crate) mod draft_store;
 pub(crate) mod drafts;
@@ -38,6 +39,7 @@ pub mod menus;
 mod oauth;
 pub(crate) mod open_thread;
 mod palette_wire;
+pub mod performance;
 mod preferences;
 pub(crate) mod rail_wire;
 pub(crate) mod recipients;
@@ -60,6 +62,8 @@ pub mod startup;
 pub(crate) mod storage;
 mod task_scan_wire;
 pub(crate) mod work_wire;
+
+pub use diagnostics_wire::is_enabled as measures_performance;
 
 #[cfg(test)]
 mod background_tests;
