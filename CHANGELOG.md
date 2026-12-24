@@ -27,6 +27,8 @@
 - A safety copy of the encrypted storage every day, without what the mail server has anyway. A damaged storage is repaired from it at the next start, and the damaged file is kept. If Ferripost can't start, a window says why.
 - Tasks sync with the calendar chosen in the settings, in both directions. A task that was changed here and on the server is kept in both versions.
 
+- Models can be tested in the settings before Ferris uses them, with the exact answer when something is wrong. Any OpenRouter model can be chosen by its name, and OpenRouter's catalog is offered as a short list. A provider can be edited, tested and saved in one place.
+
 ### Changed
 
 - Search stays fast in very large mailboxes. Whole words come first, then parts of words and similar meanings. Word results show at once, and a search stops when you type on. The first start after the update rebuilds the search index once, which can take minutes with very many mails.

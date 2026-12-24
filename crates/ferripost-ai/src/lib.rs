@@ -16,6 +16,7 @@ pub mod drafts;
 pub mod embeddings;
 pub mod events;
 pub mod followups;
+pub mod model_test;
 pub mod providers;
 pub mod queue;
 pub mod resource_gate;

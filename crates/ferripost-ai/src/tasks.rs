@@ -51,7 +51,7 @@ impl AiTask {
     }
 
     /// OpenRouter works without a chosen model; every other server needs one.
-    fn openrouter_default(self) -> Option<&'static str> {
+    pub fn openrouter_default(self) -> Option<&'static str> {
         match self {
             Self::Triage => Some("deepseek/deepseek-v4-flash"),
             Self::Draft => Some("anthropic/claude-opus-4.8"),
@@ -129,7 +129,7 @@ pub fn log_local_usage(
     .map_err(|_| AppError::Unavailable)
 }
 
-fn is_on_device(profile: &AiProfile) -> bool {
+pub(crate) fn is_on_device(profile: &AiProfile) -> bool {
     profile.is_local
         && server_of(&profile.base_url).is_some_and(|(host, _)| is_loopback_host(&host))
 }
@@ -255,6 +255,14 @@ fn assignment(
         return Ok(Err(BlockReason::NoModel));
     }
     Ok(Ok((profile, model)))
+}
+
+/// Why a task cannot run right now, for the settings page.
+pub fn task_block(
+    registry: &ProfileRegistry,
+    task: AiTask,
+) -> Result<Option<BlockReason>, AppError> {
+    Ok(assignment(registry, task)?.err())
 }
 
 /// Client, model and profile of a text task, or why it cannot run.

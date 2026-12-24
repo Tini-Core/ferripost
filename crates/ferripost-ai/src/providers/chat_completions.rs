@@ -22,6 +22,7 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+use super::catalog::parse_model_list;
 use super::local_detect::always_thinks;
 use super::stream::{BoundedSseDecoder, StreamProtocol, http_error_safe};
 use super::{
@@ -481,28 +482,7 @@ impl ChatCompletionsProvider {
             .map_err(|e| map_reqwest_error(e, cancel))?;
         let parsed: Value = serde_json::from_str(&text)
             .map_err(|e| ProviderError::InvalidResponse(format!("bad JSON: {e}")))?;
-        let rows = parsed
-            .get("data")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let mut models = Vec::new();
-        for row in rows {
-            let Some(id) = row.get("id").and_then(Value::as_str) else {
-                continue;
-            };
-            if id.is_empty() || id.len() > 200 {
-                continue;
-            }
-            models.push(ModelInfo {
-                id: id.to_owned(),
-                context: row.get("context_length").and_then(Value::as_u64),
-            });
-            if models.len() >= 200 {
-                break;
-            }
-        }
-        Ok(models)
+        Ok(parse_model_list(&parsed))
     }
 }
 

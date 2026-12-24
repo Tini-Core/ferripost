@@ -10,6 +10,7 @@ pub mod accounts_page;
 mod address_books;
 mod app_lock;
 mod caldav;
+mod decision_model;
 mod encryption;
 pub mod events;
 pub mod general_page;
@@ -23,8 +24,13 @@ pub use events::{
     OwnPgpKeyView, PeerPgpKeyView, RuleAction, RuleItemView, SearchModelView, SettingsAction,
     SmimeCertView, StyleAction, TaskModelAssignments, VtodoCalendarChoice, WritingStyleView,
 };
+pub(crate) use model_panel::{ModelPanel, Outcome};
+pub(crate) use providers::ProfileTest;
+#[cfg(test)]
+pub(crate) use task_models::ModelTask;
 pub mod ferris_page;
 pub mod mail_calendar_pages;
+mod model_panel;
 mod network_diag;
 #[cfg(test)]
 mod parity_tests;
@@ -120,9 +126,7 @@ pub struct SettingsView {
     pub(crate) reauth_pw_focus: FocusHandle,
     pub(crate) reauth_oauth_account: Option<u64>,
     pub(crate) profile_draft: Option<providers::ProfileDraft>,
-    pub(crate) profile_editor_focus: FocusHandle,
-    /// The models that each provider offers.
-    pub(crate) profile_models: std::collections::HashMap<String, Vec<String>>,
+    pub(crate) models: ModelPanel,
     /// A model id that is being typed, and for which task.
     pub(crate) typed_model: Option<(&'static str, String)>,
     pub(crate) cal_pw_editing: Option<i64>,
@@ -225,8 +229,7 @@ impl SettingsView {
             reauth_pw_focus: cx.focus_handle(),
             reauth_oauth_account: None,
             profile_draft: None,
-            profile_editor_focus: cx.focus_handle(),
-            profile_models: Default::default(),
+            models: ModelPanel::default(),
             typed_model: None,
             cal_pw_editing: None,
             cal_pw_draft: zeroize::Zeroizing::new(String::new()),
@@ -665,34 +668,36 @@ impl Render for SettingsView {
         let content = div()
             .id("settings-main-scroll")
             .debug_selector(|| "settings-main".into())
-            .flex()
-            .flex_col()
             .flex_1()
             .h_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .bg(rgb(p.content))
+            // Inside a flex column the page would get its height before its
+            // text wraps, and the end would be cut off.
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .flex_none()
-                    .max_w(px(CONTENT_MAX))
-                    .pt(px(PAD_TOP))
-                    .px(px(PAD_X))
-                    .pb(px(PAD_BOTTOM))
-                    .child(inner)
-                    .child(self.follow_row())
-                    // Covers the line below the last row.
-                    .child(
-                        div()
-                            .w_full()
-                            .flex_none()
-                            .mt(px(-1.))
-                            .h(px(1.))
-                            .bg(rgb(p.content)),
-                    ),
+                div().flex().child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .max_w(px(CONTENT_MAX))
+                        .pt(px(PAD_TOP))
+                        .px(px(PAD_X))
+                        .pb(px(PAD_BOTTOM))
+                        .child(inner)
+                        .child(self.follow_row())
+                        // Covers the line below the last row.
+                        .child(
+                            div()
+                                .w_full()
+                                .flex_none()
+                                .mt(px(-1.))
+                                .h(px(1.))
+                                .bg(rgb(p.content)),
+                        ),
+                ),
             );
 
         div()
@@ -914,6 +919,7 @@ mod tests {
             // Switch to Ferris page in cloud mode so the key field renders.
             view.page = SettingsPageId::Ferris;
             view.state.ferris_mode = FerrisMode::Cloud;
+            view.task_models.draft_profile = "openrouter".to_owned();
             view.state.openrouter_editing = true;
             window.focus(&view.api_key_focus_handle());
             view.settings_focus = SettingsFocus::OpenRouterApiKey;
@@ -1056,9 +1062,11 @@ mod tests {
             view.state.app_lock = true;
             view.state.followups = true;
             view.state.ferris_mode = FerrisMode::Cloud;
+            view.task_models.draft_profile = "openrouter".to_owned();
             view.state.openrouter_editing = true;
             view.state.tasks_auto = true;
             view.state.draft_calendar = true;
+            view.calendar_accounts.push((1, "Work".into()));
             view.vtodo_calendars.push(VtodoCalendarChoice {
                 id: 1,
                 label: "Tasks".into(),

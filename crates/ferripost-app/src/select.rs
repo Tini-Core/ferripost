@@ -215,13 +215,14 @@ impl RenderOnce for Select {
                     }
                 })
             })
-            .map(|el| {
-                if self.plain {
-                    el.child(div().flex().min_w_0().child(one_line(label)))
-                } else {
-                    el.child(div().flex_1().min_w_0().child(one_line(label)))
-                }
-            })
+            // As a block it would sometimes keep its smallest width.
+            .child(
+                div()
+                    .flex()
+                    .when(!self.plain, |el| el.flex_1())
+                    .min_w_0()
+                    .child(one_line(label)),
+            )
             .child(icon(IconKind::Down, 14., rgb(p.text2)))
             .when(self.open, |el| el.child(self.menu()))
     }

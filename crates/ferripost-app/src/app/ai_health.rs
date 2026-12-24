@@ -161,7 +161,10 @@ impl Shell {
 
             let _ = shell.update(cx, |shell, cx| {
                 shell.settings.update(cx, |view, _| {
-                    view.profile_models.extend(discovered_local_models);
+                    for (id, models) in discovered_local_models {
+                        let models = models.into_iter().map(Into::into).collect();
+                        view.models.lists.insert(id, Ok(models));
+                    }
                 });
                 shell.show_ai_health(health, cx);
                 if auto_filled {

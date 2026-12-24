@@ -3,6 +3,7 @@
 
 use chrono::NaiveDate;
 use ferripost_ai::providers::ApiStyle;
+use ferripost_ai::providers::registry::is_loopback_url;
 use ferripost_core::NetworkConnection;
 use ferripost_core::i18n::StringKey;
 use zeroize::Zeroizing;
@@ -91,15 +92,26 @@ pub enum AiAction {
         api_style: ApiStyle,
         is_local: bool,
         api_key: Option<Zeroizing<String>>,
+        /// Asks the server for its models once it is saved.
+        test: bool,
     },
+    SaveOpenRouterKey(Zeroizing<String>),
     DeleteProfile {
         id: String,
     },
     ClearProfileKey {
         id: String,
     },
-    TestProfile {
-        id: String,
+    /// Sorts a made-up mail with a model. `slot` is where the result shows.
+    TestModel {
+        slot: &'static str,
+        profile_id: String,
+        model: String,
+    },
+    /// Asks a decision model two questions about a made-up mail.
+    TestDecision {
+        profile_id: String,
+        model: String,
     },
     /// Asks a provider which models it has.
     LoadModels {
@@ -248,7 +260,13 @@ pub struct AiProfileView {
     pub builtin: bool,
     pub managed: bool,
     pub has_key: bool,
-    pub test_status: Option<String>,
+}
+
+impl AiProfileView {
+    /// "Local only" allows just the servers on this Mac.
+    pub fn on_device(&self) -> bool {
+        self.is_local && is_loopback_url(&self.base_url)
+    }
 }
 
 #[derive(Clone, Debug, Default)]

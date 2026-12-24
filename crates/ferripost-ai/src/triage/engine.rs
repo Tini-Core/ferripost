@@ -30,7 +30,7 @@ use crate::tasks::{
 use crate::untrusted::UNTRUSTED_SYSTEM_NOTE;
 
 /// Tokens a text model may use for one answer.
-const MAX_ANSWER_TOKENS: u32 = 1200;
+pub(crate) const MAX_ANSWER_TOKENS: u32 = 1200;
 const APPLE_MODEL: &str = "apple/on-device";
 
 /// One narrow question for the on-device model. The wording was measured

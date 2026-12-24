@@ -10,6 +10,7 @@ use common::{CapturedRequest, ScriptedResponse, spawn_server};
 use ferripost_ai::apple_fm::AppleFmSidecar;
 use ferripost_ai::events::run_event_extraction;
 use ferripost_ai::followups::{FollowupModels, scan};
+use ferripost_ai::model_test::{ModelProblem, test_decision_model, test_model};
 use ferripost_ai::providers::ApiStyle;
 use ferripost_ai::providers::registry::{ProfileInput, ProfileRegistry};
 use ferripost_ai::queue::{AiQueue, JobReport};
@@ -713,4 +714,67 @@ async fn an_open_mail_can_be_checked_for_phishing_once() {
     );
     assert_eq!(queue.check_threats(1, 6, &cancel).await, Ok(false));
     assert_eq!(fixture.sent_to("/systemone").len(), 2);
+}
+
+#[tokio::test]
+async fn a_model_is_tried_out_with_a_made_up_mail() {
+    let cancel = CancellationToken::new();
+    let fixture = Fixture::new(&["A work mail.", r#"{"category":"work","priority":4}"#]).await;
+    let test = test_model(&fixture.registry, &fixture.profile, "qwen3:4b", &cancel).await;
+    assert_eq!(test.problem, None);
+    assert_eq!(
+        (test.attempts, test.cost_usd),
+        (2, None),
+        "the second try passes"
+    );
+
+    let requests = fixture.requests.lock().expect("requests");
+    let asked: Vec<Value> = requests
+        .iter()
+        .filter(|request| request.path.ends_with("/chat/completions"))
+        .map(|request| serde_json::from_str(&request.body).expect("JSON"))
+        .collect();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0]["response_format"]["type"], "json_object");
+    let mail = asked[0]["messages"][1]["content"].as_str().expect("text");
+    assert!(mail.contains("anna@example.org"), "never a real mail");
+}
+
+#[tokio::test]
+async fn a_failed_model_test_keeps_the_answer() {
+    let cancel = CancellationToken::new();
+    let fixture = Fixture::new(&["A work mail."]).await;
+    let test = test_model(&fixture.registry, &fixture.profile, "qwen3:4b", &cancel).await;
+    assert_eq!(test.problem, Some(ModelProblem::NoJson));
+    assert_eq!((test.attempts, test.excerpt.as_str()), (2, "A work mail."));
+}
+
+#[tokio::test]
+async fn a_model_test_never_asks_a_blocked_provider() {
+    let cancel = CancellationToken::new();
+    let fixture = Fixture::new(&[]).await;
+    let test = async |id: &str| {
+        test_model(&fixture.registry, id, "a/b", &cancel)
+            .await
+            .problem
+    };
+    assert_eq!(test("gone").await, Some(ModelProblem::NoProvider));
+    assert_eq!(test("openrouter").await, Some(ModelProblem::NoKey));
+    fixture.registry.set_local_only(true);
+    assert_eq!(test("openrouter").await, Some(ModelProblem::LocalOnly));
+    let decided = test_decision_model(&fixture.registry, "openrouter", "a/b", &cancel).await;
+    assert_eq!(decided, Err(ModelProblem::LocalOnly));
+}
+
+#[tokio::test]
+async fn a_decision_model_is_tried_out_with_a_made_up_invoice() {
+    let cancel = CancellationToken::new();
+    let fixture = Fixture::new(&[]).await;
+    let (registry, profile) = (&fixture.registry, &fixture.profile);
+    let test = test_decision_model(registry, profile, "clef-flash", &cancel)
+        .await
+        .expect("it answers");
+    assert_eq!((test.invoice, test.urgency), (0.8, Some(1.6)));
+    let refused = test_decision_model(registry, profile, "not-a-decision-model", &cancel).await;
+    assert!(matches!(refused, Err(ModelProblem::Request(_))));
 }

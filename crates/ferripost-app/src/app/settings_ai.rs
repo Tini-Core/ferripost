@@ -2,8 +2,10 @@
 
 use std::time::Instant;
 
+use ferripost_ai::model_test::{test_decision_model, test_model};
+use ferripost_ai::providers::local_detect::{detect_local_servers, pick_local_models};
 use ferripost_ai::providers::registry::{ProfileInput, ProfilePatch, ProfileRegistry};
-use ferripost_ai::providers::{ChatCompletionsProvider, ResponsesProvider};
+use ferripost_ai::providers::{ChatCompletionsProvider, ModelInfo, ResponsesProvider};
 use ferripost_core::AppError;
 use ferripost_core::i18n::{self, StringKey, t};
 use ferripost_db::DbHandle;
@@ -11,7 +13,7 @@ use ferripost_db::repos;
 use gpui::Context;
 use tokio_util::sync::CancellationToken;
 
-use crate::settings_ui::{AiAction, FerrisMode};
+use crate::settings_ui::{AiAction, FerrisMode, Outcome, ProfileTest};
 use crate::shell::Shell;
 
 use super::ai_setup::apply_task_assignment;
@@ -22,11 +24,20 @@ impl Shell {
         match action {
             AiAction::SwitchMode(mode) => {
                 let registry = self.settings.read(cx).registry.clone();
-                if switch_ferris_mode(self.services.db(), registry.as_deref(), mode).is_err() {
-                    self.save_failed(cx);
-                }
+                let made = match switch_ferris_mode(self.services.db(), registry.as_deref(), mode) {
+                    Ok(made) => made,
+                    Err(_) => {
+                        self.save_failed(cx);
+                        None
+                    }
+                };
+                self.settings
+                    .update(cx, |view, _| view.models.local_problem = None);
                 self.hydrate_settings_panels(cx);
                 self.refresh_ai_status(cx);
+                if mode == FerrisMode::Local {
+                    self.look_for_local_models(made, cx);
+                }
             }
 
             AiAction::TestHealth => {
@@ -40,6 +51,7 @@ impl Shell {
                 api_style,
                 is_local,
                 api_key,
+                test,
             } => {
                 let Some(reg) = self.settings.read(cx).registry.clone() else {
                     return;
@@ -65,24 +77,57 @@ impl Shell {
                         })
                         .map(|p| p.id),
                 };
-                if let Ok(pid) = saved_id {
-                    if let Some(key) = api_key
-                        && reg.set_profile_key(&pid, key.as_str()).is_err()
-                    {
-                        self.save_failed(cx);
-                        self.hydrate_settings_panels(cx);
-                        return;
-                    }
-                    let msg = i18n::fmt(
-                        self.state.read(cx).language,
-                        StringKey::ToastProfileSaved,
-                        &[("name", &name)],
-                    );
-                    self.push_info_toast(msg, now_ms, cx);
-                    self.hydrate_settings_panels(cx);
-                } else {
+                let Ok(pid) = saved_id else {
+                    self.settings
+                        .update(cx, |view, cx| view.profile_saved(None, cx));
+                    return;
+                };
+                if let Some(key) = api_key
+                    && reg.set_profile_key(&pid, key.as_str()).is_err()
+                {
+                    self.settings
+                        .update(cx, |view, cx| view.profile_saved(None, cx));
                     self.save_failed(cx);
+                    self.hydrate_settings_panels(cx);
+                    return;
                 }
+                let msg = i18n::fmt(
+                    self.state.read(cx).language,
+                    StringKey::ToastProfileSaved,
+                    &[("name", &name)],
+                );
+                self.push_info_toast(msg, now_ms, cx);
+                self.settings.update(cx, |view, cx| {
+                    view.profile_saved(Some(&pid), cx);
+                    // Another address has other models.
+                    view.models.lists.remove(&pid);
+                });
+                self.hydrate_settings_panels(cx);
+                self.load_provider_models(pid, test, cx);
+                self.refresh_ai_status(cx);
+            }
+
+            AiAction::SaveOpenRouterKey(key) => {
+                if !key.starts_with("sk-or-") || key.len() <= 14 {
+                    self.toast_key(StringKey::ToastKeyInvalid, cx);
+                    return;
+                }
+                let registry = self.settings.read(cx).registry.clone();
+                let saved = registry
+                    .is_some_and(|registry| registry.set_profile_key("openrouter", &key).is_ok());
+                if !saved {
+                    self.save_failed(cx);
+                    return;
+                }
+                self.settings.update(cx, |view, cx| {
+                    view.state.openrouter_editing = false;
+                    view.api_key.clear();
+                    cx.notify();
+                });
+                self.toast_key(StringKey::ToastKeySaved, cx);
+                self.hydrate_settings_panels(cx);
+                self.refresh_ai_status(cx);
+                self.load_provider_models("openrouter".to_owned(), false, cx);
             }
 
             AiAction::DeleteProfile { id } => {
@@ -103,53 +148,30 @@ impl Shell {
                 }
             }
 
-            AiAction::LoadModels { profile_id } => {
+            AiAction::LoadModels { profile_id } => self.load_provider_models(profile_id, false, cx),
+
+            AiAction::TestModel {
+                slot,
+                profile_id,
+                model,
+            } => {
                 let registry = self.services.ai_registry().clone();
-                let Some(runtime) = self.services.tokio() else {
-                    return;
+                let (id, name) = (profile_id.clone(), model.clone());
+                let work = async move {
+                    let cancel = CancellationToken::new();
+                    Outcome::Text(test_model(&registry, &id, &name, &cancel).await)
                 };
-                let settings = self.settings.clone();
-                let id = profile_id.clone();
-                let work = runtime.spawn(async move { profile_models(&registry, &id).await });
-                cx.spawn(async move |_, cx| {
-                    if let Ok(Some(models)) = work.await {
-                        let _ = settings.update(cx, |view, cx| {
-                            view.profile_models.insert(profile_id, models);
-                            cx.notify();
-                        });
-                    }
-                })
-                .detach();
+                self.run_model_test(slot, profile_id, model, work, cx);
             }
 
-            AiAction::TestProfile { id } => {
-                let Some(reg) = self.settings.read(cx).registry.clone() else {
-                    return;
+            AiAction::TestDecision { profile_id, model } => {
+                let registry = self.services.ai_registry().clone();
+                let (id, name) = (profile_id.clone(), model.clone());
+                let work = async move {
+                    let cancel = CancellationToken::new();
+                    Outcome::Decision(test_decision_model(&registry, &id, &name, &cancel).await)
                 };
-                let Some(rt) = self.services.tokio() else {
-                    return;
-                };
-                let settings = self.settings.clone();
-                let pid = id.clone();
-                let work = rt.spawn(async move { test_profile_connection(&reg, &pid).await });
-                cx.spawn(async move |_, cx| {
-                    let res = work.await.ok().flatten();
-                    let _ = settings.update(cx, |v, cx| {
-                        let lang = v.state.language;
-                        if let Some(p) = v.ai_profiles.iter_mut().find(|p| p.id == id) {
-                            p.test_status = Some(match res {
-                                Some((count, ms)) => i18n::fmt(
-                                    lang,
-                                    StringKey::ProfileTestOk,
-                                    &[("n", &count.to_string()), ("ms", &ms.to_string())],
-                                ),
-                                None => t(lang, StringKey::SyncFailed).into(),
-                            });
-                        }
-                        cx.notify();
-                    });
-                })
-                .detach();
+                self.run_model_test("decision", profile_id, model, work, cx);
             }
 
             AiAction::SetTaskModel {
@@ -163,10 +185,13 @@ impl Shell {
                 if apply_task_assignment(&reg, self.services.db(), &task, &profile_id, &model)
                     .is_ok()
                 {
-                    self.hydrate_settings_panels(cx);
+                    let text = self.assignment_notice(&task, &profile_id, &model, cx);
+                    self.push_info_toast(text, now_ms, cx);
                 } else {
-                    self.read_failed(cx);
+                    self.save_failed(cx);
                 }
+                self.hydrate_settings_panels(cx);
+                self.refresh_ai_status(cx);
             }
 
             AiAction::DownloadSearchModel => {
@@ -189,15 +214,156 @@ impl Shell {
             }
         }
     }
+
+    /// What the toast says once a task has another provider or model.
+    fn assignment_notice(
+        &self,
+        task: &str,
+        profile_id: &str,
+        model: &str,
+        cx: &Context<Self>,
+    ) -> String {
+        let language = self.state.read(cx).language;
+        if profile_id.is_empty() {
+            return t(language, StringKey::ToastDecisionOff).to_owned();
+        }
+        if model.is_empty() {
+            let profiles = &self.settings.read(cx).ai_profiles;
+            let known = profiles.iter().find(|profile| profile.id == profile_id);
+            let name = match known {
+                Some(profile) => profile.name.as_str(),
+                None => t(language, StringKey::FmProviderApple),
+            };
+            return i18n::fmt(language, StringKey::ToastTaskProfile, &[("name", name)]);
+        }
+        let key = match task {
+            "draft" => StringKey::ToastWriteModel,
+            "decision" => StringKey::ToastDecisionModel,
+            "stt" => StringKey::ToastSttModel,
+            _ => StringKey::ToastScanModel,
+        };
+        // OpenRouter puts the maker in front.
+        let short = model.split_once('/').map_or(model, |(_, name)| name);
+        i18n::fmt(language, key, &[("model", short)])
+    }
+
+    /// Asks a provider for its models. `test` also shows how that went.
+    fn load_provider_models(&mut self, id: String, test: bool, cx: &mut Context<Self>) {
+        let registry = self.services.ai_registry().clone();
+        let settings = self.settings.clone();
+        let Some(runtime) = self.services.tokio() else {
+            return;
+        };
+        let asked = id.clone();
+        let work = runtime.spawn(async move {
+            let start = Instant::now();
+            let models = profile_models(&registry, &asked).await;
+            (models, start.elapsed().as_millis())
+        });
+        cx.spawn(async move |_, cx| {
+            let Ok((models, ms)) = work.await else {
+                return;
+            };
+            let _ = settings.update(cx, |view, cx| {
+                if test {
+                    let result = match &models {
+                        Ok(models) => ProfileTest::Works {
+                            models: models.len(),
+                            ms,
+                        },
+                        Err(problem) => ProfileTest::Failed(problem.clone()),
+                    };
+                    view.profile_tested(&id, result, cx);
+                }
+                view.set_models(id, models, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn run_model_test(
+        &mut self,
+        slot: &'static str,
+        profile: String,
+        model: String,
+        work: impl Future<Output = Outcome> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let settings = self.settings.clone();
+        let Some(runtime) = self.services.tokio() else {
+            return;
+        };
+        let work = runtime.spawn(work);
+        cx.spawn(async move |_, cx| {
+            if let Ok(outcome) = work.await {
+                let _ = settings.update(cx, |view, cx| {
+                    view.finish_model_test(slot, &profile, &model, outcome, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Says so when no model on this Mac can work for Ferris. `made` is a
+    /// provider that was only added on a guess: it gets the address of the
+    /// server that runs.
+    fn look_for_local_models(&mut self, made: Option<String>, cx: &mut Context<Self>) {
+        let Some(registry) = self.settings.read(cx).registry.clone() else {
+            return;
+        };
+        let Some(runtime) = self.services.tokio() else {
+            return;
+        };
+        let profile = self.settings.read(cx).task_models.draft_profile.clone();
+        let work = runtime.spawn(async move {
+            if let Some(id) = made {
+                let found = detect_local_servers(&CancellationToken::new()).await;
+                let Some(server) = found.first() else {
+                    return Some(StringKey::SetNoLocalServer);
+                };
+                let patch = ProfilePatch {
+                    name: Some(server.kind.name().to_owned()),
+                    base_url: Some(server.base_url.clone()),
+                    ..ProfilePatch::default()
+                };
+                let _ = registry.update_profile(&id, &patch);
+            }
+            let Ok(models) = profile_models(&registry, &profile).await else {
+                return Some(StringKey::SetNoLocalServer);
+            };
+            let names: Vec<String> = models.into_iter().map(|model| model.id).collect();
+            match pick_local_models(&names) {
+                Some(_) => None,
+                None => Some(StringKey::SetNoLocalModel),
+            }
+        });
+        cx.spawn(async move |shell, cx| {
+            let Ok(problem) = work.await else {
+                return;
+            };
+            let _ = shell.update(cx, |shell, cx| {
+                let still = shell.settings.read(cx).state.ferris_mode == FerrisMode::Local;
+                shell.settings.update(cx, |view, cx| {
+                    view.models.local_problem = problem.filter(|_| still);
+                    cx.notify();
+                });
+                shell.hydrate_settings_panels(cx);
+                shell.refresh_ai_status(cx);
+            });
+        })
+        .detach();
+    }
 }
 
 /// Gives sorting and writing to the models of the chosen mode. Ferris is
 /// turned on last, so that it never starts with the models of another mode.
+/// Returns the id of a provider that it had to add for this Mac.
 fn switch_ferris_mode(
     db: &DbHandle,
     registry: Option<&ProfileRegistry>,
     mode: FerrisMode,
-) -> Result<(), AppError> {
+) -> Result<Option<String>, AppError> {
+    let mut made = None;
     if let Some(registry) = registry {
         match mode {
             FerrisMode::Off => {}
@@ -205,12 +371,16 @@ fn switch_ferris_mode(
                 let local = registry.list_profiles()?.into_iter().find(|p| p.is_local);
                 let profile = match local {
                     Some(profile) => profile,
-                    None => registry.create_profile(&ProfileInput {
-                        name: "Ollama".to_owned(),
-                        base_url: "http://127.0.0.1:11434/v1".to_owned(),
-                        api_style: ferripost_ai::providers::ApiStyle::Chat,
-                        is_local: true,
-                    })?,
+                    None => {
+                        let profile = registry.create_profile(&ProfileInput {
+                            name: "Ollama".to_owned(),
+                            base_url: "http://127.0.0.1:11434/v1".to_owned(),
+                            api_style: ferripost_ai::providers::ApiStyle::Chat,
+                            is_local: true,
+                        })?;
+                        made = Some(profile.id.clone());
+                        profile
+                    }
                 };
                 for (task, key) in [("triage", "ai.triageModel"), ("draft", "ai.draftModel")] {
                     let model = db.read_err(|conn| repos::get_setting(conn, key))?;
@@ -226,36 +396,37 @@ fn switch_ferris_mode(
     }
     let enabled = if mode == FerrisMode::Off { "0" } else { "1" };
     db.write_err(|tx| repos::set_setting(tx, "ai.enabled", enabled))?;
-    Ok(())
+    Ok(made)
 }
 
-/// Counts the models of a provider and how long the answer took.
-async fn test_profile_connection(
+/// The models of a provider, or why it did not tell.
+async fn profile_models(
     registry: &ProfileRegistry,
     profile_id: &str,
-) -> Option<(usize, u128)> {
-    let t0 = Instant::now();
-    let models = profile_models(registry, profile_id).await?;
-    Some((models.len(), t0.elapsed().as_millis()))
-}
-
-async fn profile_models(registry: &ProfileRegistry, profile_id: &str) -> Option<Vec<String>> {
-    let profile = registry.get_profile(profile_id).ok()??;
-    let key = registry.api_key_for(profile_id).ok()?;
+) -> Result<Vec<ModelInfo>, String> {
+    let text = |error: ferripost_ai::providers::ProviderError| error.to_string();
+    let missing = |error: AppError| error.to_string();
+    let profile = registry
+        .get_profile(profile_id)
+        .and_then(|profile| profile.ok_or(AppError::InvalidInput))
+        .map_err(missing)?;
+    let key = registry.api_key_for(profile_id).map_err(missing)?;
     let cancel = CancellationToken::new();
-    let models = match profile.api_style {
+    match profile.api_style {
         ferripost_ai::providers::ApiStyle::Chat => {
-            let client = ChatCompletionsProvider::new(profile, key, registry.local_only_gate())
-                .ok()?
-                .with_ai_policy(registry.ai_policy_gate());
-            client.list_models(&cancel).await
+            ChatCompletionsProvider::new(profile, key, registry.local_only_gate())
+                .map_err(text)?
+                .with_ai_policy(registry.ai_policy_gate())
+                .list_models(&cancel)
+                .await
         }
         ferripost_ai::providers::ApiStyle::Responses => {
-            let client = ResponsesProvider::new(profile, key, registry.local_only_gate())
-                .ok()?
-                .with_ai_policy(registry.ai_policy_gate());
-            client.list_models(&cancel).await
+            ResponsesProvider::new(profile, key, registry.local_only_gate())
+                .map_err(text)?
+                .with_ai_policy(registry.ai_policy_gate())
+                .list_models(&cancel)
+                .await
         }
-    };
-    Some(models.ok()?.into_iter().map(|model| model.id).collect())
+    }
+    .map_err(text)
 }

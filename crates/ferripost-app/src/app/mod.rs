@@ -65,6 +65,8 @@ mod background_tests;
 #[cfg(test)]
 mod drafts_tests;
 #[cfg(test)]
+mod ferris_settings_tests;
+#[cfg(test)]
 mod ferris_writes_tests;
 #[cfg(test)]
 mod integration_tests;
