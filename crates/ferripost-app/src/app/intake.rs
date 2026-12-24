@@ -28,7 +28,7 @@ use super::services::LiveAppServices;
 /// Longer header blocks are cut and then no longer count as verified.
 const MAX_RAW_HEADER_BYTES: usize = 512 * 1024;
 /// Larger inline images stay hidden.
-const MAX_INLINE_IMAGE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_INLINE_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Mail connections for what the user is waiting for. Background sync has its
 /// own, so opening a mail never queues behind it.
@@ -430,7 +430,8 @@ pub(crate) fn has_inline_images(conn: &Connection, message_id: i64) -> rusqlite:
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM attachments a JOIN message_bodies b USING (message_id)
                        WHERE a.message_id = ?1 AND a.content_id <> ''
-                         AND a.mime_type LIKE 'image/%' AND b.html_raw LIKE '%cid:%')",
+                         AND (a.mime_type LIKE 'image/%' OR a.mime_type = 'application/octet-stream')
+                         AND b.html_raw LIKE '%cid:%')",
         [message_id],
         |row| row.get(0),
     )
@@ -449,7 +450,11 @@ pub(crate) async fn load_inline_images(
         let (Some(content_id), Some(mime_type)) = (part.content_id, part.mime_type) else {
             continue;
         };
-        if !mime_type.starts_with("image/") || part.size > MAX_INLINE_IMAGE_BYTES {
+        // Some programs do not say that a picture is one. The mail view looks
+        // at the content anyway.
+        let may_be_image =
+            mime_type.starts_with("image/") || mime_type == "application/octet-stream";
+        if !may_be_image || part.size > MAX_INLINE_IMAGE_BYTES {
             continue;
         }
         if let Some(bytes) = parser.extract_attachment(&source, &part.part_id, None) {

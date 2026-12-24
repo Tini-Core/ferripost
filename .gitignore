@@ -28,6 +28,8 @@ docs/screenshots/
 *.p8
 *.key
 *.eml
+# Made-up mails for the tests
+!crates/ferripost-mail/tests/fixtures/complex-mails/*.eml
 *.db
 *.db-*
 *.sqlite*

@@ -1,0 +1,99 @@
+From: Nordlicht Reisen <news@nordlicht.example>
+To: Kim Beispiel <kim@example.org>
+Subject: Winterangebote fuer dich
+Date: Mon, 21 Dec 2026 09:15:00 +0100
+Message-ID: <winterangebote@mails.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt"
+
+--alt
+Content-Type: text/plain; charset=utf-8
+
+Winter in Tromsö ab 499 €
+--alt
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.=
+w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns=3D"http://www.w3.org/1999/xhtml" xmlns:o=3D"urn:schemas-microso=
+ft-com:office:office">
+<head>
+<meta http-equiv=3D"Content-Type" content=3D"text/html; charset=3Dutf-8" />
+<title>Winterangebote</title>
+<!--[if mso]><style>table{border-collapse:collapse}</style><![endif]-->
+<style type=3D"text/css">
+<!--
+@import url("https://fonts.nordlicht.example/css?family=3DNunito");
+@font-face { font-family: Nunito; src: url(https://fonts.nordlicht.example/=
+n.woff2) format("woff2"); }
+html, body { height: 100% !important; width: 100% !important; margin: 0; pa=
+dding: 0; }
+.preheader { display: none !important; max-height: 0; overflow: hidden; }
+.wrap { background-color: #eaf1f6; }
+.card { background: #ffffff; border-radius: 8px; }
+.card td { font-family: Arial, sans-serif; font-size: 15px; line-height: 22=
+px; color: #24323d; }
+.card td.hero { color: #ffffff; font-size: 30px; line-height: 36px; font-we=
+ight: bold; }
+.btn a { display: inline-block; background: #0b6e8f; color: #ffffff !import=
+ant; text-decoration: none; padding: 12px 26px; border-radius: 24px; }
+.price > strong { color: #c2410c; font-size: 20px; }
+.only-phone { display: none; }
+@media only screen and (max-width: 480px) {
+  .col { display: block !important; width: 100% !important; }
+  .only-phone { display: block !important; }
+}
+@media (prefers-color-scheme: dark) {
+  .wrap, .card { background: #111111 !important; }
+  .card td { color: #111111 !important; }
+}
+-->
+</style>
+</head>
+<body bgcolor=3D"#eaf1f6">
+<div class=3D"preheader">Diesen Vorschautext darf man in der Mail nicht seh=
+en.</div>
+<table class=3D"wrap" width=3D"100%" cellpadding=3D"0" cellspacing=3D"0" bo=
+rder=3D"0"><tr><td align=3D"center">
+<img src=3D"https://img.nordlicht.example/spacer.gif" width=3D"600" height=
+=3D"24" alt=3D"" />
+<table class=3D"card" width=3D"600" cellpadding=3D"0" cellspacing=3D"0" bor=
+der=3D"0">
+<tr><td class=3D"hero" background=3D"https://img.nordlicht.example/hero.png=
+" bgcolor=3D"#12536b" height=3D"180" align=3D"center">Winter in Troms=C3=B8=
+<br />ab 499&nbsp;=E2=82=AC</td></tr>
+<tr><td><table width=3D"600" cellpadding=3D"0" cellspacing=3D"0" border=3D"=
+0">
+<tr><td><img src=3D"https://img.nordlicht.example/slice1.png" width=3D"300"=
+ height=3D"60" alt=3D"Slice links" /></td><td><img src=3D"https://img.nordl=
+icht.example/slice2.png" width=3D"300" height=3D"60" alt=3D"Slice rechts" /=
+></td></tr>
+<tr><td><img src=3D"https://img.nordlicht.example/slice3.png" width=3D"300"=
+ height=3D"60" alt=3D"" /></td><td><img src=3D"https://img.nordlicht.exampl=
+e/slice4.png" width=3D"300" height=3D"60" alt=3D"" /></td></tr>
+</table></td></tr>
+<tr><td><table width=3D"600" cellpadding=3D"16" cellspacing=3D"0" border=3D=
+"0"><tr>
+<td class=3D"col" width=3D"300" valign=3D"top"><img src=3D"http://img.nordl=
+icht.example/fjord.png" width=3D"268" height=3D"150" alt=3D"Fjord" /><br />=
+<b>Fjordfahrt</b><br />Drei Tage auf dem Postschiff, mit Fr=C3=BChst=C3=BCc=
+k.<div class=3D"price"><strong>249&nbsp;=E2=82=AC</strong></div></td>
+<td class=3D"col" width=3D"300" valign=3D"top"><img src=3D"//img.nordlicht.=
+example/hut.png" width=3D"268" height=3D"150" alt=3D"H=C3=BCtte" /><br /><b=
+>H=C3=BCtte am See</b><br />Kaminholz, Sauna und viel Ruhe inklusive.<div c=
+lass=3D"price"><strong>389&nbsp;=E2=82=AC</strong></div></td>
+</tr></table></td></tr>
+<tr><td class=3D"btn" align=3D"center"><a href=3D"https://nordlicht.example=
+/angebote?utm_source=3Dmail">Zu den Angeboten</a></td></tr>
+<tr><td align=3D"center"><div class=3D"only-phone">Nur auf dem Telefon sich=
+tbar.</div><img src=3D"https://img.nordlicht.example/spacer.gif" width=3D"2=
+0" height=3D"1" alt=3D"" /><br /><span style=3D"font-size:11px;color:#6b7c8=
+8">Nordlicht Reisen GmbH, Musterweg 1, 12345 Beispielstadt</span></td></tr>
+</table>
+<img src=3D"https://track.nordlicht.example/open?id=3D42" width=3D"1" heigh=
+t=3D"1" alt=3D"" />
+</td></tr></table>
+</body></html>
+
+--alt--

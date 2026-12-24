@@ -1,0 +1,42 @@
+From: Robin Muster <robin@example.net>
+To: Kim Beispiel <kim@example.org>
+Subject: Fotos vom Hafen
+Date: Mon, 21 Dec 2026 09:15:00 +0100
+Message-ID: <fotos@mails.example>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mix"
+
+--mix
+Content-Type: text/html; charset=utf-8
+
+<html><body style="word-wrap: break-word;"><div>Erster Teil, vor dem Foto.</div></body></html>
+--mix
+Content-Type: image/png; name="hafen.png"
+Content-Disposition: inline; filename="hafen.png"
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAMgAAABaCAIAAABylI6BAAAC20lEQVR4nO3dS0hUURzH8XPnzkMt
+zSgaEKKMsAfYgwoUF5L2IO2xcGgRRFAZChURLQpqIS6inQhlZi16uRqSMqMHbWS0F5GatalAECQI
+Fy7K19w7LS7ILCQYnB/5+H5Wcw5nhv/Al5kDsxgr50KDAdLN978HwPxEWJAgLEgQFiQICxKEBQnC
+ggRhQYKwIEFYkCAsSBAWJAgLEoQFCcKCBGFBgrAgQViQICxIEBYkCAsShAUJwoIEYUGCsCBBWJAg
+LEgQFiQICxKEBQnCggRhQYKwIEFYkCAsSBAWJAgLEoQFCcKCxIzCKlix9NzO7TkZoXRNg3lj+rAG
+62v+sZzy8NiBscl43HXTPxfmOP9MnhzOzroZ60nTJJhXUghrQ3hZQ6RsSWbo/vsv1zs/nSjetDgU
+7KiNVLc+r6soCWcvCvh9l9tjHwd/GmMG62tauvqK8vNyM0NXX75t7/8hewuYjVK4Y50q2Vz3rHvf
+jejZ0m3GmDtv+n5PTFQ2RS/tKWru6j1461F164vGSLl3OGDbw39GK5qiR+4+vXaoVDI7ZrHpP7EC
+tt1RG0leGmOudMSqthTs3ZifkxFMPrxr3ao1y3O9x1lBv+2zHDfhs6wHH74aYwaGR7jdL0DThzXp
+OJVN0amld3m/d7Ti8efvzbGek8WFyYdtn6+qpW0s7vgsqzg/z3ET3iuMjI57BxImoRofs1UKX4Vb
+V4bber9lBPxBv528/25gaH/hWmPM7vWrz5ft8DbdBDEtaClc3m939706fbh/6NfI6HjIb4/HHW//
+4pPOxkj58aJCx3XPRF9r5sQcY/FHmFDgJx1IEBYkCAsShAUJwoIEYUGCsCBBWJAgLEgQFiQICxKE
+BQnCggRhQYKwIEFYkCAsSBAWJAgLEoQFCcKCBGFBgrAgQViQICxIEBYkCAsShAUJwoIEYUGCsCBB
+WJAgLEgQFiQICxKEBQnCggRhQYKwIEFYkPgLlFSPDtLkEVQAAAAASUVORK5CYII=
+
+--mix
+Content-Type: text/html; charset=utf-8
+
+<html><body><div>Zweiter Teil, <b>nach</b> dem Foto.</div></body></html>
+--mix
+Content-Type: text/plain; charset=utf-8
+
+_______
+Hafenliste <liste@example.net>
+--mix--
