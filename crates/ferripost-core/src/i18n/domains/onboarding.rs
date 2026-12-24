@@ -98,7 +98,7 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::ObAiNotLocal, "This address is neither on this machine nor in your network — with Local only on, it is blocked.", "Diese Adresse liegt weder auf diesem Rechner noch in deinem Netzwerk – bei aktivem „Nur lokal“ wird sie blockiert."),
     (StringKey::ObAiDictation, "Dictation (optional)", "Diktat (optional)"),
     (StringKey::ObAiDictWhisper, "Whisper server", "Whisper-Server"),
-    (StringKey::ObAiDictNone, "not now", "vorerst nicht"),
+    (StringKey::ObAiDictLocalNote, "Your voice stays on this Mac. The first dictation fetches the model (670 MB), and Apple writes down until it is here.", "Deine Stimme bleibt auf diesem Mac. Das erste Diktat holt das Modell (670 MB), bis dahin schreibt Apple auf."),
     (StringKey::ObAiWhisperUrl, "Whisper server address", "Whisper-Serveradresse"),
     (StringKey::ObAiWhisperModel, "Whisper model", "Whisper-Modell"),
     (StringKey::ObAiLocalOnly, "Local only", "Nur lokal"),

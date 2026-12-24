@@ -11,6 +11,7 @@ pub enum ConnectionKind {
     Ai,
     Updates,
     Embeddings,
+    SpeechModel,
     PgpLookup,
 }
 
@@ -79,6 +80,7 @@ pub struct NetworkConnectionsInput {
     pub auto_update: bool,
     pub update_url: Option<String>,
     pub embeddings_cached: bool,
+    pub speech_cached: bool,
     pub pgp_key_lookup: String,
     pub pgp_keyserver: String,
     pub mail_accounts: Vec<MailConnectionInput>,
@@ -182,22 +184,24 @@ pub fn build_network_connections(input: &NetworkConnectionsInput) -> Vec<Network
         tasks: Vec::new(),
     });
 
-    // Local embeddings model download
-    let emb_status = if input.embeddings_cached {
-        ConnectionStatus::Cached
-    } else if input.local_only {
-        ConnectionStatus::Blocked
-    } else {
-        ConnectionStatus::OnDemand
-    };
-    rows.push(NetworkConnection {
-        kind: ConnectionKind::Embeddings,
-        label: String::new(),
-        host: "huggingface.co".into(),
-        scope: ConnectionScope::External,
-        status: emb_status,
-        tasks: Vec::new(),
-    });
+    // Downloads of the models that run on this device
+    for (kind, cached) in [
+        (ConnectionKind::Embeddings, input.embeddings_cached),
+        (ConnectionKind::SpeechModel, input.speech_cached),
+    ] {
+        rows.push(NetworkConnection {
+            kind,
+            label: String::new(),
+            host: "huggingface.co".into(),
+            scope: ConnectionScope::External,
+            status: match (cached, input.local_only) {
+                (true, _) => ConnectionStatus::Cached,
+                (false, true) => ConnectionStatus::Blocked,
+                (false, false) => ConnectionStatus::OnDemand,
+            },
+            tasks: Vec::new(),
+        });
+    }
 
     // PGP key lookup
     let pgp_status = match input.pgp_key_lookup.as_str() {
@@ -281,5 +285,11 @@ mod tests {
             .find(|r| r.kind == ConnectionKind::Updates)
             .expect("updates");
         assert_eq!(updates.status, ConnectionStatus::Blocked);
+
+        let speech = rows
+            .iter()
+            .find(|r| r.kind == ConnectionKind::SpeechModel)
+            .expect("speech model");
+        assert_eq!(speech.status, ConnectionStatus::Blocked);
     }
 }

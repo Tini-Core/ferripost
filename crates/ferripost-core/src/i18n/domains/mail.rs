@@ -206,6 +206,7 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::Listening, "Listening", "Hört zu"),
     (StringKey::VoiceNothingHeard, "Could not hear anything — please dictate again", "Nichts zu hören – bitte diktiere noch einmal"),
     (StringKey::DictationFailed, "Dictation failed: {error}", "Diktat fehlgeschlagen: {error}"),
+    (StringKey::DictationNoRecognition, "macOS can’t recognize this language on your Mac yet. Add it in System Settings → Keyboard → Dictation, or choose the speech model in Settings → Ferris.", "macOS kann diese Sprache auf deinem Mac noch nicht erkennen. Füge sie unter Systemeinstellungen → Tastatur → Diktat hinzu, oder wähle das Sprachmodell unter Einstellungen → Ferris."),
     (StringKey::DictationBlocked, "Dictation can’t use its provider right now. Settings → Ferris shows why.", "Diktieren kann seinen Anbieter gerade nicht nutzen. Unter Einstellungen → Ferris steht, warum."),
     (StringKey::VoiceQueryStart, "Dictate your question (⌘D)", "Frage diktieren (⌘D)"),
     (StringKey::VoicePrefix, "voice:", "diktat:"),

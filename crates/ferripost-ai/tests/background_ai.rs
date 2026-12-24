@@ -796,12 +796,15 @@ fn wav(sample: i16) -> Vec<u8> {
 
 #[tokio::test]
 async fn dictation_goes_to_the_chosen_server() {
-    use ferripost_ai::dictation::{DictationProblem, transcribe, uses_apple};
+    use ferripost_ai::dictation::{DictationProblem, Writer, transcribe, writer};
     let fixture = Fixture::new(&[" Hallo Lena "]).await;
     let cancel = CancellationToken::new();
-    assert!(uses_apple(&fixture.registry).expect("setting"));
+    let chosen = || writer(&fixture.registry).expect("setting");
+    assert_eq!(chosen(), Writer::Apple);
+    fixture.set("ai.sttProfile", "local");
+    assert_eq!(chosen(), Writer::Model);
     fixture.set("ai.sttProfile", &fixture.profile);
-    assert!(!uses_apple(&fixture.registry).expect("setting"));
+    assert_eq!(chosen(), Writer::Provider);
 
     let words = transcribe(&fixture.registry, &wav(9000), &cancel).await;
     assert!(matches!(

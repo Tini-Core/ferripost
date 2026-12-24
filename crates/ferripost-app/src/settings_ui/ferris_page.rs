@@ -10,6 +10,7 @@ use gpui::{
     relative, rgb,
 };
 
+use ferripost_ai::dictation::{APPLE, LOCAL};
 use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, fmt, t};
 
@@ -19,8 +20,9 @@ use crate::views::DraftBlock;
 
 use super::events::{AiAction, ModelState, SettingsAction};
 use super::rows::{
-    NoteTone, StatusTone, block_row, link_text, note_line, org_locked_badge, page_head,
-    section_header, segment, segmented_track, setting_row, status_line, sub_row, switch_track,
+    NoteTone, StatusTone, block_row, help, link_text, note_line, org_locked_badge, page_head,
+    plain_button, section_header, segment, segmented_track, setting_row, status_line, sub_row,
+    switch_track,
 };
 use super::task_models::{ModelTask, task_model_row};
 use super::text_field::Edit;
@@ -91,27 +93,30 @@ fn server_row(
     ))
 }
 
-/// Who writes down what is said: Apple on this Mac, or a provider.
+/// Who writes down what is said: Apple or the speech model on this Mac, or a
+/// provider.
 fn dictation_row(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsView>) -> Div {
     let s = &view.state;
     let lang = s.language;
     let current = match view.task_models.stt_profile.as_str() {
-        "" => "apple",
+        "" => APPLE,
         id => id,
     };
-    let mut ids = Vec::new();
-    let mut names: Vec<SharedString> = Vec::new();
-    if view.apple_available || current == "apple" {
-        ids.push("apple".to_owned());
-        names.push(t(lang, StringKey::SetDictationApple).into());
-    }
+    // Apple's recognition does not depend on Apple Intelligence.
+    let mut ids = vec![APPLE.to_owned(), LOCAL.to_owned()];
+    let mut names: Vec<SharedString> = vec![
+        t(lang, StringKey::SetDictationApple).into(),
+        t(lang, StringKey::SetDictationLocal).into(),
+    ];
     for profile in &view.ai_profiles {
         if !s.local_only || profile.on_device() || profile.id == current {
             ids.push(profile.id.clone());
             names.push(profile.name.clone().into());
         }
     }
-    let desc = if current == "apple" {
+    let desc = if current == LOCAL {
+        StringKey::SetDictationLocalDesc
+    } else if current == APPLE {
         StringKey::SetDictationAppleDesc
     } else if view.block_text(ModelTask::Dictate).is_some() {
         StringKey::SetDictationBlocked
@@ -131,8 +136,41 @@ fn dictation_row(view: &SettingsView, p: &'static Palette, cx: &mut Context<Sett
         false,
         s.focused_setting == "dictation",
         Some(choice.into_any_element()),
-        None,
+        (current == LOCAL).then(|| speech_model_line(view, p, cx)),
     )
+}
+
+/// Whether the speech model is there, and the button that fetches it.
+fn speech_model_line(
+    view: &SettingsView,
+    p: &'static Palette,
+    cx: &mut Context<SettingsView>,
+) -> AnyElement {
+    use StringKey::*;
+    let lang = view.state.language;
+    let (line, button) = match view.speech_model {
+        ModelState::Ready => (SpeechReady, None),
+        ModelState::Downloading => (SpeechDownloading, None),
+        ModelState::Missing if view.state.local_only => (SpeechMissingLocal, Some(SpeechDownload)),
+        ModelState::Missing => (SpeechMissing, Some(SpeechDownload)),
+        ModelState::DownloadFailed => (SpeechFailed, Some(SpeechDownload)),
+        ModelState::Broken => (SpeechBroken, Some(SpeechDownload)),
+    };
+    div()
+        .debug_selector(|| "speech-model".into())
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(10.))
+        .child(help(p, t(lang, line)))
+        .children(button.map(|label| {
+            plain_button(p, "download-speech-model", t(lang, label), true).on_click(cx.listener(
+                |_, _, _, cx| {
+                    cx.emit(SettingsAction::Ai(AiAction::DownloadSpeechModel));
+                },
+            ))
+        }))
+        .into_any_element()
 }
 
 /// A toggle row: label left, switch right.

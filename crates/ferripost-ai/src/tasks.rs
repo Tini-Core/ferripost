@@ -31,7 +31,8 @@ pub enum AiTask {
     Draft,
     /// Typed decisions by a System One model (optional).
     Decision,
-    /// Writing down what the user says. Without a provider Apple does it.
+    /// Writing down what the user says. Without a provider it stays on this
+    /// device, see [`crate::dictation`].
     Dictate,
 }
 

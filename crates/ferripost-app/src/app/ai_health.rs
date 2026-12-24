@@ -91,7 +91,7 @@ impl Shell {
                     ] {
                         if let Some(id) = get(k)
                             && !id.is_empty()
-                            && id != "apple"
+                            && !matches!(id.as_str(), "apple" | "local")
                         {
                             ids.insert(id);
                         }

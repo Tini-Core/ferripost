@@ -1,7 +1,8 @@
-//! Writes down what the user says with the provider chosen for dictation.
+//! Who writes down what the user says.
 //!
-//! Apple's recognition on this Mac is the default and does not come through
-//! here. The recording lives in memory only and goes to that one provider.
+//! Apple's recognition on this Mac is the default. A speech model on this device
+//! and any provider can be chosen instead. The recording lives in memory only and goes
+//! to the one that was chosen.
 
 use ferripost_core::{AppError, DispatchContext, ProtectedMailClass};
 use tokio_util::sync::CancellationToken;
@@ -9,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 use crate::providers::ProviderError;
 use crate::providers::registry::ProfileRegistry;
 use crate::resource_gate::Lane;
+use crate::speech::SpeechModel;
 use crate::tasks::{
     AiTask, BlockReason, assignment, is_on_device, local_gate, log_local_usage, settings,
 };
@@ -40,21 +42,65 @@ impl From<ProviderError> for DictationProblem {
     }
 }
 
-/// Does Apple write down what is said? It does unless a provider was chosen.
-pub fn uses_apple(registry: &ProfileRegistry) -> Result<bool, AppError> {
+/// The value of `ai.sttProfile` for the speech model on this device.
+pub const LOCAL: &str = "local";
+/// The value of `ai.sttProfile` for Apple's recognition.
+pub const APPLE: &str = "apple";
+
+/// Who writes down what is said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Writer {
+    /// The speech model on this device.
+    Model,
+    /// Apple's recognition on this Mac.
+    Apple,
+    /// The provider that was chosen, see [`transcribe`].
+    Provider,
+}
+
+/// Apple does it unless something else was chosen.
+pub fn writer(registry: &ProfileRegistry) -> Result<Writer, AppError> {
     let [profile] = settings(registry, [AiTask::Dictate.profile_key()])?;
-    Ok(profile.is_empty() || profile == "apple")
+    Ok(match profile.as_str() {
+        "" | APPLE => Writer::Apple,
+        LOCAL => Writer::Model,
+        _ => Writer::Provider,
+    })
+}
+
+/// The 16-bit samples of a WAV file.
+fn samples(wav: &[u8]) -> impl Iterator<Item = i16> {
+    let samples = wav.get(WAV_HEADER..).unwrap_or_default();
+    samples
+        .chunks_exact(2)
+        .map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
 }
 
 /// A WAV file with 16-bit samples in which nobody speaks.
 fn is_silent(wav: &[u8]) -> bool {
-    let samples = wav.get(WAV_HEADER..).unwrap_or_default();
-    samples
-        .chunks_exact(2)
-        .all(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() < SILENCE)
+    samples(wav).all(|sample| sample.unsigned_abs() < SILENCE)
 }
 
-/// The words of a recording (WAV, 16-bit samples).
+/// The words of a recording (WAV, 16 kHz, mono, 16-bit samples), written down
+/// by the speech model on this device.
+pub async fn write_down(
+    model: &SpeechModel,
+    wav: &[u8],
+    cancel: &CancellationToken,
+) -> Result<String, DictationProblem> {
+    if is_silent(wav) {
+        return Err(DictationProblem::NothingHeard);
+    }
+    let samples = samples(wav).map(|sample| f32::from(sample) / 32_768.0);
+    let text = model.write_down(samples.collect(), cancel).await?;
+    if text.is_empty() {
+        return Err(DictationProblem::NothingHeard);
+    }
+    Ok(text)
+}
+
+/// The words of a recording (WAV, 16-bit samples), written down by the
+/// provider that was chosen.
 pub async fn transcribe(
     registry: &ProfileRegistry,
     wav: &[u8],

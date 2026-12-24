@@ -25,6 +25,7 @@ tempfile.workspace = true
 sha2 = "=0.10.9"
 getrandom = "0.2"
 regex = "=1.13.2"
+rustfft = "=6.4.1"
 # Runs the search model. The build fetches ONNX Runtime and checks its hash;
 # ORT_LIB_PATH points to an installed copy instead.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = [

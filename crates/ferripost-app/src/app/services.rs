@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::background::pace::Pace;
 use super::background::search_index::SearchIndex;
+use super::background::speech::Speech;
 use super::storage::StorageNotice;
 use ferripost_ai::apple_fm::AppleFmSidecar;
 use ferripost_ai::providers::registry::ProfileRegistry;
@@ -201,6 +202,7 @@ pub struct LiveAppServices {
     cert_store: Arc<SqliteCertStore>,
     search: Arc<HybridSearchEngine>,
     pub(crate) search_index: Arc<SearchIndex>,
+    pub(crate) speech: Arc<Speech>,
     /// When mail is sorted, and when the search index grows. Apart from each
     /// other, because a scan the user asked for hurries only the sorting.
     pub(crate) pace: Pace,
@@ -281,7 +283,9 @@ impl LiveAppServices {
             Arc::clone(&ai_registry),
             apple.clone(),
         ));
-        let search_index = Arc::new(SearchIndex::new(&root.join("models")));
+        let models = root.join("models");
+        let search_index = Arc::new(SearchIndex::new(&models));
+        let speech = Arc::new(Speech::new(&models));
         let question_model: Arc<dyn QueryEmbedder> = Arc::clone(search_index.model()) as _;
         Ok(Self {
             ai_registry,
@@ -312,6 +316,7 @@ impl LiveAppServices {
                 Some(question_model),
             )),
             search_index,
+            speech,
             pace: Pace::default(),
             index_pace: Pace::default(),
             error_log: Arc::new(Mutex::new(ErrorLog::open(

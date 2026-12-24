@@ -203,7 +203,7 @@ impl SettingsView {
 
     /// Dictation also works while Ferris is off.
     fn dictation_block(&self, profile: &str, model: &str) -> Option<BlockReason> {
-        if matches!(profile, "" | "apple") {
+        if matches!(profile, "" | "apple" | "local") {
             return None;
         }
         let Some(profile) = self.ai_profiles.iter().find(|p| p.id == profile) else {

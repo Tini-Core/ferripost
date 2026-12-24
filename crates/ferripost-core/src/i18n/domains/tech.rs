@@ -50,6 +50,7 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::TechNetKindOauth, "Sign-in (OAuth)", "Anmeldung (OAuth)"),
     (StringKey::TechNetKindAi, "AI profile", "KI-Profil"),
     (StringKey::TechNetKindUpdates, "Update check", "Update-Prüfung"),
+    (StringKey::TechNetKindSpeech, "Speech model", "Sprachmodell"),
     (StringKey::TechNetKindEmbeddings, "Search model", "Suchmodell"),
     (StringKey::TechNetActive, "Active", "Aktiv"),
     (StringKey::TechNetBlocked, "Blocked (local only)", "Gesperrt (nur lokal)"),

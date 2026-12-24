@@ -6,7 +6,6 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use ferripost_core::{AppError, ServiceFuture};
-use ort::environment::Environment;
 use ort::inputs;
 use ort::session::Session;
 use ort::value::Tensor;
@@ -211,7 +210,6 @@ fn run(
 struct Loaded {
     tokenizer: Tokenizer,
     session: Session,
-    _environment: Environment,
 }
 
 impl Loaded {
@@ -231,19 +229,9 @@ impl Loaded {
             pad_token: pad_token.to_owned(),
             ..PaddingParams::default()
         }));
-        // More threads than this take cores away without being faster.
-        let cores = std::thread::available_parallelism().map_or(2, usize::from);
-        let environment = ort::init().with_telemetry(false).build()?;
-        let session = Session::builder(&environment)?
-            .with_intra_threads((cores / 2).clamp(1, 4))?
-            .with_inter_threads(1)?
-            // Waiting threads sleep instead of spinning.
-            .with_intra_op_spinning(false)?
-            .commit_from_file(files.network())?;
         Ok(Self {
             tokenizer,
-            session,
-            _environment: environment,
+            session: crate::onnx::open(&files.network())?,
         })
     }
 

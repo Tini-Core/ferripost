@@ -3,6 +3,7 @@
 
 use std::time::SystemTime;
 
+use ferripost_ai::dictation::APPLE;
 use ferripost_ai::providers::ProfilePreset;
 use ferripost_ai::tasks::{AiTask, BlockReason, task_block};
 use ferripost_core::i18n::StringKey;
@@ -112,7 +113,10 @@ impl Shell {
                     draft_model: model(AiTask::Draft),
                     decision_profile: get("ai.decisionProfile"),
                     decision_model: get("ai.decisionModel"),
-                    stt_profile: get("ai.sttProfile"),
+                    stt_profile: match get("ai.sttProfile") {
+                        none if none.is_empty() => APPLE.to_owned(),
+                        profile => profile,
+                    },
                     stt_model: get("ai.sttModel"),
                 };
 
@@ -312,6 +316,7 @@ impl Shell {
                 _ => None,
             },
             embeddings_cached: self.services.search_index.is_cached(),
+            speech_cached: self.services.speech.state() == crate::settings_ui::ModelState::Ready,
             pgp_key_lookup: match st.state.pgp_key_lookup {
                 0 => "off".into(),
                 1 => "wkd".into(),
@@ -395,6 +400,7 @@ impl Shell {
         }
         let error_count = self.report_problem.read(cx).log_len();
 
+        self.show_speech_model(cx);
         self.settings.update(cx, |v, cx| {
             v.state.ferris_block = ferris_block;
             v.signature_configs = sigs;

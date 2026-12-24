@@ -231,7 +231,7 @@ impl OrgConfig {
                 *model = model.trim().to_owned();
             }
             if !ids.insert(&profile.id)
-                || matches!(profile.id.as_str(), "apple" | "openrouter")
+                || matches!(profile.id.as_str(), "apple" | "local" | "openrouter")
                 || !(1..=40).contains(&profile.id.len())
                 || !profile
                     .id
