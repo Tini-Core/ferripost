@@ -1,4 +1,4 @@
-//! Parity tests for Settings & Onboarding controls added in Wave 8:
+//! Parity tests for Settings & Onboarding controls:
 //! exact scroll-to-row on search jump, AppLock repeat-password validation,
 //! account controls (rename/color/signature/style/sync range), and onboarding
 //! local AI detection, model cycling, apiStyle, collapsible dictation & close.

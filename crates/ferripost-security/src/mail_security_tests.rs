@@ -323,7 +323,7 @@ fn outgoing_plan_falls_back_to_smime_and_signs_only() {
     assert!(!verdict.encrypted);
 }
 
-// ----- P0 #02 / P2 #2: typed outgoing envelope -----
+// ----- Typed outgoing envelope -----
 
 /// Adds a peer PGP key for `address` (generated in a side store).
 fn add_peer_pgp_key(store: &dyn PgpKeyStore, address: &str) {

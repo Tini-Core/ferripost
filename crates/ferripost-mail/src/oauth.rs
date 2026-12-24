@@ -1,4 +1,4 @@
-//! OAuth2 PKCE + loopback callback server (Review 3 P1-3 hardening).
+//! OAuth2 PKCE + loopback callback server.
 //!
 //! Hardening:
 //! - Mandatory `expected_state` on [`LoopbackCallbackServer::bind`]: BOTH code

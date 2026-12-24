@@ -68,7 +68,7 @@ pub fn build_smime_encrypted_mail(
     Ok(out)
 }
 
-/// The one shared signed-entity construction (review finding P2 #2): a
+/// The one shared signed-entity construction: a
 /// `multipart/signed` entity with a detached SHA-256 CMS signature over the
 /// CRLF-canonicalized content. Used by both the signed-only and the
 /// sign-then-encrypt path so their signed bytes can never diverge.

@@ -363,9 +363,6 @@ impl Shell {
     /// `AppLockManager` and syncs the Settings UI state from the manager
     /// after the commit. On failure the UI state is reverted and an error
     /// toast is shown — the manager is the single source of truth.
-    ///
-    /// Called from the Settings privacy page's app-lock controls (wired in
-    /// Wave 5D) and exercised by the wiring tests.
     pub(crate) fn configure_app_lock(
         &mut self,
         enabled: bool,

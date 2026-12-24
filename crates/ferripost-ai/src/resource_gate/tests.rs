@@ -128,9 +128,9 @@ async fn abandoned_acquire_leaves_no_queue_entry() {
     assert_eq!(gate.in_flight(), 0);
 }
 
-// --- P1 #26: drop-safe grant tests ---------------------------------------
+// --- Drop-safe grant tests ---------------------------------------
 
-/// P1 #26 regression: poll a queued acquisition once (so it enqueues),
+/// Poll a queued acquisition once (so it enqueues),
 /// release the current permit so the grant is SENT, then drop the queued
 /// future BEFORE re-polling. The unpolled grant must release capacity.
 #[tokio::test(start_paused = true)]

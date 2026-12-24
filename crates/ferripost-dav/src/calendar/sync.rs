@@ -511,7 +511,7 @@ fn apply_calendar_sync(
 
 /// Reconcile one calendar. Returns true if local data changed.
 ///
-/// Completeness proof (P0 #08): local objects are deleted and the
+/// Completeness proof: local objects are deleted and the
 /// `ctag` / `sync_token` advanced ONLY when the fetch is a
 /// [`SyncBatch::CompleteSnapshot`] or [`SyncBatch::Incremental`] AND every
 /// expected multiget href came back. An incomplete batch never deletes local
@@ -533,7 +533,7 @@ pub async fn sync_calendar(
 
 /// Reconcile the server's calendar list into the DB.
 ///
-/// Completeness proof (P0 #08): calendars are deleted ONLY when the list
+/// Completeness proof: calendars are deleted ONLY when the list
 /// fetch was complete. A partial or failed list
 /// never cascades deletions to local work.
 pub fn refresh_calendar_list(
@@ -650,7 +650,7 @@ pub async fn sync_account(
 /// Complete sync run for an account: push ops, refresh list, sync calendars.
 /// Returns the changed calendars and what failed.
 ///
-/// Per-calendar failures are preserved explicitly (P2 #5): each calendar's
+/// Per-calendar failures are preserved explicitly: each calendar's
 /// error is collected and reported, never silently discarded, and a failure
 /// never advances that calendar's success marker. Auth/transport errors
 /// abort the run; other per-calendar errors are recorded and the remaining

@@ -1,4 +1,4 @@
-//! End-to-end integration tests for the Wave 4D composition root.
+//! End-to-end integration tests for the composition root.
 //!
 //! Everything runs against real migrated databases (all 56 migrations) and
 //! synthetic fixtures only — never a user profile or a real vault:
@@ -739,7 +739,7 @@ fn scheduler_buffers_a_signal_that_arrives_before_arm() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Durable SQLite security stores wired into AppRuntime (P1-7 / P1-8)
+// 6. Durable SQLite security stores wired into AppRuntime
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -914,7 +914,7 @@ fn live_shell_keyboard_and_data_in_both_themes(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
         compose.update(cx, |sheet, _| {
-            // Wave 5C: send enqueues a real outbox row (the seeded account
+            // Send enqueues a real outbox row (the seeded account
             // exists), so no blocker and the undo countdown starts.
             assert_eq!(sheet.last_send_blocked(), None);
             assert!(sheet.subject().is_empty());

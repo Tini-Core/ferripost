@@ -313,7 +313,7 @@ pub fn delete_account(db: &Connection, id: i64) -> Result<bool> {
     Ok(changed)
 }
 
-/// Deletes one account inside an already-open transaction (P2 #15): the
+/// Deletes one account inside an already-open transaction: the
 /// explicit full-text cleanup (virtual tables do not cascade via foreign
 /// keys) plus the account row. The caller owns the transaction, so vault
 /// secret removal can be checked BEFORE the commit — no orphaned Keychain

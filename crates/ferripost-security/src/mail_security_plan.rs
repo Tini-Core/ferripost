@@ -35,7 +35,7 @@ pub struct RecipientSecurity {
     pub key_changed_at: Option<SystemTime>,
 }
 
-/// Typed recipient roles for one outgoing message (review finding 02).
+/// Typed recipient roles for one outgoing message.
 ///
 /// Bcc recipients are resolved for encryption like everyone else, but their
 /// addresses never appear in the wire headers and their OpenPGP key IDs are
@@ -108,8 +108,8 @@ impl PlanInput {
     }
 }
 
-/// The non-secret UI projection of an outgoing security decision (review
-/// finding P2 #2): everything the composer needs to show, no key material.
+/// The non-secret UI projection of an outgoing security decision:
+/// everything the composer needs to show, no key material.
 #[derive(Clone, Debug)]
 pub struct OutgoingSecuritySummary {
     pub possible: bool,
@@ -128,8 +128,8 @@ pub(crate) type PgpSender = (SignedSecretKey, Zeroizing<String>);
 
 /// A fully resolved outgoing plan: recipient keys and certificates are
 /// resolved exactly ONCE into stable references held here, alongside the
-/// separate non-secret [`OutgoingSecuritySummary`] projection (review
-/// finding P2 #2). The build step consumes this without re-querying stores.
+/// separate non-secret [`OutgoingSecuritySummary`] projection.
+/// The build step consumes this without re-querying stores.
 pub(crate) struct ResolvedOutgoingPlan {
     pub input: PlanInput,
     pub summary: OutgoingSecuritySummary,
@@ -169,7 +169,7 @@ pub fn preview_outgoing_security(
 /// certificates are fetched against one consistent snapshot per store and
 /// held in the returned [`ResolvedOutgoingPlan`]; the UI projection is
 /// derived from the same resolution, so planning and protection can never
-/// disagree about a recipient (review findings 02 and P2 #2).
+/// disagree about a recipient.
 pub(crate) fn resolve_outgoing_plan(
     pgp_store: &dyn PgpKeyStore,
     vault: &dyn SecretVault,

@@ -1,7 +1,7 @@
 //! Two-lane scheduling of requests to LOCAL AI resources.
 //!
 //! Backed by the single canonical drop-safe [`ferripost_core::TwoLanePriorityGate`]
-//! shared across `ferripost-ai` and `ferripost-mail` (P1-2, P2 #4).
+//! shared across `ferripost-ai` and `ferripost-mail`.
 
 use std::time::Duration;
 

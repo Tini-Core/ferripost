@@ -374,7 +374,7 @@ impl HtmlMailHost for HeadlessMailHost {
 }
 
 /// The native macOS host: implements [`HtmlMailHost`] over the
-/// `ferripost_macos::webview::NativeWkWebViewBridge` (Wave 5B). The policy
+/// `ferripost_macos::webview::NativeWkWebViewBridge`. The policy
 /// decisions stay in this crate; the bridge only executes them natively.
 ///
 /// Fails closed exactly like [`HeadlessMailHost`]: a rule-list compile or

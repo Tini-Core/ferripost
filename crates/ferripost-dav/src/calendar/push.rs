@@ -2,7 +2,7 @@
 //! to the CalDAV server with versioned edits and crash-safe conflict /
 //! exhaustion handling.
 //!
-//! Versioned edits (P0 #07): the uploaded payload is the op's own stored ICS
+//! Versioned edits: the uploaded payload is the op's own stored ICS
 //! (its edit revision, hashed). On success, pending protection is cleared
 //! ONLY when the op's current stored revision still matches the uploaded one
 //! — a newer local edit that coalesced during the delayed PUT stays pending.

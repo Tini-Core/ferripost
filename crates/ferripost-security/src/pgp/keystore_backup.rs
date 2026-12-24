@@ -171,7 +171,7 @@ pub fn extend_own_key(
 /// The re-certified private material is committed through the same
 /// crash-safe versioned seal protocol as first-time storage, and the public
 /// armor is recomputed from the updated key so it reflects the new expiry
-/// instead of inheriting the stale armor (review finding 11).
+/// instead of inheriting the stale armor.
 pub fn extend_own_key_with_duration(
     store: &dyn PgpKeyStore,
     vault: &dyn SecretVault,

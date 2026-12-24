@@ -457,7 +457,7 @@ async fn loopback_response_size_cap() {
 }
 
 // ---------------------------------------------------------------------------
-// 12. P0 #09: doubled-slash href never changes the request authority
+// 12. Doubled-slash href never changes the request authority
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -503,7 +503,7 @@ async fn doubled_slash_href_never_reaches_foreign_authority() {
 }
 
 // ---------------------------------------------------------------------------
-// 13. P0 #09: custom caller Authorization header stripped on redirect hop
+// 13. Custom caller Authorization header stripped on redirect hop
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -547,7 +547,7 @@ async fn custom_authorization_header_stripped_on_redirect_hop() {
 }
 
 // ---------------------------------------------------------------------------
-// 14. P0 #09: PUT cross-origin redirect refused (private body not replayed)
+// 14. PUT cross-origin redirect refused (private body not replayed)
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -588,7 +588,7 @@ async fn put_cross_origin_redirect_refused() {
 }
 
 // ---------------------------------------------------------------------------
-// 15. P0 #09: credentials bound to ApprovedOrigin — foreign origin gets none
+// 15. Credentials bound to ApprovedOrigin — foreign origin gets none
 // ---------------------------------------------------------------------------
 
 #[tokio::test]

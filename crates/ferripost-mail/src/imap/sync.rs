@@ -1,4 +1,4 @@
-//! Folder sync engine (Review 3 P1-1 / P1-5 / P2 #5 hardening).
+//! Folder sync engine.
 //!
 //! Architecture:
 //! - [`sync_folder`] takes `&Arc<DbHandle>` and runs ALL network I/O outside

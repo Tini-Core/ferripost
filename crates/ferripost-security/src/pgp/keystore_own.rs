@@ -1,5 +1,5 @@
 //! Own-key storage: immutable versioned vault labels and the crash-safe
-//! seal-commit protocol (review finding 11).
+//! seal-commit protocol.
 //!
 //! Replacing private material never overwrites a seal key or passphrase that
 //! existing ciphertext still depends on: the new generation is written under
@@ -58,7 +58,7 @@ pub(crate) fn passphrase_label(fingerprint: &str, version: u32) -> String {
 /// Stores an own key: seals the armored private material with a fresh vault
 /// seal key and records the OpenPGP passphrase when there is one.
 ///
-/// Crash-safe replacement protocol (review finding 11): the new seal key and
+/// Crash-safe replacement protocol: the new seal key and
 /// passphrase are written under the NEXT immutable version label first, the
 /// ciphertext plus its version are committed in one store write, reopening is
 /// verified, and only then are the previous generation's labels retired. Any

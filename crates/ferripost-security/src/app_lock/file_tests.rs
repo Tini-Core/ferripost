@@ -1,4 +1,4 @@
-//! File-backed store and enrollment-anchor tests (review finding 21):
+//! File-backed store and enrollment-anchor tests:
 //! persistence across restarts, deletion after enrollment, symlink refusal
 //! and interrupted saves.
 
@@ -86,7 +86,7 @@ fn file_store_missing_file_loads_default() {
     assert!(!store.is_initialized().unwrap_or(true));
 }
 
-// ----- P1 #21: enrollment anchor and hardened file store -----
+// ----- Enrollment anchor and hardened file store -----
 
 #[test]
 fn first_run_without_enrollment_is_not_locked() {

@@ -407,7 +407,7 @@ mod tests {
         assert_eq!(verified.result.status, SmimeSignatureStatus::Invalid);
     }
 
-    // ----- P1 #21: opaque verified-signer proof -----
+    // ----- Opaque verified-signer proof -----
 
     #[test]
     fn valid_verification_yields_opaque_signer_proof() {

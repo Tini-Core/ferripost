@@ -514,7 +514,7 @@ impl AppLockManager {
     /// lockout (a separate mechanism).
     ///
     /// The blocking `biometrics.authenticate` call (Touch ID can wait up to
-    /// 60 s for the user) runs WITHOUT holding `op_lock` (P1-12), so
+    /// 60 s for the user) runs WITHOUT holding `op_lock`, so
     /// `lock_now` / `configure` / sleep-lock from any other thread never
     /// stall behind the prompt. The generation counter is snapshotted before
     /// the prompt and re-checked after: a `configure` or re-lock that raced
@@ -534,7 +534,7 @@ impl AppLockManager {
             }
             self.generation.load(Ordering::SeqCst)
         };
-        // Blocking OS prompt — op_lock is NOT held here (P1-12).
+        // Blocking OS prompt — op_lock is NOT held here.
         let authenticated = self.biometrics.authenticate("Unlock Ferripost")?;
         let _op = lock_ignore_poison(&self.op_lock);
         // A configure/re-lock raced in during the prompt: the proof is stale.

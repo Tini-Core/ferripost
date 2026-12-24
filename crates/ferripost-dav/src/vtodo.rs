@@ -542,7 +542,7 @@ fn reconcile_tasks_in_tx(
 
         // The server deleted it
         let Some(obj) = obj else {
-            // P0 #08: never delete a mirrored task when the remote disappears
+            // Never delete a mirrored task when the remote disappears
             // if the local task has a NEWER unsynced edit — the local change
             // must be preserved and re-pushed, not silently destroyed.
             let local = task_fields_of(&task);

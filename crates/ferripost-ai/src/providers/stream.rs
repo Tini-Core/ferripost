@@ -1,5 +1,4 @@
-//! Shared bounded streaming reader for all AI provider SSE streams
-//! (P0 #10 / P2 #4).
+//! Shared bounded streaming reader for all AI provider SSE streams.
 //!
 //! One owner for response limits and completion checks, replacing the
 //! per-provider copies that buffered whole bodies, returned accumulated text
@@ -56,7 +55,7 @@ pub fn redact_error_detail(detail: &str) -> String {
 }
 
 /// Reads an error response body under a hard cap and returns a SAFE,
-/// redacted error detail. The body is never echoed verbatim (P0 #10).
+/// redacted error detail. The body is never echoed verbatim.
 pub async fn read_error_body(
     response: reqwest::Response,
     cancel: &CancellationToken,
@@ -83,7 +82,7 @@ pub async fn read_error_body(
 }
 
 /// Maps a non-2xx response to a provider error with a SAFE, bounded,
-/// redacted detail (P0 #10: never echoes sensitive markers, never reads
+/// redacted detail (never echoes sensitive markers, never reads
 /// unbounded bodies).
 pub async fn http_error_safe(
     status: u16,
@@ -107,8 +106,8 @@ pub enum StreamProtocol {
     Responses,
 }
 
-/// Incremental bounded SSE decoder with strict completion tracking
-/// (P0 #10). Replaces the per-provider `SseDecoder` copies.
+/// Incremental bounded SSE decoder with strict completion tracking.
+///
 ///
 /// - Lines larger than [`MAX_SSE_LINE_BYTES`] are an error, not silently
 ///   dropped (a broken server must not desynchronize the stream).
@@ -193,7 +192,7 @@ impl BoundedSseDecoder {
 
     /// Proves protocol completion. Without the terminal event, returns
     /// [`ProviderError::IncompleteStream`] — accumulated text is NEVER
-    /// returned as a complete answer (P0 #10).
+    /// returned as a complete answer.
     pub fn finish(&self) -> Result<(), ProviderError> {
         if self.saw_terminal {
             Ok(())

@@ -78,8 +78,7 @@ impl UnlockFailure {
     }
 
     /// The localized lock-screen message. The wait
-    /// message renders the live countdown value. `EnrollmentLost` carries
-    /// inline bilingual copy (no renderer string key exists for it).
+    /// message renders the live countdown value.
     pub fn label(&self, env: &ComposerEnv, retry_after_secs: u32) -> String {
         match self {
             Self::WrongPassword => env.t(StringKey::AppLockWrongPassword).to_owned(),

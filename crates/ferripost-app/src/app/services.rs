@@ -102,7 +102,7 @@ pub struct LiveAppServices {
     pub(super) mail_sync: super::mail_sync_state::MailSyncStates,
     pub(super) key_discovery: super::encryption::KeyDiscovery,
     /// The shared Tokio runtime for spawning reqwest-based AI chat streams
-    /// (P1-6 — GPUI's foreground executor has no Tokio reactor). `None` in
+    /// (GPUI's foreground executor has no Tokio reactor). `None` in
     /// headless/test boots; set via [`Self::set_tokio`] after construction.
     tokio: Mutex<Option<tokio::runtime::Handle>>,
     storage_notice: Mutex<Option<StorageNotice>>,
@@ -284,7 +284,7 @@ impl LiveAppServices {
         &self.file_picker
     }
 
-    /// Sets the shared Tokio runtime (P1-6 — called from `boot_live` after
+    /// Sets the shared Tokio runtime (called from `boot_live` after
     /// construction so Ferris chat can spawn reqwest streams onto Tokio).
     pub fn set_tokio(&self, runtime: tokio::runtime::Handle) {
         if let Ok(mut slot) = self.tokio.lock() {
@@ -292,7 +292,7 @@ impl LiveAppServices {
         }
     }
 
-    /// The shared Tokio runtime, if set (P1-6). `None` in headless/test
+    /// The shared Tokio runtime, if set. `None` in headless/test
     /// boots — callers fall back cleanly.
     pub fn tokio(&self) -> Option<tokio::runtime::Handle> {
         self.tokio.lock().ok().and_then(|slot| slot.clone())

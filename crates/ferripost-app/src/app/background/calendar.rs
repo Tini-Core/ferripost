@@ -9,7 +9,7 @@ use super::super::services::LiveAppServices;
 use super::{CALENDAR_SYNC_INTERVAL, REMINDER_TICK_INTERVAL, SUPERVISE_MIN_BACKOFF, notify};
 
 /// Syncs all configured CalDAV accounts: push pending ops, then pull
-/// changes (P1-16). Accounts without stored credentials are skipped
+/// changes. Accounts without stored credentials are skipped
 /// cleanly — no network I/O happens for them.
 async fn sync_calendar_accounts(
     services: &Arc<LiveAppServices>,

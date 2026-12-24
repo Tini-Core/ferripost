@@ -23,7 +23,7 @@ pub enum AttachmentSource {
     /// An attachment of the original message a forward carries over; the
     /// mail crate loads it from the original by ID.
     Forward { attachment_id: i64 },
-    /// Picked bytes held in memory (P2 #16 — no world-readable temp-dir
+    /// Picked bytes held in memory (no world-readable temp-dir
     /// spooling); base64-encoded into the outbox payload at send time.
     InMemory { bytes: Vec<u8> },
 }
@@ -58,7 +58,7 @@ impl OutgoingAttachment {
         }
     }
 
-    /// A picked attachment held in memory (P2 #16 — no temp-dir spool).
+    /// A picked attachment held in memory (no temp-dir spool).
     pub fn in_memory(key: String, filename: String, mime_type: String, bytes: Vec<u8>) -> Self {
         let size_bytes = bytes.len() as u64;
         Self {

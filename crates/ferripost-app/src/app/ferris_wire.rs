@@ -2,7 +2,7 @@
 //! AI provider (honoring the live `local_only` / `AiPolicy` gates), thread
 //! jumps open the cited mail, and CancelAsk drops the streaming task.
 //!
-//! Review 4 P1-6 fixes: `ChatEngine::ask_stream` runs on the shared Tokio
+//! `ChatEngine::ask_stream` runs on the shared Tokio
 //! runtime (GPUI's foreground executor has no Tokio reactor — reqwest would
 //! panic), deltas stream incrementally to the UI over a tokio mpsc channel,
 //! history is supplied as distinct provider turns, and locality is verified
@@ -425,7 +425,7 @@ impl Shell {
     /// usable provider (or when the policy denies the dispatch) Ferris fails
     /// honestly — no faked answer, no silent fizzle.
     ///
-    /// P1-6: the stream runs on the shared Tokio runtime (reqwest needs a
+    /// The stream runs on the shared Tokio runtime (reqwest needs a
     /// reactor); deltas arrive over a tokio mpsc channel and are applied to
     /// the UI incrementally as they arrive.
     fn dispatch_ask(

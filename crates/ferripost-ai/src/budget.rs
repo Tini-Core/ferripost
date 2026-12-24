@@ -6,7 +6,7 @@
 //! A broken setting value (empty, NaN, negative) falls back to the default so
 //! it can never bypass the gate.
 //!
-//! P1 #28: [`BudgetEnforcer`] wires the caps into the dispatch path.
+//! [`BudgetEnforcer`] wires the caps into the dispatch path.
 //! Estimated spend is reserved TRANSACTIONALLY before parallel calls
 //! (preventing concurrent overspend), reported usage is reconciled after
 //! completion (including retries, fallback, streaming and cancellation), and
@@ -116,14 +116,14 @@ pub fn check_budget(conn: &Connection, profile: &AiProfile, today: &str) -> Resu
     Ok(())
 }
 
-// --- P1 #28: Transactional budget enforcement --------------------------------
+// --- Transactional budget enforcement --------------------------------
 
 /// Estimated cost of one completion call when no better estimate exists.
 /// Conservative: assumes a mid-size prompt and response at OpenRouter's
 /// typical per-token pricing.
 pub const DEFAULT_ESTIMATED_COST_USD: f64 = 0.01;
 
-/// Policy when a priced call returns NO usage metadata (P1 #28).
+/// Policy when a priced call returns NO usage metadata.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MissingUsagePolicy {
     /// Charge the reserved estimate (conservative: assumes the worst case).
@@ -363,7 +363,7 @@ mod tests {
         assert_eq!(&key[7..8], "-");
     }
 
-    // --- P1 #28: BudgetEnforcer tests ----------------------------------------
+    // --- BudgetEnforcer tests ----------------------------------------
 
     fn priced_profile() -> AiProfile {
         profile(ProfilePreset::Openrouter, false)
@@ -381,7 +381,7 @@ mod tests {
         (dir, db, enforcer)
     }
 
-    /// P1 #28: a fully spent account makes ZERO dispatches — reserve denies.
+    /// A fully spent account makes ZERO dispatches — reserve denies.
     #[test]
     fn fully_spent_account_denies_reservation() {
         let (_dir, db, enforcer) = enforcer_fixture();
@@ -397,7 +397,7 @@ mod tests {
         );
     }
 
-    /// P1 #28: two concurrent calls competing for the last allowance allow
+    /// Two concurrent calls competing for the last allowance allow
     /// at most one. The ledger hold prevents concurrent overspend.
     #[test]
     fn concurrent_reservations_cannot_overspend() {
@@ -428,7 +428,7 @@ mod tests {
         );
     }
 
-    /// P1 #28: reconcile logs the actual cost and releases the hold.
+    /// Reconcile logs the actual cost and releases the hold.
     #[test]
     fn reconcile_logs_actual_and_releases_hold() {
         let (_dir, db, enforcer) = enforcer_fixture();
@@ -454,7 +454,7 @@ mod tests {
         assert!((summary.today_cost_usd - 0.003).abs() < 1e-9);
     }
 
-    /// P1 #28: dropping an unreconciled reservation releases the hold
+    /// Dropping an unreconciled reservation releases the hold
     /// without logging (cancelled call).
     #[test]
     fn dropped_reservation_releases_hold_without_logging() {
@@ -471,7 +471,7 @@ mod tests {
         assert_eq!(summary.today_cost_usd, 0.0);
     }
 
-    /// P1 #28: missing usage metadata follows the explicit policy.
+    /// Missing usage metadata follows the explicit policy.
     #[test]
     fn missing_usage_policy_charge_estimate() {
         let (_dir, db, enforcer) = enforcer_fixture();
@@ -490,7 +490,7 @@ mod tests {
         );
     }
 
-    /// P1 #28: unpriced profiles bypass the budget gate entirely.
+    /// Unpriced profiles bypass the budget gate entirely.
     #[test]
     fn unpriced_profiles_bypass_budget() {
         let (_dir, _db, enforcer) = enforcer_fixture();

@@ -1,15 +1,16 @@
-//! Profile registry: CRUD over the `ai_profiles` table, keys in the vault
-
+//! Profile registry: CRUD over the `ai_profiles` table, keys in the vault.
 //!
-//! Require HTTPS for every non-loopback profile on create and update. - **P0 #03
-//! — endpoint-generation-bound keys**: every secret label carries an immutable
+//! Require HTTPS for every non-loopback profile on create and update.
+//!
+//! Keys are bound to an endpoint generation: every secret label carries an immutable
 //! endpoint generation derived from `sha256(base_url)`
 //! (`ai.profile.<id>.g<gen>.apiKey`). A `base_url` change therefore orphans the
 //! old key under a different label — a stale profile snapshot, a failed vault
 //! delete or a concurrent read can NEVER pair a key with the wrong endpoint.
 //! Factories resolve the authoritative profile by ID at dispatch time; a failed
-//! vault read DENIES dispatch (never silently treated as absent). - The
-//! `local_only` kill-switch is applied when building clients.
+//! vault read DENIES dispatch (never silently treated as absent).
+//!
+//! The `local_only` kill-switch is applied when building clients.
 
 use ferripost_core::{AiPolicy, AiPolicyGate, AppError, is_loopback_host};
 use ferripost_db::DbHandle;
@@ -45,7 +46,7 @@ pub struct ProfilePatch {
 
 /// The immutable endpoint generation of a base URL: the first 16 hex chars
 /// of its SHA-256. Bound into every secret label so a URL change orphans
-/// the previous generation's key (P0 #03).
+/// the previous generation's key.
 pub fn endpoint_generation(base_url: &str) -> String {
     let digest = Sha256::digest(base_url.as_bytes());
     digest[..8].iter().map(|b| format!("{b:02x}")).collect()
@@ -53,7 +54,7 @@ pub fn endpoint_generation(base_url: &str) -> String {
 
 /// Vault label of a profile's API key, bound to the endpoint generation.
 ///
-/// P0 #03: the label includes `g<sha256(base_url)[:16]>` so the key is
+/// The label includes `g<sha256(base_url)[:16]>` so the key is
 /// cryptographically bound to the exact endpoint it was entered for.
 pub fn profile_secret_key(profile: &AiProfileLike) -> String {
     let generation = endpoint_generation(&profile.base_url);
@@ -90,7 +91,7 @@ pub struct ProfileRegistry {
     /// Live AI privacy gate shared with every client built by this registry.
     ai_policy: AiPolicyGate,
     /// Transactional budget enforcer wired into every billable client built by
-    /// this registry (P1-10).
+    /// this registry.
     budget: Arc<BudgetEnforcer>,
 }
 
@@ -239,7 +240,7 @@ impl ProfileRegistry {
 
     /// Updates a profile. Managed profiles are fully locked; the OpenRouter
     /// preset keeps its URL/style/local flag. **A changed base URL orphans
-    /// the stored API key under its old endpoint generation** (P0 #03: the
+    /// the stored API key under its old endpoint generation** (the
     /// generation-bound label changes with the URL, so the old key can never
     /// be resolved for the new endpoint — best-effort vault cleanup removes
     /// the orphaned label).
@@ -286,7 +287,7 @@ impl ProfileRegistry {
             validate_base_url(&next.base_url, self.local_only()).map_err(AppError::from)?;
         }
         let url_changed = next.base_url != current.base_url;
-        // P0 #03: the OLD generation's label (computed from the OLD base_url).
+        // The OLD generation's label (computed from the OLD base_url).
         let old_secret_key = profile_secret_key(&AiProfileLike::from(&current));
         let had_key = self.has_key(&old_secret_key);
         self.db
@@ -305,7 +306,7 @@ impl ProfileRegistry {
                 Ok(())
             })
             .map_err(Self::map_err)?;
-        // P0 #03 / P1-10: reclaim the orphaned old-generation key. If vault
+        // Reclaim the orphaned old-generation key. If vault
         // removal fails transiently, durably queue it in `vault_pending_deletes`
         // so it is never silently orphaned.
         if url_changed && had_key {
@@ -334,7 +335,7 @@ impl ProfileRegistry {
 
     /// Stores a profile's API key in the vault under its CURRENT endpoint
     /// generation label (zeroized buffer). The key is bound to the exact
-    /// `base_url` the profile has right now (P0 #03).
+    /// `base_url` the profile has right now.
     pub fn set_profile_key(&self, id: &str, key: &str) -> Result<(), AppError> {
         let profile = self.get_profile(id)?.ok_or(AppError::InvalidInput)?;
         if key.is_empty() {
@@ -360,7 +361,7 @@ impl ProfileRegistry {
 
     /// Reads a profile's API key from the vault into a zeroizing wrapper.
     ///
-    /// P0 #03: resolves the AUTHORITATIVE profile by ID (never a caller
+    /// Resolves the AUTHORITATIVE profile by ID (never a caller
     /// snapshot) and reads the key under the CURRENT endpoint generation
     /// label. A vault READ FAILURE denies the lookup (returns `Err`) — it is
     /// never silently treated as "no key", which could downgrade an
@@ -377,7 +378,7 @@ impl ProfileRegistry {
     }
 
     /// Resolves the authoritative profile and its current-generation API key
-    /// for dispatch. P0 #03: both come from the same fresh DB read, so a
+    /// for dispatch. Both come from the same fresh DB read, so a
     /// concurrent `base_url` edit cannot pair a stale key with a new endpoint
     /// (or vice versa). A missing profile, a vault read failure, or a
     /// generation mismatch all deny dispatch.
@@ -389,7 +390,7 @@ impl ProfileRegistry {
             .get_profile(profile_id)?
             .ok_or(AppError::InvalidInput)?;
         let secret_key = profile_secret_key(&AiProfileLike::from(&profile));
-        // Vault read failure DENIES authenticated dispatch (P0 #03).
+        // Vault read failure DENIES authenticated dispatch.
         let secret = self.vault.get(&secret_key).map_err(Self::map_err)?;
         let key = secret.map(|s| ApiKey::new(String::from_utf8_lossy(&s).into_owned()));
         Ok((profile, key))
@@ -397,8 +398,8 @@ impl ProfileRegistry {
 
     /// Builds the chat-style client for a profile, resolving the
     /// authoritative profile + current-generation key by ID at dispatch time
-    /// (P0 #03: never accepts a stale caller snapshot). The client gets a
-    /// LIVE [`LocalOnlyGate`] (P0 #04), not a snapshotted bool.
+    /// (never accepts a stale caller snapshot). The client gets a
+    /// LIVE [`LocalOnlyGate`], not a snapshotted bool.
     pub fn chat_client(&self, profile_id: &str) -> Result<ChatCompletionsProvider, AppError> {
         let (profile, key) = self.resolve_for_dispatch(profile_id)?;
         ChatCompletionsProvider::new(profile, key, self.local_only_gate())
@@ -422,7 +423,7 @@ impl ProfileRegistry {
     }
 
     /// The live local_only gate shared with all clients built by this
-    /// registry (P0 #04).
+    /// registry.
     pub fn local_only_gate(&self) -> super::LocalOnlyGate {
         super::LocalOnlyGate::new(Arc::clone(&self.local_only))
     }
@@ -556,7 +557,7 @@ mod tests {
         assert!(vault.get(&old_secret_key).expect("vault").is_some());
 
         // Changing the base URL orphans the key under the OLD generation
-        // label (P0 #03). The new generation has no key.
+        // label. The new generation has no key.
         let updated = registry
             .update_profile(
                 &profile.id,
@@ -580,7 +581,7 @@ mod tests {
 
     #[test]
     fn stale_profile_snapshot_cannot_resolve_new_generation_key() {
-        // P0 #03: a caller holding a STALE profile snapshot (old base_url)
+        // A caller holding a STALE profile snapshot (old base_url)
         // must not be able to resolve the key stored under the NEW generation.
         let (_dir, _db, vault, registry) = fixture();
         let profile = registry
@@ -630,7 +631,7 @@ mod tests {
 
     #[test]
     fn failed_vault_read_denies_dispatch() {
-        // P0 #03: a vault read failure must DENY, never silently return None.
+        // A vault read failure must DENY, never silently return None.
         struct FailingVault;
         impl ferripost_db::vault::SecretVault for FailingVault {
             fn get(
@@ -756,7 +757,7 @@ mod tests {
 
     #[test]
     fn secret_labels_are_generation_bound() {
-        // P0 #03: labels carry the endpoint generation derived from base_url.
+        // Labels carry the endpoint generation derived from base_url.
         let openrouter = super::super::AiProfile {
             id: "openrouter".to_owned(),
             name: "OpenRouter".to_owned(),

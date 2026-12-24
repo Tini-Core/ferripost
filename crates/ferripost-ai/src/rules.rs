@@ -152,7 +152,7 @@ pub struct MessageFacts {
     /// Triage annotation (post-triage phase only).
     pub category: Option<String>,
     pub priority: Option<i64>,
-    /// Mailbox identity for op-queue actions (P0 #06).
+    /// Mailbox identity for op-queue actions.
     pub account_id: i64,
     pub folder_id: i64,
     pub uid: i64,
@@ -476,7 +476,7 @@ pub async fn draft_rule(
 
 /// Executes a rule's actions on one message (inside the caller's transaction).
 ///
-/// P0 #06: mailbox-identity-changing actions (archive, flag, mark_read) are
+/// Mailbox-identity-changing actions (archive, flag, mark_read) are
 /// enqueued as real `op_queue` operations in the SAME transaction — the
 /// local `messages` row is NEVER mutated to fabricate a destination
 /// `(folder_id, uid)` pair. Destination identity is mapped only from server
@@ -524,7 +524,7 @@ fn execute_actions(
         };
         ferripost_db::repos::tasks::insert_task(tx, &task)?;
     }
-    // Mailbox-identity actions go through the op queue (P0 #06): the server
+    // Mailbox-identity actions go through the op queue: the server
     // owns destination identity, never a fabricated local (folder_id, uid).
     for (wanted, action) in [
         (actions.flag, MailAction::Flag),

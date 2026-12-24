@@ -1,14 +1,14 @@
 //! DB-backed integration tests against the REAL migrated schema
 //! (`TestDb::open_in_memory()` runs all 56 migrations).
 //!
-//! Covers the Wave 2 review fixes:
-//! - P0 #07: versioned CalDAV edits — exhausted create preserves local ICS,
+//! Covers:
+//! - Versioned CalDAV edits — exhausted create preserves local ICS,
 //!   conflict write atomicity, second edit during a delayed PUT preserved
-//! - P0 #08: completeness proof — incomplete batches never delete local data
+//! - Completeness proof — incomplete batches never delete local data
 //!   or advance the sync token; locally-edited mirrored tasks survive
-//! - P1 #22: RSVP persistence against the real migration 050/055 schema
+//! - RSVP persistence against the real migration 050/055 schema
 //!   (record, replace, undo, restart, expiry, failed delivery)
-//! - P1 #25: atomic CardDAV contact replacement + addressbooks.enabled filter
+//! - Atomic CardDAV contact replacement + addressbooks.enabled filter
 
 use ferripost_dav::calendar::repo;
 use ferripost_dav::contacts::{ParsedVCard, VCardValue};
@@ -51,7 +51,7 @@ const SAMPLE_ICS_V1: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nU
 const SAMPLE_ICS_V2: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:evt-1@example.invalid\r\nDTSTART:20270601T100000Z\r\nDTEND:20270601T110000Z\r\nSUMMARY:Version Two\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
 // ---------------------------------------------------------------------------
-// P0 #07: versioned CalDAV edits
+// Versioned CalDAV edits
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -237,7 +237,7 @@ fn p0_07_revision_hash_distinguishes_edits() {
 }
 
 // ---------------------------------------------------------------------------
-// P0 #08: completeness proof before destructive reconciliation
+// Completeness proof before destructive reconciliation
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -442,7 +442,7 @@ fn p1_22_sender_verification_gate_at_mutation_boundary() {
 }
 
 // ---------------------------------------------------------------------------
-// P1 #25: atomic CardDAV contact replacement + addressbooks.enabled filter
+// Atomic CardDAV contact replacement + addressbooks.enabled filter
 // ---------------------------------------------------------------------------
 
 fn seed_addressbook(db: &TestDb, account_id: i64, url: &str, enabled: bool) -> i64 {

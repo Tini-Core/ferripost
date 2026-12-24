@@ -1,7 +1,6 @@
-//! Shell event-bus and search wiring (split from `shell.rs` to keep it
-//! under the 900-line limit): the live event subscription with lag reload
-//! (P1-11), settings reload with registry kill switches (P2 #17), the
-//! update banner (P1-10) and the live search observation (P1-17).
+//! Shell event-bus and search wiring: the live event subscription with lag reload,
+//! settings reload with registry kill switches, the
+//! update banner and the live search observation.
 
 use ferripost_core::{AiPolicy, AppEvent};
 use gpui::Context;
@@ -16,11 +15,11 @@ impl Shell {
     /// mailbox, calendar and account list. The task is stored on the shell,
     /// so dropping the entity stops it cleanly.
     ///
-    /// P1-11: on `RecvError::Lagged` the shell reloads from the authoritative
+    /// On `RecvError::Lagged` the shell reloads from the authoritative
     /// DB (dropped `FolderChanged`/`MessageChanged` events must not leave the
     /// mailbox stale). `SettingsChanged` refreshes the settings view and the
-    /// profile registry's kill switches (P2 #17); `UpdateAvailable` surfaces
-    /// the update banner (P1-10).
+    /// profile registry's kill switches; `UpdateAvailable` surfaces
+    /// the update banner.
     pub(crate) fn connect_events(&mut self, cx: &mut Context<Self>) {
         cx.subscribe(&self.update_banner, |_, _, event, cx| {
             if let crate::views::UpdateNoticeEvent::OpenDownload { url } = event
@@ -36,7 +35,7 @@ impl Shell {
                 let event = match events.recv().await {
                     Ok(event) => event,
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        // P1-11: reload from the authoritative DB on lag.
+                        // Reload from the authoritative DB on lag.
                         let _ = shell.update(cx, |shell, cx| {
                             super::accounts::reload_accounts(shell, cx);
                             shell.load_mailbox(cx);
@@ -147,7 +146,7 @@ impl Shell {
     }
 
     /// Reloads the settings view state from the DB and pushes the kill
-    /// switches into the profile registry (P2 #17 — one owner for "setting
+    /// switches into the profile registry (one owner for "setting
     /// changed"). Called on `AppEvent::SettingsChanged` and on broadcast lag.
     pub(crate) fn reload_settings(&mut self, cx: &mut Context<Self>) {
         let services = self.services.clone();
@@ -181,7 +180,7 @@ impl Shell {
         });
     }
 
-    /// Surfaces an available update in the banner (P1-10).
+    /// Surfaces an available update in the banner.
     pub(crate) fn show_update_banner(&mut self, version: &str, cx: &mut Context<Self>) {
         self.update_banner.update(cx, |banner, cx| {
             banner.push_available(version, RELEASE_PAGE, cx);
@@ -189,7 +188,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// Live search wiring (P1-17): observes the palette and Ferris view query
+    /// Live search wiring: observes the palette and Ferris view query
     /// text and runs the hybrid search on change. The last-query guard
     /// prevents feedback loops (run_search updates hits, not the query).
     pub(crate) fn connect_search(&mut self, cx: &mut Context<Self>) {

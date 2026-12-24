@@ -246,7 +246,7 @@ pub fn import_p12(
 
 /// Commits a freshly sealed private key under the next seal generation.
 ///
-/// Crash-safe replacement protocol (review finding 11): the new seal key is
+/// Crash-safe replacement protocol: the new seal key is
 /// written under the NEXT immutable version label first, ciphertext plus
 /// version are committed in one store write, reopening is verified, and only
 /// then is the previous generation's label retired. Any failure before the

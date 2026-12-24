@@ -615,7 +615,7 @@ impl Shell {
 
     pub(crate) fn set_view(&mut self, view: ShellView, cx: &mut Context<Self>) {
         use crate::chrome::NavId;
-        // P1-17: leaving the composer autosaves the active draft.
+        // Leaving the composer autosaves the active draft.
         if self.view(cx) == ShellView::Compose && view != ShellView::Compose {
             self.save_compose_draft(cx);
         }

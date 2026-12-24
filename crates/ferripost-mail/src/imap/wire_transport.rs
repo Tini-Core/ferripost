@@ -50,7 +50,7 @@ const MAX_TOTAL_FRAME_BYTES: usize = 256 * 1024 * 1024;
 
 /// Internal wire-level error distinguishing transport/protocol failures
 /// (which drop the connection) from definitive tagged NO/BAD rejections
-/// (which keep the live connection intact — P1-20 / P2 #9).
+/// (which keep the live connection intact).
 #[derive(Debug)]
 pub enum WireError {
     /// I/O failure, timeout, or cancellation — the stream is unusable.
@@ -120,7 +120,7 @@ async fn imap_io<T>(
 }
 
 /// Read exactly `buf.len()` bytes in `IO_CHUNK_BYTES` chunks, each bounded
-/// by its own `timeout` (per-chunk idle timeout — P1-13). A slow link no
+/// by its own `timeout` (per-chunk idle timeout). A slow link no
 /// longer fails a large literal just because the total exceeds one timeout.
 async fn read_exact_chunked<R>(
     reader: &mut R,
@@ -141,7 +141,7 @@ where
 }
 
 /// Write all `bytes` in `IO_CHUNK_BYTES` chunks, each bounded by its own
-/// `timeout` (per-chunk idle timeout for large APPEND bodies — P1-13).
+/// `timeout` (per-chunk idle timeout for large APPEND bodies).
 async fn write_all_chunked<W>(
     writer: &mut W,
     bytes: &[u8],
@@ -291,7 +291,7 @@ impl PlainImapStream {
     }
 
     /// Send `STARTTLS`, require a tagged OK (skipping any untagged `* `
-    /// frames first — P2 #8), then consume `self` and perform the bounded,
+    /// frames first), then consume `self` and perform the bounded,
     /// cancellable TLS handshake. A server refusing STARTTLS fails closed.
     async fn upgrade_starttls(
         mut self,
@@ -304,7 +304,7 @@ impl PlainImapStream {
         let stream = self.reader.get_mut();
         imap_io(self.io_timeout, cancel, stream.write_all(&wire)).await?;
         imap_io(self.io_timeout, cancel, stream.flush()).await?;
-        // Skip untagged `* ` frames before the tagged OK (P2 #8).
+        // Skip untagged `* ` frames before the tagged OK.
         let accepted = loop {
             let line = read_line_bounded(&mut self.reader, self.io_timeout, cancel).await?;
             if line.starts_with(b"* ") {
@@ -412,9 +412,9 @@ impl SecuredImapStream {
 
     /// Literal-aware frame reader: reads one CRLF line; when it ends in a
     /// `{N}` literal marker, reads exactly N bytes in chunks (each with its
-    /// own idle timeout — P1-13), capped at `max_literal_bytes`, plus the
+    /// own idle timeout), capped at `max_literal_bytes`, plus the
     /// continuation line, repeating while further literals follow. Total
-    /// frame bytes are capped (P2 #10).
+    /// frame bytes are capped.
     pub async fn read_response_frame(
         &mut self,
         cancel: &CancellationToken,
@@ -551,8 +551,8 @@ impl SecuredImapStream {
     }
 
     /// Send a tagged command and collect untagged `* ` frames until the
-    /// matching tagged completion arrives (capped at `MAX_UNTAGGED_FRAMES` —
-    /// P2 #10). Tagged NO/BAD are returned as `Ok` so callers can inspect
+    /// matching tagged completion arrives (capped at `MAX_UNTAGGED_FRAMES`).
+    /// Tagged NO/BAD are returned as `Ok` so callers can inspect
     /// the status; transport/protocol failures are `Err`.
     pub async fn run_command(
         &mut self,
@@ -628,7 +628,7 @@ impl SecuredImapStream {
 
     /// [`run_command`](Self::run_command) mapping tagged NO/BAD to
     /// [`WireError::Rejected`] (keeps the connection alive, surfaces as
-    /// [`AppError::PolicyDenied`] — P1-20 / P2 #9).
+    /// [`AppError::PolicyDenied`]).
     pub async fn send_command(
         &mut self,
         cmd: &str,
@@ -683,7 +683,7 @@ impl SecuredImapStream {
     }
 
     /// Send `ENABLE QRESYNC` or `ENABLE CONDSTORE` after post-auth
-    /// CAPABILITY (P1-4, RFC 7162 §3.1). Sets `qresync_enabled` /
+    /// CAPABILITY (RFC 7162 §3.1). Sets `qresync_enabled` /
     /// `condstore_enabled` ONLY on tagged OK + matching untagged
     /// `* ENABLED` response.
     async fn negotiate_extensions(&mut self, cancel: &CancellationToken) -> Result<(), WireError> {
@@ -737,7 +737,7 @@ impl SecuredImapStream {
 
     /// LOGIN with a quoted password (only ever called on a TLS stream).
     /// The full command buffer stays inside `Zeroizing` all the way to
-    /// `write_all` — no un-zeroized heap copies (P2 #7).
+    /// `write_all` — no un-zeroized heap copies.
     async fn login(
         &mut self,
         user: &str,
@@ -953,13 +953,13 @@ async fn connect_secured_inner(
     }
     // Some servers expose more capabilities once authenticated.
     secured.refresh_capabilities(cancel).await?;
-    // P1-4: negotiate QRESYNC/CONDSTORE via ENABLE after post-auth CAPABILITY.
+    // Negotiate QRESYNC/CONDSTORE via ENABLE after post-auth CAPABILITY.
     secured.negotiate_extensions(cancel).await?;
     Ok(secured)
 }
 
-/// Probe the TLS mode of a loopback IMAP server by reading its greeting
-/// (P1-9). For loopback hosts ONLY: opens a TCP connection and waits up to
+/// Probe the TLS mode of a loopback IMAP server by reading its greeting.
+/// For loopback hosts ONLY: opens a TCP connection and waits up to
 /// `min(timeout, 1500ms)` for an unsolicited plaintext greeting (`* OK` /
 /// `* PREAUTH`). A plaintext greeting means STARTTLS; EOF/timeout/non-ASCII
 /// (TLS alert) means implicit TLS. Non-loopback hosts fall back to
@@ -1000,7 +1000,7 @@ pub async fn probe_loopback_tls_mode(
     }
 }
 
-/// Probe whether a loopback SMTP server expects implicit TLS (P1-9).
+/// Probe whether a loopback SMTP server expects implicit TLS.
 /// Returns `true` when no plaintext `220` greeting arrives within
 /// `min(timeout, 1500ms)` (TLS-first server), `false` when a plaintext
 /// greeting is read (STARTTLS server). Non-loopback: 465 → implicit, else

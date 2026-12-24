@@ -87,7 +87,7 @@ pub enum ImapTlsMode {
 
 /// Loopback TOFU pinning configuration — pairs the pin store with its
 /// account so the invalid combination (store without account) is
-/// unrepresentable (P2 #5).
+/// unrepresentable.
 #[derive(Clone)]
 pub struct LoopbackPinning {
     pub pin_store: Arc<dyn PinStore>,
@@ -116,7 +116,7 @@ pub struct WireImapConfig {
     pub loopback_pinning: Option<LoopbackPinning>,
     pub connect_timeout: Duration,
     pub io_timeout: Duration,
-    /// Hard cap on one synchronizing literal read (default 64 MiB — P1-13).
+    /// Hard cap on one synchronizing literal read (default 64 MiB).
     pub max_literal_bytes: usize,
 }
 
@@ -201,7 +201,7 @@ fn validate_part(part: &str) -> Result<(), AppError> {
 }
 
 /// Format a validated, sorted, de-duplicated UID set with consecutive-range
-/// compression (`[1,2,3,5,7,8]` -> `"1:3,5,7:8"` — P2 #11). UID 0 and empty
+/// compression (`[1,2,3,5,7,8]` -> `"1:3,5,7:8"`). UID 0 and empty
 /// sets are rejected.
 fn format_uid_set(uids: &[u32]) -> Result<String, AppError> {
     if uids.is_empty() || uids.contains(&0) {
@@ -263,8 +263,8 @@ impl WireImapSession {
     /// connecting + authenticating lazily. Transport/protocol-level failures
     /// drop the stream and selection so the next call reconnects cleanly;
     /// definitive tagged NO/BAD rejections (`WireError::Rejected`) and
-    /// input/policy errors keep the healthy stream (P1-20). Mutex
-    /// acquisition selects against cancellation (P2 #10).
+    /// input/policy errors keep the healthy stream. Mutex
+    /// acquisition selects against cancellation.
     async fn with_stream<T>(
         &self,
         cancel: &CancellationToken,
@@ -308,7 +308,7 @@ impl WireImapSession {
 
 /// SELECT `path` on `conn` and parse the status. Appends `(CONDSTORE)` when
 /// the server advertised it. `condstore`/`qresync` status derives from the
-/// negotiated ENABLE state, not just capability advertisement (P1-4).
+/// negotiated ENABLE state, not just capability advertisement.
 async fn select_on(
     conn: &mut SecuredImapStream,
     path: &str,
@@ -774,7 +774,7 @@ impl ImapSession for WireImapSession {
                 }
                 // Synchronizing literal: wait for the `+` continuation before
                 // sending the message bytes. Skip any untagged `* ` frames
-                // first (P2 #8).
+                // first.
                 let tag = conn.next_tag();
                 let mut head = Vec::with_capacity(path.len() + flags.len() * 8 + 64);
                 head.extend_from_slice(tag.as_bytes());

@@ -1,8 +1,6 @@
-//! The Updates stage: a bounded, policy-gated release check. Review 4 fixes:
-//! reads the canonical `updates.autoCheck` key (P1-10 — the old
-//! `app.autoUpdate` key existed nowhere), and publishes
-//! `AppEvent::UpdateAvailable(latest)` so the Shell shows the update banner
-//! (previously only `eprintln!`). Supervised (P1-14).
+//! The Updates stage: a bounded, policy-gated release check. Reads
+//! `updates.autoCheck` and publishes `AppEvent::UpdateAvailable(latest)`, so
+//! the shell shows the update banner. Supervised.
 
 use std::sync::Arc;
 
@@ -39,7 +37,7 @@ pub async fn run_update_check_url(
         return Ok(None);
     }
     let parsed = url::Url::parse(url).map_err(|_| AppError::InvalidInput)?;
-    // P2 #4: the canonical `ferripost_core::is_loopback_host` (the old copied
+    // The canonical `ferripost_core::is_loopback_host` (the old copied
     // `starts_with("127.")` also matched `127.example.com`).
     if parsed.scheme() != "https"
         && !ferripost_core::is_loopback_host(parsed.host_str().unwrap_or_default())
@@ -141,7 +139,7 @@ pub(crate) async fn check_updates_now(
     }
 }
 
-/// One updates pass: reads the canonical `updates.autoCheck` key (P1-10)
+/// One updates pass: reads the canonical `updates.autoCheck` key
 /// and publishes `AppEvent::UpdateAvailable` on a newer release.
 pub(crate) async fn updates_pass(
     url: &str,
@@ -156,7 +154,7 @@ pub(crate) async fn updates_pass(
     if crate::views::updates_suppressed(&ferripost_core::ORG_CONFIG, local_only) {
         return Ok(());
     }
-    // P1-10: the canonical key is `updates.autoCheck` (ferripost-core
+    // The canonical key is `updates.autoCheck` (ferripost-core
     // settings.rs), NOT the nonexistent `app.autoUpdate`.
     let auto_update = setting_flag(services, "updates.autoCheck");
     match run_update_check_url(
@@ -169,7 +167,7 @@ pub(crate) async fn updates_pass(
     .await
     {
         Ok(Some(latest)) => {
-            // P1-10: surface the update to the UI, not just eprintln!.
+            // Surface the update to the UI, not just eprintln!.
             services.events().publish(AppEvent::UpdateAvailable(latest));
         }
         Ok(None) => {}
@@ -178,7 +176,7 @@ pub(crate) async fn updates_pass(
     Ok(())
 }
 
-/// The Updates stage loop. Supervised (P1-14).
+/// The Updates stage loop. Supervised.
 pub(crate) async fn run_updates_loop(services: Arc<LiveAppServices>, cancel: CancellationToken) {
     let mut backoff = SUPERVISE_MIN_BACKOFF;
     loop {

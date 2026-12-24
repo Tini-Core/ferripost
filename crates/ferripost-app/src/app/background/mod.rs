@@ -1,14 +1,11 @@
-//! Live Tokio background stages (Wave 5D, Review 4 fixes): the real engines
+//! Live Tokio background stages: the real engines
 //! behind the four canonical [`BackgroundStageId`]s — `Network` (IMAP sync +
 //! folder discovery + op-queue drain + body backfill + event-driven outbox
-//! over the Wave 5A wire clients), `Ai` (the sorting queue, the search for mail
+//! over the wire clients), `Ai` (the sorting queue, the search for mail
 //! without an answer and the index for the search by meaning),
 //! `Calendar` (reminder ticks + CalDAV sync through the lock-gated
 //! notification sink) and `Updates` (bounded, policy-gated release check
 //! surfacing `AppEvent::UpdateAvailable`).
-//!
-//! Split from the original 812-line `background.rs` (P2 #12) into focused
-//! per-stage modules, each well under 400 lines.
 //!
 //! Threading model: stages whose futures hold `&rusqlite::Connection` across
 //! network awaits (the IMAP loop via ferripost-mail's `sync_folder_list` /
@@ -20,7 +17,7 @@
 //! shared runtime ([`build_tokio_runtime`]).
 //!
 //! Every loop selects on the stage's [`CancellationToken`], so `dispose()`
-//! stops all in-flight work. Every loop is supervised (P1-14): a transient
+//! stops all in-flight work. Every loop is supervised: a transient
 //! error backs off (5 s..60 s capped) and re-enters instead of killing the
 //! stage permanently.
 //!
@@ -67,7 +64,7 @@ pub(crate) const UPDATE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The release feed (GitHub `releases/latest` JSON).
 pub(crate) const UPDATE_CHECK_URL: &str =
     "https://api.github.com/repos/Tini-Core/ferripost/releases/latest";
-/// Supervised-loop backoff bounds (P1-14): start at 5 s, cap at 60 s.
+/// Supervised-loop backoff bounds: start at 5 s, cap at 60 s.
 pub(crate) const SUPERVISE_MIN_BACKOFF: Duration = Duration::from_secs(5);
 pub(crate) const SUPERVISE_MAX_BACKOFF: Duration = Duration::from_secs(60);
 
@@ -142,8 +139,8 @@ pub(crate) fn setting_flag(services: &LiveAppServices, key: &str) -> bool {
         .is_some_and(|raw| raw == "1" || raw.eq_ignore_ascii_case("true"))
 }
 
-/// Runs one supervised loop iteration with capped exponential backoff
-/// (P1-14): a transient error never kills the stage — it backs off from
+/// Runs one supervised loop iteration with capped exponential backoff:
+/// a transient error never kills the stage — it backs off from
 /// [`SUPERVISE_MIN_BACKOFF`] to [`SUPERVISE_MAX_BACKOFF`] and re-enters,
 /// checking `cancel` between retries. Returns `false` when cancelled.
 pub(crate) async fn supervise(

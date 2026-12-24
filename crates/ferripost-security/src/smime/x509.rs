@@ -78,7 +78,7 @@ pub enum CertUse {
 
 /// Strict RFC 8550 purpose check. The extended key usage extension MUST be
 /// present and contain `id-kp-emailProtection`: an absent EKU or an
-/// `anyExtendedKeyUsage` entry is rejected outright (review finding 21) — a
+/// `anyExtendedKeyUsage` entry is rejected outright — a
 /// certificate that names no purpose at all must not become a trusted S/MIME
 /// signer or encryption target. The key usage, when present, must allow
 /// signing or encrypting a content key respectively.
@@ -192,7 +192,7 @@ mod tests {
         assert!(certificate_allows(&enc_only, CertUse::Encrypt));
     }
 
-    // ----- P1 #21: strict EKU profile and mailbox identity -----
+    // ----- Strict EKU profile and mailbox identity -----
 
     use rcgen::{
         CertificateParams, DnType, DnValue, ExtendedKeyUsagePurpose, KeyPair, KeyUsagePurpose,

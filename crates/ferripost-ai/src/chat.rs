@@ -396,7 +396,7 @@ impl ChatEngine {
             return Err(AppError::Cancelled);
         }
         let messages = self.retrieve(account, question).await?;
-        // P0-1: compute the most restrictive protection class across every
+        // Compute the most restrictive protection class across every
         // retrieved message and enforce the live AI policy BEFORE dispatch.
         let class = if messages.is_empty() {
             ProtectedMailClass::Plain

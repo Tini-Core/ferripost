@@ -1,4 +1,4 @@
-//! Folder roles, loopback detection, meeting links and burst coalescing.
+//! Folder roles, loopback detection, meeting links, the clock and text helpers.
 
 mod conference;
 mod folder_roles;

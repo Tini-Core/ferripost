@@ -70,7 +70,7 @@ pub(crate) mod testkit {
     }
 }
 
-// --- P0-2a: Paren depth pre-scan -------------------------------------------
+// --- Paren depth pre-scan -------------------------------------------
 
 #[test]
 fn paren_depth_within_limit_passes() {
@@ -105,7 +105,7 @@ fn paren_depth_skips_quoted_strings_and_literals() {
     assert!(check_paren_depth(quoted, MAX_IMAP_PAREN_DEPTH).is_ok());
 }
 
-// --- P0-2b: Panic containment -----------------------------------------------
+// --- Panic containment -----------------------------------------------
 
 #[test]
 fn internal_date_nil_no_panic() {
@@ -122,7 +122,7 @@ fn internal_date_non_ascii_zone_no_panic() {
     // Reaching here without panic is the assertion.
 }
 
-// --- P1-8: RFC 2047 decode + IMAP quoted unescape ---------------------------
+// --- RFC 2047 decode + IMAP quoted unescape ---------------------------
 
 #[test]
 fn rfc2047_q_decoding() {
@@ -157,7 +157,7 @@ fn imap_quoted_unescape_no_escapes() {
     assert_eq!(unescape_imap_quoted(b"plain"), b"plain");
 }
 
-// --- P1-9: Loopback TLS greeting probe --------------------------------------
+// --- Loopback TLS greeting probe --------------------------------------
 
 #[tokio::test]
 async fn probe_plaintext_greeting_detects_starttls() {

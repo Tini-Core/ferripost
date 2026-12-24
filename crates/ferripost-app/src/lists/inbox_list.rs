@@ -91,7 +91,7 @@ pub struct InboxList {
     pub folder_label: Option<String>,
     pub needs_you_only: bool,
     /// The exact unread count over the unfiltered rows, when the host has
-    /// wired it (Wave 2, `app/mailbox.rs`); `None` counts the loaded rows.
+    /// wired it (`app/mailbox.rs`); `None` counts the loaded rows.
     pub unfiltered_unread: Option<usize>,
     /// The exact total row count over the unfiltered rows for the filter
     /// menu; `None` uses the loaded row count.

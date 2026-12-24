@@ -50,9 +50,6 @@ impl Shell {
     }
 
     /// Expands the mailbox page window by one page and reloads.
-    ///
-    /// Called from the inbox list's scroll-near-bottom handler (wired in
-    /// Wave 5D) and exercised by the wiring tests.
     pub(crate) fn load_more_threads(&mut self, cx: &mut Context<Self>) {
         self.mailbox.limit = self.mailbox.limit.saturating_add(MAILBOX_PAGE);
         self.load_mailbox(cx);

@@ -1,5 +1,4 @@
-//! Hardened SMTP sender with STRUCTURAL TLS and typed [`SendFailure`]
-//! (Review 3 P1-4 / P2 #2 / P2 #3).
+//! Hardened SMTP sender with STRUCTURAL TLS and typed [`SendFailure`].
 //!
 //! Security & reliability invariants:
 //! - **Structural TLS**: `PlainSmtpStream` exposes ONLY greeting/EHLO/STARTTLS

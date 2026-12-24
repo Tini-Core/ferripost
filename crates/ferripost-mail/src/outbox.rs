@@ -37,7 +37,7 @@ pub fn undo_window(setting: Option<&str>) -> Duration {
 
 /// A file attachment for an outgoing message. `Debug` is manually redacted
 /// to print only filename, MIME type and byte count — never the base64
-/// content (P1-7).
+/// content.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct OutboxAttachment {
     pub filename: String,

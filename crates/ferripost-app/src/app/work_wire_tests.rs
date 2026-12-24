@@ -1,4 +1,4 @@
-//! Integration tests for Wave 3 workspace wiring (`work_wire.rs`).
+//! Integration tests for workspace wiring (`work_wire.rs`).
 
 use gpui::TestAppContext;
 use rusqlite::params;

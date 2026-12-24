@@ -1,5 +1,5 @@
 //! Priority scheduler backed by the canonical drop-safe
-//! [`ferripost_core::TwoLanePriorityGate`] (Review 3 P1-2 / P2 #4).
+//! [`ferripost_core::TwoLanePriorityGate`].
 //!
 //! Guarantees:
 //! - Exact per-waiter cancellation (cancelling waiter B NEVER cancels waiter A).
@@ -217,7 +217,7 @@ mod tests {
         }
     }
 
-    /// Review 3 Probe 2a: cancelling waiter B must NOT cancel waiter A.
+    /// Cancelling waiter B must NOT cancel waiter A.
     #[tokio::test]
     async fn probe_2a_cancelling_waiter_b_does_not_cancel_waiter_a() {
         let scheduler = PriorityScheduler::new(CancellationToken::new());
@@ -255,7 +255,7 @@ mod tests {
         assert_eq!(background_active(&scheduler), 0);
     }
 
-    /// Review 3 Probe 2b: aborting/dropping a queued waiter while a slot is
+    /// Aborting/dropping a queued waiter while a slot is
     /// held must NOT leak the permit.
     #[tokio::test]
     async fn probe_2b_aborted_waiter_never_leaks_permit() {

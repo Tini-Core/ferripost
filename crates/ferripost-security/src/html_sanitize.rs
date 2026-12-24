@@ -6,7 +6,7 @@
 //! `cid:` images are honored only for a raster mime allowlist (SVG is rejected)
 //! and tracking pixels are removed unconditionally.
 //!
-//! Hardening (Wave 1 review):
+//! Hardening:
 //! * Inline CSS is fully parsed — every declaration is considered, `!important`
 //!   is stripped, and later declarations override earlier ones, so
 //!   `display:block; display:none !important` is detected as hidden and CSS

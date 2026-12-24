@@ -200,9 +200,9 @@ fn gate_outcome_is_conservative() {
     assert!(gate_outcome(Err(AppleFmError::Timeout)).is_err());
 }
 
-// --- P1 #27 regression tests ------------------------------------------------
+// --- Cancellation and protocol error tests ------------------------------------------------
 
-/// P1 #27: cancellation mid-response must retire and reap the poisoned
+/// Cancellation mid-response must retire and reap the poisoned
 /// child; the NEXT request spawns a clean helper and succeeds.
 #[tokio::test]
 async fn mid_response_cancellation_recovers_on_next_request() {
@@ -236,7 +236,7 @@ async fn mid_response_cancellation_recovers_on_next_request() {
     sidecar.shutdown().await;
 }
 
-/// P1 #27: a malformed/oversized helper line poisons the connection; the
+/// A malformed/oversized helper line poisons the connection; the
 /// next request must get a clean helper (not reuse the poisoned one).
 #[tokio::test]
 async fn poisoned_connection_recovers_on_next_request() {

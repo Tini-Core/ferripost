@@ -112,7 +112,7 @@ fn scan_literal_marker(bytes: &[u8]) -> Option<(usize, usize)> {
 /// frame MUST include its trailing CRLF (imap-proto uses streaming parsers);
 /// trailing garbage after a complete response is rejected.
 ///
-/// Hardening (P0-2): a paren-depth pre-scan rejects hostile nesting before
+/// Hardening: a paren-depth pre-scan rejects hostile nesting before
 /// imap-proto's recursive parser runs, and `catch_unwind` contains any
 /// residual panic inside imap-proto (e.g. `INTERNALDATE NIL`) so a single
 /// bad frame can never abort the process.

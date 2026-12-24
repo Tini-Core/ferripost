@@ -282,7 +282,7 @@ fn backup_export_import_roundtrip() {
     );
 }
 
-// ----- P0 #11: versioned seal labels and crash-safe replacement -----
+// ----- Versioned seal labels and crash-safe replacement -----
 
 #[test]
 fn seal_labels_are_versioned_and_old_generation_is_retired() {

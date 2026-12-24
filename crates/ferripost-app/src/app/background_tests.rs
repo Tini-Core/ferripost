@@ -1,4 +1,4 @@
-//! End-to-end integration tests for the Wave 5D live background stages,
+//! End-to-end integration tests for the live background stages,
 //! desktop hooks and event-bus refresh wiring. Everything runs against real
 //! migrated databases and synthetic fixtures only — never a user profile or
 //! a real vault: a file-backed `DbHandle` in a `tempfile` directory with a

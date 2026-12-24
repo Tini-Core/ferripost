@@ -298,7 +298,7 @@ async fn reqwest_exchange_rejects_non_https() {
     assert!(result.is_err());
 }
 
-/// Review 3 Probe 3: dropping the singleflight leader future mid-refresh MUST
+/// Dropping the singleflight leader future mid-refresh MUST
 /// NOT wedge subsequent refreshes or stranded followers.
 #[tokio::test]
 async fn probe_3_dropped_singleflight_leader_does_not_wedge_client() {
@@ -388,7 +388,7 @@ async fn probe_3_dropped_singleflight_leader_does_not_wedge_client() {
     assert_eq!(token.as_str(), "fresh-token");
 }
 
-/// P1-3: a stale `invalid_grant` response MUST NOT delete a freshly
+/// A stale `invalid_grant` response MUST NOT delete a freshly
 /// re-authorized refresh token stored via `store_refresh_token`.
 #[tokio::test]
 async fn stale_invalid_grant_does_not_delete_reauthorized_refresh_token() {
@@ -453,7 +453,7 @@ async fn stale_invalid_grant_does_not_delete_reauthorized_refresh_token() {
     assert_eq!(stored.as_slice(), b"rt-fresh");
 }
 
-/// P1-3: a vault write failure during refresh-token rotation MUST propagate
+/// A vault write failure during refresh-token rotation MUST propagate
 /// as `Err` instead of being silently ignored.
 #[tokio::test]
 async fn rotation_write_failure_propagates() {

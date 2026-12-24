@@ -1,5 +1,5 @@
 //! Full JWZ reference-graph threading with exact transactional late-parent
-//! merge (review 2 #18).
+//! merge.
 //!
 //! Hardening:
 //! - Late-parent matching uses EXACT normalized `<message-id>` tokens parsed

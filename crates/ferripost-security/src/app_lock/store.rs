@@ -11,7 +11,7 @@ use super::{LockState, lock_ignore_poison};
 /// This distinguishes a first run (no state file, never enrolled) from a
 /// deleted enrolled state (no state file, but enrollment was anchored). The
 /// latter must fail closed — deleting the lock file must never silently
-/// disable App Lock (review finding 21).
+/// disable App Lock.
 pub trait EnrollmentAnchor: Send + Sync {
     /// Whether enrollment was completed and not deliberately cleared.
     fn is_enrolled(&self) -> Result<bool, AppError>;
@@ -106,7 +106,7 @@ impl LockStateStore for MemoryLockStateStore {
 /// crash mid-write cannot leave a torn state file. The lockout therefore
 /// survives process restarts.
 ///
-/// Hardening (review finding 21): the temporary file is created exclusively
+/// Hardening: the temporary file is created exclusively
 /// (`create_new` — which refuses to follow a preexisting symlink — plus a
 /// random suffix) instead of a predictable truncate/create name, the
 /// destination is refused when it is a symlink, and the rename is followed by a

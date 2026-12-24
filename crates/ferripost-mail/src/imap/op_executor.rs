@@ -1,4 +1,4 @@
-//! Op queue executor (review 2 #05 hardening).
+//! Op queue executor.
 //!
 //! Executes `setFlags`, `move`, `delete`, AND `append` with:
 //! - Complete, non-empty `Vec<NonZeroU32>` UID sets — malformed elements are

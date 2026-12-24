@@ -247,7 +247,7 @@ impl AppleFmSidecar {
                 detail: None,
             };
         }
-        // P1 #27: kill_on_drop(true) guarantees the child is reaped even when
+        // `kill_on_drop(true)` guarantees the child is reaped even when
         // the timeout drops the output future mid-spawn.
         let mut command = Command::new(&self.binary);
         command.arg("check").kill_on_drop(true);
@@ -297,7 +297,7 @@ impl AppleFmSidecar {
     /// One request on the long-lived serve connection, serialised through the
     /// Apple FM resource gate (one serial helper process).
     ///
-    /// P1 #27: cancellation is raced against BOTH the serve-mutex lock
+    /// Cancellation is raced against BOTH the serve-mutex lock
     /// acquisition AND the stdin/stdout IO — not just the gate acquisition.
     /// A protocol error, oversized line or mid-response cancellation retires
     /// and reaps the poisoned child immediately so the next request spawns a
@@ -318,7 +318,7 @@ impl AppleFmSidecar {
             .acquire_lane(lane, cancel)
             .await
             .map_err(|e| AppleFmError::Helper(format!("gate: {e}")))?;
-        // Race the serve-mutex lock against cancellation (P1 #27).
+        // Race the serve-mutex lock against cancellation.
         let mut guard = tokio::select! {
             guard = self.serve.lock() => guard,
             _ = cancel.cancelled() => {
@@ -365,7 +365,7 @@ impl AppleFmSidecar {
         let read_result = tokio::select! {
             result = tokio::time::timeout(self.request_timeout, read) => result,
             _ = cancel.cancelled() => {
-                // P1 #27: mid-response cancellation poisons the connection —
+                // Mid-response cancellation poisons the connection —
                 // the helper may be mid-write. Retire and reap it immediately.
                 Self::kill_conn(&mut guard).await;
                 return Err(AppleFmError::Helper("cancelled mid-response".to_owned()));
@@ -374,7 +374,7 @@ impl AppleFmSidecar {
         match read_result {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(e)) => {
-                // P1 #27: protocol errors, oversized lines and helper errors
+                // Protocol errors, oversized lines and helper errors
                 // all poison the connection. Retire and reap so the next
                 // request spawns a clean helper.
                 match &e {
@@ -446,7 +446,7 @@ impl AppleFmSidecar {
             .stdout(std::process::Stdio::piped())
             // Drain stderr so framework logging never fills the pipe.
             .stderr(std::process::Stdio::null())
-            // P1 #27: kill_on_drop guarantees the child is reaped even if the
+            // `kill_on_drop` guarantees the child is reaped even if the
             // ServeConn is dropped without an explicit shutdown.
             .kill_on_drop(true)
             .spawn()

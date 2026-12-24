@@ -530,16 +530,12 @@ impl Shell {
     }
 
     /// Disconnects an account: removes its vault secrets, deletes the row
-    /// via the repo's `delete_account_tx` (P2 #15 — no more duplicated SQL
-    /// in the app layer), reloads every account view and returns to
+    /// via the repo's `delete_account_tx`, reloads every account view and returns to
     /// onboarding when no account remains.
     ///
     /// Vault removal is checked BEFORE the transaction commits: a vault
     /// failure aborts the disconnect so no orphaned Keychain password or
     /// half-deleted account can result.
-    ///
-    /// Called from the Settings accounts page (wired in Wave 5D) and
-    /// exercised by the wiring tests.
     pub(crate) fn disconnect_account(&mut self, account_id: i64, cx: &mut Context<Self>) {
         let client = self
             .accounts

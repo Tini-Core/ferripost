@@ -267,9 +267,9 @@ pub struct SystemOneClient {
     root: String,
     api_key: Option<ApiKey>,
     model: String,
-    /// P0 #04: LIVE gate, checked before every request.
+    /// LIVE gate, checked before every request.
     local_only: LocalOnlyGate,
-    /// P0-1: LIVE AI privacy gate checked on every request via `secure_endpoint`.
+    /// LIVE AI privacy gate checked on every request via `secure_endpoint`.
     ai_policy: AiPolicyGate,
     /// Lane decision requests join on the local LLM gate (jobs: background).
     lane: Lane,
@@ -412,7 +412,7 @@ impl SystemOneClient {
         ctx: DispatchContext,
         cancel: &CancellationToken,
     ) -> Result<DecideResult, ProviderError> {
-        // P0 #04 / P0-1: check LIVE gates immediately before the HTTP request.
+        // Check LIVE gates immediately before the HTTP request.
         let is_loopback = super::registry::is_loopback_url(&self.root);
         self.local_only.check(is_loopback)?;
         let url = secure_endpoint(
@@ -439,7 +439,7 @@ impl SystemOneClient {
         };
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
-            // P0 #10: bounded, redacted error body.
+            // Bounded, redacted error body.
             let detail = read_error_body(response, cancel).await?;
             return Err(map_systemone_http_error(status, &detail));
         }
@@ -497,7 +497,7 @@ impl SystemOneClient {
 }
 
 /// Maps a non-2xx System One response to a typed error (ref: `mapHttpError`).
-/// The detail is already bounded and redacted by the caller (P0 #10).
+/// The detail is already bounded and redacted by the caller.
 fn map_systemone_http_error(status: u16, detail: &str) -> ProviderError {
     let trimmed = detail.trim();
     let extracted = serde_json::from_str::<Value>(trimmed)

@@ -832,7 +832,7 @@ async fn cancelled_token_aborts_hung_server() {
     assert!(matches!(result, Err(AppError::Cancelled)));
 }
 
-// --- P1-4: ENABLE QRESYNC / CONDSTORE --------------------------------------
+// --- ENABLE QRESYNC / CONDSTORE --------------------------------------
 
 #[tokio::test]
 async fn enable_qresync_sent_and_honored() {

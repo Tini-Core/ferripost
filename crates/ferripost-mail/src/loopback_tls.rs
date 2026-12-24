@@ -4,7 +4,7 @@
 //! TLS certificate SHA-256 pinning (Proton Bridge) runs directly inside the real
 //! TLS handshake with ZERO separate probe socket and ZERO TOCTOU window.
 //!
-//! Hardening (review 2 #15):
+//! Hardening:
 //! - `install_hybrid_tls_provider()` installs the `aws_lc_rs` default
 //!   provider process-wide (idempotent via `Once`) so `X25519MLKEM768`
 //!   hybrid post-quantum key exchange is offered FIRST on all rustls

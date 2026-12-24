@@ -624,7 +624,7 @@ fn debug_output_redacts_password_hash() {
     assert!(dbg.contains("enabled"), "non-sensitive fields still shown");
 }
 
-// ----- P1-8: failing anchor rolls back configure() -----
+// ----- Failing anchor rolls back configure() -----
 
 struct FailingAnchor {
     fail_mark: std::sync::atomic::AtomicBool,

@@ -1,12 +1,12 @@
-//! Review 3 regression tests for `ferripost-ai`:
-//! - P0-1: Recording-backend proofs that decrypted PGP/S/MIME mail NEVER
+//! Regression tests for `ferripost-ai`:
+//! - Recording-backend proofs that decrypted PGP/S/MIME mail NEVER
 //!   reaches a remote endpoint (0 calls) under `AiPolicy::Off` or
 //!   `AiPolicy::Local` across chat, drafts, triage, embeddings, and provider
 //!   `secure_endpoint` dispatch.
-//! - P1-10: `BudgetEnforcer` wired into billable OpenRouter requests blocks
+//! - `BudgetEnforcer` wired into billable OpenRouter requests blocks
 //!   over-budget calls before hitting the network (0 HTTP requests), logs
 //!   actual usage on success, and releases holds on failure/cancellation.
-//! - P1-10: `ProfileRegistry` records failed vault removals into durable
+//! - `ProfileRegistry` records failed vault removals into durable
 //!   `vault_pending_deletes` and sweeps them cleanly once the vault recovers.
 
 use std::sync::Arc;
