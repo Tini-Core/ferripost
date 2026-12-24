@@ -210,8 +210,8 @@ fn hash_password(password: &str) -> Result<String, AppError> {
     let mut salt = Zeroizing::new([0_u8; SALT_LEN]);
     getrandom::getrandom(salt.as_mut()).map_err(|_| AppError::Unavailable)?;
     let normalized = Zeroizing::new(password.nfc().collect::<String>());
-    let params = scrypt::Params::new(SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P, HASH_LEN)
-        .map_err(|_| AppError::Unavailable)?;
+    let params =
+        scrypt::Params::new(SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P).map_err(|_| AppError::Unavailable)?;
     let mut hash = Zeroizing::new([0_u8; HASH_LEN]);
     scrypt::scrypt(
         normalized.as_bytes(),
@@ -258,8 +258,8 @@ fn verify_password(password: &str, stored: &str) -> Result<bool, AppError> {
         return Err(AppError::Unavailable);
     }
     let normalized = Zeroizing::new(password.nfc().collect::<String>());
-    let params = scrypt::Params::new(log_n, SCRYPT_R, SCRYPT_P, expected.len())
-        .map_err(|_| AppError::Unavailable)?;
+    let params =
+        scrypt::Params::new(log_n, SCRYPT_R, SCRYPT_P).map_err(|_| AppError::Unavailable)?;
     let mut actual = Zeroizing::new(vec![0_u8; expected.len()]);
     scrypt::scrypt(
         normalized.as_bytes(),

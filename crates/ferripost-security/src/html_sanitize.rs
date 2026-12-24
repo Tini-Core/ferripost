@@ -440,7 +440,7 @@ fn sanitize_attributes(attrs: &RefCell<Vec<Attribute>>) {
     let old = attrs.borrow();
     let mut kept: Vec<Attribute> = Vec::new();
     for attr in old.iter() {
-        let lower = attr.name.local.as_ref().to_lowercase();
+        let lower = attr.name.local.to_lowercase();
         if lower.starts_with("on") || is_forbidden_attr(&lower) {
             continue;
         }
@@ -477,7 +477,7 @@ fn attr_value(attrs: &RefCell<Vec<Attribute>>, name: &str) -> Option<String> {
     attrs
         .borrow()
         .iter()
-        .find(|a| a.name.local.as_ref().eq_ignore_ascii_case(name))
+        .find(|a| a.name.local.eq_str_ignore_ascii_case(name))
         .map(|a| a.value.as_ref().to_string())
 }
 
@@ -566,7 +566,7 @@ fn rebuild_img_attrs(attrs: &RefCell<Vec<Attribute>>, decision: &ImgSrc) {
     let old = attrs.borrow();
     let mut kept: Vec<Attribute> = Vec::new();
     for attr in old.iter() {
-        let lower = attr.name.local.as_ref().to_lowercase();
+        let lower = attr.name.local.to_lowercase();
         if lower.starts_with("on") || is_forbidden_attr(&lower) {
             continue;
         }
@@ -607,7 +607,7 @@ fn find_body(node: &Handle) -> Option<Handle> {
     let mut stack: Vec<Handle> = vec![node.clone()];
     while let Some(current) = stack.pop() {
         if let NodeData::Element { name, .. } = &current.data
-            && name.local.as_ref().eq_ignore_ascii_case("body")
+            && name.local.eq_str_ignore_ascii_case("body")
         {
             return Some(current);
         }

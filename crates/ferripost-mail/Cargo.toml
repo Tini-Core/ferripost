@@ -14,13 +14,13 @@ workspace = true
 ferripost-core.workspace = true
 ferripost-db.workspace = true
 ferripost-security = { path = "../ferripost-security" }
-base64 = "0.22"
-html5ever = "0.38"
+base64 = "0.23"
+html5ever = "0.40"
 imap-proto = "0.17.0"
 mail-parser = "=0.11.1"
-markup5ever_rcdom = "0.38"
+markup5ever_rcdom = "0.40"
 rand = "0.8"
-reqwest = { version = "=0.12.24", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls"] }
 rusqlite.workspace = true
 rustls = { version = "=0.23.49", features = ["aws_lc_rs"] }
 serde.workspace = true
@@ -28,7 +28,7 @@ serde_json.workspace = true
 sha2 = "=0.10.9"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "net", "io-util", "macros"] }
-chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
 tokio-rustls = "=0.26.6"
 tokio-util = { version = "=0.7.20", features = ["rt"] }
 url.workspace = true

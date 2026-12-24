@@ -96,7 +96,7 @@ fn attr_value(attrs: &RefCell<Vec<Attribute>>, name: &str) -> Option<String> {
     attrs
         .borrow()
         .iter()
-        .find(|a| a.name.local.as_ref().eq_ignore_ascii_case(name))
+        .find(|a| a.name.local.eq_str_ignore_ascii_case(name))
         .map(|a| a.value.as_ref().to_string())
 }
 
@@ -104,7 +104,7 @@ fn attr_value(attrs: &RefCell<Vec<Attribute>>, name: &str) -> Option<String> {
 /// `.gmail_quote`, `blockquote[type="cite"]`, `#divRplyFwdMsg`,
 /// `.yahoo_quoted`, `.moz-cite-prefix`, `.protonmail_quote`.
 fn is_quote_element(name: &QualName, attrs: &RefCell<Vec<Attribute>>) -> bool {
-    if name.local.as_ref().eq_ignore_ascii_case("blockquote")
+    if name.local.eq_str_ignore_ascii_case("blockquote")
         && attr_value(attrs, "type").is_some_and(|v| v.eq_ignore_ascii_case("cite"))
     {
         return true;
@@ -259,7 +259,7 @@ fn find_body(node: &Handle) -> Option<Handle> {
     let mut stack: Vec<Handle> = vec![node.clone()];
     while let Some(current) = stack.pop() {
         if let NodeData::Element { name, .. } = &current.data
-            && name.local.as_ref().eq_ignore_ascii_case("body")
+            && name.local.eq_str_ignore_ascii_case("body")
         {
             return Some(current);
         }
