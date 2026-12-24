@@ -226,6 +226,7 @@ impl Shell {
             scheduler,
             accounts: stored.accounts,
             mailbox: Default::default(),
+            paint_watch: Default::default(),
             reading: Default::default(),
             calendar: crate::app::calendar::CalendarDesk::new(
                 stored.calendars.clone(),
@@ -323,6 +324,7 @@ impl Shell {
         // Before the first paint, so nothing moves.
         shell.show_sidebar(stored.sidebar_open, cx);
         shell.connect_mailbox(cx);
+        shell.connect_diagnostics(cx);
         // An archive or delete still counts when the app quits right after it.
         cx.on_app_quit(|shell, cx| {
             shell.commit_removal(cx);

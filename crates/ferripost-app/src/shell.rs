@@ -124,6 +124,7 @@ pub struct Shell {
     scheduler: Arc<StartupBackgroundScheduler>,
     pub(crate) accounts: Vec<AccountRecord>,
     pub(crate) mailbox: crate::app::mailbox::Mailbox,
+    pub(crate) paint_watch: crate::app::performance::PaintWatch,
     pub(crate) reading: crate::app::open_thread::Reading,
     pub(crate) calendar: crate::app::calendar::CalendarDesk,
     pub(crate) assistant: crate::app::ai_health::Assistant,
@@ -377,7 +378,8 @@ impl gpui::Render for Shell {
             // The top bar is hidden while onboarding replaces the whole frame.
             .when(!onboarding, |el| el.child(self.top_bar.clone()))
             .child(body)
-            .children(crate::app::shell_panes::render_overlays(self, cx, palette));
+            .children(crate::app::shell_panes::render_overlays(self, cx, palette))
+            .children(self.paint_watch.marker());
         with_actions(root, cx)
     }
 }

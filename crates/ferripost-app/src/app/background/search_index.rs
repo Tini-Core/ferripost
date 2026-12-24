@@ -129,7 +129,10 @@ pub(crate) async fn fill_index<E: Embedder>(
             _ = services.index_pace.wait_for_pause() => {}
         }
         let started = Instant::now();
-        if indexer.run_batch().await? == 0 {
+        let batch = ferripost_core::work("search.index");
+        let indexed = indexer.run_batch().await?;
+        drop(batch);
+        if indexed == 0 {
             break;
         }
         batches += 1;

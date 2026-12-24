@@ -15,7 +15,6 @@ use crate::settings_ui::SettingsAction;
 use crate::shell::Shell;
 
 use super::background::updates::{UpdateCheckOutcome, check_updates_now};
-use super::diagnostics;
 
 impl Shell {
     /// Subscribes to `SettingsAction` and hydrates all live Settings panels.
@@ -65,23 +64,7 @@ impl Shell {
                 .detach();
             }
             SettingsAction::Keys(action) => self.handle_key_action(action, cx),
-            SettingsAction::DiagnosticsRunBenchmark => {
-                let db = self.services.db().clone();
-                let settings = self.settings.clone();
-                let run = cx
-                    .background_executor()
-                    .spawn(async move { diagnostics::run_sql_benchmarks(&db) });
-                cx.spawn(async move |_, cx| {
-                    let rows = run.await;
-                    let _ = settings.update(cx, |v, cx| {
-                        v.diagnostics.benchmark_running = false;
-                        v.diagnostics.benchmarks = rows;
-                        cx.notify();
-                    });
-                })
-                .detach();
-            }
-            SettingsAction::DiagnosticsExport => self.export_diagnostics(cx),
+            SettingsAction::Diagnostics(action) => self.handle_diagnostics_action(action, cx),
             SettingsAction::ResetPaneWidths => {
                 self.reset_pane_widths(cx);
             }
@@ -122,36 +105,5 @@ impl Shell {
         if !self.save_setting(cx, write) {
             self.hydrate_settings_panels(cx);
         }
-    }
-
-    /// Writes the measurements to a file that the user picks.
-    fn export_diagnostics(&mut self, cx: &mut Context<Self>) {
-        let folder = super::keys_wire::home_folder("Downloads");
-        let day = chrono::Local::now().format("%Y-%m-%d");
-        let name = format!("ferripost-diagnostics-{day}.json");
-        let target = cx.prompt_for_new_path(&folder, Some(&name));
-        let snapshot = self.settings.read(cx).diagnostics.clone();
-        let db = self.services.db().clone();
-        cx.spawn(async move |shell, cx| {
-            let Ok(Ok(Some(path))) = target.await else {
-                return;
-            };
-            let file = path.clone();
-            let written = cx
-                .background_executor()
-                .spawn(async move { diagnostics::export(&db, snapshot, &file) })
-                .await;
-            let _ = shell.update(cx, |shell, cx| {
-                let lang = shell.state.read(cx).language;
-                let text = if written.is_ok() {
-                    let file = path.file_name().unwrap_or_default().to_string_lossy();
-                    i18n::fmt(lang, StringKey::DiagExported, &[("file", &file)])
-                } else {
-                    t(lang, StringKey::DiagExportFailed).to_owned()
-                };
-                shell.push_info_toast(text, chrono::Local::now().timestamp_millis(), cx);
-            });
-        })
-        .detach();
     }
 }

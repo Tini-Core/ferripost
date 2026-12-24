@@ -17,7 +17,8 @@
 - Address book sync from CardDAV servers with suggestions by name. Calendar and address book servers are found from the mail address.
 - Spam and phishing warnings by local rules, real SPF, DKIM and DMARC details, and a warning before suspicious links open.
 - Notifications for important mail with hidden content, event reminders and a Dock badge.
-- An error log on the device behind "Report a problem", an overview of all network connections and a database measurement.
+- An error log on the device behind "Report a problem" and an overview of all network connections.
+- Performance diagnostics in the expert settings: live processor, memory and database load, performance budgets for the start and for clicks, the slowest operations, a benchmark with your own mailbox and a ZIP export. Only names of operations and numbers are recorded, and nothing leaves the device unless you share the file.
 - "Scan for tasks" in the task list and the palette reads the mail of the last 12 months on request, with progress and a stop button. What Ferris finds is listed as a suggestion until you add or dismiss it.
 - Search operators: `from:`, `to:`, `subject:`, `has:attachment`, `after:`, `before:`, "exact words" and `-without`, also in German (`von:`, `an:`, `betreff:`, `hat:anhang`, `nach:`, `vor:`).
 
@@ -58,7 +59,7 @@
 - Ferris is redrawn with more pixels and stays sharp at every size. The app icon shows the new Ferris in an open envelope on petrol.
 - Building downloads ONNX Runtime with a hash check. Set `ORT_LIB_PATH` to use your own copy.
 - Ferris shows when you asked a question. Until now every question had the time 01:00, because no time was stored.
-- The calendar says "Syncing…" while it talks to a server. The speed test for unread mails measures again instead of failing silently.
+- The calendar says "Syncing…" while it talks to a server.
 - When your keys or certificates can't be read, Ferripost says so and does not send. Before, it behaved as if there were none. Deleting a certificate also removes its private key from the Keychain.
 - The page in the browser after a failed sign-in is in English and German. Until now it was only in German.
 - An image in the signature did not show in Gmail and Outlook, because they ignore images inside the HTML. It is now a part of the mail. Images above 60 KB were left out without a word and are now scaled down.

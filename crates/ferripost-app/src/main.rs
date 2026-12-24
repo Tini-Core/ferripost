@@ -39,9 +39,11 @@ mod type_scale;
 mod ui_kit;
 pub mod views;
 
+use std::cell::Cell;
 use std::sync::Arc;
+use std::time::Instant;
 
-use ferripost_core::{AppError, AppEvent, Language, ORG_CONFIG};
+use ferripost_core::{AppError, AppEvent, Language, ORG_CONFIG, Pool, record_pool};
 use ferripost_security::AppLockManager;
 use gpui::{
     App, AppContext, Application, Bounds, Global, TitlebarOptions, WindowBounds, WindowOptions,
@@ -95,6 +97,7 @@ fn record_panics(services: &Arc<app::services::LiveAppServices>) {
 }
 
 fn main() {
+    app::performance::process_start();
     // Post-quantum hybrid TLS process-wide, before ANY network/service init.
     ferripost_mail::loopback_tls::install_hybrid_tls_provider();
 
@@ -111,6 +114,8 @@ fn main() {
     };
     record_panics(&runtime.services);
     runtime.scheduler.arm();
+    let measurements = runtime.dirs.diagnostics();
+    let measuring = app::measures_performance(&runtime.services);
     let services = runtime.services.clone();
     let scheduler = runtime.scheduler.clone();
     let tokio_runtime = runtime.tokio.clone();
@@ -135,6 +140,7 @@ fn main() {
                 _lock_monitor: lock_monitor,
                 _tokio: tokio_runtime.clone(),
             });
+            app::performance::start(measurements, measuring, cx);
             type_scale::load_fonts(cx);
             cx.set_menus(app::menus::app_menus());
             cx.bind_keys(app::menus::key_bindings());
@@ -178,9 +184,11 @@ fn main() {
                 }),
                 ..Default::default()
             };
+            let opening = Instant::now();
             let window_services = services.clone();
             let window_scheduler = scheduler.clone();
             if let Err(error) = cx.open_window(options, move |window, cx| {
+                window.on_next_frame(move |_, _| record_pool(Pool::Window, opening.elapsed()));
                 // The lock screen must match the user's configured theme &
                 // language while locked (port of the LockScreen
                 // `settings:getMany` effect): read ui.colorTheme / ui.colorMode /
@@ -192,16 +200,24 @@ fn main() {
                 let gate = cx.new(|cx| {
                     let factory_services = window_services.clone();
                     let factory_scheduler = window_scheduler.clone();
+                    // Without a lock the inbox belongs to the start of the
+                    // app. After each unlocking it is loaded again.
+                    let launch = Cell::new((!locked).then(app::performance::process_start));
                     let mut gate = AppLockGate::new(
                         env,
                         locked,
                         move |app: &mut App| {
+                            let launched = launch
+                                .take()
+                                .unwrap_or_else(app::performance::begin_warm_launch);
                             app.new(|cx| {
-                                Shell::with_services(
+                                let shell = Shell::with_services(
                                     cx,
                                     factory_services.clone(),
                                     factory_scheduler.clone(),
-                                )
+                                );
+                                shell.paint_watch.launched(launched);
+                                shell
                             })
                         },
                         cx,
@@ -368,6 +384,7 @@ fn boot_appearance(
 /// the live runtime with the real Tokio background stages.
 fn boot(dev: bool) -> Result<AppRuntime, AppError> {
     let dirs = AppDataDirs::for_profile(dev)?;
+    app::performance::begin_launch(&dirs.diagnostics());
     let vault = disk_vault(dev)?;
     AppRuntime::boot_live(dirs, vault, false)
 }

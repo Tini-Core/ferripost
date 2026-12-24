@@ -2,8 +2,8 @@
 //! Sidebar folder tree, Waiting list & nudge sheet, Tasks list & sheet,
 //! OverrideMenu, ReportProblemDialog, and Settings help/report/reset triggers.
 
-use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, fmt, t};
+use ferripost_core::{Language, Pool};
 use ferripost_db::repos;
 use ferripost_mail::outbox::{DraftCopy, OutboxPayload};
 use gpui::{AppContext, ClipboardItem, Context};
@@ -136,6 +136,7 @@ impl Shell {
                     }
                 }
                 InboxActionEvent::FilterNeedsYou(enabled) => {
+                    shell.paint_watch.clicked(Pool::FolderSwitch);
                     shell.inbox_list.update(cx, |list, cx| {
                         list.needs_you_only = *enabled;
                         cx.notify();
@@ -143,6 +144,7 @@ impl Shell {
                     shell.load_mailbox(cx);
                 }
                 InboxActionEvent::ClearFilters => {
+                    shell.paint_watch.clicked(Pool::FolderSwitch);
                     shell.mailbox.folder_id = None;
                     shell.inbox_list.update(cx, |list, cx| {
                         list.needs_you_only = false;
@@ -161,6 +163,7 @@ impl Shell {
             &self.inbox_list,
             |shell, _, event: &AccountFilterEvent, cx| match event {
                 AccountFilterEvent::Select(account_id) => {
+                    shell.paint_watch.clicked(Pool::FolderSwitch);
                     shell.mailbox.folder_id = None;
                     shell.inbox_list.update(cx, |list, cx| {
                         list.account_filter.filter = *account_id;
@@ -194,6 +197,7 @@ impl Shell {
                     folder_id,
                     special_use,
                 } => {
+                    shell.paint_watch.clicked(Pool::FolderSwitch);
                     let next_mbox = match special_use {
                         Some(FolderRole::Sent) => Mbox::Sent,
                         Some(FolderRole::Junk) => Mbox::Spam,

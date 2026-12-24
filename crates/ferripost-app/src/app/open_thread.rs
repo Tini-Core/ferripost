@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ferripost_core::i18n::{StringKey, fmt};
-use ferripost_core::{AppError, AppEvent};
+use ferripost_core::{AppError, AppEvent, span};
 use ferripost_db::repos::{self, MailAction};
 use ferripost_mail::mime::is_visible_attachment;
 use ferripost_security::{InlineImage, ThreatLevel};
@@ -133,12 +133,14 @@ impl Shell {
         };
         let key_for_read = key.clone();
         let read = cx.background_executor().spawn(async move {
+            let _span = span("thread.load");
             db.read_err::<_, ferripost_db::DbError>(|conn| load_thread(conn, &key_for_read, policy))
         });
         self.reading.load = Some(cx.spawn(async move |shell, cx| {
             let result = read.await;
             let _ = shell.update(cx, |shell, cx| {
                 let Ok(thread) = result else {
+                    shell.paint_watch.failed();
                     shell.display_thread(String::new(), Vec::new(), cx);
                     shell.read_failed(cx);
                     return;
@@ -150,6 +152,9 @@ impl Shell {
 
     fn show_loaded_thread(&mut self, key: String, thread: LoadedThread, cx: &mut Context<Self>) {
         self.fetch_missing_content(&key, &thread);
+        let complete = thread.messages.iter().all(|message| !message.text_missing);
+        self.paint_watch.mail_loaded(complete);
+        cx.notify();
         let strip_tracking = self.settings.read(cx).state.strip_tracking;
         let text_scale = self.state.read(cx).text_scale;
         let mut unread = Vec::new();
@@ -274,7 +279,10 @@ impl Shell {
         let services = Arc::clone(&self.services);
         let cache = Arc::clone(&self.reading.inline_images);
         runtime.spawn(async move {
-            intake::load_missing_bodies(&services, &texts).await;
+            {
+                let _span = span("mail.fetch");
+                intake::load_missing_bodies(&services, &texts).await;
+            }
             for id in images {
                 if let Ok(found) = intake::load_inline_images(&services, id).await {
                     cache.insert(id, found);

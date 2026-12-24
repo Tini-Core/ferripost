@@ -255,6 +255,7 @@ impl Shell {
 
     /// Opens a thread the user chose, which marks it as read.
     pub(crate) fn open_from_list(&mut self, key: String, cx: &mut Context<Self>) {
+        self.paint_watch.clicked(ferripost_core::Pool::ThreadOpen);
         if self.reading.keep_unread.as_ref() != Some(&key) {
             self.reading.keep_unread = None;
         }

@@ -9,6 +9,7 @@ mod safety_copy;
 pub use safety_copy::{Restored, has_safety_copy};
 pub mod vault;
 
+use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use rusqlite::{Connection, OpenFlags, Transaction};
 use std::fs::{OpenOptions, Permissions};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -17,6 +18,7 @@ use std::sync::{
     Arc, Mutex, MutexGuard, PoisonError, TryLockError,
     atomic::{AtomicUsize, Ordering},
 };
+use std::time::Instant;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -76,6 +78,15 @@ fn configure(db: &Connection) -> Result<()> {
         PRAGMA foreign_keys=ON;
         PRAGMA cache_size=-32000;",
     )?;
+    // For the performance diagnostics in the settings.
+    db.trace_v2(
+        TraceEventCodes::SQLITE_TRACE_PROFILE,
+        Some(|event| {
+            if let TraceEvent::Profile(statement, took) = event {
+                ferripost_core::record_query(&statement.sql(), took);
+            }
+        }),
+    );
     Ok(())
 }
 
@@ -184,7 +195,9 @@ impl DbHandle {
             return Err(DbError::WalUnavailable);
         }
         configure(&writer)?;
+        let started = Instant::now();
         migrate::run(&mut writer, Some((path, &key)))?;
+        ferripost_core::record_pool(ferripost_core::Pool::DbMigrate, started.elapsed());
         let reader = || -> Result<_> {
             let db = cipher::open(path, &key, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             configure(&db)?;

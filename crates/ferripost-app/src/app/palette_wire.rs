@@ -293,6 +293,7 @@ impl Shell {
 
     /// Shows one of the three mailboxes, out of any folder.
     pub(crate) fn show_mailbox(&mut self, mbox: Mbox, cx: &mut Context<Self>) {
+        self.paint_watch.clicked(ferripost_core::Pool::FolderSwitch);
         self.mailbox.folder_id = None;
         self.inbox_list.update(cx, |list, cx| {
             list.mbox = mbox;

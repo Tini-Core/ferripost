@@ -171,6 +171,7 @@ pub static SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor::writable("meetings.rooms", ValueRule::MeetingRooms),
     SettingDescriptor::writable("updates.autoCheck", BOOL),
     SettingDescriptor::writable("ui.expertSettings", BOOL),
+    SettingDescriptor::writable("diagnostics.enabled", BOOL),
     SettingDescriptor::writable("ai.enabled", BOOL),
     SettingDescriptor::writable("followup.enabled", BOOL),
     // Readonly: written only by main via its own channels.
@@ -443,13 +444,13 @@ mod tests {
 
     #[test]
     fn allowlist_covers_exact_and_pattern_keys() {
-        // 42 writable + 11 readonly exact keys.
+        // 43 writable + 11 readonly exact keys.
         assert_eq!(
             SETTINGS
                 .iter()
                 .filter(|d| d.access == Access::Writable)
                 .count(),
-            42
+            43
         );
         assert_eq!(
             SETTINGS
