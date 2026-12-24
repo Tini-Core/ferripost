@@ -319,6 +319,9 @@ impl SettingsView {
                         // The password stays in its zeroizing buffer.
                         el.child(
                             input_div(values[i], t(lang, labels[i]), p)
+                                .bg(rgb(p.raised))
+                                .h(px(34.))
+                                .fs_md()
                                 .track_focus(&focus)
                                 .overflow_hidden()
                                 .whitespace_nowrap()
@@ -598,6 +601,7 @@ impl SettingsView {
                 .gap(px(8.))
                 .child(
                     input_div(&shown, hint, p)
+                        .bg(rgb(p.raised))
                         .id(("cal-pw-in", id as u64))
                         .debug_selector(move || format!("cal-pw-in-{id}"))
                         .w(px(180.))

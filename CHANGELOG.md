@@ -54,6 +54,7 @@
 - Building downloads ONNX Runtime with a hash check. Set `ORT_LIB_PATH` to use your own copy.
 - An image in the signature did not show in Gmail and Outlook, because they ignore images inside the HTML. It is now a part of the mail. Images above 60 KB were left out without a word and are now scaled down.
 - The end of long settings pages was cut off. "Sorting with Apple" was stored but not shown as chosen.
+- The buttons above an open mail show only their icons where the labels do not fit. Before, the last ones were cut off in a narrow window.
 - "Undo" after Ferris wrote ends once you change the text, so it no longer throws away what you typed since.
 - A new password for a mail account is checked with the server before it replaces the old one. Signing in again in the browser with another address is refused, so that no foreign mail ends up in the account.
 - More buttons explain themselves with a tooltip, and more actions say what they did, such as disconnecting an account, adding a task or no longer waiting for an answer.

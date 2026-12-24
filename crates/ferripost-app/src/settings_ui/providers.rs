@@ -498,6 +498,7 @@ fn key_field(
     };
     let to = focus.clone();
     input_div(&"•".repeat(typed), t(view.state.language, hint), p)
+        .bg(rgb(p.raised))
         .id(FIELDS[2])
         .debug_selector(|| FIELDS[2].into())
         .flex_1()
