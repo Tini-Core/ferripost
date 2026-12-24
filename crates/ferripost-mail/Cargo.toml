@@ -28,7 +28,7 @@ serde_json.workspace = true
 sha2 = "=0.10.9"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "net", "io-util", "macros"] }
-chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
 tokio-rustls = "=0.26.6"
 tokio-util = { version = "=0.7.20", features = ["rt"] }
 url.workspace = true
