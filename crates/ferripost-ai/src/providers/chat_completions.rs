@@ -17,6 +17,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use base64::Engine as _;
 use ferripost_core::ServiceFuture;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -56,6 +57,10 @@ pub struct ChatCompletionsProvider {
     client: reqwest::Client,
     catalog_client: reqwest::Client,
 }
+
+const TRANSCRIBE_PROMPT: &str = "Transcribe this voice recording word for word in its original \
+    language. Output ONLY the transcript: no quotation marks, no comments, no translation. If \
+    there is no speech or none that can be understood, output exactly [EMPTY].";
 
 /// Beside the answer, for a model that cannot stop thinking.
 const SHORT_THINKING_TOKENS: u32 = 2_000;
@@ -301,6 +306,73 @@ impl ChatCompletionsProvider {
         Ok(result)
     }
 
+    /// Writes down a recording word for word. OpenRouter has no speech
+    /// endpoint, so a model that listens gets it in a chat there.
+    pub async fn transcribe(
+        &self,
+        wav: &[u8],
+        model: &str,
+        ctx: DispatchContext,
+        cancel: &CancellationToken,
+    ) -> Result<LlmResult, ProviderError> {
+        let path = if self.openrouter() {
+            "chat/completions"
+        } else {
+            "audio/transcriptions"
+        };
+        let url = secure_endpoint(
+            &self.base_url(),
+            path,
+            self.local_only.is_active(),
+            self.ai_policy.current(),
+            ctx,
+        )?;
+        let today = today_key(chrono::Local::now());
+        let reservation = reserve_dispatch(self.budget.as_ref(), &self.profile, &today)?;
+        let response = if self.openrouter() {
+            self.post(transcription_chat(wav, model), ctx, cancel)
+                .await?
+        } else {
+            let file = reqwest::multipart::Part::bytes(wav.to_vec())
+                .file_name("audio.wav")
+                .mime_str("audio/wav")
+                .map_err(|e| map_reqwest_error(e, cancel))?;
+            let form = reqwest::multipart::Form::new()
+                .text("model", model.to_owned())
+                .part("file", file);
+            self.check_live_gate()?;
+            let request = self.apply_headers(self.client.post(url).multipart(form));
+            tokio::select! {
+                result = request.send() => result.map_err(|e| map_reqwest_error(e, cancel))?,
+                _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
+            }
+        };
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(http_error_safe(status, response, cancel).await);
+        }
+        let parsed: Value = response
+            .json()
+            .await
+            .map_err(|e| map_reqwest_error(e, cancel))?;
+        let result = if self.openrouter() {
+            parse_completion(&parsed, true)
+        } else {
+            let text = parsed["text"].as_str().ok_or_else(|| {
+                ProviderError::InvalidResponse("no text in the transcription".to_owned())
+            })?;
+            LlmResult {
+                text: text.to_owned(),
+                ..LlmResult::default()
+            }
+        };
+        if let Some(reservation) = reservation {
+            let usage = parsed.get("usage").is_some().then_some(result.usage);
+            reservation.reconcile(usage, model, &today)?;
+        }
+        Ok(result)
+    }
+
     async fn complete_once(
         &self,
         req: &LlmRequest,
@@ -504,6 +576,24 @@ impl crate::AiProvider for ChatCompletionsProvider {
             Ok(result.text)
         })
     }
+}
+
+fn transcription_chat(wav: &[u8], model: &str) -> Value {
+    let audio = base64::engine::general_purpose::STANDARD.encode(wav);
+    json!({
+        "model": model,
+        "provider": { "data_collection": "deny" },
+        "usage": { "include": true },
+        "temperature": 0,
+        "max_tokens": 2000,
+        "messages": [{
+            "role": "user",
+            "content": [
+                { "type": "text", "text": TRANSCRIBE_PROMPT },
+                { "type": "input_audio", "input_audio": { "data": audio, "format": "wav" } },
+            ],
+        }],
+    })
 }
 
 /// Usage of one response; costs only for OpenRouter (ref: `extractUsage`).

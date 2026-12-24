@@ -31,6 +31,8 @@ pub enum AiTask {
     Draft,
     /// Typed decisions by a System One model (optional).
     Decision,
+    /// Writing down what the user says. Without a provider Apple does it.
+    Dictate,
 }
 
 impl AiTask {
@@ -39,6 +41,7 @@ impl AiTask {
             Self::Triage => "ai.triageProfile",
             Self::Draft => "ai.draftProfile",
             Self::Decision => "ai.decisionProfile",
+            Self::Dictate => "ai.sttProfile",
         }
     }
 
@@ -47,6 +50,7 @@ impl AiTask {
             Self::Triage => "ai.triageModel",
             Self::Draft => "ai.draftModel",
             Self::Decision => "ai.decisionModel",
+            Self::Dictate => "ai.sttModel",
         }
     }
 
@@ -56,6 +60,7 @@ impl AiTask {
             Self::Triage => Some("deepseek/deepseek-v4-flash"),
             Self::Draft => Some("anthropic/claude-opus-4.8"),
             Self::Decision => None,
+            Self::Dictate => Some("openai/gpt-audio-mini"),
         }
     }
 }
@@ -195,7 +200,7 @@ impl ChatComplete for GatedChat {
     }
 }
 
-fn settings<const N: usize>(
+pub(crate) fn settings<const N: usize>(
     registry: &ProfileRegistry,
     keys: [&str; N],
 ) -> Result<[String; N], AppError> {
@@ -219,7 +224,7 @@ pub fn triage_uses_apple(registry: &ProfileRegistry) -> Result<bool, AppError> {
     Ok(enabled != "0" && provider == "apple")
 }
 
-fn assignment(
+pub(crate) fn assignment(
     registry: &ProfileRegistry,
     task: AiTask,
 ) -> Result<Result<(AiProfile, String), BlockReason>, AppError> {
@@ -227,7 +232,8 @@ fn assignment(
         registry,
         ["ai.enabled", task.profile_key(), task.model_key()],
     )?;
-    if enabled == "0" {
+    // Dictation is typing without a keyboard, so it works without Ferris too.
+    if enabled == "0" && task != AiTask::Dictate {
         return Ok(Err(BlockReason::Off));
     }
     let Some(profile) = registry.get_profile(&profile_id)? else {

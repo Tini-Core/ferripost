@@ -94,6 +94,13 @@ impl Fixture {
                 });
                 return ScriptedResponse::json(200, &response.to_string());
             }
+            if request.path.ends_with("/audio/transcriptions") {
+                if request.body.contains("deaf-model") {
+                    return ScriptedResponse::json(404, "{}");
+                }
+                let response = json!({ "text": answers.first() });
+                return ScriptedResponse::json(200, &response.to_string());
+            }
             let mut asked = asked.lock().expect("value");
             let text = answers.get(*asked).or(answers.last());
             *asked += 1;
@@ -777,4 +784,67 @@ async fn a_decision_model_is_tried_out_with_a_made_up_invoice() {
     assert_eq!((test.invoice, test.urgency), (0.8, Some(1.6)));
     let refused = test_decision_model(registry, profile, "not-a-decision-model", &cancel).await;
     assert!(matches!(refused, Err(ModelProblem::Request(_))));
+}
+
+/// A WAV file in which somebody speaks, or nobody.
+fn wav(sample: i16) -> Vec<u8> {
+    let mut wav = b"RIFF\0\0\0\0WAVE".to_vec();
+    wav.resize(44, 0);
+    wav.extend(sample.to_le_bytes().repeat(200));
+    wav
+}
+
+#[tokio::test]
+async fn dictation_goes_to_the_chosen_server() {
+    use ferripost_ai::dictation::{DictationProblem, transcribe, uses_apple};
+    let fixture = Fixture::new(&[" Hallo Lena "]).await;
+    let cancel = CancellationToken::new();
+    assert!(uses_apple(&fixture.registry).expect("setting"));
+    fixture.set("ai.sttProfile", &fixture.profile);
+    assert!(!uses_apple(&fixture.registry).expect("setting"));
+
+    let words = transcribe(&fixture.registry, &wav(9000), &cancel).await;
+    assert!(matches!(
+        words,
+        Err(DictationProblem::Blocked(BlockReason::NoModel))
+    ));
+    fixture.set("ai.sttModel", "whisper-1");
+    // Dictation is not Ferris, it works without.
+    fixture.set("ai.enabled", "0");
+    let words = transcribe(&fixture.registry, &wav(9000), &cancel).await;
+    assert_eq!(words.expect("words"), "Hallo Lena");
+    // A muted microphone asks nobody.
+    let words = transcribe(&fixture.registry, &wav(0), &cancel).await;
+    assert!(matches!(words, Err(DictationProblem::NothingHeard)));
+
+    let requests = fixture.requests.lock().expect("requests");
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].path, "/v1/audio/transcriptions");
+    let form = requests[0].header("content-type").expect("content type");
+    assert!(form.starts_with("multipart/form-data"), "{form}");
+    assert!(requests[0].body.contains("whisper-1"));
+    assert!(requests[0].body.contains("RIFF"));
+}
+
+#[tokio::test]
+async fn dictation_says_what_went_wrong() {
+    use ferripost_ai::dictation::{DictationProblem, transcribe};
+    let cancel = CancellationToken::new();
+    for (model, answer, silent) in [
+        ("whisper-1", "[EMPTY]", true),
+        ("whisper-1", "  ", true),
+        ("deaf-model", "Hallo", false),
+    ] {
+        let fixture = Fixture::new(&[answer]).await;
+        fixture.set("ai.sttProfile", &fixture.profile);
+        fixture.set("ai.sttModel", model);
+        let problem = transcribe(&fixture.registry, &wav(9000), &cancel)
+            .await
+            .expect_err(answer);
+        assert_eq!(
+            matches!(problem, DictationProblem::NothingHeard),
+            silent,
+            "{answer}: {problem:?}"
+        );
+    }
 }
