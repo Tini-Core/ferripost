@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::keyboard::Overlay;
 use crate::settings_ui::SettingsAction;
-use crate::shell::{LIST, RAIL, Shell};
+use crate::shell::Shell;
 
 use super::background::updates::{UpdateCheckOutcome, check_updates_now};
 use super::diagnostics;
@@ -83,11 +83,7 @@ impl Shell {
             }
             SettingsAction::DiagnosticsExport => self.export_diagnostics(cx),
             SettingsAction::ResetPaneWidths => {
-                self.change(cx, |state| {
-                    state.list_width = LIST;
-                    state.rail_width = RAIL;
-                });
-                self.persist_pane_widths(cx);
+                self.reset_pane_widths(cx);
             }
             SettingsAction::ShowHelp => self.show_overlay(Some(Overlay::Help), cx),
             SettingsAction::ReportProblem => {

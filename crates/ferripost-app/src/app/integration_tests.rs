@@ -982,6 +982,10 @@ fn replacing_profile_file_cannot_replace_vault_lock() {
 // 7. Shell chrome: per-view rail state, pinning, persistence, toast host
 // ---------------------------------------------------------------------------
 
+fn rail_open(state: &crate::shell::AppState) -> bool {
+    state.panes.is_open(crate::chrome::PaneId::Rail, state.view)
+}
+
 /// The persisted `ui.railByView` JSON from the settings table.
 fn stored_rail_by_view(db: &DbHandle) -> Option<String> {
     db.read(|conn| repos::get_setting(conn, "ui.railByView"))
@@ -1014,7 +1018,7 @@ fn calendar_rail_strip_expands_pins_and_persists_per_view(cx: &mut TestAppContex
     shell.read_with(cx, |s, cx| {
         assert_eq!(s.view(cx), ShellView::Calendar);
         assert!(
-            !s.state.read(cx).rail_open(),
+            !rail_open(s.state.read(cx)),
             "calendar rail closed by default"
         );
     });
@@ -1026,9 +1030,9 @@ fn calendar_rail_strip_expands_pins_and_persists_per_view(cx: &mut TestAppContex
     cx.run_until_parked();
     shell.read_with(cx, |s, cx| {
         let state = s.state.read(cx);
-        assert!(state.rail_open(), "strip click expanded the rail");
+        assert!(rail_open(state), "strip click expanded the rail");
         assert!(
-            state.pinned_panes.contains(&crate::chrome::PaneId::Rail),
+            state.panes.pinned().contains(&crate::chrome::PaneId::Rail),
             "an explicitly expanded rail is pinned"
         );
     });
@@ -1049,7 +1053,7 @@ fn calendar_rail_strip_expands_pins_and_persists_per_view(cx: &mut TestAppContex
     cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(800.)));
     cx.run_until_parked();
     shell.read_with(cx, |s, cx| {
-        assert!(s.state.read(cx).rail_open(), "pinned rail stays open");
+        assert!(rail_open(s.state.read(cx)), "pinned rail stays open");
     });
     let collapse = cx
         .debug_bounds("pane-collapse-rail")
@@ -1059,10 +1063,10 @@ fn calendar_rail_strip_expands_pins_and_persists_per_view(cx: &mut TestAppContex
     shell.read_with(cx, |s, cx| {
         let state = s.state.read(cx);
         assert!(
-            !state.rail_open(),
+            !rail_open(state),
             "the collapse button closed the still-expanded pinned rail"
         );
-        assert!(!state.pinned_panes.contains(&crate::chrome::PaneId::Rail));
+        assert!(!state.panes.pinned().contains(&crate::chrome::PaneId::Rail));
     });
     let stored = stored_rail_by_view(&db).expect("railByView persisted");
     assert!(
@@ -1075,7 +1079,7 @@ fn calendar_rail_strip_expands_pins_and_persists_per_view(cx: &mut TestAppContex
     cx.run_until_parked();
     shell.read_with(cx, |s, cx| {
         assert!(
-            s.state.read(cx).rail_open(),
+            rail_open(s.state.read(cx)),
             "the inbox rail is unaffected by the calendar choice"
         );
     });
