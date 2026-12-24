@@ -866,6 +866,7 @@ impl Shell {
             return;
         }
         let Some(form) = self.build_event_form(day, start, end, all_day) else {
+            self.toast_key(StringKey::CvNoWritable, cx);
             return;
         };
         let cal_id = form.calendar_id;

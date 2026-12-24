@@ -33,6 +33,7 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::ToastNotSaved, "This change could not be saved. Please try again.", "Diese Änderung konnte nicht gespeichert werden. Bitte versuch es noch einmal."),
     (StringKey::ToastCredUpdated, "Password updated", "Passwort aktualisiert"),
     (StringKey::ToastReauthorized, "Signed in again", "Erneut angemeldet"),
+    (StringKey::ReauthWrongAccount, "Signed in as {addr}, but {expected} was expected. Please sign in with the right account.", "Angemeldet als {addr}, erwartet war {expected}. Bitte melde dich mit dem richtigen Konto an."),
     (StringKey::SyncUnreachable, "The mail server can’t be reached.", "Der Mailserver ist nicht erreichbar."),
     (StringKey::SinceTime, "since {time}", "seit {time}"),
     (StringKey::WaitingForBrowser, "waiting for the browser sign-in···", "wartet auf die Anmeldung im Browser···"),

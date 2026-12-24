@@ -201,19 +201,10 @@ impl RailAgenda {
                             .child(time),
                     )
                     .child(rail_text(title, p))
-                    .when(event.recurring || event.pending, |el| {
-                        el.child(
-                            div()
-                                .flex_none()
-                                .fs_xs()
-                                .text_color(rgb(p.text3))
-                                .child(format!(
-                                    "{}{}",
-                                    if event.recurring { "↻" } else { "" },
-                                    if event.pending { "●" } else { "" }
-                                )),
-                        )
-                    })
+                    .children(
+                        crate::calendar_ui::blocks::glyphs(&env, event)
+                            .map(|glyphs| glyphs.text_color(rgb(p.text3))),
+                    )
                     .on_click(cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
                         if let Some(cb) = &on_open {
                             cb(&event_clone, window, cx);

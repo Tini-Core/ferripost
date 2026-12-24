@@ -5,7 +5,6 @@ use ferripost_core::i18n::{StringKey, t};
 use ferripost_db::DbError;
 use ferripost_db::repos::{self, AccountUpdate};
 use gpui::Context;
-use zeroize::Zeroizing;
 
 use crate::settings_ui::AccountAction;
 use crate::shell::Shell;
@@ -159,22 +158,7 @@ impl Shell {
             AccountAction::UpdatePassword {
                 account_id,
                 password,
-            } => {
-                let label = format!("account:{account_id}:password");
-                let ok = self
-                    .services
-                    .vault()
-                    .put(&label, Zeroizing::new(password.as_bytes().to_vec()))
-                    .is_ok();
-                if ok {
-                    let msg =
-                        t(self.state.read(cx).language, StringKey::ToastReauthorized).to_owned();
-                    self.push_info_toast(msg, now_ms, cx);
-                    publish_account_changed(self, account_id);
-                } else {
-                    self.save_failed(cx);
-                }
-            }
+            } => self.change_password(account_id, &password, cx),
 
             AccountAction::Sync { .. } => {
                 self.sync_now(cx);

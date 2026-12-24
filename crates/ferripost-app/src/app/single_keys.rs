@@ -208,8 +208,10 @@ impl Shell {
                 )
                 .optional()?)
         });
-        if let Ok(Some(thread)) = thread {
-            self.jump_to_thread(&thread, cx);
+        match thread {
+            Ok(Some(thread)) => self.jump_to_thread(&thread, cx),
+            Ok(None) => self.toast_key(StringKey::ThreadFiled, cx),
+            Err(_) => self.read_failed(cx),
         }
     }
 

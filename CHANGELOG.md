@@ -30,6 +30,8 @@
 - A mail account can fill in the form for a calendar account, with its password if you want. The test says which server was found and which calendars it has.
 - Dictation can be written down by the provider chosen in the settings. Until now Apple's recognition was used whatever was chosen.
 - Models can be tested in the settings before Ferris uses them, with the exact answer when something is wrong. Any OpenRouter model can be chosen by its name, and OpenRouter's catalog is offered as a short list. A provider can be edited, tested and saved in one place.
+- Before you send an encrypted mail, Ferripost points out a recipient whose key has changed.
+- After a dictation, "Restore original" brings the mail from before back. While Ferris writes you can see whose style it uses.
 
 ### Changed
 
@@ -52,3 +54,6 @@
 - Building downloads ONNX Runtime with a hash check. Set `ORT_LIB_PATH` to use your own copy.
 - An image in the signature did not show in Gmail and Outlook, because they ignore images inside the HTML. It is now a part of the mail. Images above 60 KB were left out without a word and are now scaled down.
 - The end of long settings pages was cut off. "Sorting with Apple" was stored but not shown as chosen.
+- "Undo" after Ferris wrote ends once you change the text, so it no longer throws away what you typed since.
+- A new password for a mail account is checked with the server before it replaces the old one. Signing in again in the browser with another address is refused, so that no foreign mail ends up in the account.
+- More buttons explain themselves with a tooltip, and more actions say what they did, such as disconnecting an account, adding a task or no longer waiting for an answer.

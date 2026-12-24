@@ -214,37 +214,6 @@ impl SettingsView {
         cx.notify();
     }
 
-    pub(super) fn move_sig_block(
-        &mut self,
-        account_id: u64,
-        idx: usize,
-        delta: isize,
-        cx: &mut Context<Self>,
-    ) {
-        self.mutate_sig(
-            account_id,
-            |cfg| {
-                let target = idx as isize + delta;
-                if target >= 0 && (target as usize) < cfg.blocks.len() {
-                    cfg.blocks.swap(idx, target as usize);
-                }
-            },
-            cx,
-        );
-    }
-
-    pub(super) fn remove_sig_block(&mut self, account_id: u64, idx: usize, cx: &mut Context<Self>) {
-        self.mutate_sig(
-            account_id,
-            |cfg| {
-                if idx < cfg.blocks.len() {
-                    cfg.blocks.remove(idx);
-                }
-            },
-            cx,
-        );
-    }
-
     /// A chip: takes a block out, or puts it at the end.
     pub(super) fn toggle_sig_block(
         &mut self,
@@ -300,16 +269,44 @@ impl SettingsView {
 
     // --- Re-auth IMAP password -----------------------------------------------
 
+    /// Has the new password checked. The form stays until the answer is there.
     pub(super) fn submit_reauth_password(&mut self, account_id: u64, cx: &mut Context<Self>) {
-        if self.reauth_pw_draft.is_empty() {
+        if self.reauth_pw_draft.is_empty() || self.reauth_checking {
             return;
         }
-        let pw = std::mem::replace(&mut self.reauth_pw_draft, Zeroizing::new(String::new()));
-        self.reauth_pw_account = None;
+        self.reauth_checking = true;
+        self.reauth_error = None;
         cx.emit(SettingsAction::Account(AccountAction::UpdatePassword {
             account_id: account_id as i64,
-            password: pw,
+            password: self.reauth_pw_draft.clone(),
         }));
+        cx.notify();
+    }
+
+    pub(super) fn close_reauth_form(&mut self, cx: &mut Context<Self>) {
+        self.reauth_pw_account = None;
+        self.reauth_pw_draft = Zeroizing::new(String::new());
+        self.reauth_checking = false;
+        self.reauth_error = None;
+        cx.notify();
+    }
+
+    /// Signing in again worked, or `error` says why not.
+    pub(crate) fn reauth_finished(
+        &mut self,
+        account_id: u64,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.reauth_oauth_account = None;
+        // Meanwhile the user may have opened the form of another account.
+        if self.reauth_pw_account == Some(account_id) {
+            self.reauth_checking = false;
+            if error.is_none() {
+                self.close_reauth_form(cx);
+            }
+        }
+        self.reauth_error = error.map(|error| (account_id, error));
         cx.notify();
     }
 

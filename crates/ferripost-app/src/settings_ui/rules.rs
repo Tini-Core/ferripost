@@ -1,12 +1,13 @@
 //! Mail RulesSection for Settings › Mail
 
 use crate::type_scale::TypeScale as _;
-use ferripost_core::i18n::{StringKey, t};
+use ferripost_core::i18n::{StringKey, fmt, t};
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, relative, rgb};
 
 use super::SettingsView;
 use super::events::{RuleAction, SettingsAction};
 use super::rows::small_switch;
+use crate::chrome::sidebar::tooltip_for;
 use crate::one_line::one_line;
 use crate::text_edit::TextField;
 use crate::theme::Palette;
@@ -221,6 +222,7 @@ pub fn render_rules_section(
     for (i, rule) in view.rules.iter().enumerate() {
         let id = rule.id;
         let enabled = rule.enabled;
+        let tip = |key| tooltip_for(t(lang, key).to_owned(), None, lang);
         let ai_color = if needs_model { p.danger } else { p.text2 };
         list = list.child(
             div()
@@ -238,6 +240,11 @@ pub fn render_rules_section(
                         .id(("rule-en", id as u64))
                         .debug_selector(move || format!("rule-en-{id}"))
                         .cursor_pointer()
+                        .tooltip(tip(if enabled {
+                            StringKey::RulesActive
+                        } else {
+                            StringKey::RulesInactive
+                        }))
                         .on_click(cx.listener(move |v, _, _, cx| {
                             if let Some(r) = v.rules.iter_mut().find(|r| r.id == id) {
                                 r.enabled = !enabled;
@@ -264,7 +271,13 @@ pub fn render_rules_section(
                     ))
                 })
                 .when(rule.hit_count > 0, |el| {
-                    el.child(chip(format!("{}×", rule.hit_count), p.text2))
+                    let hits = rule.hit_count.to_string();
+                    let text = fmt(lang, StringKey::RulesHits, &[("n", &hits)]);
+                    el.child(
+                        chip(format!("{hits}×"), p.text2)
+                            .id(("rule-hits", id as u64))
+                            .tooltip(tooltip_for(text, None, lang)),
+                    )
                 })
                 .child(
                     div()
@@ -278,6 +291,7 @@ pub fn render_rules_section(
                         .text_color(rgb(p.text3))
                         .hover(|el| el.bg(rgb(p.hover)))
                         .cursor_pointer()
+                        .tooltip(tip(StringKey::RulesDelete))
                         .on_click(cx.listener(move |v, _, _, cx| {
                             v.rules.retain(|r| r.id != id);
                             cx.emit(SettingsAction::Rule(RuleAction::Delete { id }));

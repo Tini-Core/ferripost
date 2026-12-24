@@ -127,6 +127,10 @@ pub struct SettingsView {
     pub(crate) reauth_pw_draft: zeroize::Zeroizing<String>,
     pub(crate) reauth_pw_focus: FocusHandle,
     pub(crate) reauth_oauth_account: Option<u64>,
+    /// The server is looking at the new password.
+    pub(crate) reauth_checking: bool,
+    /// Why signing in to this account again did not work.
+    pub(crate) reauth_error: Option<(u64, String)>,
     pub(crate) profile_draft: Option<providers::ProfileDraft>,
     pub(crate) models: ModelPanel,
     /// A model id that is being typed, and for which task.
@@ -231,6 +235,8 @@ impl SettingsView {
             reauth_pw_draft: zeroize::Zeroizing::new(String::new()),
             reauth_pw_focus: cx.focus_handle(),
             reauth_oauth_account: None,
+            reauth_checking: false,
+            reauth_error: None,
             profile_draft: None,
             models: ModelPanel::default(),
             typed_model: None,

@@ -822,6 +822,10 @@ impl Shell {
                         dialog.update(cx, |dialog, cx| {
                             dialog.set_status(StringKey::ReportOpened, cx);
                         });
+                    } else {
+                        dialog.update(cx, |dialog, cx| {
+                            dialog.set_status(StringKey::ReportOpenFailed, cx);
+                        });
                     }
                 }
                 // The log may be empty now.
