@@ -34,7 +34,7 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = [
   "api-22",
 ] }
 tokenizers = { version = "=0.23.1", default-features = false, features = ["fancy-regex"] }
-chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
 futures-util = "=0.3.34"
 jiff = { version = "=0.2.35", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 tokio = { workspace = true, features = [
@@ -48,13 +48,13 @@ tokio = { workspace = true, features = [
   "fs",
 ] }
 tokio-util = "=0.7.20"
-reqwest = { version = "=0.12.24", default-features = false, features = [
+reqwest = { version = "=0.12.28", default-features = false, features = [
   "rustls-tls-webpki-roots",
   "json",
   "multipart",
   "stream",
 ] }
-base64 = "=0.22.1"
+base64 = "=0.23.1"
 
 [dev-dependencies]
 ferripost-search = { path = "../ferripost-search", features = ["test-util"] }
