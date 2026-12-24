@@ -212,8 +212,10 @@ impl<'a> KeyLookupClient<'a> {
     /// Finds a usable key, returning the local key without any network I/O.
     pub fn find_recipient_key(&self, address: &str, now: SystemTime) -> Option<SignedPublicKey> {
         let lower = address.trim().to_ascii_lowercase();
-        if let Some(key) = keystore::encryption_key_for(self.store, &lower, now) {
-            return Some(key);
+        match keystore::encryption_key_for(self.store, &lower, now) {
+            Ok(None) => {}
+            // Without the stored keys nobody knows whether one is missing.
+            stored => return stored.ok().flatten(),
         }
         if self.local_only || self.mode == KeyLookup::Off || self.recent_miss(&lower, now) {
             return None;
@@ -249,6 +251,8 @@ impl<'a> KeyLookupClient<'a> {
         }
         if found {
             keystore::encryption_key_for(self.store, &lower, now)
+                .ok()
+                .flatten()
         } else {
             self.record_miss(lower, now);
             None
@@ -263,7 +267,8 @@ impl<'a> KeyLookupClient<'a> {
         now: SystemTime,
     ) -> bool {
         super::encryption_key::select(key, now).is_some()
-            && keystore::upsert_peer_key(self.store, address, key, source, false, now).is_some()
+            && keystore::upsert_peer_key(self.store, address, key, source, false, now)
+                .is_ok_and(|stored| stored.is_some())
     }
 
     fn fetch_keys(&self, url: &str) -> Vec<SignedPublicKey> {

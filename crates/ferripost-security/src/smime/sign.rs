@@ -188,6 +188,7 @@ mod tests {
         let vault = MemorySecretVault::new();
         certstore::import_p12(&store, &vault, p12, "test123", None).expect("import");
         let (cert_der, private) = certstore::unlocked_own_certs(&store, &vault)
+            .expect("read")
             .into_iter()
             .next()
             .expect("unlocked");

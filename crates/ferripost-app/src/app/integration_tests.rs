@@ -778,7 +778,7 @@ fn app_runtime_persists_tofu_pins_pgp_and_smime_stores_across_restart() -> Resul
             first_seen: t0,
             last_seen: t0,
             verified: false,
-        });
+        })?;
         runtime.services.cert_store().put_peer(PeerCertEntry {
             address: "peer@example.invalid".into(),
             fingerprint: "001122334455".into(),
@@ -786,7 +786,7 @@ fn app_runtime_persists_tofu_pins_pgp_and_smime_stores_across_restart() -> Resul
             not_after: t0 + Duration::from_secs(86_400),
             first_seen: t0,
             last_seen: t0,
-        });
+        })?;
     }
 
     // Reopen fresh AppRuntime against the same directory + vault: all three
@@ -815,8 +815,8 @@ fn app_runtime_persists_tofu_pins_pgp_and_smime_stores_across_restart() -> Resul
         PinDecision::Mismatch,
         "different SPKI fingerprint must be rejected after restart"
     );
-    assert_eq!(reopened.services.pgp_key_store().list_peers().len(), 1);
-    assert_eq!(reopened.services.cert_store().list_peers().len(), 1);
+    assert_eq!(reopened.services.pgp_key_store().list_peers()?.len(), 1);
+    assert_eq!(reopened.services.cert_store().list_peers()?.len(), 1);
     let version: u32 = reopened
         .services
         .db()

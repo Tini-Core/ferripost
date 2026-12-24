@@ -435,7 +435,7 @@ mod tests {
             signer,
             fixture_now()
         ));
-        assert_eq!(store.list_peers().len(), 1);
+        assert_eq!(store.list_peers().expect("list").len(), 1);
     }
 
     #[test]

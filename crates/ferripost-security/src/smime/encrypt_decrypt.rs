@@ -524,7 +524,7 @@ mod tests {
         let store = certstore::MemoryCertStore::new();
         let vault = MemorySecretVault::new();
         certstore::import_p12(&store, &vault, p12, "test123", None).expect("import");
-        certstore::unlocked_own_certs(&store, &vault)
+        certstore::unlocked_own_certs(&store, &vault).expect("read")
     }
 
     fn own_cert(p12: &[u8]) -> Vec<u8> {

@@ -63,7 +63,8 @@ impl PgpIncoming<'_> {
         from_addr: Option<&str>,
         fields: &[Header<'_>],
     ) -> Vec<SignedPublicKey> {
-        let mut keys = verification_keys_for(self.store, from_addr);
+        // Without the stored keys a signature counts as unknown.
+        let mut keys = verification_keys_for(self.store, from_addr).unwrap_or_default();
         if let Some(key) = import_autocrypt(
             self.store,
             fields,
@@ -87,7 +88,7 @@ impl PgpIncoming<'_> {
         if armored.len() > MAX_ARMORED_BYTES || !armored.contains("-----BEGIN PGP MESSAGE-----") {
             return None;
         }
-        let own = unlocked_own_keys(self.store, self.vault);
+        let own = unlocked_own_keys(self.store, self.vault).ok()?;
         if own.is_empty() {
             return None;
         }
@@ -151,7 +152,8 @@ pub fn import_autocrypt(
         PeerKeySource::Autocrypt,
         header.prefer_encrypt_mutual,
         now,
-    )?;
+    )
+    .ok()??;
     Some(key)
 }
 

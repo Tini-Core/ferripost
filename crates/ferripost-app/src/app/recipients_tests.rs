@@ -115,7 +115,7 @@ fn the_composer_shows_whether_the_mail_can_be_encrypted(cx: &mut TestAppContext)
         assert!(!toggle.blocks_send(), "a mail without a key goes out plain");
     });
     assert_eq!(
-        services.pgp_key_store().list_own().len(),
+        services.pgp_key_store().list_own().expect("list").len(),
         1,
         "the account got its own key"
     );

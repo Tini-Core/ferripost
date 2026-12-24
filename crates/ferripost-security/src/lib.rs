@@ -2,6 +2,7 @@
 
 mod app_lock;
 mod html_sanitize;
+mod key_rows;
 pub mod mail_security;
 pub mod mime;
 pub mod pgp;

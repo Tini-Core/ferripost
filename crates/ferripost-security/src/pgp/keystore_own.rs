@@ -217,12 +217,13 @@ pub fn unlock_own_key(
 pub fn unlocked_own_keys(
     store: &dyn PgpKeyStore,
     vault: &dyn SecretVault,
-) -> Vec<(SignedSecretKey, Zeroizing<String>)> {
-    store
-        .list_own()
+) -> Result<Vec<(SignedSecretKey, Zeroizing<String>)>, AppError> {
+    let own = store.list_own()?;
+    let unlocked = own
         .iter()
         .filter_map(|info| unlock_own_key(store, vault, &info.fingerprint))
-        .collect()
+        .collect();
+    Ok(unlocked)
 }
 
 /// Deletes an own key and its vault secrets (current generation and legacy

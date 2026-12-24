@@ -322,8 +322,10 @@ fn parse_smime_encrypted(
     if depth >= MAX_RECURSION_DEPTH {
         return failed(outer.raw_message(), SecurityFormat::Smime, true);
     }
-    let own = certstore::unlocked_own_certs(incoming.cert_store, incoming.vault);
-    let Some(plain) = encrypt_decrypt::decrypt_smime(der, &own) else {
+    let plain = certstore::unlocked_own_certs(incoming.cert_store, incoming.vault)
+        .ok()
+        .and_then(|own| encrypt_decrypt::decrypt_smime(der, &own));
+    let Some(plain) = plain else {
         return failed(outer.raw_message(), SecurityFormat::Smime, true);
     };
     let built = mime::build_decrypted_message(outer, &plain);

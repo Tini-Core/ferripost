@@ -1,29 +1,16 @@
 //! Durable SQLite-backed [`CertStore`] over [`DbHandle`].
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
-use ferripost_core::{AccountId, AppError};
+use ferripost_core::AppError;
 use ferripost_db::DbHandle;
 use ferripost_db::repos;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Row, params};
+
+use crate::key_rows::{account, from_ms, strings, to_ms};
 
 use super::{CertStore, OwnCertEntry, OwnCertInfo, PeerCertEntry};
-
-fn to_ms(t: SystemTime) -> i64 {
-    t.duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
-fn from_ms(ms: i64) -> SystemTime {
-    if ms <= 0 {
-        UNIX_EPOCH
-    } else {
-        UNIX_EPOCH + Duration::from_millis(ms as u64)
-    }
-}
 
 fn encode_chain(chain: &[Vec<u8>]) -> String {
     let encoded: Vec<String> = chain
@@ -39,6 +26,18 @@ fn decode_chain(raw: &str) -> Vec<Vec<u8>> {
         .into_iter()
         .filter_map(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
         .collect()
+}
+
+/// The first six columns of every query for own certificates.
+fn own_info(r: &Row<'_>) -> rusqlite::Result<OwnCertInfo> {
+    Ok(OwnCertInfo {
+        fingerprint: r.get(0)?,
+        account_id: account(r, 1)?,
+        addresses: strings(r, 2)?,
+        subject: r.get(3)?,
+        issuer: r.get(4)?,
+        not_after: from_ms(r.get(5)?),
+    })
 }
 
 /// Durable SQLite-backed S/MIME certificate store. Own private keys remain
@@ -60,30 +59,17 @@ impl SqliteCertStore {
 }
 
 impl CertStore for SqliteCertStore {
-    fn list_own(&self) -> Vec<OwnCertInfo> {
+    fn list_own(&self) -> Result<Vec<OwnCertInfo>, AppError> {
         self.db
             .read(|conn| {
                 let mut stmt = conn.prepare(
                     "SELECT fingerprint, account_id, addresses_json, subject, issuer, not_after_ms
                        FROM smime_certs_store_own",
                 )?;
-                let rows = stmt.query_map([], |r| {
-                    let account_raw: Option<i64> = r.get(1)?;
-                    let addresses_json: String = r.get(2)?;
-                    let addresses: Vec<String> =
-                        serde_json::from_str(&addresses_json).unwrap_or_default();
-                    Ok(OwnCertInfo {
-                        fingerprint: r.get(0)?,
-                        account_id: account_raw.and_then(|id| AccountId::try_from(id).ok()),
-                        addresses,
-                        subject: r.get(3)?,
-                        issuer: r.get(4)?,
-                        not_after: from_ms(r.get(5)?),
-                    })
-                })?;
+                let rows = stmt.query_map([], own_info)?;
                 Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
             })
-            .unwrap_or_default()
+            .map_err(AppError::from)
     }
 
     fn reserve_generation(&self, fingerprint: &str, current: u32) -> Result<u32, AppError> {
@@ -102,32 +88,18 @@ impl CertStore for SqliteCertStore {
                       WHERE fingerprint = ?1",
                         params![fingerprint],
                         |r| {
-                            let account_raw: Option<i64> = r.get(1)?;
-                            let addresses_json: String = r.get(2)?;
-                            let addresses: Vec<String> =
-                                serde_json::from_str(&addresses_json).unwrap_or_default();
-                            let chain_json: String = r.get(7)?;
-                            let seal_version: u32 = r.get(9)?;
                             Ok(OwnCertEntry {
-                                info: OwnCertInfo {
-                                    fingerprint: r.get(0)?,
-                                    account_id: account_raw
-                                        .and_then(|id| AccountId::try_from(id).ok()),
-                                    addresses,
-                                    subject: r.get(3)?,
-                                    issuer: r.get(4)?,
-                                    not_after: from_ms(r.get(5)?),
-                                },
+                                info: own_info(r)?,
                                 cert_der: r.get(6)?,
-                                chain_der: decode_chain(&chain_json),
+                                chain_der: decode_chain(&r.get::<_, String>(7)?),
                                 sealed_key: r.get(8)?,
-                                seal_version,
+                                seal_version: r.get(9)?,
                             })
                         },
                     )
                     .optional()?)
             })
-            .map_err(|_| AppError::Unavailable)
+            .map_err(AppError::from)
     }
 
     fn put_own(&self, entry: OwnCertEntry) -> Result<(), AppError> {
@@ -166,7 +138,7 @@ impl CertStore for SqliteCertStore {
                 )?;
                 Ok(())
             })
-            .map_err(|_| AppError::Unavailable)
+            .map_err(AppError::from)
     }
 
     fn delete_own(&self, fingerprint: &str) -> Result<(), AppError> {
@@ -178,10 +150,10 @@ impl CertStore for SqliteCertStore {
                 )?;
                 Ok(())
             })
-            .map_err(|_| AppError::Unavailable)
+            .map_err(AppError::from)
     }
 
-    fn list_peers(&self) -> Vec<PeerCertEntry> {
+    fn list_peers(&self) -> Result<Vec<PeerCertEntry>, AppError> {
         self.db
             .read(|conn| {
                 let mut stmt = conn.prepare(
@@ -200,11 +172,11 @@ impl CertStore for SqliteCertStore {
                 })?;
                 Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
             })
-            .unwrap_or_default()
+            .map_err(AppError::from)
     }
 
-    fn put_peer(&self, entry: PeerCertEntry) {
-        let _ = self.db.write(|tx| {
+    fn put_peer(&self, entry: PeerCertEntry) -> Result<(), AppError> {
+        self.db.write(|tx| {
             tx.execute(
                 "INSERT INTO smime_certs_store_peers (
                     address, fingerprint, cert_der, not_after_ms, first_seen_ms, last_seen_ms
@@ -221,7 +193,8 @@ impl CertStore for SqliteCertStore {
                 ],
             )?;
             Ok(())
-        });
+        })
+        .map_err(AppError::from)
     }
 
     fn record_retired_vault_label(&self, label: &str) {

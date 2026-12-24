@@ -100,7 +100,10 @@ impl LiveAppServices {
             return;
         };
         let store = self.pgp_key_store().as_ref();
-        let own = store.list_own();
+        // Unknown is not the same as none: a second key would be made.
+        let Ok(own) = store.list_own() else {
+            return;
+        };
         let known = own.iter().any(|key| {
             let mut user_ids = key.user_ids.iter();
             key.account_id == Some(id)
@@ -180,6 +183,8 @@ impl LiveAppServices {
             && summary.recipients.iter().all(|recipient| {
                 recipient.state == RecipientKeyState::Key
                     && keystore::encryption_key_for(store, &recipient.address, now)
+                        .ok()
+                        .flatten()
                         .and_then(|key| keystore::armor_public_key(&key).ok())
                         .is_some_and(|armored| keystore::has_post_quantum_subkey(&armored))
             });

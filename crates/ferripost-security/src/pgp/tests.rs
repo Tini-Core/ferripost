@@ -221,7 +221,7 @@ fn autocrypt_import_requires_verified_sender_domain() {
             .verification_keys(Some("tim@me.example"), &fields)
             .is_empty()
     );
-    assert!(store.list_peers().is_empty());
+    assert!(store.list_peers().expect("list").is_empty());
 
     let verified = process::PgpIncoming {
         store: &store,
@@ -235,8 +235,8 @@ fn autocrypt_import_requires_verified_sender_domain() {
             .len(),
         1
     );
-    assert_eq!(store.list_peers().len(), 1);
-    assert!(store.list_peers()[0].prefer_encrypt_mutual);
+    assert_eq!(store.list_peers().expect("list").len(), 1);
+    assert!(store.list_peers().expect("list")[0].prefer_encrypt_mutual);
 }
 
 #[test]
@@ -387,7 +387,7 @@ fn lookup_stores_wkd_key_and_caches_misses() {
             .is_some()
     );
     assert_eq!(fetch.call_count(), 1);
-    assert_eq!(store.list_peers().len(), 1);
+    assert_eq!(store.list_peers().expect("list").len(), 1);
 
     let missing_store = keystore::MemoryPgpKeyStore::new();
     let missing_fetch = FakeFetch::new(None);
@@ -439,6 +439,6 @@ fn lookup_rejects_insecure_final_url_and_oversize_response() {
                 .find_recipient_key("tim@example.com", now())
                 .is_none()
         );
-        assert!(store.list_peers().is_empty());
+        assert!(store.list_peers().expect("list").is_empty());
     }
 }

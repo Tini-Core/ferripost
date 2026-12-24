@@ -1,28 +1,15 @@
 //! Durable SQLite-backed [`PgpKeyStore`] over [`DbHandle`].
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ferripost_core::{AccountId, AppError};
+use ferripost_core::AppError;
 use ferripost_db::DbHandle;
 use ferripost_db::repos;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Row, params};
+
+use crate::key_rows::{account, from_ms, strings, to_ms};
 
 use super::{KeyOrigin, OwnKeyEntry, OwnKeyInfo, PeerKeyEntry, PeerKeySource, PgpKeyStore};
-
-fn to_ms(t: SystemTime) -> i64 {
-    t.duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
-fn from_ms(ms: i64) -> SystemTime {
-    if ms <= 0 {
-        UNIX_EPOCH
-    } else {
-        UNIX_EPOCH + Duration::from_millis(ms as u64)
-    }
-}
 
 fn origin_to_str(origin: KeyOrigin) -> &'static str {
     match origin {
@@ -56,6 +43,20 @@ fn source_from_str(s: &str) -> PeerKeySource {
     }
 }
 
+/// The first eight columns of every query for own keys.
+fn own_info(r: &Row<'_>) -> rusqlite::Result<OwnKeyInfo> {
+    Ok(OwnKeyInfo {
+        fingerprint: r.get(0)?,
+        account_id: account(r, 1)?,
+        user_ids: strings(r, 2)?,
+        created_at: from_ms(r.get(3)?),
+        backed_up_at: r.get::<_, Option<i64>>(4)?.map(from_ms),
+        expires_at: r.get::<_, Option<i64>>(5)?.map(from_ms),
+        armored_public: r.get(6)?,
+        origin: origin_from_str(&r.get::<_, String>(7)?),
+    })
+}
+
 /// Durable SQLite-backed OpenPGP key store. Own private keys remain doubly
 /// protected (passphrase-locked + AES-256-GCM sealed with versioned vault keys)
 /// inside the SQLCipher-encrypted database.
@@ -76,7 +77,7 @@ impl SqlitePgpKeyStore {
 }
 
 impl PgpKeyStore for SqlitePgpKeyStore {
-    fn list_own(&self) -> Vec<OwnKeyInfo> {
+    fn list_own(&self) -> Result<Vec<OwnKeyInfo>, AppError> {
         self.db
             .read(|conn| {
                 let mut stmt = conn.prepare(
@@ -84,29 +85,10 @@ impl PgpKeyStore for SqlitePgpKeyStore {
                             backed_up_at_ms, expires_at_ms, armored_public, origin
                        FROM pgp_keys_store_own",
                 )?;
-                let rows = stmt.query_map([], |r| {
-                    let account_raw: Option<i64> = r.get(1)?;
-                    let user_ids_json: String = r.get(2)?;
-                    let user_ids: Vec<String> =
-                        serde_json::from_str(&user_ids_json).unwrap_or_default();
-                    let created_at_ms: i64 = r.get(3)?;
-                    let backed_up_at_ms: Option<i64> = r.get(4)?;
-                    let expires_at_ms: Option<i64> = r.get(5)?;
-                    let origin: String = r.get(7)?;
-                    Ok(OwnKeyInfo {
-                        fingerprint: r.get(0)?,
-                        account_id: account_raw.and_then(|id| AccountId::try_from(id).ok()),
-                        user_ids,
-                        created_at: from_ms(created_at_ms),
-                        backed_up_at: backed_up_at_ms.map(from_ms),
-                        expires_at: expires_at_ms.map(from_ms),
-                        armored_public: r.get(6)?,
-                        origin: origin_from_str(&origin),
-                    })
-                })?;
+                let rows = stmt.query_map([], own_info)?;
                 Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
             })
-            .unwrap_or_default()
+            .map_err(AppError::from)
     }
 
     fn reserve_generation(&self, fingerprint: &str, current: u32) -> Result<u32, AppError> {
@@ -126,35 +108,16 @@ impl PgpKeyStore for SqlitePgpKeyStore {
                       WHERE fingerprint = ?1",
                         params![fingerprint],
                         |r| {
-                            let account_raw: Option<i64> = r.get(1)?;
-                            let user_ids_json: String = r.get(2)?;
-                            let user_ids: Vec<String> =
-                                serde_json::from_str(&user_ids_json).unwrap_or_default();
-                            let created_at_ms: i64 = r.get(3)?;
-                            let backed_up_at_ms: Option<i64> = r.get(4)?;
-                            let expires_at_ms: Option<i64> = r.get(5)?;
-                            let origin: String = r.get(7)?;
-                            let seal_version: u32 = r.get(9)?;
                             Ok(OwnKeyEntry {
-                                info: OwnKeyInfo {
-                                    fingerprint: r.get(0)?,
-                                    account_id: account_raw
-                                        .and_then(|id| AccountId::try_from(id).ok()),
-                                    user_ids,
-                                    created_at: from_ms(created_at_ms),
-                                    backed_up_at: backed_up_at_ms.map(from_ms),
-                                    expires_at: expires_at_ms.map(from_ms),
-                                    armored_public: r.get(6)?,
-                                    origin: origin_from_str(&origin),
-                                },
+                                info: own_info(r)?,
                                 sealed_private: r.get(8)?,
-                                seal_version,
+                                seal_version: r.get(9)?,
                             })
                         },
                     )
                     .optional()?)
             })
-            .map_err(|_| AppError::Unavailable)
+            .map_err(AppError::from)
     }
 
     fn put_own(&self, entry: OwnKeyEntry) -> Result<(), AppError> {
@@ -193,7 +156,7 @@ impl PgpKeyStore for SqlitePgpKeyStore {
                 )?;
                 Ok(())
             })
-            .map_err(|_| AppError::Unavailable)
+            .map_err(AppError::from)
     }
 
     fn delete_own(&self, fingerprint: &str) -> Result<(), AppError> {
@@ -205,10 +168,10 @@ impl PgpKeyStore for SqlitePgpKeyStore {
                 )?;
                 Ok(())
             })
-            .map_err(|_| AppError::Unavailable)
+            .map_err(AppError::from)
     }
 
-    fn list_peers(&self) -> Vec<PeerKeyEntry> {
+    fn list_peers(&self) -> Result<Vec<PeerKeyEntry>, AppError> {
         self.db
             .read(|conn| {
                 let mut stmt = conn.prepare(
@@ -231,13 +194,14 @@ impl PgpKeyStore for SqlitePgpKeyStore {
                 })?;
                 Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
             })
-            .unwrap_or_default()
+            .map_err(AppError::from)
     }
 
-    fn put_peer(&self, entry: PeerKeyEntry) {
-        let _ = self.db.write(|tx| {
-            tx.execute(
-                "INSERT INTO pgp_keys_store_peers (
+    fn put_peer(&self, entry: PeerKeyEntry) -> Result<(), AppError> {
+        self.db
+            .write(|tx| {
+                tx.execute(
+                    "INSERT INTO pgp_keys_store_peers (
                     address, fingerprint, armored_public, source,
                     prefer_encrypt_mutual, first_seen_ms, last_seen_ms, verified
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -245,19 +209,20 @@ impl PgpKeyStore for SqlitePgpKeyStore {
                     armored_public = excluded.armored_public,
                     prefer_encrypt_mutual = excluded.prefer_encrypt_mutual,
                     last_seen_ms = max(pgp_keys_store_peers.last_seen_ms, excluded.last_seen_ms)",
-                params![
-                    entry.address,
-                    entry.fingerprint,
-                    entry.armored_public,
-                    source_to_str(entry.source),
-                    i64::from(entry.prefer_encrypt_mutual),
-                    to_ms(entry.first_seen),
-                    to_ms(entry.last_seen),
-                    i64::from(entry.verified),
-                ],
-            )?;
-            Ok(())
-        });
+                    params![
+                        entry.address,
+                        entry.fingerprint,
+                        entry.armored_public,
+                        source_to_str(entry.source),
+                        i64::from(entry.prefer_encrypt_mutual),
+                        to_ms(entry.first_seen),
+                        to_ms(entry.last_seen),
+                        i64::from(entry.verified),
+                    ],
+                )?;
+                Ok(())
+            })
+            .map_err(AppError::from)
     }
 
     fn record_retired_vault_label(&self, label: &str) {

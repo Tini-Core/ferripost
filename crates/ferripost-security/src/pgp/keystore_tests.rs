@@ -106,6 +106,7 @@ fn peer_keys_require_matching_address() {
             false,
             now()
         )
+        .expect("read")
         .is_none()
     );
     assert!(
@@ -117,10 +118,15 @@ fn peer_keys_require_matching_address() {
             true,
             now()
         )
+        .expect("read")
         .is_some()
     );
-    assert_eq!(store.list_peers().len(), 1);
-    assert!(encryption_key_for(&store, "tim@me.example", now()).is_some());
+    assert_eq!(store.list_peers().expect("list").len(), 1);
+    assert!(
+        encryption_key_for(&store, "tim@me.example", now())
+            .expect("read")
+            .is_some()
+    );
 }
 
 #[test]
@@ -138,7 +144,8 @@ fn recent_key_change_detects_replacement() {
         PeerKeySource::Wkd,
         false,
         t0,
-    );
+    )
+    .expect("store");
     let second_store = MemoryPgpKeyStore::new();
     let second_vault = MemorySecretVault::new();
     let second = generate_own_key(
@@ -159,10 +166,11 @@ fn recent_key_change_detects_replacement() {
         PeerKeySource::Wkd,
         false,
         t1,
-    );
+    )
+    .expect("store");
     assert_eq!(
-        recent_key_change(
-            &store,
+        recent_key_change_in(
+            &store.list_peers().expect("list"),
             "tim@me.example",
             &second.fingerprint,
             t1 + Duration::from_secs(60)
@@ -170,8 +178,8 @@ fn recent_key_change_detects_replacement() {
         Some(t1)
     );
     assert!(
-        recent_key_change(
-            &store,
+        recent_key_change_in(
+            &store.list_peers().expect("list"),
             "tim@me.example",
             &second.fingerprint,
             t1 + KEY_CHANGE_NOTICE + Duration::from_secs(1)
@@ -186,7 +194,8 @@ fn recent_key_change_detects_replacement() {
         PeerKeySource::Manual,
         false,
         t0,
-    );
+    )
+    .expect("store");
     upsert_peer_key(
         &manual_store,
         "tim@me.example",
@@ -194,8 +203,17 @@ fn recent_key_change_detects_replacement() {
         PeerKeySource::Manual,
         false,
         t1,
+    )
+    .expect("store");
+    assert!(
+        recent_key_change_in(
+            &manual_store.list_peers().expect("list"),
+            "tim@me.example",
+            &second.fingerprint,
+            t1
+        )
+        .is_none()
     );
-    assert!(recent_key_change(&manual_store, "tim@me.example", &second.fingerprint, t1).is_none());
 }
 
 #[test]

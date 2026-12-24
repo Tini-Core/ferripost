@@ -8,9 +8,8 @@ use zeroize::Zeroizing;
 
 use crate::pgp::keystore::{self, PgpKeyStore};
 use crate::smime::{
-    certstore::{self, CertStore},
+    certstore::{self, CertStore, SigningCert},
     encrypt_decrypt::OutgoingCipher,
-    keys::PrivateKey,
     x509,
 };
 use crate::vault::SecretVault;
@@ -126,7 +125,6 @@ pub struct OutgoingSecuritySummary {
 
 /// Sender key material, resolved once per plan.
 pub(crate) type PgpSender = (SignedSecretKey, Zeroizing<String>);
-pub(crate) type SmimeSender = (Vec<u8>, Vec<Vec<u8>>, PrivateKey);
 
 /// A fully resolved outgoing plan: recipient keys and certificates are
 /// resolved exactly ONCE into stable references held here, alongside the
@@ -138,7 +136,7 @@ pub(crate) struct ResolvedOutgoingPlan {
     pub pgp_sender: Option<PgpSender>,
     /// One entry per unique recipient, in `summary.recipients` order.
     pub pgp_keys: Vec<Option<SignedPublicKey>>,
-    pub smime_sender: Option<SmimeSender>,
+    pub smime_sender: Option<SigningCert>,
     pub smime_keys: Vec<Option<Vec<u8>>>,
     /// Precomputed Autocrypt header value for the PGP encrypt path.
     pub autocrypt: Option<String>,
@@ -184,11 +182,11 @@ pub(crate) fn resolve_outgoing_plan(
     let recipients = unique_recipients(&input.recipients);
     let from_address = input.from_address.to_ascii_lowercase();
     // One snapshot per store for the whole resolution.
-    let pgp_peers = pgp_store.list_peers();
-    let pgp_own = pgp_store.list_own();
-    let cert_peers = cert_store.list_peers();
+    let pgp_peers = pgp_store.list_peers()?;
+    let pgp_own = pgp_store.list_own()?;
+    let cert_peers = cert_store.list_peers()?;
 
-    let pgp_sender = pgp_sender_for_input(pgp_store, vault, input.account_id, &from_address, now);
+    let pgp_sender = pgp_sender_for_input(pgp_store, vault, input.account_id, &from_address, now)?;
     let pgp_keys: Vec<Option<SignedPublicKey>> = recipients
         .iter()
         .map(|address| keystore::encryption_key_in(&pgp_peers, &pgp_own, address, now))
@@ -197,7 +195,7 @@ pub(crate) fn resolve_outgoing_plan(
         pgp_sender.is_some() && !recipients.is_empty() && pgp_keys.iter().all(Option::is_some);
 
     let smime_sender =
-        smime_sender_for_input(cert_store, vault, input.account_id, &from_address, now);
+        smime_sender_for_input(cert_store, vault, input.account_id, &from_address, now)?;
     let smime_keys: Vec<Option<Vec<u8>>> = recipients
         .iter()
         .map(|address| {
@@ -343,11 +341,12 @@ pub(crate) fn pgp_sender_for_input(
     account_id: AccountId,
     from_address: &str,
     now: SystemTime,
-) -> Option<PgpSender> {
-    keystore::sending_key_for(store, vault, account_id, now).filter(|(key, _)| {
+) -> Result<Option<PgpSender>, AppError> {
+    let sender = keystore::sending_key_for(store, vault, account_id, now)?;
+    Ok(sender.filter(|(key, _)| {
         let public = key.to_public_key();
         keystore::key_addresses(&public).contains(&from_address.to_ascii_lowercase())
-    })
+    }))
 }
 
 pub(crate) fn smime_sender_for_input(
@@ -356,8 +355,9 @@ pub(crate) fn smime_sender_for_input(
     account_id: AccountId,
     from_address: &str,
     now: SystemTime,
-) -> Option<SmimeSender> {
-    certstore::signing_cert_for(store, vault, account_id, now).filter(|(cert, _, _)| {
+) -> Result<Option<SigningCert>, AppError> {
+    let sender = certstore::signing_cert_for(store, vault, account_id, now)?;
+    Ok(sender.filter(|(cert, _, _)| {
         certificate_allows(cert, x509::CertUse::Sign) && certificate_names(cert, from_address)
-    })
+    }))
 }
