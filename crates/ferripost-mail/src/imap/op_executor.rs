@@ -396,10 +396,7 @@ pub async fn process_op_queue(
     cancel: &CancellationToken,
 ) -> Result<usize, AppError> {
     let account_id = account.0.get();
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
+    let now_ms = ferripost_core::now_ms();
 
     outbox_repo::bury_undeliverable_ops(db, account_id, now_ms)
         .map_err(|_| AppError::Unavailable)?;

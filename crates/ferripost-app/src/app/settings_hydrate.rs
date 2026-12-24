@@ -245,11 +245,7 @@ impl Shell {
                 _ => None,
             },
             embeddings_cached: self.services.search_index.is_cached(),
-            pgp_key_lookup: match st.state.pgp_key_lookup {
-                0 => "off".into(),
-                1 => "wkd".into(),
-                _ => "wkd+keyserver".into(),
-            },
+            pgp_key_lookup: st.state.pgp_key_lookup,
             pgp_keyserver: "https://keys.openpgp.org".into(),
             mail_accounts: accounts
                 .iter()

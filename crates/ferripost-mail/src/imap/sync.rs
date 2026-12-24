@@ -13,6 +13,7 @@
 //! - Expunge reconciliation for non-QRESYNC servers covers the FULL stored UID
 //!   set in chunks, without double-fetching windows.
 
+use ferripost_core::now_ms;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -41,13 +42,6 @@ fn check_stop(cancel: &CancellationToken, preempted: &CancellationToken) -> Resu
     } else {
         Ok(())
     }
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 /// Syncs a single folder against the shared [`DbHandle`].

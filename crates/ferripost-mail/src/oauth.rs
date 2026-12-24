@@ -14,6 +14,8 @@
 //! - Refresh tokens and client secrets stay in [`Zeroizing<String>`] across
 //!   the transport boundary; `Debug` is redacted.
 
+use ferripost_core::i18n::{StringKey, t};
+use ferripost_core::{Language, escape_html};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -195,13 +197,20 @@ pub struct AuthCodeResponse {
     pub params: HashMap<String, String>,
 }
 
-/// Escape a string for safe inclusion in HTML body text.
-fn html_escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
+/// The page the browser shows after a failed sign-in, in both languages
+/// because the server does not know which one the app uses.
+fn failure_page(status: &str, detail: Option<&str>) -> String {
+    let failed = |lang| t(lang, StringKey::OauthPageFailed);
+    let body = format!(
+        "<html><body style=\"font-family:sans-serif;padding:2rem\"><h3>{}</h3><h3>{}</h3>{}</body></html>",
+        failed(Language::En),
+        failed(Language::De),
+        escape_html(detail.unwrap_or_default())
+    );
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
 }
 
 /// Loopback HTTP server for the OAuth redirect. Dropping the wait closes it.
@@ -343,36 +352,18 @@ async fn handle_callback(
     // Mandatory state validation on ALL callbacks (both code and error):
     // mismatched/missing state returns HTTP 400 and never consumes/aborts wait.
     if state.as_deref() != Some(expected_state) {
-        let body = format!(
-            "<html><body><h3>Anmeldung fehlgeschlagen.</h3>{}</body></html>",
-            html_escape("Ungültiger State-Parameter.")
-        );
-        let response = format!(
-            "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
+        let response = failure_page("400 Bad Request", None);
         let _ = stream.write_all(response.as_bytes()).await;
         return None;
     }
 
-    if code.is_some() {
-        let response =
-            "HTTP/1.1 302 Found\r\nLocation: /\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        let _ = stream.write_all(response.as_bytes()).await;
+    let response = if code.is_some() {
+        "HTTP/1.1 302 Found\r\nLocation: /\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            .to_owned()
     } else {
-        let safe_error = html_escape(error.as_deref().unwrap_or("unbekannt"));
-        let body = format!(
-            "<html><body style=\"font-family:sans-serif;padding:2rem\"><h3>Anmeldung fehlgeschlagen.</h3>{}</body></html>",
-            safe_error
-        );
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        let _ = stream.write_all(response.as_bytes()).await;
-    }
+        failure_page("200 OK", error.as_deref())
+    };
+    let _ = stream.write_all(response.as_bytes()).await;
 
     Some(AuthCodeResponse {
         code,

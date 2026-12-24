@@ -300,7 +300,7 @@ impl EncryptionToggle {
                 PlannedSecurity::Smime => {
                     self.env.t(StringKey::PgpComposeEncryptedSmime).to_owned()
                 }
-                PlannedSecurity::SignOnly => self.env.label("Nur signiert", "Sign only").to_owned(),
+                PlannedSecurity::SignOnly => self.env.t(StringKey::ComposeSignOnly).to_owned(),
                 PlannedSecurity::OpenPgp | PlannedSecurity::Unencrypted => {
                     self.env.t(StringKey::PgpComposeEncrypted).to_owned()
                 }
@@ -620,7 +620,7 @@ impl EncryptionToggle {
                             .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
                                 this.close_add_key(cx);
                             }))
-                            .child(self.env.label("Abbrechen", "Cancel")),
+                            .child(self.env.t(StringKey::Cancel)),
                     ),
             )
     }

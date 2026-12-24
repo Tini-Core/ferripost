@@ -373,6 +373,42 @@ fn parse_bool(raw: &str) -> Option<bool> {
     }
 }
 
+impl KeyLookup {
+    const ALL: [Self; 3] = [Self::Off, Self::Wkd, Self::WkdAndKeyserver];
+
+    /// The value stored under `pgp.keyLookup`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Wkd => "wkd",
+            Self::WkdAndKeyserver => "wkd+keyserver",
+        }
+    }
+
+    pub fn from_stored(raw: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.as_str() == raw)
+    }
+}
+
+impl AiPolicy {
+    const EVERY: [Self; 3] = [Self::Local, Self::Off, Self::All];
+
+    /// The value stored under `pgp.aiPolicy`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Off => "off",
+            Self::All => "all",
+        }
+    }
+
+    pub fn from_stored(raw: &str) -> Option<Self> {
+        Self::EVERY
+            .into_iter()
+            .find(|policy| policy.as_str() == raw)
+    }
+}
+
 impl SettingsValue {
     /// Parses a stored string value into the typed value of `key`.
     pub fn parse(key: SettingsKey, raw: &str) -> Option<Self> {
@@ -394,19 +430,9 @@ impl SettingsValue {
             }),
             SettingsKey::EncryptDefault => Self::EncryptDefault(parse_bool(raw)?),
             SettingsKey::Autocrypt => Self::Autocrypt(parse_bool(raw)?),
-            SettingsKey::KeyLookup => Self::KeyLookup(match raw {
-                "wkd+keyserver" => KeyLookup::WkdAndKeyserver,
-                "wkd" => KeyLookup::Wkd,
-                "off" => KeyLookup::Off,
-                _ => return None,
-            }),
+            SettingsKey::KeyLookup => Self::KeyLookup(KeyLookup::from_stored(raw)?),
             SettingsKey::PostQuantum => Self::PostQuantum(parse_bool(raw)?),
-            SettingsKey::AiPolicy => Self::AiPolicy(match raw {
-                "local" => AiPolicy::Local,
-                "all" => AiPolicy::All,
-                "off" => AiPolicy::Off,
-                _ => return None,
-            }),
+            SettingsKey::AiPolicy => Self::AiPolicy(AiPolicy::from_stored(raw)?),
         })
     }
 }

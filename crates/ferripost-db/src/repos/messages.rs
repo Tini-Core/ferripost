@@ -5,6 +5,7 @@
 //! hash, flag updates, transactional deletes, and body backfill listing.
 //! Header details and sender verification live in [`super::headers`].
 
+use ferripost_core::now_ms;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -409,14 +410,6 @@ fn decode_entity(name: &str) -> Option<char> {
         "rsquo" => '’',
         _ => return None,
     })
-}
-
-fn now_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 /// Envelope phase: insert the message, or update flags/metadata when the

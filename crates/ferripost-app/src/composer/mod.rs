@@ -63,7 +63,7 @@ pub use reply_logic::{
 };
 pub use rich_document::{FontSizeStep, Format, RichDocument, TextRun};
 pub use rich_editor::RichEditorView;
-pub use rich_html::{escape_html, safe_href};
+pub use rich_html::safe_href;
 pub use send_state::{ComposerPhase, RestoredDraft, mentions_attachment};
 pub use signature_view::{
     SignatureBlock, SignatureConfig, SignatureContent, SignatureImage, SignatureImagePos,

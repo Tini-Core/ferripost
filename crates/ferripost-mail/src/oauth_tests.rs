@@ -101,12 +101,12 @@ fn token_response_debug_is_redacted() {
 }
 
 #[test]
-fn html_escape_neutralizes_markup() {
+fn escape_html_neutralizes_markup() {
     assert_eq!(
-        html_escape("<script>alert(1)</script>"),
+        escape_html("<script>alert(1)</script>"),
         "&lt;script&gt;alert(1)&lt;/script&gt;"
     );
-    assert_eq!(html_escape("a&b\"c'd"), "a&amp;b&quot;c&#39;d");
+    assert_eq!(escape_html("a&b\"c'd"), "a&amp;b&quot;c&#39;d");
 }
 
 #[tokio::test]

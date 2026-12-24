@@ -88,10 +88,7 @@ impl UnlockFailure {
                 &[("n", &retry_after_secs.to_string())],
             ),
             Self::Unavailable => env.t(StringKey::AppLockNoTouchId).to_owned(),
-            Self::EnrollmentLost => match env.language {
-                ferripost_core::Language::De => "Die Sperr-Konfiguration fehlt oder ist beschädigt. Ferripost kann nicht still entsperrt werden — bitte wende dich an deinen Administrator.".to_owned(),
-                ferripost_core::Language::En => "The lock configuration is missing or corrupted. Ferripost cannot silently unlock — please contact your administrator.".to_owned(),
-            },
+            Self::EnrollmentLost => env.t(StringKey::AppLockConfigLost).to_owned(),
             Self::Failed => env.t(StringKey::AppLockFailed).to_owned(),
         }
     }

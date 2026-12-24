@@ -1,6 +1,7 @@
 //! The AI stage: works through the job queue, announces important mail and
 //! looks for sent mail that still waits for an answer.
 
+use ferripost_core::now_ms;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,10 +18,6 @@ use super::{AI_POLL_INTERVAL, FOLLOWUP_SCAN_INTERVAL, SUPERVISE_MIN_BACKOFF, not
 
 /// Syncing and showing mail come first after the start.
 const FIRST_FOLLOWUP_SCAN: Duration = Duration::from_secs(20);
-
-fn now_ms() -> i64 {
-    chrono::Local::now().timestamp_millis()
-}
 
 fn ai_enabled(services: &LiveAppServices) -> bool {
     services

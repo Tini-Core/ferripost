@@ -4,6 +4,7 @@
 //! queued, taken back or sent now. It claims one mail at a time. How a mail
 //! is delivered and what follows from the result is up to a [`Courier`].
 
+use ferripost_core::now_ms;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -488,13 +489,6 @@ fn book(
     }
     tx.execute_batch("RELEASE book")?;
     Ok(booked.is_ok())
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

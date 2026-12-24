@@ -84,7 +84,7 @@ fn p0_07_enqueue_create_stores_ics_payload_in_pending_op() {
     assert_eq!(
         op_ics.as_deref(),
         Some(SAMPLE_ICS_V1),
-        "pending op must store the local ICS payload (P0 #07)"
+        "pending op must store the local ICS payload"
     );
 }
 
@@ -377,7 +377,7 @@ fn p0_08_vtodo_mirrored_task_with_newer_local_edit_survives_remote_delete() {
         .expect("count");
     assert_eq!(
         task_exists, 1,
-        "locally-edited mirrored task must survive remote deletion (P0 #08)"
+        "locally-edited mirrored task must survive remote deletion"
     );
     // A re-create should have been queued to restore the server copy.
     assert!(

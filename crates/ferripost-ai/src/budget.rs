@@ -393,7 +393,7 @@ mod tests {
         let result = enforcer.reserve(&priced_profile(), today, 0.01);
         assert!(
             matches!(result, Err(AppError::PolicyDenied)),
-            "fully spent account must deny reservation (P1 #28)"
+            "fully spent account must deny reservation"
         );
     }
 
@@ -424,7 +424,7 @@ mod tests {
         let succeeded = [r1, r2].iter().filter(|r| r.is_ok()).count();
         assert_eq!(
             succeeded, 1,
-            "at most one concurrent reservation may succeed (P1 #28)"
+            "at most one concurrent reservation may succeed"
         );
     }
 

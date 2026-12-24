@@ -12,6 +12,7 @@
 //!
 //! The `local_only` kill-switch is applied when building clients.
 
+use ferripost_core::now_ms;
 use ferripost_core::{AiPolicy, AiPolicyGate, AppError, is_loopback_host};
 use ferripost_db::DbHandle;
 use ferripost_db::vault::{Secret, SecretVault};
@@ -229,7 +230,7 @@ impl ProfileRegistry {
                         input.api_style.as_str(),
                         if input.is_local { 1 } else { 0 },
                         sort_order,
-                        now_millis(),
+                        now_ms(),
                     ],
                 )?;
                 Ok(())
@@ -449,14 +450,6 @@ fn clean_name(raw: &str) -> String {
     collapsed.chars().take(80).collect()
 }
 
-/// Milliseconds since the Unix epoch (created_at columns are ms).
-fn now_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
 /// Random hex id fragment from the OS CSPRNG (fails closed if OS entropy is
 /// unavailable — never falls back to weak timestamps).
 fn random_hex(len: usize) -> Result<String, AppError> {
@@ -575,7 +568,7 @@ mod tests {
         );
         assert!(
             vault.get(&new_secret_key).expect("vault").is_none(),
-            "new generation must have no key (P0 #03)"
+            "new generation must have no key"
         );
     }
 

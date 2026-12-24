@@ -156,25 +156,18 @@ impl Shell {
                     settings.state.local_only = value != "0";
                 }
                 if let Some(value) = ferripost_db::repos::get_setting(conn, "pgp.aiPolicy")? {
-                    settings.state.pgp_ai_policy = match value.as_str() {
-                        "all" => 2,
-                        "local" => 1,
-                        _ => 0,
-                    };
+                    settings.state.pgp_ai_policy =
+                        AiPolicy::from_stored(&value).unwrap_or(AiPolicy::Off);
                 }
                 Ok::<_, ferripost_db::DbError>(())
             });
             if loaded.is_err() {
                 settings.state.local_only = true;
-                settings.state.pgp_ai_policy = 0;
+                settings.state.pgp_ai_policy = AiPolicy::Off;
             }
             if let Some(registry) = &settings.registry {
                 registry.set_local_only(settings.state.local_only);
-                registry.set_ai_policy(match settings.state.pgp_ai_policy {
-                    2 => AiPolicy::All,
-                    1 => AiPolicy::Local,
-                    _ => AiPolicy::Off,
-                });
+                registry.set_ai_policy(settings.state.pgp_ai_policy);
             }
             cx.notify();
         });

@@ -772,13 +772,11 @@ impl Shell {
                         shell.save_failed(cx);
                     } else {
                         let lang = shell.state.read(cx).language;
-                        let text = match category {
-                            Some(_) => match lang {
-                                Language::De => "Kategorie festgelegt".to_owned(),
-                                Language::En => "Category updated".to_owned(),
-                            },
-                            None => t(lang, StringKey::OverrideReset).to_owned(),
+                        let key = match category {
+                            Some(_) => StringKey::OverrideSet,
+                            None => StringKey::OverrideReset,
                         };
+                        let text = t(lang, key).to_owned();
                         let now = chrono::Local::now().timestamp_millis();
                         shell
                             .toasts

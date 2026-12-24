@@ -15,6 +15,7 @@
 //! saved once its stream completes, and the retrieved sources of a question
 //! are pushed into the view so `[n]` citations and the SOURCES card work.
 
+use ferripost_core::i18n::StringKey;
 use std::time::Duration;
 
 use ferripost_ai::providers::registry::ProfileRegistry;
@@ -490,14 +491,7 @@ impl Shell {
             .zip(self.services.tokio())
         else {
             view.update(cx, |v, cx| {
-                v.fail_ask(
-                    v.env().label(
-                        "Konto oder KI-Dienst nicht verfügbar.",
-                        "Account or AI service unavailable.",
-                    ),
-                    None,
-                    cx,
-                )
+                v.fail_ask(v.env().t(StringKey::FerrisNoService), None, cx)
             });
             return;
         };
@@ -595,11 +589,7 @@ impl Shell {
                     true
                 }
                 _ => {
-                    v.fail_ask(
-                        v.env().label("Anfrage fehlgeschlagen.", "Request failed."),
-                        Some(seq),
-                        cx,
-                    );
+                    v.fail_ask(v.env().t(StringKey::FerrisRequestFailed), Some(seq), cx);
                     false
                 }
             });

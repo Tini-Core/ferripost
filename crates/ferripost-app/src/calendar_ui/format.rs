@@ -3,6 +3,7 @@
 
 use chrono::{DateTime, Datelike, NaiveDate, Timelike};
 use ferripost_core::Language;
+use ferripost_core::i18n::{StringKey, t};
 
 use crate::calendar_ui::state::CalendarViewMode;
 use ferripost_dav::calendar::Zone;
@@ -258,11 +259,7 @@ pub fn format_invitation_when(
         let last = end_day
             .map(|e| crate::calendar_ui::dates::add_days(e, -1))
             .unwrap_or(start);
-        let all_day_word = if lang == Language::De {
-            "ganztägig"
-        } else {
-            "all day"
-        };
+        let all_day_word = t(lang, StringKey::IcWeekAllDay);
         if last > start {
             return format!(
                 "{} – {} ({all_day_word})",
@@ -438,11 +435,7 @@ pub fn format_suggestion_when(
         return String::new();
     };
     if all_day {
-        let all_day_word = if lang == Language::De {
-            "ganztägig"
-        } else {
-            "all day"
-        };
+        let all_day_word = t(lang, StringKey::IcWeekAllDay);
         // Exclusive end → last included day.
         let last = suggestion_day(end_local)
             .and_then(|e| e.pred_opt())

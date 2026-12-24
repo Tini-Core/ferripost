@@ -49,3 +49,4 @@
 - Ferris shows when you asked a question. Until now every question had the time 01:00, because no time was stored.
 - The calendar says "Syncing…" while it talks to a server. The speed test for unread mails measures again instead of failing silently.
 - When your keys or certificates can't be read, Ferripost says so and does not send. Before, it behaved as if there were none. Deleting a certificate also removes its private key from the Keychain.
+- The page in the browser after a failed sign-in is in English and German. Until now it was only in German.

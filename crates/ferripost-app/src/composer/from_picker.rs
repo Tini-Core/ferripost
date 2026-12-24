@@ -8,6 +8,7 @@
 
 use crate::one_line::one_line;
 use crate::type_scale::TypeScale as _;
+use ferripost_core::i18n::StringKey;
 use gpui::{Context, FocusHandle, Window, actions, div, hsla, prelude::*, px, rgb};
 
 use super::ComposerEnv;
@@ -282,7 +283,7 @@ impl gpui::Render for FromAccountPicker {
         let label = selected
             .as_ref()
             .map(|a| format!("{} · {}", a.name, a.email))
-            .unwrap_or_else(|| self.env.label("Kein Konto", "No account").to_owned());
+            .unwrap_or_else(|| self.env.t(StringKey::MailboxFilterNone).to_owned());
         div()
             .debug_selector(|| "from-picker".into())
             .track_focus(&self.focus)

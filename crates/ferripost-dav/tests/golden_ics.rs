@@ -327,7 +327,7 @@ fn p1_24_mismatched_end_component_rejected() {
     let bad = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:x@1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     assert!(
         parse_calendar(bad).is_err(),
-        "mismatched END name must be rejected (P1 #24)"
+        "mismatched END name must be rejected"
     );
 }
 
@@ -343,7 +343,7 @@ fn p1_24_excessive_component_nesting_rejected() {
     ics.push_str("END:VCALENDAR\r\n");
     assert!(
         parse_calendar(&ics).is_err(),
-        "excessive nesting must be rejected (P1 #24)"
+        "excessive nesting must be rejected"
     );
 }
 

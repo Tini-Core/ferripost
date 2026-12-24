@@ -9,26 +9,11 @@
 //! path additionally runs the result fail-closed through
 //! `ferripost_security::MailHtmlSanitizer` (see [`super::outgoing`]).
 
+use ferripost_core::escape_html;
 use markup5ever::tendril::TendrilSink as _;
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
 
 use super::rich_document::{FontSizeStep, Format, RichDocument, TextRun};
-
-/// Escapes text for safe HTML emission.
-pub fn escape_html(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for c in value.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#039;"),
-            _ => out.push(c),
-        }
-    }
-    out
-}
 
 /// Validates a link target for the safe HTML subset: only `https://` and
 /// `mailto:` survive; `javascript:`, `data:`, `http:` and relative references
@@ -311,9 +296,9 @@ mod tests {
         let doc = RichDocument::from_plain_text("<script>alert(\"x\")</script> & 'y'");
         assert_eq!(
             doc.to_safe_html(),
-            "<p>&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &#039;y&#039;</p>"
+            "<p>&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &#39;y&#39;</p>"
         );
-        assert_eq!(escape_html("<b>&\"'"), "&lt;b&gt;&amp;&quot;&#039;");
+        assert_eq!(escape_html("<b>&\"'"), "&lt;b&gt;&amp;&quot;&#39;");
     }
 
     #[test]

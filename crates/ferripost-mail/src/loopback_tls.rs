@@ -152,10 +152,7 @@ impl PinStore for SqlitePinStore {
         fingerprint: Sha256Fingerprint,
     ) -> Result<PinDecision, AppError> {
         let host = host.to_ascii_lowercase();
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
+        let now_ms = ferripost_core::now_ms();
         self.db
             .write_err(|tx| {
                 let existing: Option<Vec<u8>> = tx

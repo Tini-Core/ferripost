@@ -10,6 +10,7 @@
 //!
 //! Invalid rule JSON never matches. A malformed rule must stay inert.
 
+use ferripost_core::now_ms;
 use ferripost_core::{AppError, MessageId};
 use ferripost_db::DbHandle;
 use ferripost_db::repos::{MailAction, apply_mail_action, rules_followups};
@@ -503,7 +504,7 @@ fn execute_actions(
                    (message_id, category, priority, prompt_version, created_at, user_override_category)
                  VALUES (?1, ?2, 3, 0, ?3, ?2)
                  ON CONFLICT(message_id) DO UPDATE SET user_override_category = excluded.user_override_category",
-                params![message_id, category, now_millis()],
+                params![message_id, category, now_ms()],
             )?;
         }
     }
@@ -520,7 +521,7 @@ fn execute_actions(
             title: format!("Regel: {}", title.chars().take(160).collect::<String>()),
             notes: Some(format!("Automatisch durch Regel #{rule_id}")),
             due_date: None,
-            created_at: now_millis(),
+            created_at: now_ms(),
         };
         ferripost_db::repos::tasks::insert_task(tx, &task)?;
     }
@@ -536,13 +537,6 @@ fn execute_actions(
         }
     }
     Ok(())
-}
-
-fn now_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

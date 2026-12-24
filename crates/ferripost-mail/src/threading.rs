@@ -258,10 +258,7 @@ fn ensure_account_references_indexed(
                 .map_err(|_| AppError::Unavailable)?;
         }
     }
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
+    let now_ms = ferripost_core::now_ms();
     tx.execute(
         "INSERT OR REPLACE INTO message_references_state (account_id, backfilled_at)
          VALUES (?1, ?2)",

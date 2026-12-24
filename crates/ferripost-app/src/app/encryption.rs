@@ -79,12 +79,10 @@ impl LiveAppServices {
                 .read_err(|conn| repos::get_setting(conn, "pgp.keyLookup"))
                 .ok()
                 .flatten();
-            policy.key_lookup = match chosen.as_deref() {
-                Some("off") => Some(KeyLookup::Off),
-                Some("wkd") => Some(KeyLookup::Wkd),
-                Some("wkd+keyserver") => Some(KeyLookup::WkdAndKeyserver),
-                _ => policy.key_lookup,
-            };
+            policy.key_lookup = chosen
+                .as_deref()
+                .and_then(KeyLookup::from_stored)
+                .or(policy.key_lookup);
         }
         policy
     }

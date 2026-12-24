@@ -1,6 +1,7 @@
 //! The network side of the outbox: builds, protects and delivers each mail,
 //! and books what came of it.
 
+use ferripost_core::now_ms;
 use std::sync::Arc;
 
 use ferripost_core::{AppError, AppEvent, MailOutcome};
@@ -282,10 +283,6 @@ pub(crate) fn book_outcome(
         }
     }
     Ok(())
-}
-
-fn now_ms() -> i64 {
-    chrono::Local::now().timestamp_millis()
 }
 
 /// The Network stage's outbox loop: the event-driven worker over the wired

@@ -3,6 +3,7 @@
 //!
 //! Typed SQLite operations on the schema from migrations 028/047/048.
 
+use ferripost_core::now_ms;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::ics::{ObjectFields, extract_object_fields, parse_calendar};
@@ -776,9 +777,4 @@ pub fn set_account_last_sync(
         params![now_ms, account_id],
     )?;
     Ok(())
-}
-
-/// Current time in milliseconds since the Unix epoch.
-pub fn now_ms() -> i64 {
-    jiff::Timestamp::now().as_millisecond()
 }

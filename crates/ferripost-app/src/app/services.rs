@@ -3,6 +3,7 @@
 //! (Keychain on disk, `MemoryVault` in tests), the app lock, the search engine
 //! and the mail, calendar and AI engines.
 
+use ferripost_core::i18n::{StringKey, t};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -34,7 +35,7 @@ fn unavailable<T>(result: Result<T, ferripost_db::DbError>) -> Result<T, AppErro
 /// The stored string of a typed setting — the exact inverse of
 /// `SettingsValue::parse`.
 pub(super) fn stored_str(value: SettingsValue) -> Option<&'static str> {
-    use ferripost_core::{AiPolicy, KeyLookup, Language, RemoteImages};
+    use ferripost_core::{Language, RemoteImages};
     Some(match value {
         SettingsValue::Language(language) => match language {
             Some(Language::De) => "de",
@@ -52,17 +53,9 @@ pub(super) fn stored_str(value: SettingsValue) -> Option<&'static str> {
         },
         SettingsValue::EncryptDefault(on) => bool_str(on),
         SettingsValue::Autocrypt(on) => bool_str(on),
-        SettingsValue::KeyLookup(lookup) => match lookup {
-            KeyLookup::WkdAndKeyserver => "wkd+keyserver",
-            KeyLookup::Wkd => "wkd",
-            KeyLookup::Off => "off",
-        },
+        SettingsValue::KeyLookup(lookup) => lookup.as_str(),
         SettingsValue::PostQuantum(on) => bool_str(on),
-        SettingsValue::AiPolicy(policy) => match policy {
-            AiPolicy::Local => "local",
-            AiPolicy::All => "all",
-            AiPolicy::Off => "off",
-        },
+        SettingsValue::AiPolicy(policy) => policy.as_str(),
     })
 }
 
@@ -418,10 +411,8 @@ pub fn gate_notification(
         return NotificationContent {
             title: "Ferripost".to_owned(),
             body: match kind {
-                NotificationKind::Mail => language.pick("Neue E-Mail", "New email"),
-                NotificationKind::Calendar => {
-                    language.pick("Anstehende Erinnerung", "Upcoming reminder")
-                }
+                NotificationKind::Mail => t(language, StringKey::NotifyHiddenMail),
+                NotificationKind::Calendar => t(language, StringKey::NotifyHiddenReminder),
             }
             .to_owned(),
             masked: true,

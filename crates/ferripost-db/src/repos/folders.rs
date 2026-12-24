@@ -10,20 +10,13 @@
 //! rows survive restarts until [`relink_staged_metadata`] matches them or
 //! they are explicitly pruned.
 
+use ferripost_core::now_ms;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use super::messages::FULL_TEXT_TABLES;
 use crate::Result;
-
-fn now_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
 
 /// Sync mode accepted by the schema CHECK constraint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

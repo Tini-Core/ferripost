@@ -153,7 +153,7 @@ async fn dropped_queued_future_after_grant_sent_recovers_capacity_foreground() {
     assert_eq!(
         gate.in_flight(),
         1,
-        "dropped unpolled grant must release capacity (P1 #26)"
+        "dropped unpolled grant must release capacity"
     );
     drop(p2);
     assert_eq!(gate.in_flight(), 0);

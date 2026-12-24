@@ -113,16 +113,8 @@ fn preferences(s: &SettingsState) -> Vec<(&'static str, String)> {
         SettingsValue::Autocrypt(s.pgp_autocrypt),
         SettingsValue::EncryptDefault(s.pgp_encrypt_default),
         SettingsValue::PostQuantum(s.pgp_post_quantum),
-        SettingsValue::AiPolicy(match s.pgp_ai_policy {
-            2 => AiPolicy::All,
-            1 => AiPolicy::Local,
-            _ => AiPolicy::Off,
-        }),
-        SettingsValue::KeyLookup(match s.pgp_key_lookup {
-            2 => KeyLookup::WkdAndKeyserver,
-            1 => KeyLookup::Wkd,
-            _ => KeyLookup::Off,
-        }),
+        SettingsValue::AiPolicy(s.pgp_ai_policy),
+        SettingsValue::KeyLookup(s.pgp_key_lookup),
     ] {
         if let Some(raw) = super::services::stored_str(setting) {
             values.push((setting.key().as_str(), raw.to_owned()));
@@ -194,18 +186,10 @@ fn apply(s: &mut SettingsState, key: &str, raw: &str) {
         "pgp.encryptDefault" => s.pgp_encrypt_default = raw == "1",
         "pgp.postQuantum" => s.pgp_post_quantum = raw == "1",
         "pgp.aiPolicy" => {
-            s.pgp_ai_policy = match raw {
-                "all" => 2,
-                "local" => 1,
-                _ => 0,
-            }
+            s.pgp_ai_policy = AiPolicy::from_stored(raw).unwrap_or(AiPolicy::Off);
         }
         "pgp.keyLookup" => {
-            s.pgp_key_lookup = match raw {
-                "wkd+keyserver" => 2,
-                "wkd" => 1,
-                _ => 0,
-            }
+            s.pgp_key_lookup = KeyLookup::from_stored(raw).unwrap_or(KeyLookup::Off);
         }
         _ => {}
     }
@@ -235,8 +219,8 @@ impl Shell {
                 });
                 if loaded.is_err() {
                     state.local_only = true;
-                    state.pgp_ai_policy = 0;
-                    state.pgp_key_lookup = 0;
+                    state.pgp_ai_policy = AiPolicy::Off;
+                    state.pgp_key_lookup = KeyLookup::Off;
                 }
                 let registry = services.ai_registry();
                 registry.set_local_only(state.local_only);
@@ -329,11 +313,7 @@ impl Shell {
         };
         if let Some(registry) = &settings.registry {
             registry.set_local_only(s.local_only);
-            registry.set_ai_policy(match s.pgp_ai_policy {
-                2 => AiPolicy::All,
-                1 => AiPolicy::Local,
-                _ => AiPolicy::Off,
-            });
+            registry.set_ai_policy(s.pgp_ai_policy);
         }
         self.sidebar.update(cx, |v, cx| {
             v.single_keys = single;

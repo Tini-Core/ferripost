@@ -3,8 +3,7 @@
 //!
 //! Editable settings state for the current view.
 
-use ferripost_core::Language;
-use ferripost_core::{ORG_CONFIG, policy_locked};
+use ferripost_core::{AiPolicy, KeyLookup, Language, ORG_CONFIG, policy_locked};
 
 use crate::chrome::ai_status::AiHealth;
 use crate::theme::{Mode, Palette, Theme};
@@ -141,10 +140,9 @@ pub struct SettingsState {
     pub pgp_encrypt_default: bool,
     pub pgp_autocrypt: bool,
     pub pgp_post_quantum: bool,
-    /// OpenPGP key lookup mode: 0 = off, 1 = WKD only, 2 = WKD + keyserver.
-    pub pgp_key_lookup: u8,
-    /// AI policy for encrypted mail: 0 = off, 1 = local only, 2 = all.
-    pub pgp_ai_policy: u8,
+    pub pgp_key_lookup: KeyLookup,
+    /// Whether AI may read encrypted mail.
+    pub pgp_ai_policy: AiPolicy,
     pub error_count: usize,
     pub accounts: Vec<AccountEntry>,
     /// Per-account armed disconnect state (account id → armed).
@@ -216,8 +214,8 @@ impl SettingsState {
             pgp_encrypt_default: false,
             pgp_autocrypt: true,
             pgp_post_quantum: true,
-            pgp_key_lookup: 2,
-            pgp_ai_policy: 1,
+            pgp_key_lookup: KeyLookup::WkdAndKeyserver,
+            pgp_ai_policy: AiPolicy::Local,
             error_count: 0,
             accounts: Vec::new(),
             disconnect_armed: Vec::new(),

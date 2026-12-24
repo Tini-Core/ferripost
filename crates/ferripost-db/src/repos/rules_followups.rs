@@ -1,17 +1,10 @@
 //! Rules and follow-ups repositories.
 
+use ferripost_core::now_ms;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::Result;
-
-fn now_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
 
 // ---------------------------------------------------------------------------
 // Rules (migration 007)

@@ -144,4 +144,5 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::PhishReasonLinkMismatch, "Links show one address but lead to another ({n})", "Links zeigen eine Adresse an, führen aber woandershin ({n})"),
     (StringKey::PhishReasonIpLink, "Links point to a bare IP address ({n})", "Links führen auf eine rohe IP-Adresse ({n})"),
     (StringKey::PhishReasonPunycode, "Links use a look-alike (punycode) domain ({n})", "Links nutzen eine Domain mit Ersatzzeichen (Punycode) ({n})"),
+    (StringKey::AppLockConfigLost, "The lock configuration is missing or corrupted. Ferripost cannot silently unlock — please contact your administrator.", "Die Sperr-Konfiguration fehlt oder ist beschädigt. Ferripost kann nicht still entsperrt werden — bitte wende dich an deinen Administrator."),
 ];

@@ -17,11 +17,7 @@ mod threads;
 // ---------------------------------------------------------------------------
 
 pub(crate) fn now() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    ferripost_core::now_ms()
 }
 
 pub(crate) fn make_account(db: &rusqlite::Connection, email: &str, name: &str) -> i64 {

@@ -159,11 +159,9 @@ pub fn check_ai_dispatch(
 /// Parses a persisted `pgp.aiPolicy` setting. Unknown or missing values fail
 /// closed to [`AiPolicy::Local`].
 pub fn parse_ai_policy(value: Option<&str>) -> AiPolicy {
-    match value.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-        Some("all") => AiPolicy::All,
-        Some("off") => AiPolicy::Off,
-        _ => AiPolicy::Local,
-    }
+    value
+        .and_then(|raw| AiPolicy::from_stored(&raw.trim().to_ascii_lowercase()))
+        .unwrap_or(AiPolicy::Local)
 }
 
 /// Live atomic [`AiPolicy`] gate shared by providers so settings changes take

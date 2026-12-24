@@ -777,7 +777,7 @@ impl RichEditorView {
                         .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
                             this.remove_link(cx);
                         }))
-                        .child(self.env.label("Link entfernen", "Remove link")),
+                        .child(self.env.t(StringKey::ComposeRemoveLink)),
                 )
             })
     }

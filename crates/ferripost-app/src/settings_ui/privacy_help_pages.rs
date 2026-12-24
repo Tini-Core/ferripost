@@ -3,6 +3,7 @@
 use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*};
 
 use ferripost_core::i18n::{StringKey, fmt, t};
+use ferripost_core::{AiPolicy, KeyLookup};
 
 use crate::theme::Palette;
 
@@ -266,9 +267,9 @@ pub fn render_privacy(
             ("pgp.keyLookup", true),
             (StringKey::PgpLookupHead, StringKey::PgpLookupNote),
             &[
-                (2, StringKey::PgpLookupAll),
-                (1, StringKey::PgpLookupWkd),
-                (0, StringKey::PgpLookupOff),
+                (KeyLookup::WkdAndKeyserver, StringKey::PgpLookupAll),
+                (KeyLookup::Wkd, StringKey::PgpLookupWkd),
+                (KeyLookup::Off, StringKey::PgpLookupOff),
             ],
             s.pgp_key_lookup,
             |s, value| s.pgp_key_lookup = value,
@@ -280,9 +281,9 @@ pub fn render_privacy(
             ("pgp.aiPolicy", true),
             (StringKey::PgpAiHead, StringKey::PgpAiNote),
             &[
-                (1, StringKey::PgpAiLocal),
-                (0, StringKey::PgpAiOff),
-                (2, StringKey::PgpAiAll),
+                (AiPolicy::Local, StringKey::PgpAiLocal),
+                (AiPolicy::Off, StringKey::PgpAiOff),
+                (AiPolicy::All, StringKey::PgpAiAll),
             ],
             s.pgp_ai_policy,
             |s, value| s.pgp_ai_policy = value,

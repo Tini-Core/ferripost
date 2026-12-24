@@ -1,5 +1,6 @@
 //! Outbox and op-queue repositories.
 
+use ferripost_core::now_ms;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -7,14 +8,6 @@ use ferripost_core::LATEST_START_MS;
 pub use ferripost_core::OutboxState;
 
 use crate::{DbError, Result};
-
-fn now_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
 
 // ---------------------------------------------------------------------------
 // Outbox (migrations 007 + 024)

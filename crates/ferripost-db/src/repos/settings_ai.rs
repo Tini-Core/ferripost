@@ -121,10 +121,7 @@ pub fn set_user_override_category(
 ) -> Result<bool> {
     let changed = match category {
         Some(cat) => {
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0);
+            let now_ms = ferripost_core::now_ms();
             db.execute(
                 "INSERT INTO ai_annotations
                    (message_id, category, priority, needs_reply, user_override_category,

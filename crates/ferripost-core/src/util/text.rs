@@ -2,6 +2,23 @@
 //! - [`registrable_domain`]: PSL-backed registrable domain (`psl` crate).
 //! - [`normalize_subject`]: RFC/JWZ subject normalization (strip `Re:`/`Fwd:`/`[tag]`).
 //! - [`truncate_utf8`]: char-boundary-safe UTF-8 prefix truncation.
+//! - [`escape_html`]: text for HTML content and quoted attributes.
+
+/// Escapes text for HTML content and quoted attribute values.
+pub fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
 
 /// Registrable domain per the Public Suffix List (`psl` crate): public suffix
 /// plus one label. Private hosted suffixes (`github.io`, `s3.amazonaws.com`,
