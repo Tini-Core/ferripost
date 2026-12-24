@@ -28,7 +28,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use ferripost_core::AppError;
 use markup5ever::tendril::TendrilSink;
 use markup5ever::{Attribute, QualName, ns};
-use markup5ever_rcdom::{Handle, NodeData, RcDom, SerializableHandle};
+use markup5ever_rcdom::{Handle, Node, NodeData, RcDom, SerializableHandle};
 
 use crate::HtmlSanitizer;
 
@@ -328,6 +328,8 @@ fn is_forbidden_tag(tag: &str) -> bool {
             | "audio"
             | "applet"
             | "noscript"
+            | "noembed"
+            | "noframes"
             | "frame"
             | "frameset"
     )
@@ -364,10 +366,30 @@ fn sanitize_children(node: &Handle, opts: &SanitizeOptions, counters: &mut Count
     let mut kept = Vec::new();
     for child in &children {
         if sanitize_node(child, opts, counters, depth + 1) {
-            kept.push(child.clone());
+            kept.push(without_raw_text(child));
         }
     }
     *node.children.borrow_mut() = kept;
+}
+
+/// Turns `<xmp>` and `<plaintext>` into `<pre>`, which looks the same. The
+/// serializer writes their text unescaped, so markup in it could come alive in
+/// a parser that reads the output differently.
+fn without_raw_text(node: &Handle) -> Handle {
+    let NodeData::Element { name, attrs, .. } = &node.data else {
+        return node.clone();
+    };
+    if !matches!(name.local.to_lowercase().as_str(), "xmp" | "plaintext") {
+        return node.clone();
+    }
+    let pre = Node::new(NodeData::Element {
+        name: QualName::new(None, name.ns.clone(), "pre".into()),
+        attrs: attrs.clone(),
+        template_contents: RefCell::new(None),
+        mathml_annotation_xml_integration_point: false,
+    });
+    *pre.children.borrow_mut() = node.children.take();
+    pre
 }
 
 /// Recursively sanitizes a node; returns false when the node (and its subtree)

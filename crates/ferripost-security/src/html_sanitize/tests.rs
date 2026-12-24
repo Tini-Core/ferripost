@@ -438,3 +438,34 @@ fn mail_frame_csp_forbids_base_uri_and_form_action() {
         assert!(csp.contains("form-action 'none'"));
     }
 }
+
+/// The serializer writes the text of these elements unescaped, so markup inside
+/// them could come alive in a parser that reads the output differently.
+#[test]
+fn raw_text_elements_cannot_carry_markup_through() {
+    let payload = "<script>alert(1)</script><img src=x onerror=alert(1)>";
+    for tag in ["xmp", "plaintext"] {
+        let out = clean(&format!(
+            "<p>hi</p><{tag} onclick=x title=t>a & b {payload}"
+        ));
+        assert!(
+            out.html.starts_with(
+                "<p>hi</p><pre title=\"t\">a &amp; b &lt;script&gt;alert(1)&lt;/script&gt;"
+            ),
+            "{tag}: {}",
+            out.html
+        );
+        assert!(!out.html.contains("<img"), "{tag}: {}", out.html);
+    }
+    // Browsers never show the fallback text of these, so nothing is lost.
+    for tag in ["noembed", "noframes"] {
+        let out = clean(&format!("<p>hi</p><{tag}>{payload}</{tag}><p>bye</p>"));
+        assert_eq!(out.html, "<p>hi</p><p>bye</p>", "{tag}");
+    }
+}
+
+#[test]
+fn text_after_a_raw_text_element_stays_formatted() {
+    let out = clean("<div><xmp>1 < 2</xmp><b>bold</b></div>");
+    assert_eq!(out.html, "<div><pre>1 &lt; 2</pre><b>bold</b></div>");
+}

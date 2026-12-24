@@ -37,6 +37,7 @@
 - Background AI waits for a pause in your typing, rests between mails while you use the Mac, and slows down on battery or when the Mac is hot.
 - Every saved change is on the disk before Ferripost reports it as saved, also after a power cut (`synchronous=FULL` with `fullfsync`).
 - The windows, dialogs, settings and welcome steps follow Noctua in layout, wording and keyboard shortcuts, in all five themes.
+- Old HTML tags that show raw text (`<xmp>`, `<plaintext>`) are shown as preformatted text, so no markup inside them can reach the mail view.
 - Ferripost says so when a changed setting could not be saved. A calendar account keeps its password until it is really removed.
 - A reply also shows it in the card when a file is too large or one too many, and "Send to" counts nobody twice.
 - The daily safety copy now includes your own OpenPGP and S/MIME keys, the keys and certificates of others, and the trusted server certificates. Before, a repair from the copy lost them.
