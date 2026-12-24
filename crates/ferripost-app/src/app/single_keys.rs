@@ -228,7 +228,7 @@ impl Shell {
 
     /// Shows the mail of one account, or of all.
     pub(super) fn show_account(&mut self, filter: Option<u64>, cx: &mut Context<Self>) {
-        self.active_folder_id = None;
+        self.mailbox.folder_id = None;
         self.inbox_list.update(cx, |list, cx| {
             list.account_filter.filter = filter;
             list.show_folders = false;
@@ -254,6 +254,7 @@ fn neighbor<T: PartialEq + Copy>(ids: &[T], current: &Option<T>, step: isize) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keyboard::Overlay;
 
     fn pressed(keys: &str) -> Option<String> {
         shortcut_key(&Keystroke::parse(keys).expect("a key"))
@@ -314,18 +315,19 @@ mod tests {
         });
         state.read_with(cx, |state, _| {
             assert_eq!(state.view, ShellView::Inbox);
-            assert!(!state.palette_open && !state.help_open && !state.override_menu_open);
+            assert_eq!(state.overlay, None);
         });
 
         // The keys work again once the text field is left.
         let shell_focus = shell.read_with(cx, |shell, _| shell.focus_handle());
         cx.update(|window, _| window.focus(&shell_focus));
         cx.simulate_keystrokes("?");
-        state.read_with(cx, |state, _| assert!(state.help_open));
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.overlay, Some(Overlay::Help))
+        });
         cx.simulate_keystrokes("escape /");
         state.read_with(cx, |state, _| {
-            assert!(!state.help_open);
-            assert!(state.palette_open);
+            assert_eq!(state.overlay, Some(Overlay::Palette));
         });
         // Letters go into the search now.
         cx.simulate_input("n?");

@@ -6,7 +6,9 @@ use ferripost_core::{MeetingRoom, SignatureConfig, https_address, render_signatu
 use gpui::{App, Context, FocusHandle, SharedString, Window};
 use zeroize::Zeroizing;
 
-use super::events::SettingsAction;
+use super::events::{
+    AccountAction, AiAction, CalendarAction, RuleAction, SettingsAction, StyleAction,
+};
 use super::providers::ProfileDraft;
 use super::task_models::ModelTask;
 use super::{AccountNameEdit, SettingsView};
@@ -106,10 +108,10 @@ impl SettingsView {
             if let Some(account) = view.state.accounts.iter_mut().find(|a| a.id == id) {
                 account.name = name.clone();
             }
-            cx.emit(SettingsAction::RenameAccount {
+            cx.emit(SettingsAction::Account(AccountAction::Rename {
                 account_id: id as i64,
                 name,
-            });
+            }));
             cx.notify();
         });
     }
@@ -245,11 +247,11 @@ impl SettingsView {
                 a.signature = plaintext.clone();
             }
             if let Ok(config_json) = serde_json::to_string(cfg) {
-                cx.emit(SettingsAction::SaveSignature {
+                cx.emit(SettingsAction::Account(AccountAction::SaveSignature {
                     account_id: account_id as i64,
                     config_json,
                     plaintext,
-                });
+                }));
             }
         }
     }
@@ -263,10 +265,10 @@ impl SettingsView {
         let instructions = text.trim().to_owned();
         self.save_soon(format!("style-rules-{id}"), cx, move |view, cx| {
             view.rules_saved = Some(id);
-            cx.emit(SettingsAction::SaveStyleInstructions {
+            cx.emit(SettingsAction::Style(StyleAction::SaveInstructions {
                 account_id: id as i64,
                 instructions,
-            });
+            }));
             cx.notify();
         });
     }
@@ -279,10 +281,10 @@ impl SettingsView {
         }
         let pw = std::mem::replace(&mut self.reauth_pw_draft, Zeroizing::new(String::new()));
         self.reauth_pw_account = None;
-        cx.emit(SettingsAction::UpdateAccountPassword {
+        cx.emit(SettingsAction::Account(AccountAction::UpdatePassword {
             account_id: account_id as i64,
             password: pw,
-        });
+        }));
         cx.notify();
     }
 
@@ -366,14 +368,14 @@ impl SettingsView {
             return;
         }
         let key = (!draft.api_key.trim().is_empty()).then_some(draft.api_key);
-        cx.emit(SettingsAction::SaveAiProfile {
+        cx.emit(SettingsAction::Ai(AiAction::SaveProfile {
             id: draft.editing_id,
             name: draft.name.trim().to_owned(),
             base_url: draft.base_url.trim().to_owned(),
             api_style: draft.api_style,
             is_local: draft.is_local,
             api_key: key,
-        });
+        }));
         cx.notify();
     }
 
@@ -410,11 +412,11 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         self.set_task_assignment_local(task.key(), profile, model);
-        cx.emit(SettingsAction::SetTaskModel {
+        cx.emit(SettingsAction::Ai(AiAction::SetTaskModel {
             task: task.key().to_owned(),
             profile_id: profile.to_owned(),
             model: model.to_owned(),
-        });
+        }));
         self.load_models(profile, cx);
     }
 
@@ -422,9 +424,9 @@ impl SettingsView {
     pub(super) fn load_models(&self, profile: &str, cx: &mut Context<Self>) {
         let known = self.ai_profiles.iter().any(|p| p.id == profile);
         if known && !self.profile_models.contains_key(profile) {
-            cx.emit(SettingsAction::LoadModels {
+            cx.emit(SettingsAction::Ai(AiAction::LoadModels {
                 profile_id: profile.to_owned(),
-            });
+            }));
         }
     }
 
@@ -437,7 +439,7 @@ impl SettingsView {
         }
         self.rule_drafting = true;
         self.rule_error = None;
-        cx.emit(SettingsAction::DraftRule { prompt });
+        cx.emit(SettingsAction::Rule(RuleAction::Draft { prompt }));
         cx.notify();
     }
 
@@ -479,10 +481,10 @@ impl SettingsView {
             })
             .collect();
         self.rooms_error = rooms.is_none();
-        cx.emit(SettingsAction::SaveInvitePrefs {
+        cx.emit(SettingsAction::Calendar(CalendarAction::SaveInvitePrefs {
             guest_updates: self.state.guest_updates.clone(),
             jitsi_server,
             rooms_json: rooms.and_then(|rooms| serde_json::to_string(&rooms).ok()),
-        });
+        }));
     }
 }

@@ -11,7 +11,7 @@ use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, t};
 use gpui::{TestAppContext, VisualTestContext, px};
 
-use super::events::SettingsAction;
+use super::events::{SettingsAction, StyleAction};
 use super::rows::SettingsPageId;
 use super::search::SETTINGS_INDEX;
 use super::{AccountEntry, ConfigureLock, SettingsView, SyncState};
@@ -166,10 +166,10 @@ fn accounts_page_renders_signature_editor_and_style_controls(cx: &mut TestAppCon
     click_selector(cx, "style-learn-7");
     assert!(actions.borrow().iter().any(|a| matches!(
         a,
-        SettingsAction::SetStyleLearn {
+        SettingsAction::Style(StyleAction::SetLearn {
             account_id: 7,
             enabled: false
-        }
+        })
     )));
 }
 

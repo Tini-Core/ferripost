@@ -10,21 +10,35 @@ use zeroize::Zeroizing;
 /// All user-initiated actions emitted by `SettingsView` to the Shell.
 #[derive(Clone)]
 pub enum SettingsAction {
-    // General
     CheckUpdatesNow,
-    // Accounts
-    SyncAccount {
+    ResetPaneWidths,
+    ShowHelp,
+    ReportProblem,
+    Account(AccountAction),
+    Style(StyleAction),
+    Ai(AiAction),
+    Rule(RuleAction),
+    Calendar(CalendarAction),
+    Keys(KeyAction),
+    DiagnosticsRunBenchmark,
+    DiagnosticsExport,
+}
+
+/// Changes to a mail account.
+#[derive(Clone)]
+pub enum AccountAction {
+    Sync {
         account_id: i64,
     },
-    RenameAccount {
+    Rename {
         account_id: i64,
         name: String,
     },
-    SetAccountColor {
+    SetColor {
         account_id: i64,
         color: u32,
     },
-    SetAccountSyncDays {
+    SetSyncDays {
         account_id: i64,
         sync_days: Option<u32>,
     },
@@ -36,32 +50,41 @@ pub enum SettingsAction {
     PickSignatureImage {
         account_id: i64,
     },
-    SetStyleLearn {
-        account_id: i64,
-        enabled: bool,
-    },
-    SaveStyleInstructions {
-        account_id: i64,
-        instructions: String,
-    },
-    RelearnStyle {
+    Reauth {
         account_id: i64,
     },
-    PreviewStyle {
-        account_id: i64,
-    },
-    ReauthOAuth {
-        account_id: i64,
-    },
-    CancelReauthOAuth,
-    UpdateAccountPassword {
+    CancelReauth,
+    UpdatePassword {
         account_id: i64,
         password: Zeroizing<String>,
     },
-    // Ferris AI
-    SwitchFerrisMode(super::FerrisMode),
-    TestFerrisHealth,
-    SaveAiProfile {
+}
+
+/// How Ferris learns to write like the user.
+#[derive(Clone)]
+pub enum StyleAction {
+    SetLearn {
+        account_id: i64,
+        enabled: bool,
+    },
+    SaveInstructions {
+        account_id: i64,
+        instructions: String,
+    },
+    Relearn {
+        account_id: i64,
+    },
+    Preview {
+        account_id: i64,
+    },
+}
+
+/// The models and their providers.
+#[derive(Clone)]
+pub enum AiAction {
+    SwitchMode(super::FerrisMode),
+    TestHealth,
+    SaveProfile {
         id: Option<String>,
         name: String,
         base_url: String,
@@ -69,13 +92,13 @@ pub enum SettingsAction {
         is_local: bool,
         api_key: Option<Zeroizing<String>>,
     },
-    DeleteAiProfile {
+    DeleteProfile {
         id: String,
     },
-    ClearAiProfileKey {
+    ClearProfileKey {
         id: String,
     },
-    TestAiProfile {
+    TestProfile {
         id: String,
     },
     /// Asks a provider which models it has.
@@ -87,42 +110,50 @@ pub enum SettingsAction {
         profile_id: String,
         model: String,
     },
-    // Mail rules
-    DraftRule {
+    DownloadSearchModel,
+}
+
+/// Mail rules.
+#[derive(Clone)]
+pub enum RuleAction {
+    Draft {
         prompt: String,
     },
-    SaveRule {
+    Save {
         name: String,
         description: String,
         rule_json: String,
     },
-    ToggleRule {
+    Toggle {
         id: i64,
         enabled: bool,
     },
-    DeleteRule {
+    Delete {
         id: i64,
     },
-    // Calendar & CardDAV & Tasks & Invitations
-    SetCalendarVisible {
+}
+
+/// Calendar accounts and what they bring: contacts, tasks, invitations.
+#[derive(Clone)]
+pub enum CalendarAction {
+    SetVisible {
         calendar_id: i64,
         visible: bool,
     },
-    RefreshCalAccount {
+    Refresh {
         account_id: i64,
     },
-    DownloadSearchModel,
-    TestCalAccount {
+    Test {
         account_id: i64,
     },
-    UpdateCalPassword {
+    UpdatePassword {
         account_id: i64,
         password: Zeroizing<String>,
     },
-    RemoveCalAccount {
+    Remove {
         account_id: i64,
     },
-    SetCardDavSync {
+    SetContactsSync {
         account_id: i64,
         enabled: bool,
     },
@@ -130,7 +161,7 @@ pub enum SettingsAction {
         addressbook_id: i64,
         enabled: bool,
     },
-    SetTasksSyncCalendar {
+    SetTasksCalendar {
         calendar_id: Option<i64>,
     },
     SetInvitationSender {
@@ -143,10 +174,6 @@ pub enum SettingsAction {
         jitsi_server: Option<String>,
         rooms_json: Option<String>,
     },
-    Keys(KeyAction),
-    // Help / Diagnostics
-    DiagnosticsRunBenchmark,
-    DiagnosticsExport,
 }
 
 /// What the user does with keys and certificates. The strings are fingerprints.

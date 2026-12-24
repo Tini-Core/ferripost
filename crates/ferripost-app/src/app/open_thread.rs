@@ -97,9 +97,29 @@ impl InlineImageCache {
     }
 }
 
+/// The mail that is open for reading.
+#[derive(Default)]
+pub(crate) struct Reading {
+    pub(super) load: Option<gpui::Task<()>>,
+    /// What the reader shows, so a background refresh leaves it alone.
+    shown: Option<ShownThread>,
+    _events: Option<gpui::Subscription>,
+    /// The thread that the user chose, so it counts as read once it is open.
+    pub(super) read_on_open: Option<String>,
+    /// The open thread that the user marked as unread again.
+    pub(super) keep_unread: Option<String>,
+    /// What was already requested from the server for the open thread.
+    fetched_for: Option<(String, HashSet<i64>)>,
+    inline_images: Arc<InlineImageCache>,
+    /// Messages the decision model was already asked about.
+    threat_checks: HashSet<i64>,
+    /// The link that waits for "Open anyway".
+    pub(super) suspicious_link: Option<String>,
+}
+
 impl Shell {
     pub(crate) fn open_thread(&mut self, key: String, cx: &mut Context<Self>) {
-        if self.inline_reply_thread.as_deref() != Some(key.as_str()) {
+        if self.drafts.reply_thread() != Some(key.as_str()) {
             self.save_inline_reply_draft(cx);
         }
         let db = self.services.db().clone();
@@ -115,7 +135,7 @@ impl Shell {
         let read = cx.background_executor().spawn(async move {
             db.read_err::<_, ferripost_db::DbError>(|conn| load_thread(conn, &key_for_read, policy))
         });
-        self.thread_task = Some(cx.spawn(async move |shell, cx| {
+        self.reading.load = Some(cx.spawn(async move |shell, cx| {
             let result = read.await;
             let _ = shell.update(cx, |shell, cx| {
                 let Ok(thread) = result else {
@@ -140,7 +160,7 @@ impl Shell {
                 if !message.seen {
                     unread.push(message.data.id);
                 }
-                let images = self.inline_images.get(message.data.id);
+                let images = self.reading.inline_images.get(message.data.id);
                 MessageData {
                     inline_cid_images: images.unwrap_or_default(),
                     strip_tracking,
@@ -153,7 +173,8 @@ impl Shell {
         // Every sync reloads the open thread. Its reply card moves
         // along, and nothing is rebuilt while nothing changed.
         let refreshed = self
-            .shown_thread
+            .reading
+            .shown
             .as_ref()
             .is_some_and(|shown| shown.key == key);
         let shown = ShownThread {
@@ -162,14 +183,14 @@ impl Shell {
             messages: messages.clone(),
             look: self.reader_look(cx),
         };
-        if self.shown_thread.as_ref() != Some(&shown) {
+        if self.reading.shown.as_ref() != Some(&shown) {
             let reply = refreshed
                 .then(|| self.email_sheet.read(cx).reply_card())
                 .flatten();
             self.display_thread(thread.subject, messages, cx);
             self.email_sheet
                 .update(cx, |sheet, cx| sheet.set_reply_card(reply, cx));
-            self.shown_thread = Some(shown);
+            self.reading.shown = Some(shown);
         }
         self.email_sheet
             .update(cx, |sheet, cx| sheet.set_cards(thread.cards, cx));
@@ -180,16 +201,13 @@ impl Shell {
         });
         self.email_sheet
             .update(cx, |sheet, cx| sheet.set_suggested_task(suggested, cx));
-        let unsent = self.reopen_reply.as_ref() == Some(&key);
+        let unsent = self.drafts.reopen.as_ref() == Some(&key);
         if refreshed && !unsent {
             // An open reply stays as the user left it.
         } else if thread.has_saved_draft || unsent {
             self.open_inline_reply_for_thread(&key, crate::composer::ReplyMode::Reply, cx);
         } else {
-            self.inline_reply_thread = None;
-            self.inline_reply_account = None;
-            self.inline_reply_stored = false;
-            self.inline_reply_subscription = None;
+            self.drafts.reply = None;
         }
         let row = self
             .inbox_list
@@ -210,8 +228,8 @@ impl Shell {
         }
         // The thread shown at startup stays unread; one the user chose is read.
         if !unread.is_empty()
-            && self.read_on_open.as_ref() == Some(&key)
-            && self.keep_unread.as_ref() != Some(&key)
+            && self.reading.read_on_open.as_ref() == Some(&key)
+            && self.reading.keep_unread.as_ref() != Some(&key)
         {
             self.act_on_messages(&unread, MailAction::MarkRead, cx);
         }
@@ -221,13 +239,14 @@ impl Shell {
     /// each time the thread is opened. The reader reloads when they arrive.
     fn fetch_missing_content(&mut self, key: &str, thread: &LoadedThread) {
         if self
+            .reading
             .fetched_for
             .as_ref()
             .is_none_or(|(open, _)| open != key)
         {
-            self.fetched_for = Some((key.to_owned(), HashSet::new()));
+            self.reading.fetched_for = Some((key.to_owned(), HashSet::new()));
         }
-        let Some((_, requested)) = &mut self.fetched_for else {
+        let Some((_, requested)) = &mut self.reading.fetched_for else {
             return;
         };
         let mut texts = Vec::new();
@@ -239,7 +258,7 @@ impl Shell {
                     texts.push(id);
                 }
             } else if message.has_inline_images
-                && self.inline_images.get(id).is_none()
+                && self.reading.inline_images.get(id).is_none()
                 && requested.insert(-id)
             {
                 images.push(id);
@@ -253,7 +272,7 @@ impl Shell {
             return;
         };
         let services = Arc::clone(&self.services);
-        let cache = Arc::clone(&self.inline_images);
+        let cache = Arc::clone(&self.reading.inline_images);
         runtime.spawn(async move {
             intake::load_missing_bodies(&services, &texts).await;
             for id in images {
@@ -271,7 +290,7 @@ impl Shell {
         match queued {
             Ok(0) => {}
             Ok(_) => {
-                self.fetched_for = None;
+                self.reading.fetched_for = None;
                 self.sync_now(cx);
             }
             Err(_) => self.save_failed(cx),
@@ -357,7 +376,7 @@ impl Shell {
                 })
             })
             .map(|message| message.id)
-            .filter(|id| self.threat_checks.insert(*id))
+            .filter(|id| self.reading.threat_checks.insert(*id))
             .collect();
         let Some(runtime) = self.services.tokio().filter(|_| !open.is_empty()) else {
             return;
@@ -387,7 +406,7 @@ impl Shell {
         messages: Vec<MessageData>,
         cx: &mut Context<Self>,
     ) {
-        self.shown_thread = None;
+        self.reading.shown = None;
         let state = self.state.read(cx);
         let env = ReaderEnv::new(state.theme, state.mode, state.language);
         let mbox = match self.inbox_list.read(cx).mbox {
@@ -400,7 +419,7 @@ impl Shell {
             s.set_mailbox(mbox, cx);
             s
         });
-        self.email_sheet_subscription = Some(cx.subscribe(
+        self.reading._events = Some(cx.subscribe(
             &sheet,
             |shell, _, event: &EmailSheetEvent, cx| match event {
                 EmailSheetEvent::Message(_, MessageBoxEvent::AllowSender(addr)) => {

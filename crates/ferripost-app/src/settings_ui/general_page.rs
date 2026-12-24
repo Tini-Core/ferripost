@@ -12,6 +12,7 @@ use ferripost_core::i18n::{StringKey, t};
 
 use crate::theme::{Mode, Palette, Theme};
 
+use super::events::SettingsAction;
 use super::rows::{
     link_text, page_head, section_header, segment, segmented_track, setting_row, switch_track,
 };
@@ -360,9 +361,8 @@ pub fn render(
                     div()
                         .id("reset-panes")
                         .cursor_pointer()
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.state.pane_widths_reset = true;
-                            cx.notify();
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(SettingsAction::ResetPaneWidths);
                         }))
                         .child(link_text(p, t(lang, StringKey::PanesReset), false, false))
                         .into_any_element(),
@@ -426,7 +426,7 @@ pub fn render(
                         el.cursor_pointer().on_click(cx.listener(|view, _, _, cx| {
                             view.state.update_checking = true;
                             view.state.update_status = None;
-                            cx.emit(super::events::SettingsAction::CheckUpdatesNow);
+                            cx.emit(SettingsAction::CheckUpdatesNow);
                             cx.notify();
                         }))
                     })

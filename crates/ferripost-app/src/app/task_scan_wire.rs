@@ -97,7 +97,7 @@ impl Shell {
                 Ok::<_, ferripost_db::DbError>((scan, found))
             })
         });
-        self.task_scan_task = Some(cx.spawn(async move |shell, cx| {
+        self.assistant.task_scan = Some(cx.spawn(async move |shell, cx| {
             let read = read.await;
             let _ = shell.update(cx, |shell, cx| {
                 let (scan, found) = match read {

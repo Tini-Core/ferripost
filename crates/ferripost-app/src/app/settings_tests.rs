@@ -9,7 +9,9 @@ use zeroize::Zeroizing;
 use super::accounts::create_imap_account;
 use super::caldav::{password_label, sync_account_now};
 use super::wiring_tests::{seed_calendar, seed_mail, test_services, test_shell};
-use crate::settings_ui::{FerrisMode, SettingsAction};
+use crate::settings_ui::{
+    AccountAction, AiAction, CalendarAction, FerrisMode, SettingsAction, StyleAction,
+};
 use crate::shell::Shell;
 use crate::views::ImapConnectForm;
 
@@ -48,21 +50,21 @@ fn a_setting_that_is_not_stored_says_so(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let actions = || {
         [
-            SettingsAction::SetStyleLearn {
+            SettingsAction::Style(StyleAction::SetLearn {
                 account_id,
                 enabled: false,
-            },
-            SettingsAction::SaveStyleInstructions {
+            }),
+            SettingsAction::Style(StyleAction::SaveInstructions {
                 account_id,
                 instructions: "Short".to_owned(),
-            },
-            SettingsAction::SaveSignature {
+            }),
+            SettingsAction::Account(AccountAction::SaveSignature {
                 account_id,
                 config_json: "{}".to_owned(),
                 plaintext: "Lena".to_owned(),
-            },
-            SettingsAction::SwitchFerrisMode(FerrisMode::Off),
-            SettingsAction::SetTasksSyncCalendar { calendar_id: None },
+            }),
+            SettingsAction::Ai(AiAction::SwitchMode(FerrisMode::Off)),
+            SettingsAction::Calendar(CalendarAction::SetTasksCalendar { calendar_id: None }),
         ]
     };
     let failed = t(
@@ -107,7 +109,7 @@ fn a_calendar_account_keeps_its_password_until_it_is_gone(cx: &mut TestAppContex
     emit(
         &shell,
         cx,
-        SettingsAction::RemoveCalAccount { account_id: 42 },
+        SettingsAction::Calendar(CalendarAction::Remove { account_id: 42 }),
     );
     assert!(notice(&shell, cx).is_some());
     assert_eq!((accounts(), has_password()), (1, true));
@@ -117,7 +119,7 @@ fn a_calendar_account_keeps_its_password_until_it_is_gone(cx: &mut TestAppContex
     emit(
         &shell,
         cx,
-        SettingsAction::RemoveCalAccount { account_id: 42 },
+        SettingsAction::Calendar(CalendarAction::Remove { account_id: 42 }),
     );
     assert_eq!((accounts(), has_password()), (0, false));
 }
@@ -163,9 +165,9 @@ fn the_calendar_chosen_for_tasks_gets_them(cx: &mut TestAppContext) {
     emit(
         &shell,
         cx,
-        SettingsAction::SetTasksSyncCalendar {
+        SettingsAction::Calendar(CalendarAction::SetTasksCalendar {
             calendar_id: Some(7),
-        },
+        }),
     );
     assert!(runtime.block_on(sync_account_now(&services, 42)).is_err());
     assert_eq!(uploads(), 1);
@@ -209,9 +211,11 @@ fn a_name_or_address_that_is_taken_is_named_as_the_reason(cx: &mut TestAppContex
     let (shell, cx) = test_shell(cx, services.clone());
     cx.run_until_parked();
     notice(&shell, cx);
-    let rename = |name: &str| SettingsAction::RenameAccount {
-        account_id: second,
-        name: name.to_owned(),
+    let rename = |name: &str| {
+        SettingsAction::Account(AccountAction::Rename {
+            account_id: second,
+            name: name.to_owned(),
+        })
     };
     emit(&shell, cx, rename(&taken));
     let language = shell.read_with(cx, |shell, cx| shell.state.read(cx).language);

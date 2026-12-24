@@ -9,19 +9,20 @@
 //! workspace.
 
 mod accounts;
-mod ai_health;
+pub(crate) mod ai_health;
 mod ai_setup;
 pub mod background;
 mod busy_times;
 mod caldav;
-mod calendar;
+pub(crate) mod calendar;
 mod calendar_instances;
 mod calendar_organizer;
 mod compose_assist;
 mod compose_wire;
 mod diagnostics;
-mod dictation;
+pub(crate) mod dictation;
 pub(crate) mod draft_store;
+pub(crate) mod drafts;
 pub(crate) mod dropped_changes;
 mod encryption;
 mod ferris_wire;
@@ -44,7 +45,12 @@ pub mod runtime;
 mod search_wire;
 pub(crate) mod sending;
 pub mod services;
+mod settings_accounts;
+mod settings_ai;
+mod settings_calendar;
 mod settings_hydrate;
+mod settings_rules;
+mod settings_style;
 mod settings_wire;
 pub(crate) mod shell_panes;
 pub(crate) mod shell_wiring;

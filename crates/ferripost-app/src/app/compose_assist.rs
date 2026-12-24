@@ -15,6 +15,7 @@ use crate::composer::{
 use crate::shell::Shell;
 
 use super::draft_store;
+use super::drafts::OpenReply;
 use super::ferris_writes::Desk;
 use super::services::LiveAppServices;
 
@@ -78,7 +79,7 @@ impl Shell {
             return;
         };
         let open = self.email_sheet.read(cx).reply_card();
-        match open.filter(|_| self.inline_reply_thread.as_ref() == Some(&thread_key)) {
+        match open.filter(|_| self.drafts.reply_thread() == Some(thread_key.as_str())) {
             Some(card) => card.update(cx, |card, cx| card.set_mode(mode, cx)),
             None => self.open_inline_reply_for_thread(&thread_key, mode, cx),
         }
@@ -97,7 +98,7 @@ impl Shell {
         if !self.save_inline_reply_draft(cx) {
             return;
         }
-        self.reopen_reply.take_if(|thread| thread == thread_key);
+        self.drafts.reopen.take_if(|thread| thread == thread_key);
         let stored = self
             .services
             .db()
@@ -155,9 +156,6 @@ impl Shell {
             shell.handle_composer(card, Desk::Reply, &key, event, cx);
         });
 
-        self.inline_reply_thread = Some(thread_key.to_owned());
-        self.inline_reply_account = Some(account_id);
-        self.inline_reply_stored = stored.is_some();
         let editor = card.read(cx).editor();
         let autosave = cx.observe(&editor, |shell, _, cx| shell.schedule_draft_save(cx));
         let fields_autosave = cx.observe(&card, |shell, _, cx| shell.schedule_draft_save(cx));
@@ -173,29 +171,36 @@ impl Shell {
                 .iter()
                 .map(|field| cx.observe(field, |shell, _, cx| shell.schedule_draft_save(cx))),
         );
-        subscriptions.extend(self.watch_recipients(Desk::Reply, fields, toggle, cx));
-        self.inline_reply_subscription = Some(subscriptions);
+        subscriptions.extend(Self::watch_recipients(Desk::Reply, fields, toggle, cx));
+        self.drafts.reply = Some(OpenReply {
+            thread: thread_key.to_owned(),
+            account_id,
+            stored: stored.is_some(),
+            _events: subscriptions,
+        });
+        self.plan_encryption_soon(Desk::Reply, cx);
         cx.notify();
     }
 
     /// Stores the open reply. Returns `false` when it could not be stored, so
     /// that nothing takes its place.
     pub(crate) fn save_inline_reply_draft(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(thread_key) = self.inline_reply_thread.clone() else {
+        let Some(reply) = &mut self.drafts.reply else {
             return true;
         };
         let Some(card) = self.email_sheet.read(cx).reply_card() else {
             return true;
         };
         let mut draft = card.read(cx).snapshot(cx);
-        draft.account_id = self.inline_reply_account;
+        draft.account_id = Some(reply.account_id);
         // The computed recipients alone are no draft.
         let empty = draft.text_body.trim().is_empty() && draft.attachments.is_empty();
-        if empty && !self.inline_reply_stored {
+        if empty && !reply.stored {
             // An empty card never deletes a draft that it did not show.
             return true;
         }
-        self.inline_reply_stored = !empty;
+        reply.stored = !empty;
+        let thread_key = reply.thread.clone();
         self.store_draft(&thread_key, (!empty).then_some(&draft), cx)
     }
 
@@ -204,10 +209,7 @@ impl Shell {
         if save_first && !self.save_inline_reply_draft(cx) {
             return;
         }
-        self.inline_reply_thread = None;
-        self.inline_reply_account = None;
-        self.inline_reply_stored = false;
-        self.inline_reply_subscription = None;
+        self.drafts.reply = None;
         self.email_sheet
             .update(cx, |sheet, cx| sheet.set_reply_card(None, cx));
         self.refresh_rail(cx);

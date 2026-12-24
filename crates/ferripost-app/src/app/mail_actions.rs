@@ -94,7 +94,7 @@ impl Shell {
             (MailAction::MarkUnread, StringKey::ToastMarkedUnread)
         };
         // A thread that the user marked as unread stays that way while open.
-        self.keep_unread = (!marks.any_unread).then(|| thread_key.to_owned());
+        self.reading.keep_unread = (!marks.any_unread).then(|| thread_key.to_owned());
         if self.act_on_messages(&marks.ids, action, cx) {
             self.confirm_action(toast, cx);
         }
@@ -137,7 +137,7 @@ impl Shell {
         if marks.ids.is_empty() {
             return;
         }
-        self.read_on_open = None;
+        self.reading.read_on_open = None;
         self.inbox_list
             .update(cx, |list, _| list.selected_key = None);
         if self.act_on_messages(&marks.ids, MailAction::NotSpam, cx) {
@@ -172,8 +172,8 @@ impl Shell {
             MailAction::Delete => StringKey::ToastDeleted,
             _ => StringKey::ToastFiled,
         };
-        self.toast_seq += 1;
-        let mut toast = Toast::info(self.toast_seq, t(lang, text), now);
+        let toast_id = self.toasts.next_id();
+        let mut toast = Toast::info(toast_id, t(lang, text), now);
         toast.kind = ToastKind::Action;
         toast.action = Some(ToastAction {
             label: t(lang, StringKey::ToastUndo).to_owned(),
@@ -189,11 +189,11 @@ impl Shell {
             cx.background_executor().timer(REMOVAL_UNDO).await;
             let _ = shell.update(cx, |shell, cx| shell.commit_removal(cx));
         });
-        self.pending_removal = Some(PendingRemoval {
+        self.mailbox.pending_removal = Some(PendingRemoval {
             thread_key: thread_key.to_owned(),
             ids: marks.ids,
             action,
-            toast_id: self.toast_seq,
+            toast_id,
             _timer: timer,
         });
         self.load_mailbox(cx);
@@ -201,7 +201,7 @@ impl Shell {
 
     /// Carries out the removal that waits for its undo time.
     pub(crate) fn commit_removal(&mut self, cx: &mut Context<Self>) {
-        if let Some(removal) = self.pending_removal.take() {
+        if let Some(removal) = self.mailbox.pending_removal.take() {
             self.dismiss_toast(removal.toast_id, cx);
             self.act_on_messages(&removal.ids, removal.action, cx);
         }
@@ -209,7 +209,7 @@ impl Shell {
 
     /// Takes the last archive or delete back. Returns whether there was one.
     fn undo_removal(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(removal) = self.pending_removal.take() else {
+        let Some(removal) = self.mailbox.pending_removal.take() else {
             return false;
         };
         self.dismiss_toast(removal.toast_id, cx);
@@ -247,18 +247,18 @@ impl Shell {
                     .or_else(|| list.rows.get(i.checked_sub(1)?))
             })
             .map(|row| row.thread_key.clone());
-        self.read_on_open.clone_from(&next);
-        self.keep_unread = None;
+        self.reading.read_on_open.clone_from(&next);
+        self.reading.keep_unread = None;
         self.inbox_list
             .update(cx, |list, _| list.selected_key = next);
     }
 
     /// Opens a thread the user chose, which marks it as read.
     pub(crate) fn open_from_list(&mut self, key: String, cx: &mut Context<Self>) {
-        if self.keep_unread.as_ref() != Some(&key) {
-            self.keep_unread = None;
+        if self.reading.keep_unread.as_ref() != Some(&key) {
+            self.reading.keep_unread = None;
         }
-        self.read_on_open = Some(key.clone());
+        self.reading.read_on_open = Some(key.clone());
         self.inbox_list.update(cx, |list, cx| {
             list.selected_key = Some(key.clone());
             cx.notify();

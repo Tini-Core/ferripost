@@ -47,9 +47,10 @@ impl Shell {
             .map(|field| sheet.recipient_input(field));
         let toggle = sheet.encryption();
         let picker = sheet.from_picker();
-        for subscription in self.watch_recipients(Desk::NewMail, fields.to_vec(), toggle, cx) {
+        for subscription in Self::watch_recipients(Desk::NewMail, fields.to_vec(), toggle, cx) {
             subscription.detach();
         }
+        self.plan_encryption_soon(Desk::NewMail, cx);
         cx.subscribe(&fields[0], |shell, _, event, cx| {
             if *event == RecipientEvent::Changed {
                 shell.match_sender_to_recipient(cx);
@@ -71,7 +72,6 @@ impl Shell {
 
     /// Suggestions and the encryption plan for one set of address fields.
     pub(crate) fn watch_recipients(
-        &mut self,
         desk: Desk,
         fields: Vec<Entity<RecipientInput>>,
         toggle: Entity<EncryptionToggle>,
@@ -94,7 +94,6 @@ impl Shell {
                 }
             }),
         );
-        self.plan_encryption_soon(desk, cx);
         subscriptions
     }
 
@@ -170,7 +169,7 @@ impl Shell {
             Desk::Reply => {
                 let card = self.email_sheet.read(cx).reply_card()?;
                 let card = card.read(cx);
-                let account = self.inline_reply_account?;
+                let account = self.drafts.reply.as_ref()?.account_id;
                 Some((card.encryption(), account, card.recipient_addresses(cx)))
             }
             Desk::FollowUp => None,

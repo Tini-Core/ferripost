@@ -16,6 +16,7 @@
 //! The pane and overlay rendering helpers live in
 //! [`crate::app::shell_panes`] to keep this file scannable.
 
+use crate::keyboard::Overlay;
 use crate::type_scale::TypeScale as _;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -31,7 +32,7 @@ use crate::app::menus::{OpenAddAccount, OpenReportProblem};
 use crate::app::services::LiveAppServices;
 use crate::app::startup::StartupBackgroundScheduler;
 use crate::calendar_ui::{
-    CalendarSheet, CalendarSidebar, CalendarState as CalendarViewState, CalendarSummary, RailAgenda,
+    CalendarSheet, CalendarSidebar, CalendarState as CalendarViewState, RailAgenda,
 };
 use crate::chrome::{CommandBar, DragEnd, PaneDrag, PaneId, Sidebar, ToastQueue, TopBar};
 use crate::composer::{AccountSummary, ComposeSheet, Composer as _, ComposerEnv};
@@ -113,9 +114,7 @@ pub(crate) struct AppState {
     pub sidebar_open: bool,
     pub language: Language,
     pub view: ShellView,
-    pub palette_open: bool,
-    pub help_open: bool,
-    pub override_menu_open: bool,
+    pub overlay: Option<Overlay>,
     pub list_open: bool,
     pub list_width: f32,
     /// Ferris rail's open state PER VIEW (`ui.railByView`; a missing entry
@@ -130,10 +129,6 @@ pub(crate) struct AppState {
 }
 
 impl AppState {
-    fn overlay_open(&self) -> bool {
-        self.palette_open || self.help_open || self.override_menu_open
-    }
-
     /// Whether Ferris rail is open in the CURRENT view (`railOpen`).
     pub fn rail_open(&self) -> bool {
         self.rail_by_view
@@ -236,75 +231,24 @@ pub struct Shell {
     pub(crate) show_onboarding: bool,
     scheduler: Arc<StartupBackgroundScheduler>,
     pub(crate) accounts: Vec<AccountRecord>,
-    pub(crate) calendars: Vec<CalendarSummary>,
-    pub(crate) calendar_state: CalendarViewState,
-    pub(crate) calendar_task: Option<gpui::Task<()>>,
+    pub(crate) mailbox: crate::app::mailbox::Mailbox,
+    pub(crate) reading: crate::app::open_thread::Reading,
+    pub(crate) calendar: crate::app::calendar::CalendarDesk,
+    pub(crate) assistant: crate::app::ai_health::Assistant,
+    pub(crate) dictation: crate::app::dictation::Dictation,
+    pub(crate) rail: crate::app::rail_wire::Rail,
     pub(crate) toasts: ToastQueue,
     pub(crate) drag: Option<(PaneId, PaneDrag)>,
     /// Keyboard focus for pane resizing and collapse.
     pub(crate) list_handle_focus: FocusHandle,
     pub(crate) rail_handle_focus: FocusHandle,
-    /// The rail/agenda live-refresh subscription (rail_wire).
-    pub(crate) rail_task: Option<gpui::Task<()>>,
     /// The toast expiry/countdown ticker (rail_wire).
     pub(crate) toast_task: Option<gpui::Task<()>>,
-    /// Waits for answers to invitations that are due.
-    pub(crate) held_answers_task: Option<gpui::Task<()>>,
-    /// The running AI-health probe, if any (rail_wire).
-    pub(crate) ai_probe_task: Option<gpui::Task<()>>,
-    /// The last probed AI health shown in the top bar.
-    pub(crate) ai_health: Option<crate::chrome::AiHealth>,
-    /// Toast id sequence for shell-pushed toasts (1 and 2 are taken by the
-    /// read-failed and dictation toasts).
-    pub(crate) toast_seq: u64,
     /// Mails sent in this session, the latest first.
     pub(crate) outgoing: Vec<crate::app::sending::OutgoingMail>,
-    /// The thread whose stored reply opens again with it.
-    pub(crate) reopen_reply: Option<String>,
-    /// The new mail that made room for another one, by its key.
-    pub(crate) draft_aside: Option<String>,
-    /// When the last draft was discarded.
-    pub(crate) discarded_at_ms: i64,
-    /// The user was told that a draft can't be stored.
-    pub(crate) draft_unsaved: bool,
-    /// Whether the open reply has a stored draft.
-    pub(crate) inline_reply_stored: bool,
-    /// The link of a mail that waits for "Open anyway".
-    pub(crate) suspicious_link: Option<String>,
-    /// The draft thread keys in display order (rail row index → thread).
-    pub(crate) rail_draft_keys: Vec<String>,
-    /// The waiting follow-up message ids in display order (rail row index → id).
-    pub(crate) rail_waiting_ids: Vec<String>,
-    /// The compose editor currently observed for live rail drafts.
-    pub(crate) observed_editor: Option<Entity<crate::composer::RichEditorView>>,
-    /// The active folder selected in the sidebar folder tree (`None` = unified/inbox).
-    pub(crate) active_folder_id: Option<i64>,
-    /// Subscription to the current `EmailSheet` entity.
-    pub(crate) email_sheet_subscription: Option<gpui::Subscription>,
-    /// Active inline reply card metadata (`EmailSheet` reply slot).
-    /// What the reader shows, so a background refresh leaves it alone.
-    pub(crate) shown_thread: Option<crate::app::open_thread::ShownThread>,
-    /// The thread that the user chose, so it counts as read once it is open.
-    pub(crate) read_on_open: Option<String>,
-    /// The open thread that the user marked as unread again.
-    pub(crate) keep_unread: Option<String>,
-    /// What was already requested from the server for the open thread.
-    pub(crate) fetched_for: Option<(String, std::collections::HashSet<i64>)>,
-    pub(crate) inline_images: Arc<crate::app::open_thread::InlineImageCache>,
-    /// An archived or deleted thread that can still come back.
-    pub(crate) pending_removal: Option<crate::app::mail_actions::PendingRemoval>,
-    /// Messages the decision model was already asked about.
-    pub(crate) threat_checks: std::collections::HashSet<i64>,
+    pub(crate) drafts: crate::app::drafts::Drafts,
     pub(crate) dropped_changes: crate::app::dropped_changes::DroppedChanges,
-    /// Watches which calendar the open event editor has chosen.
-    pub(crate) edited_calendar: Option<gpui::Subscription>,
-    pub(crate) inline_reply_thread: Option<String>,
-    pub(crate) inline_reply_account: Option<i64>,
-    pub(crate) inline_reply_subscription: Option<Vec<gpui::Subscription>>,
     pub(crate) encryption_planning: crate::app::recipients::EncryptionPlanning,
-    /// Saves what is being written shortly after the last change.
-    pub(crate) draft_save: Option<gpui::Task<()>>,
-    pub(crate) ferris_writing: Option<crate::app::ferris_writes::FerrisWriting>,
     focused_once: bool,
     inbox_signalled: bool,
     // Chrome.
@@ -312,23 +256,9 @@ pub struct Shell {
     pub(crate) sidebar: Entity<Sidebar>,
     pub(crate) command_bar: Entity<CommandBar>,
     // Left pane.
-    pub(crate) mailbox_task: Option<gpui::Task<()>>,
     pub(crate) sidebar_task: Option<gpui::Task<()>>,
-    pub(crate) task_scan_task: Option<gpui::Task<()>>,
-    pub(crate) thread_task: Option<gpui::Task<()>>,
-    /// The active search task; replacing it cancels stale result delivery.
-    /// Read by the wiring tests; the drop-on-replace is the cancel mechanism.
-    pub(crate) search_task: Option<gpui::Task<()>>,
-    /// Counts how far the index is.
-    pub(crate) index_status_task: Option<gpui::Task<()>>,
-    pub(crate) dictation_task: Option<gpui::Task<()>>,
-    pub(crate) dictation_stop: Option<tokio::sync::oneshot::Sender<()>>,
-    /// Shows the running dictation.
-    pub(crate) dictation_strip: Option<Entity<crate::composer::DictationStrip>>,
     pub(crate) oauth_task: Option<gpui::Task<()>>,
-    pub(crate) ferris_task: Option<gpui::Task<()>>,
     pub(crate) event_task: Option<gpui::Task<()>>,
-    pub(crate) mailbox_limit: usize,
     pub(crate) inbox_list: Entity<InboxList>,
     pub(crate) waiting_list: Entity<WaitingList>,
     pub(crate) tasks_list: Entity<TasksList>,
@@ -425,9 +355,7 @@ impl Shell {
             sidebar_open,
             language,
             view: ShellView::Inbox,
-            palette_open: false,
-            help_open: false,
-            override_menu_open: false,
+            overlay: None,
             list_open: frame.show_list.unwrap_or(true),
             list_width: frame.list_width.unwrap_or(LIST),
             rail_by_view: frame.rail_by_view,
@@ -445,67 +373,32 @@ impl Shell {
             show_onboarding,
             scheduler,
             accounts,
-            calendars: calendars.clone(),
-            calendar_task: None,
-            calendar_state: calendar_state.clone(),
-            toasts: ToastQueue {
-                current: None,
-                queue: Vec::new(),
-            },
+            mailbox: Default::default(),
+            reading: Default::default(),
+            calendar: crate::app::calendar::CalendarDesk::new(
+                calendars.clone(),
+                calendar_state.clone(),
+            ),
+            assistant: Default::default(),
+            dictation: Default::default(),
+            rail: Default::default(),
+            toasts: ToastQueue::default(),
             drag: None,
             list_handle_focus: cx.focus_handle(),
             rail_handle_focus: cx.focus_handle(),
-            rail_task: None,
             toast_task: None,
-            held_answers_task: None,
-            ai_probe_task: None,
-            ai_health: None,
-            toast_seq: 100,
             outgoing: Vec::new(),
-            reopen_reply: None,
-            draft_aside: None,
-            discarded_at_ms: 0,
-            draft_unsaved: false,
-            inline_reply_stored: false,
-            suspicious_link: None,
-            rail_draft_keys: Vec::new(),
-            rail_waiting_ids: Vec::new(),
-            observed_editor: None,
-            active_folder_id: None,
-            email_sheet_subscription: None,
-            shown_thread: None,
-            read_on_open: None,
-            keep_unread: None,
-            fetched_for: None,
-            inline_images: Arc::default(),
-            pending_removal: None,
-            threat_checks: std::collections::HashSet::new(),
+            drafts: Default::default(),
             dropped_changes,
-            edited_calendar: None,
-            inline_reply_thread: None,
-            inline_reply_account: None,
-            inline_reply_subscription: None,
             encryption_planning: Default::default(),
-            ferris_writing: None,
-            draft_save: None,
             focused_once: false,
             inbox_signalled: false,
             top_bar: cx.new(|_| TopBar::new(theme, mode, language)),
             sidebar: cx.new(|cx| Sidebar::new(theme, mode, language).with_focus(cx)),
             command_bar: cx.new(|cx| CommandBar::new(theme, mode, language).with_focus(cx)),
-            mailbox_task: None,
             sidebar_task: None,
-            task_scan_task: None,
-            thread_task: None,
-            search_task: None,
-            index_status_task: None,
-            dictation_task: None,
-            dictation_stop: None,
-            dictation_strip: None,
             oauth_task: None,
-            ferris_task: None,
             event_task: None,
-            mailbox_limit: crate::app::mailbox::MAILBOX_PAGE,
             inbox_list: cx.new(|cx| InboxList::new(theme, mode, language).with_focus(cx)),
             waiting_list: cx.new(|cx| WaitingList::new(theme, mode, language).with_focus(cx)),
             tasks_list: cx.new(|cx| TasksList::new(theme, mode, language).with_focus(cx)),
@@ -522,7 +415,7 @@ impl Shell {
                     let shell = shell_handle.clone();
                     move |day, _, cx| {
                         let _ = shell.update(cx, |s, cx| {
-                            s.calendar_state.set_anchor(day);
+                            s.calendar.view.set_anchor(day);
                             s.sync_calendar_state(cx);
                         });
                     }
@@ -531,8 +424,9 @@ impl Shell {
                     let shell = shell_handle.clone();
                     move |id, _, cx| {
                         let _ = shell.update(cx, |s, cx| {
-                            s.calendar_state
-                                .set_visible(id, !s.calendar_state.is_visible(id));
+                            s.calendar
+                                .view
+                                .set_visible(id, !s.calendar.view.is_visible(id));
                             s.sync_calendar_state(cx);
                         });
                     }
@@ -558,7 +452,7 @@ impl Shell {
                     let shell = shell_handle.clone();
                     move |mode, _, cx| {
                         let _ = shell.update(cx, |s, cx| {
-                            s.calendar_state.set_mode(mode);
+                            s.calendar.view.set_mode(mode);
                             s.sync_calendar_state(cx);
                         });
                     }
@@ -567,7 +461,7 @@ impl Shell {
                     let shell = shell_handle.clone();
                     move |dir, _, cx| {
                         let _ = shell.update(cx, |s, cx| {
-                            s.calendar_state.shift(dir);
+                            s.calendar.view.shift(dir);
                             s.sync_calendar_state(cx);
                         });
                     }
@@ -576,7 +470,7 @@ impl Shell {
                     let shell = shell_handle.clone();
                     move |_, cx| {
                         let _ = shell.update(cx, |s, cx| {
-                            s.calendar_state.go_today(chrono::Local::now().date_naive());
+                            s.calendar.view.go_today(chrono::Local::now().date_naive());
                             s.sync_calendar_state(cx);
                         });
                     }
@@ -668,10 +562,20 @@ impl Shell {
         self.state.read(cx).view
     }
 
+    /// Shows one overlay in place of the last one, or none.
+    pub(crate) fn show_overlay(&mut self, overlay: Option<Overlay>, cx: &mut Context<Self>) {
+        let last = self.state.read(cx).overlay;
+        if last == Some(Overlay::Palette) && overlay != last {
+            // Nobody would see the text of a dictation there.
+            self.cancel_dictation(cx);
+        }
+        self.change(cx, |state| state.overlay = overlay);
+    }
+
     /// Whether a dialog, the palette or the like lies over the whole window.
     pub fn overlay_active(&self, cx: &App) -> bool {
         let state = self.state.read(cx);
-        state.overlay_open()
+        state.overlay.is_some()
             || self.add_account.read(cx).is_open()
             || self.report_problem.read(cx).is_open()
     }
@@ -697,7 +601,7 @@ impl Shell {
         cx.defer(move |cx| {
             let _ = shell.update(cx, |shell, cx| {
                 shell.load_calendar(cx);
-                let state = shell.calendar_state.clone();
+                let state = shell.calendar.view.clone();
                 shell.calendar_sheet.update(cx, |sheet, cx| {
                     sheet.env.now = chrono::Local::now();
                     sheet.set_state(state.clone(), cx)
@@ -747,7 +651,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// The full Esc cascade: palette → help → override menu →
+    /// The full Esc cascade: palette, help or override menu →
     /// modal dialogs (confirm → add-account → report) → update notices →
     /// onboarding → ferris query → calendar sub-states → compose → settings →
     /// waiting. An open dialog always takes precedence over the view behind.
@@ -761,7 +665,7 @@ impl Shell {
             let text_empty = editor.read(cx).document().to_plain_text().trim().is_empty();
             ComposerState {
                 mode_active: true,
-                thread_open: self.inline_reply_thread.is_some(),
+                thread_open: self.drafts.reply.is_some(),
                 text_empty,
             }
         } else {
@@ -769,7 +673,7 @@ impl Shell {
         };
         let target = {
             let state = self.state.read(cx);
-            let calendar = &self.calendar_state;
+            let calendar = &self.calendar.view;
             let view = match state.view {
                 ShellView::Inbox => Some(KeyView::Inbox),
                 ShellView::Waiting => Some(KeyView::Waiting),
@@ -780,9 +684,7 @@ impl Shell {
                 ShellView::Settings => Some(KeyView::Settings),
             };
             let escape = EscapeState {
-                palette_open: state.palette_open,
-                help_open: state.help_open,
-                override_menu_open: state.override_menu_open,
+                overlay: state.overlay,
                 onboarding_open: self.shows_onboarding(),
                 update_notices_open: self.update_banner.read(cx).notices().current().is_some(),
                 report_problem_open: self.report_problem.read(cx).is_open(),
@@ -802,32 +704,13 @@ impl Shell {
             resolve_escape(&escape)
         };
         match target {
-            EscapeTarget::ClosePalette => {
+            EscapeTarget::CloseOverlay => {
                 self.focused_once = false;
-                self.palette.update(cx, |palette, cx| {
-                    palette.closed = true;
-                    cx.notify();
-                });
-                self.cancel_dictation(cx);
-                self.change(cx, |state| state.palette_open = false);
-            }
-            EscapeTarget::CloseHelp => {
-                self.help.update(cx, |help, cx| {
-                    help.closed = true;
-                    cx.notify();
-                });
-                self.change(cx, |state| state.help_open = false);
-            }
-            EscapeTarget::CloseOverrideMenu => {
-                self.override_menu.update(cx, |menu, cx| {
-                    menu.closed = true;
-                    cx.notify();
-                });
-                self.change(cx, |state| state.override_menu_open = false);
+                self.show_overlay(None, cx);
             }
             EscapeTarget::CloseConfirmDialog => {
                 // The calendar delete confirmation is the confirm dialog.
-                self.calendar_state.delete_target = None;
+                self.calendar.view.delete_target = None;
                 self.sync_calendar_state(cx);
             }
             EscapeTarget::CloseAddAccount => {
@@ -850,11 +733,11 @@ impl Shell {
                     .update(cx, |view, cx| view.set_query("", cx));
             }
             EscapeTarget::CalendarDeleteTarget => {
-                self.calendar_state.delete_target = None;
+                self.calendar.view.delete_target = None;
                 self.sync_calendar_state(cx);
             }
             EscapeTarget::CalendarQuickCreate => {
-                self.calendar_state.quick_create = None;
+                self.calendar.view.quick_create = None;
                 self.sync_calendar_state(cx);
             }
             EscapeTarget::CalendarEditor => {
@@ -864,11 +747,11 @@ impl Shell {
                 {
                     return;
                 }
-                self.calendar_state.close_editor();
+                self.calendar.view.close_editor();
                 self.sync_calendar_state(cx);
             }
             EscapeTarget::CalendarSelection => {
-                self.calendar_state.selected_key = None;
+                self.calendar.view.selected_key = None;
                 self.sync_calendar_state(cx);
             }
             EscapeTarget::ComposeEscape => {
@@ -1184,10 +1067,10 @@ impl gpui::Render for Shell {
                 let commands = this.palette_commands(cx);
                 this.palette
                     .update(cx, |palette, cx| palette.open(commands, window, cx));
-                this.change(cx, |state| state.palette_open = true);
+                this.show_overlay(Some(Overlay::Palette), cx);
             }))
             .on_action(cx.listener(|this, _: &OpenHelp, window, cx| {
-                this.open_help(cx);
+                this.show_overlay(Some(Overlay::Help), cx);
                 if let Some(focus) = this.help.read(cx).focus_handle() {
                     window.focus(&focus);
                 }
@@ -1207,14 +1090,13 @@ impl gpui::Render for Shell {
                     menu.subject = subject;
                     menu.selected = 0;
                     menu.applied = None;
-                    menu.closed = false;
                     cx.notify();
                     menu.focus_handle()
                 });
                 if let Some(focus) = focus {
                     window.focus(&focus);
                 }
-                this.change(cx, |state| state.override_menu_open = true);
+                this.show_overlay(Some(Overlay::OverrideMenu), cx);
             }))
             .on_action(cx.listener(|this, _: &OpenAddAccount, window, cx| {
                 let focus = this.add_account.update(cx, |dialog, cx| {

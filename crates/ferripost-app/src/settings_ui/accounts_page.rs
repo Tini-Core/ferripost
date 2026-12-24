@@ -12,7 +12,7 @@ use crate::one_line::one_line;
 use crate::text_edit::TextField;
 use crate::theme::Palette;
 
-use super::events::SettingsAction;
+use super::events::{AccountAction, SettingsAction};
 use super::rows::{NoteTone, avatar, color_dot, link_text, note_line, page_head, setting_row};
 use super::signature_editor::render_signature_editor;
 use super::writing_style::render_writing_style_rows;
@@ -195,9 +195,9 @@ fn account_section(
                             .debug_selector(move || format!("account-retry-{id}"))
                             .cursor_pointer()
                             .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(SettingsAction::SyncAccount {
+                                cx.emit(SettingsAction::Account(AccountAction::Sync {
                                     account_id: id as i64,
-                                });
+                                }));
                             })),
                     )
                 }),
@@ -238,10 +238,10 @@ fn account_section(
                     if let Some(a) = view.state.accounts.iter_mut().find(|a| a.id == id) {
                         a.color = color;
                     }
-                    cx.emit(SettingsAction::SetAccountColor {
+                    cx.emit(SettingsAction::Account(AccountAction::SetColor {
                         account_id: id as i64,
                         color,
-                    });
+                    }));
                     cx.notify();
                 }))
                 .child(color_dot(color, selected, p)),
@@ -335,10 +335,10 @@ fn account_section(
                 if let Some(a) = v.state.accounts.iter_mut().find(|a| a.id == id) {
                     a.sync_days = ranges[i];
                 }
-                cx.emit(SettingsAction::SetAccountSyncDays {
+                cx.emit(SettingsAction::Account(AccountAction::SetSyncDays {
                     account_id: id as i64,
                     sync_days: ranges[i],
-                });
+                }));
             },
         );
         rows = rows.child(
@@ -442,12 +442,12 @@ fn account_section(
                             if is_oauth {
                                 if oauth_busy {
                                     v.reauth_oauth_account = None;
-                                    cx.emit(SettingsAction::CancelReauthOAuth);
+                                    cx.emit(SettingsAction::Account(AccountAction::CancelReauth));
                                 } else {
                                     v.reauth_oauth_account = Some(id);
-                                    cx.emit(SettingsAction::ReauthOAuth {
+                                    cx.emit(SettingsAction::Account(AccountAction::Reauth {
                                         account_id: id as i64,
-                                    });
+                                    }));
                                 }
                             } else if v.reauth_pw_account == Some(id) {
                                 v.reauth_pw_account = None;

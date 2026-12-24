@@ -183,9 +183,19 @@ fn materialize(toast: &Toast, now: i64) -> Toast {
 pub struct ToastQueue {
     pub current: Option<Toast>,
     pub queue: Vec<Toast>,
+    given_ids: u64,
 }
 
+/// Lower ids belong to toasts that replace themselves.
+const FIRST_FREE_ID: u64 = 101;
+
 impl ToastQueue {
+    /// An id for a new toast.
+    pub fn next_id(&mut self) -> u64 {
+        self.given_ids += 1;
+        FIRST_FREE_ID + self.given_ids - 1
+    }
+
     /// New toast: displaces equal or lower rank, otherwise queues at the back
     /// (`pushToast`).
     pub fn push(&mut self, toast: Toast, now: i64) {

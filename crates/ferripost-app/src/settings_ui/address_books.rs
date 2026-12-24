@@ -5,7 +5,7 @@ use ferripost_core::i18n::{self, StringKey, t};
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
 
 use super::SettingsView;
-use super::events::{CalAccountCardView, SettingsAction};
+use super::events::{CalAccountCardView, CalendarAction, SettingsAction};
 use super::rows::{small_switch, stack};
 use crate::theme::Palette;
 
@@ -64,10 +64,12 @@ pub fn render_address_books_panel(
                                     }
                                 }
                             }
-                            cx.emit(SettingsAction::SetAddressBookEnabled {
-                                addressbook_id: bid,
-                                enabled: !enabled,
-                            });
+                            cx.emit(SettingsAction::Calendar(
+                                CalendarAction::SetAddressBookEnabled {
+                                    addressbook_id: bid,
+                                    enabled: !enabled,
+                                },
+                            ));
                             cx.notify();
                         })),
                 )
@@ -94,10 +96,10 @@ pub fn render_address_books_panel(
                             {
                                 account.carddav_enabled = !on;
                             }
-                            cx.emit(SettingsAction::SetCardDavSync {
+                            cx.emit(SettingsAction::Calendar(CalendarAction::SetContactsSync {
                                 account_id: id,
                                 enabled: !on,
-                            });
+                            }));
                             cx.notify();
                         })),
                 )

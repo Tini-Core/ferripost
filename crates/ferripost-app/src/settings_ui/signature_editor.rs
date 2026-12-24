@@ -10,7 +10,7 @@ use ferripost_core::{
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
 
 use super::SettingsView;
-use super::events::SettingsAction;
+use super::events::{AccountAction, SettingsAction};
 use crate::text_edit::TextField;
 use crate::theme::Palette;
 
@@ -240,9 +240,9 @@ pub fn render_signature_editor(
                         .fs_sm()
                         .text_color(rgb(p.accent))
                         .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(SettingsAction::PickSignatureImage {
+                            cx.emit(SettingsAction::Account(AccountAction::PickSignatureImage {
                                 account_id: account_id as i64,
-                            });
+                            }));
                         }))
                         .child(if has_img {
                             t(lang, StringKey::SetReplace)

@@ -18,6 +18,19 @@ use crate::shell::Shell;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 
+/// What the AI is doing.
+#[derive(Default)]
+pub(crate) struct Assistant {
+    /// The last known state, shown in the top bar.
+    health: Option<AiHealth>,
+    probe: Option<gpui::Task<()>>,
+    pub(super) answer: Option<gpui::Task<()>>,
+    pub(super) writing: Option<super::ferris_writes::FerrisWriting>,
+    pub(super) task_scan: Option<gpui::Task<()>>,
+    /// Counts how far the search index is.
+    pub(super) index_status: Option<gpui::Task<()>>,
+}
+
 impl Shell {
     /// Pushes fresh `local_only` + health into the top bar and re-probes the
     /// actively assigned AI profiles. Called at startup and on `SettingsChanged`.
@@ -30,7 +43,7 @@ impl Shell {
             .flatten()
             .map(|raw| raw != "0")
             .unwrap_or(true);
-        let health = self.ai_health.clone();
+        let health = self.assistant.health.clone();
         self.top_bar.update(cx, |bar, cx| {
             bar.ai.local_only = local_only;
             bar.ai.health = health;
@@ -40,7 +53,7 @@ impl Shell {
     }
 
     fn show_ai_health(&mut self, health: AiHealth, cx: &mut Context<Self>) {
-        self.ai_health = Some(health.clone());
+        self.assistant.health = Some(health.clone());
         self.settings.update(cx, |view, cx| {
             view.state.ferris_testing = false;
             view.state.ferris_health = Some(health.clone());
@@ -64,7 +77,7 @@ impl Shell {
         let registry = self.settings.read(cx).registry.clone();
         let vault = self.services.vault().clone();
         let db = self.services.db().clone();
-        self.ai_probe_task = Some(cx.spawn(async move |shell, cx| {
+        self.assistant.probe = Some(cx.spawn(async move |shell, cx| {
             let (ai_enabled, assigned_ids, missing_models) = db
                 .read(|conn| {
                     let get = |k: &str| repos::get_setting(conn, k).ok().flatten();

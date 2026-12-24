@@ -5,6 +5,7 @@ use gpui::Context;
 use ferripost_core::i18n::{StringKey, due_label, fmt, t};
 
 use crate::composer::DictationEvent;
+use crate::keyboard::Overlay;
 use crate::keyboard::account_hotkey_for_index;
 use crate::lists::Mbox;
 use crate::overlays::{PaletteAction, PaletteCommand};
@@ -39,8 +40,7 @@ impl Shell {
                 | PaletteAction::Ask(_)
                 | PaletteAction::Command(_) => {}
             }
-            shell.cancel_dictation(cx);
-            shell.change(cx, |s| s.palette_open = false);
+            shell.show_overlay(None, cx);
             match event {
                 PaletteAction::OpenThread(key) => shell.jump_to_thread(key, cx),
                 PaletteAction::Ask(question) => {
@@ -262,7 +262,7 @@ impl Shell {
             "add-account" => {
                 self.add_account.update(cx, |dialog, cx| dialog.open(cx));
             }
-            "shortcuts" => self.open_help(cx),
+            "shortcuts" => self.show_overlay(Some(Overlay::Help), cx),
             "language" => {
                 self.toggle_language(cx);
                 self.toast_key(StringKey::ToastLangSwitched, cx);
@@ -293,7 +293,7 @@ impl Shell {
 
     /// Shows one of the three mailboxes, out of any folder.
     pub(crate) fn show_mailbox(&mut self, mbox: Mbox, cx: &mut Context<Self>) {
-        self.active_folder_id = None;
+        self.mailbox.folder_id = None;
         self.inbox_list.update(cx, |list, cx| {
             list.mbox = mbox;
             list.show_folders = false;
@@ -307,14 +307,6 @@ impl Shell {
         });
         self.set_view(ShellView::Inbox, cx);
         self.load_mailbox(cx);
-    }
-
-    pub(crate) fn open_help(&mut self, cx: &mut Context<Self>) {
-        self.help.update(cx, |help, cx| {
-            help.closed = false;
-            cx.notify();
-        });
-        self.change(cx, |state| state.help_open = true);
     }
 }
 
@@ -378,9 +370,27 @@ mod tests {
         assert_eq!(run("tech").3, SettingsPageId::Help);
 
         run("shortcuts");
-        assert!(shell.read_with(cx, |shell, cx| shell.state.read(cx).help_open));
+        let overlay = shell.read_with(cx, |shell, cx| shell.state.read(cx).overlay);
+        assert_eq!(overlay, Some(Overlay::Help));
         shell.update(cx, |shell, cx| shell.run_palette_command("onboarding", cx));
         assert!(shell.read_with(cx, |shell, _| shell.shows_onboarding()));
+    }
+
+    #[gpui::test]
+    fn one_overlay_takes_the_place_of_another(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (services, _lock, _db) = test_services(&dir).expect("services");
+        seed_mail(services.db()).expect("seed");
+        let (shell, cx) = test_shell(cx, services);
+        cx.run_until_parked();
+        for overlay in [Overlay::Palette, Overlay::Help] {
+            shell.update(cx, |shell, cx| shell.show_overlay(Some(overlay), cx));
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("help-card").is_some());
+        assert!(cx.debug_bounds("palette-card").is_none());
+        cx.dispatch_action(crate::keyboard::EscapeCascade);
+        assert!(!shell.read_with(cx, |shell, cx| shell.overlay_active(cx)));
     }
 
     #[gpui::test]

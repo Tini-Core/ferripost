@@ -5,7 +5,7 @@
 
 use super::SettingsView;
 use super::address_books::render_address_books_panel;
-use super::events::{CalAccountCardView, SettingsAction};
+use super::events::{CalAccountCardView, CalendarAction, SettingsAction};
 use super::rows::{ROW_PY, link_text, small_switch, stack};
 use crate::corners::Corners as _;
 use crate::text_edit::TextField;
@@ -331,10 +331,10 @@ impl SettingsView {
                                     }
                                 }
                             }
-                            cx.emit(SettingsAction::SetCalendarVisible {
+                            cx.emit(SettingsAction::Calendar(CalendarAction::SetVisible {
                                 calendar_id: cid,
                                 visible: !visible,
-                            });
+                            }));
                             cx.notify();
                         })),
                 )
@@ -501,7 +501,9 @@ impl SettingsView {
             .child(
                 button("cal-refresh", StringKey::CalRefresh, p.accent, true).on_click(cx.listener(
                     move |_, _, _, cx| {
-                        cx.emit(SettingsAction::RefreshCalAccount { account_id: id });
+                        cx.emit(SettingsAction::Calendar(CalendarAction::Refresh {
+                            account_id: id,
+                        }));
                     },
                 )),
             )
@@ -512,7 +514,9 @@ impl SettingsView {
                             account.busy = true;
                             account.problem = None;
                         }
-                        cx.emit(SettingsAction::TestCalAccount { account_id: id });
+                        cx.emit(SettingsAction::Calendar(CalendarAction::Test {
+                            account_id: id,
+                        }));
                         cx.notify();
                     }))
                 }),
@@ -524,7 +528,9 @@ impl SettingsView {
                     v.run_after(ARMED, "cal-remove", cx, |v, _| v.cal_remove_armed = None);
                 } else {
                     v.cal_remove_armed = None;
-                    cx.emit(SettingsAction::RemoveCalAccount { account_id: id });
+                    cx.emit(SettingsAction::Calendar(CalendarAction::Remove {
+                        account_id: id,
+                    }));
                 }
                 cx.notify();
             })))
@@ -535,10 +541,10 @@ impl SettingsView {
             return;
         }
         self.cal_pw_editing = None;
-        cx.emit(SettingsAction::UpdateCalPassword {
+        cx.emit(SettingsAction::Calendar(CalendarAction::UpdatePassword {
             account_id: id,
             password: std::mem::take(&mut self.cal_pw_draft),
-        });
+        }));
         cx.notify();
     }
 }

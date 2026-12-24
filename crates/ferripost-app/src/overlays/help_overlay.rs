@@ -8,7 +8,7 @@ use gpui::{
 use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, t};
 
-use crate::keyboard::{EscapeCascade, SHORTCUTS, ShortcutGroup, format_chord, visible_chords};
+use crate::keyboard::{SHORTCUTS, ShortcutGroup, format_chord, visible_chords};
 use crate::overlays::card::{card, group_label, scrim};
 use crate::theme::{Mode, Palette, Theme};
 use crate::ui_kit::Look;
@@ -58,8 +58,6 @@ pub struct HelpOverlay {
     pub mode: Mode,
     pub lang: Language,
     pub single_keys: bool,
-    /// Set when EscapeCascade reached the overlay.
-    pub closed: bool,
     focus: Option<FocusHandle>,
 }
 
@@ -70,7 +68,6 @@ impl HelpOverlay {
             mode,
             lang,
             single_keys: true,
-            closed: false,
             focus: None,
         }
     }
@@ -159,7 +156,7 @@ impl HelpOverlay {
 }
 
 impl Render for HelpOverlay {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::new(self.theme, self.palette());
         let p = look.palette;
         let window_height = window.viewport_size().height;
@@ -178,11 +175,6 @@ impl Render for HelpOverlay {
         }
         scrim("help-overlay", 56.)
             .when_some(self.focus.clone(), |el, focus| el.track_focus(&focus))
-            .on_action(cx.listener(|this, _: &EscapeCascade, _, cx| {
-                this.closed = true;
-                cx.notify();
-                cx.propagate();
-            }))
             .child(
                 card("help-card", 660., look)
                     .max_h(window_height - px(96.))
@@ -298,7 +290,8 @@ mod tests {
 
     #[gpui::test]
     fn scrim_click_closes_the_overlay(cx: &mut TestAppContext) {
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let escapes = cx.update(super::super::card::count_escapes);
+        let (_view, cx) = cx.add_window_view(|window, cx| {
             let overlay =
                 HelpOverlay::new(Theme::Ferripost, Mode::Light, Language::En).with_focus(cx);
             window.focus(overlay.focus.as_ref().expect("focus handle"));
@@ -310,14 +303,15 @@ mod tests {
         let corner = scrim.origin + gpui::point(px(8.), px(8.));
         cx.simulate_click(corner, gpui::Modifiers::default());
         cx.run_until_parked();
-        assert!(view.read_with(cx, |overlay, _| overlay.closed));
+        assert_eq!(escapes.get(), 1);
     }
 
     #[gpui::test]
     fn help_overlay_renders_in_both_themes_and_key_modes(cx: &mut TestAppContext) {
         for theme in [Theme::Ferripost, Theme::Paper] {
             for single_keys in [true, false] {
-                let (view, cx) = cx.add_window_view(|window, cx| {
+                let escapes = cx.update(super::super::card::count_escapes);
+                let (_view, cx) = cx.add_window_view(|window, cx| {
                     let mut overlay =
                         HelpOverlay::new(theme, Mode::Light, Language::De).with_focus(cx);
                     overlay.single_keys = single_keys;
@@ -330,13 +324,8 @@ mod tests {
                     cx.debug_bounds("help-overlay").is_some(),
                     "help overlay must render {theme:?} single_keys={single_keys}"
                 );
-                cx.dispatch_action(EscapeCascade);
-                view.read_with(cx, |overlay, _| assert!(overlay.closed));
-                view.update(cx, |overlay, cx| {
-                    overlay.closed = false;
-                    cx.notify();
-                });
-                cx.run_until_parked();
+                cx.dispatch_action(crate::keyboard::EscapeCascade);
+                assert_eq!(escapes.get(), 1);
             }
         }
     }

@@ -418,14 +418,14 @@ fn a_draft_that_cannot_be_stored_is_not_replaced(cx: &mut TestAppContext) {
         assert_eq!(shell.compose_sheet.read(cx).subject(), "Kept, changed");
         shell.discard_draft("new", cx);
         assert_eq!(shell.compose_sheet.read(cx).subject(), "Kept, changed");
-        assert!(shell.draft_unsaved, "the user is told");
+        assert!(shell.drafts.unsaved, "the user is told");
     });
     desk.db
         .write(|tx| Ok(tx.execute_batch("DROP TRIGGER full; DROP TRIGGER full2;")?))
         .expect("space again");
     shell.update(cx, |shell, cx| {
         assert!(shell.save_compose_draft(cx));
-        assert!(!shell.draft_unsaved);
+        assert!(!shell.drafts.unsaved);
     });
     let stored = desk.db.read_err(|c| draft_store::load(c, "new"));
     let stored = stored.expect("read").expect("draft").draft;

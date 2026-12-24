@@ -6,6 +6,7 @@
 use ferripost_core::{AiPolicy, AppEvent};
 use gpui::Context;
 
+use crate::keyboard::Overlay;
 use crate::shell::Shell;
 
 const RELEASE_PAGE: &str = "https://github.com/Tini-Core/ferripost/releases/latest";
@@ -191,7 +192,8 @@ impl Shell {
         cx.observe(&self.state, move |shell, state, cx| {
             let state = state.read(cx);
             let before = searching;
-            searching = state.palette_open || state.view == crate::shell::ShellView::Ferris;
+            searching = state.overlay == Some(Overlay::Palette)
+                || state.view == crate::shell::ShellView::Ferris;
             if searching && !before {
                 shell.services.search_index.model().warm_up();
                 let engine = shell.services.search_engine().clone();
