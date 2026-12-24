@@ -40,11 +40,13 @@ pub struct DetectedServerOption {
     pub decision_models: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum DictationChoice {
+    /// The speech model on this device.
+    #[default]
+    Local,
     Apple,
     Whisper,
-    None,
 }
 
 actions!(ferripost, [OnboardingEnter]);
@@ -396,14 +398,10 @@ impl OnboardingWizard {
         cx.emit(OnboardingEvent::Notice(self.env.t(key).to_owned()));
     }
 
-    /// How the user wants to dictate. Apple's recognition runs on the Mac, so
-    /// it is the default where it exists.
+    /// How the user wants to dictate: with the speech model on this device
+    /// unless something else is chosen.
     pub fn dictation_choice(&self) -> DictationChoice {
-        self.dict_choice.unwrap_or(if self.apple_available {
-            DictationChoice::Apple
-        } else {
-            DictationChoice::None
-        })
+        self.dict_choice.unwrap_or_default()
     }
 
     /// Address, key and model of the Whisper server.

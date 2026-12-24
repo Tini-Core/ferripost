@@ -251,19 +251,19 @@ impl OnboardingWizard {
         let body = self.dict_open.then(|| {
             let modes = [
                 (
+                    DictationChoice::Local,
+                    "ob-dictation-local",
+                    StringKey::SetDictationLocal,
+                ),
+                (
                     DictationChoice::Apple,
                     "ob-dictation-apple",
-                    StringKey::ObAiAppleTitle,
+                    StringKey::SetDictationApple,
                 ),
                 (
                     DictationChoice::Whisper,
                     "ob-dictation-whisper",
                     StringKey::ObAiDictWhisper,
-                ),
-                (
-                    DictationChoice::None,
-                    "ob-dictation-none",
-                    StringKey::ObAiDictNone,
                 ),
             ];
             let chips = modes
@@ -284,6 +284,9 @@ impl OnboardingWizard {
                 .w_full()
                 .gap(px(8.))
                 .child(chips)
+                .when(self.dictation_choice() == DictationChoice::Local, |el| {
+                    el.child(self.note(self.env.t(StringKey::ObAiDictLocalNote)))
+                })
                 .when(self.dictation_choice() == DictationChoice::Whisper, |el| {
                     el.child(self.render_whisper(cx))
                 })

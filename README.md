@@ -30,6 +30,7 @@ Run `cargo run --locked -p ferripost-app` to open the regular app. Start with a 
 - **Mail** uses IMAP and SMTP. Search combines full-text matches, sender names and optional local embeddings. The embedding model, about 300 MB, is downloaded from Hugging Face once and runs on your Mac. The reader blocks remote images by default.
 - **Calendar** supports [CalDAV](docs/CALDAV.md), invitations and recurring events. [CardDAV contacts](docs/CARDDAV.md) provide recipient suggestions.
 - **Ferris** defaults to a local Ollama profile at `http://127.0.0.1:11434/v1`. Start Ollama with a model installed to try local assistance. Without a local server, Apple's on-device model sorts new mail where it is available. You can turn AI off or configure a provider in Settings. Cloud providers receive the content used for their requests.
+- **Dictation** (`⌘D`) is written down on your Mac by Parakeet Ultra, which knows 25 European languages. The first dictation downloads the model, about 670 MB, from Hugging Face. Apple's recognition or a provider can be chosen in Settings.
 - **Storage** uses SQLCipher for the local database and macOS Keychain for secrets. The app also supports OpenPGP, S/MIME and an optional app lock.
 
 Press `?` for shortcuts, `⌘K` for search and commands, or `⌘B` to toggle the sidebar. The interface is available in English and German.
@@ -54,6 +55,7 @@ Run `scripts/build-rust-mac.sh` to create `target/bundle/Ferripost.app`. Debug a
 - [Organization configuration](docs/ORG-CONFIG.md) and [example settings](build/org-config.example.json)
 - [On-device dictation](docs/DICTATION.md) and [decision models](docs/DECISIONS.md)
 - [Diagnostics and bug reports](docs/DIAGNOSTICS.md) and [UI writing guide](docs/GLOSSARY.md)
+- Models that Ferripost downloads: [multilingual-e5-base](https://huggingface.co/Xenova/multilingual-e5-base) and [Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) by Moondream, based on [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) by NVIDIA ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), in the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) export
 - [Changelog](CHANGELOG.md) and [MIT license](LICENSE)
 
 Use [GitHub Issues](https://github.com/Tini-Core/ferripost/issues) for reproducible bugs. Share synthetic examples only. Keep real messages, identifying details and credentials out of reports.

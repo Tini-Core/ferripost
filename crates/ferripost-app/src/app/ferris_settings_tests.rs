@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ferripost_ai::dictation::Writer;
 use ferripost_core::i18n::{StringKey, fmt};
 use ferripost_db::DbHandle;
 use gpui::{Entity, TestAppContext, VisualTestContext, point, px, size};
@@ -14,7 +15,9 @@ use super::background;
 use super::services::LiveAppServices;
 use super::wiring_tests::{seed_mail, test_services, test_shell};
 use crate::settings_ui::rows::SettingsPageId;
-use crate::settings_ui::{AiAction, Outcome, ProfileTest, SettingsAction, SettingsView};
+use crate::settings_ui::{
+    AiAction, ModelState, ModelTask, Outcome, ProfileTest, SettingsAction, SettingsView,
+};
 use crate::shell::{Shell, ShellView};
 
 const ANSWER: &str = r#"{"category":"work","priority":2}"#;
@@ -259,7 +262,7 @@ fn a_list_that_comes_later_still_brings_a_decision_model(cx: &mut TestAppContext
     let box_id = page.add_provider(cx);
     page.view.update(cx, |view, cx| {
         view.models.lists.clear();
-        view.choose_provider(crate::settings_ui::ModelTask::Decide, &box_id, cx);
+        view.choose_provider(ModelTask::Decide, &box_id, cx);
     });
     page.wait(cx, |view| {
         view.task_models.decision_model == "clef-flash:latest"
@@ -326,6 +329,41 @@ fn sorting_with_apple_stays_chosen(cx: &mut TestAppContext) {
         assert_eq!(view.task_models.triage_profile, "apple");
         assert!(!view.models.blocks.contains_key("triage"));
     });
+}
+
+#[gpui::test]
+fn dictation_is_local_unless_something_else_is_chosen(cx: &mut TestAppContext) {
+    let (page, cx) = page(cx);
+    let shown = |cx: &mut VisualTestContext, id| {
+        cx.run_until_parked();
+        cx.debug_bounds(id).is_some()
+    };
+    let writer = || ferripost_ai::dictation::writer(page.services.ai_registry()).expect("setting");
+    let choose = |cx: &mut VisualTestContext, id: &str| {
+        page.view.update(cx, |view, cx| {
+            view.choose_provider(ModelTask::Dictate, id, cx);
+        });
+        cx.run_until_parked();
+    };
+    page.view.read_with(cx, |view, _| {
+        assert_eq!(view.task_models.stt_profile, "local");
+        assert_eq!(view.speech_model, ModelState::Missing);
+    });
+    assert_eq!(writer(), Writer::Model);
+    assert!(shown(cx, "speech-model"));
+
+    choose(cx, "apple");
+    assert_eq!(writer(), Writer::Apple);
+    let name = &[("name", "Apple, on this Mac")];
+    page.says(cx, StringKey::ToastTaskProfile, name);
+    choose(cx, "local");
+    assert_eq!(writer(), Writer::Model);
+    // With "Local only" a dictation fetches nothing by itself.
+    page.shell
+        .update(cx, |shell, cx| shell.toggle_dictation(cx));
+    cx.run_until_parked();
+    let state = page.services.speech.state();
+    assert_eq!(state, ModelState::Missing);
 }
 
 #[gpui::test]

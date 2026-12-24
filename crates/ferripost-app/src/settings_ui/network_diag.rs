@@ -19,6 +19,7 @@ fn kind_label(kind: ConnectionKind) -> StringKey {
         ConnectionKind::Ai => StringKey::TechNetKindAi,
         ConnectionKind::Updates => StringKey::TechNetKindUpdates,
         ConnectionKind::Embeddings => StringKey::TechNetKindEmbeddings,
+        ConnectionKind::SpeechModel => StringKey::TechNetKindSpeech,
         ConnectionKind::PgpLookup => StringKey::TechNetKindKeys,
     }
 }

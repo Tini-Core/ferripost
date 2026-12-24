@@ -31,11 +31,13 @@
 
 mod ai;
 mod calendar;
+mod model_download;
 pub(crate) mod network;
 pub(crate) mod notify;
 pub(crate) mod outbox;
 pub(crate) mod pace;
 pub(crate) mod search_index;
+pub(crate) mod speech;
 pub(crate) mod updates;
 
 pub use network::{build_smtp_config, resolve_imap_config};

@@ -35,6 +35,7 @@
 
 ### Changed
 
+- Dictation is written down by a speech model on this Mac. It is downloaded once with the first dictation, about 670 MB, and Apple's recognition stands in until then. It hears by itself which of 25 European languages is spoken. Apple or a provider can be chosen instead; a provider that was chosen before stays.
 - Search stays fast in very large mailboxes. Whole words come first, then parts of words and similar meanings. Word results show at once, and a search stops when you type on. The first start after the update rebuilds the search index once, which can take minutes with very many mails.
 - Search by meaning finds the best mails more reliably in mailboxes with more than 1,000 mails. It needs about 400 bytes of memory for each mail.
 - Decision models such as `d3`, which only score given options, are no longer chosen for sorting, summaries or drafts. Where that has happened, Ferripost picks another installed model by itself.

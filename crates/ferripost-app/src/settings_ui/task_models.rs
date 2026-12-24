@@ -1,5 +1,6 @@
 //! Which provider and model does what, for experts.
 
+use ferripost_ai::dictation::LOCAL;
 use ferripost_ai::providers::catalog::{CatalogUse, is_openrouter_id, suggested_models};
 use ferripost_core::i18n::{StringKey, fmt, t};
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*, px, rgb};
@@ -54,7 +55,7 @@ pub fn task_model_row(
         ModelTask::Sort => ("modelSort", SetModelSort, SetModelSortDesc),
         ModelTask::Write => ("modelWrite", SetModelWrite, SetModelWriteDesc),
         ModelTask::Decide => ("modelDecision", SetModelDecision, SetModelDecisionDesc),
-        ModelTask::Dictate => ("modelDictation", SetDictation, SetDictationProviderDesc),
+        ModelTask::Dictate => ("modelDictation", SetDictation, SetDictationLocalDesc),
     };
     let below = if task == ModelTask::Decide {
         super::decision_model::card(view, p, cx)
@@ -92,6 +93,9 @@ fn task_card(
                 _ => StringKey::FmCloudDimmed,
             };
             Some(help(p, t(lang, note)).into_any_element())
+        }
+        None if profile == LOCAL => {
+            Some(help(p, t(lang, StringKey::TaskSpeechNote)).into_any_element())
         }
         None => None,
         Some(known) if known.builtin => Some(catalog(view, task, model, p, cx)),
@@ -153,6 +157,10 @@ fn provider(
     if task == ModelTask::Decide {
         ids.push(String::new());
         names.push(t(lang, StringKey::DecisionOff).into());
+    }
+    if task == ModelTask::Dictate {
+        ids.push(LOCAL.to_owned());
+        names.push(t(lang, StringKey::SetDictationLocal).into());
     }
     let apple = match task {
         ModelTask::Sort => Some(StringKey::FmProviderApple),

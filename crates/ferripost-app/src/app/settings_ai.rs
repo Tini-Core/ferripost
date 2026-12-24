@@ -2,6 +2,7 @@
 
 use std::time::Instant;
 
+use ferripost_ai::dictation::LOCAL;
 use ferripost_ai::model_test::{test_decision_model, test_model};
 use ferripost_ai::providers::local_detect::{detect_local_servers, pick_local_models};
 use ferripost_ai::providers::registry::{ProfileInput, ProfilePatch, ProfileRegistry};
@@ -194,6 +195,8 @@ impl Shell {
                 self.refresh_ai_status(cx);
             }
 
+            AiAction::DownloadSpeechModel => self.fetch_speech_model(cx),
+
             AiAction::DownloadSearchModel => {
                 let Some(runtime) = self.services.tokio() else {
                     return;
@@ -232,6 +235,8 @@ impl Shell {
             let known = profiles.iter().find(|profile| profile.id == profile_id);
             let name = match known {
                 Some(profile) => profile.name.as_str(),
+                None if profile_id == LOCAL => t(language, StringKey::SetDictationLocal),
+                None if task == "stt" => t(language, StringKey::SetDictationApple),
                 None => t(language, StringKey::FmProviderApple),
             };
             return i18n::fmt(language, StringKey::ToastTaskProfile, &[("name", name)]);

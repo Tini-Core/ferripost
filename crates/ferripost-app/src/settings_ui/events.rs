@@ -127,6 +127,8 @@ pub enum AiAction {
         model: String,
     },
     DownloadSearchModel,
+    /// The model that writes down dictations on this device.
+    DownloadSpeechModel,
 }
 
 /// Mail rules.
