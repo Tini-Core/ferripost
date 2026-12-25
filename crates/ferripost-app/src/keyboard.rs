@@ -424,6 +424,8 @@ pub enum Overlay {
     OverrideMenu,
     /// Asks for a day and a time.
     TimeMenu,
+    /// Asks before a newsletter is left.
+    Unsubscribe,
 }
 
 /// Everything [`resolve_escape`] needs to know about the current UI.

@@ -256,6 +256,9 @@ pub(crate) fn book_outcome(
             if let Some(copy) = &result.sent_copy {
                 file_sent_copy(tx, row.account_id, copy)?;
             }
+            if let Some(left) = &payload.unsubscribes {
+                ferripost_db::repos::mark_unsubscribed(tx, row.account_id, &left.sender, now)?;
+            }
             DeliveryState::Sent
         }
         SendOutcome::Unknown(_) => DeliveryState::Unknown,

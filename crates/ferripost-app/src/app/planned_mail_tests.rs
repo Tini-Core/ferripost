@@ -4,7 +4,7 @@ use ferripost_core::MailOutcome;
 use ferripost_db::{repos, repos::OutboxState};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
-use crate::app::drafts_tests::{Desk, desk, in_sheet, mail};
+use crate::app::drafts_tests::{Desk, desk, in_sheet, mail, payload};
 use crate::chrome::ToastKind;
 use crate::composer::{Composer as _, ReplyMode, RestoredDraft, SendBlocker};
 use crate::keyboard::Overlay;
@@ -257,7 +257,7 @@ fn a_planned_reply_leaves_its_thread_alone_until_it_is_out(cx: &mut TestAppConte
         plan_reply(&shell, cx);
         let id = desk.outbox()[0].0;
         shell.read_with(cx, |shell, cx| {
-            assert!(!shell.is_answered("thread-1"));
+            assert!(!shell.is_about_to_leave("thread-1"));
             let rows = &shell.inbox_list.read(cx).rows;
             assert!(rows.iter().any(|row| row.thread_key == "thread-1"));
             assert!(shell.email_sheet.read(cx).reply_card().is_none());
@@ -291,6 +291,13 @@ fn removing_an_account_makes_drafts_of_its_waiting_mails(cx: &mut TestAppContext
     let desk = desk();
     let (shell, cx) = desk.start(cx);
     plan(&desk, &shell, now() + DAY_MS, cx);
+    // Nobody wrote the mail that leaves a newsletter.
+    let mut leaves = payload("Unsubscribe");
+    leaves.unsubscribes = Some(ferripost_mail::outbox::Unsubscribes {
+        sender: "news@example.invalid".to_owned(),
+        archive: Vec::new(),
+    });
+    desk.queue(&leaves, now() + DAY_MS);
     shell.update(cx, |shell, cx| shell.disconnect_account(desk.account, cx));
     cx.run_until_parked();
     assert!(desk.outbox().is_empty());

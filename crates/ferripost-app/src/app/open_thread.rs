@@ -23,6 +23,7 @@ use crate::shell::Shell;
 
 use super::intake;
 use super::invitations_wire::{MailCards, load_cards};
+use super::unsubscribe_wire::newsletter_state;
 
 /// Inline images of the mails read last; more would only cost memory.
 const MAX_CACHED_IMAGE_MAILS: usize = 8;
@@ -469,6 +470,9 @@ impl Shell {
                 EmailSheetEvent::Message(_, MessageBoxEvent::Suggestion(id, action)) => {
                     shell.on_suggestion_action(*id, *action, cx);
                 }
+                EmailSheetEvent::Message(_, MessageBoxEvent::Unsubscribe(id)) => {
+                    shell.ask_to_unsubscribe(*id, cx);
+                }
             },
         ));
         self.email_sheet = sheet;
@@ -583,6 +587,7 @@ fn load_message(
             encryption: encryption_info(conn, row.id)?,
             threat: ferripost_security::threat_assessment(conn, row.id)?,
             in_inbox,
+            newsletter: newsletter_state(conn, row.id)?,
             details: Some(details),
             remote_images_allowed: row.remote_images_allowed,
             sender_domain_verified: row.sender_domain_verified,

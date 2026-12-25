@@ -17,7 +17,6 @@ use rusqlite::{Connection, OptionalExtension};
 
 use super::compose_assist::resolve_forward_attachments_async;
 use super::draft_store;
-use super::planned_mail::thread_answered_since;
 use crate::chrome::{Countdown, Toast, ToastAction, ToastCommand, ToastKind};
 use crate::composer::attachments::AttachmentSource;
 use crate::composer::{
@@ -41,8 +40,14 @@ pub(crate) struct OutgoingMail {
     pub(super) planned: bool,
     outcome: Option<MailOutcome>,
     pub(super) toast_id: u64,
-    /// The answered thread with its messages.
-    answered: Option<(String, Vec<i64>)>,
+    archives: Option<ThreadsToArchive>,
+}
+
+/// Threads that are archived once a mail is out, with their messages: the one
+/// it answers, or the old issues of the newsletter it leaves.
+pub(super) struct ThreadsToArchive {
+    keys: Vec<String>,
+    ids: Vec<i64>,
 }
 
 /// Where a mail was written.
@@ -111,23 +116,42 @@ fn echo_lifetime(outcome: MailOutcome) -> Option<Duration> {
     }
 }
 
-/// The thread with the numbers of its messages.
-fn messages_of(tx: &Connection, thread: &str) -> rusqlite::Result<(String, Vec<i64>)> {
-    let ids = tx
-        .prepare("SELECT id FROM messages WHERE thread_key = ?1")?
-        .query_map([thread], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok((thread.to_owned(), ids))
-}
-
-/// The thread that is archived once this mail is out.
-pub(super) fn answered_thread(
+/// `quiet_since` is given for a mail that waited: threads that got something
+/// new after that time stay where they are.
+pub(super) fn threads_to_archive(
     tx: &Connection,
     payload: &OutboxPayload,
-) -> rusqlite::Result<Option<(String, Vec<i64>)>> {
+    quiet_since: Option<i64>,
+) -> rusqlite::Result<Option<ThreadsToArchive>> {
     let draft = payload.draft.as_ref().filter(|draft| !draft.follow_up);
-    let thread = draft.and_then(|draft| draft.thread_key.as_deref());
-    thread.map(|thread| messages_of(tx, thread)).transpose()
+    let answered = draft.and_then(|draft| draft.thread_key.clone());
+    let issues = payload.unsubscribes.iter().flat_map(|left| &left.archive);
+    let mut keys: Vec<String> = answered.into_iter().chain(issues.cloned()).collect();
+    if let Some(since) = quiet_since {
+        let mut news = tx.prepare(
+            "SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id
+             WHERE m.thread_key = ?1 AND coalesce(m.internal_date, m.date) > ?2
+               AND coalesce(f.special_use, '') NOT IN ('\\Sent', '\\Drafts')",
+        )?;
+        let mut quiet = Vec::new();
+        for key in keys {
+            if !news.exists(rusqlite::params![key, since])? {
+                quiet.push(key);
+            }
+        }
+        keys = quiet;
+    }
+    if keys.is_empty() {
+        return Ok(None);
+    }
+    let mut ids = Vec::new();
+    let mut stmt = tx.prepare("SELECT id FROM messages WHERE thread_key = ?1")?;
+    for key in &keys {
+        for id in stmt.query_map([key], |row| row.get(0))? {
+            ids.push(id?);
+        }
+    }
+    Ok(Some(ThreadsToArchive { keys, ids }))
 }
 
 fn stored_attachment(
@@ -192,6 +216,7 @@ fn outbox_payload(draft: &OutgoingDraft, db: &ferripost_db::DbHandle) -> Option<
             follow_up: false,
         }),
         calendar: None,
+        unsubscribes: None,
     })
 }
 
@@ -310,7 +335,7 @@ impl Shell {
         }
         if shown {
             // The thread of a planned reply stays in the list.
-            if let Some(thread) = thread.filter(|thread| self.is_answered(thread)) {
+            if let Some(thread) = thread.filter(|thread| self.is_about_to_leave(thread)) {
                 self.select_neighbor_of(&[thread], cx);
             }
             self.set_view(ShellView::Inbox, cx);
@@ -346,21 +371,21 @@ impl Shell {
             }
             let row = repos::get_outbox(tx, id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
             // The outbox has it all now, in the same transaction.
-            let answered = answered_thread(tx, &payload)?;
+            let archives = threads_to_archive(tx, &payload, None)?;
             if let Some(draft) = payload.draft.as_ref().filter(|draft| !draft.follow_up) {
                 let key = draft.thread_key.as_deref();
                 repos::delete_draft(tx, key.unwrap_or(NEW_MESSAGE_SLOT))?;
             }
             also(tx)?;
-            Ok((row, answered))
+            Ok((row, archives))
         });
-        let Ok((row, answered)) = queued else {
+        let Ok((row, archives)) = queued else {
             return Err(AppError::Unavailable);
         };
         services.outbox.wake();
 
         let until = row.send_at;
-        let mail = self.outgoing_mail(&row, &payload, until, answered);
+        let mail = self.outgoing_mail(&row, &payload, until, archives);
         if mail.planned {
             self.show_planned(mail.toast_id, mail.outbox_id, until, cx);
             self.outgoing.insert(0, mail);
@@ -417,15 +442,14 @@ impl Shell {
         cx.notify();
     }
 
-    /// The threads that are hidden because their reply is on its way.
-    pub(crate) fn is_answered(&self, thread_key: &str) -> bool {
+    /// Whether a thread is hidden because the mail that archives it is on its
+    /// way.
+    pub(crate) fn is_about_to_leave(&self, thread_key: &str) -> bool {
         self.outgoing.iter().any(|mail| {
+            let archives = mail.archives.iter().flat_map(|threads| &threads.keys);
             mail.outcome.is_none()
                 && !mail.planned
-                && mail
-                    .answered
-                    .as_ref()
-                    .is_some_and(|(key, _)| key == thread_key)
+                && archives.into_iter().any(|key| key == thread_key)
         })
     }
 
@@ -469,15 +493,23 @@ impl Shell {
             };
             let row =
                 repos::get_outbox(tx, outbox_id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+            // Nobody wrote the mail that leaves a newsletter.
+            if payload.unsubscribes.is_some() {
+                return Ok(Some(None));
+            }
             draft_store::put_back(tx, &row, &payload, now).map(Some)
         });
         match canceled {
             Ok(Some(draft)) => {
                 services.outbox.wake();
+                let mail = self.outgoing.iter().find(|m| m.outbox_id == outbox_id);
+                let hidden = mail.and_then(|mail| mail.archives.as_ref()?.keys.first().cloned());
                 self.forget_outgoing(outbox_id, cx);
                 self.load_waiting(cx);
-                if let Some(key) = draft {
-                    self.open_draft(&key, cx);
+                match (draft, hidden) {
+                    (Some(key), _) => self.open_draft(&key, cx),
+                    (None, Some(thread)) => self.open_from_list(thread, cx),
+                    (None, None) => {}
                 }
                 self.load_mailbox(cx);
             }
@@ -557,8 +589,8 @@ impl Shell {
                 };
                 until += window;
                 if repos::resume_overdue(tx, row.id, now, until)? {
-                    let answered = thread_answered_since(tx, &row, &payload)?;
-                    resumed.push((row, payload, until, answered));
+                    let archives = threads_to_archive(tx, &payload, Some(row.created_at))?;
+                    resumed.push((row, payload, until, archives));
                 }
             }
             Ok::<_, DbError>(resumed)
@@ -569,9 +601,9 @@ impl Shell {
         };
         self.services.outbox.wake();
         // The one that goes out first has its countdown on top.
-        for (row, payload, until, answered) in resumed.into_iter().rev() {
+        for (row, payload, until, archives) in resumed.into_iter().rev() {
             self.outgoing.retain(|mail| mail.outbox_id != row.id);
-            let mail = self.outgoing_mail(&row, &payload, until, answered);
+            let mail = self.outgoing_mail(&row, &payload, until, archives);
             self.count_down(mail, StringKey::ToastStillWaiting, cx);
         }
         self.show_echoes(cx);
@@ -582,7 +614,7 @@ impl Shell {
         row: &repos::OutboxRecord,
         payload: &OutboxPayload,
         undo_until_ms: i64,
-        answered: Option<(String, Vec<i64>)>,
+        archives: Option<ThreadsToArchive>,
     ) -> OutgoingMail {
         let account = self.accounts.iter().find(|a| a.id == row.account_id);
         let toast_id = self.toasts.next_id();
@@ -597,7 +629,7 @@ impl Shell {
             planned: row.planned,
             outcome: None,
             toast_id,
-            answered,
+            archives,
         }
     }
 
@@ -703,7 +735,12 @@ impl Shell {
     }
 
     /// An error stays until the user closes it.
-    fn push_error(&mut self, text: String, action: Option<ToastAction>, cx: &mut Context<Self>) {
+    pub(crate) fn push_error(
+        &mut self,
+        text: String,
+        action: Option<ToastAction>,
+        cx: &mut Context<Self>,
+    ) {
         let now = chrono::Local::now().timestamp_millis();
         let toast_id = self.toasts.next_id();
         let mut toast = Toast::info(toast_id, text, now);
@@ -724,12 +761,12 @@ impl Shell {
     ) {
         let now = chrono::Local::now().timestamp_millis();
         let lang = self.state.read(cx).language;
-        let mut answered = None;
+        let mut archives = None;
         let mut sent_as = None;
         let mut planned = false;
         if let Some(mail) = self.outgoing.iter_mut().find(|m| m.outbox_id == outbox_id) {
             mail.outcome = Some(outcome);
-            answered = mail.answered.take().filter(|_| !mail.planned);
+            archives = mail.archives.take().filter(|_| !mail.planned);
             planned = mail.planned;
             sent_as = Some(mail.from_addr.clone());
             let id = mail.toast_id;
@@ -743,7 +780,7 @@ impl Shell {
             }
         }
         if planned && outcome == MailOutcome::Sent {
-            answered = self.thread_answered_by(outbox_id, cx);
+            archives = self.threads_answered_by(outbox_id, cx);
         }
         let problem = match (outcome, invitation) {
             (MailOutcome::Sent, _) => None,
@@ -765,8 +802,8 @@ impl Shell {
             let text = fmt(lang, StringKey::ToastSentAs, &[("addr", &addr)]);
             self.push_info_toast(text, now, cx);
         }
-        if let Some((_, ids)) = answered.filter(|_| outcome == MailOutcome::Sent) {
-            self.act_on_messages(&ids, repos::MailAction::Archive, cx);
+        if let Some(threads) = archives.filter(|_| outcome == MailOutcome::Sent) {
+            self.act_on_messages(&threads.ids, repos::MailAction::Archive, cx);
         } else {
             self.load_mailbox(cx);
         }

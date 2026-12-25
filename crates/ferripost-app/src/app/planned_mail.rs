@@ -12,7 +12,7 @@ use gpui::{Context, Entity};
 use rusqlite::Connection;
 
 use super::draft_store;
-use super::sending::{SHORTEST_RESUME_WINDOW, SendDesk, answered_thread};
+use super::sending::{SHORTEST_RESUME_WINDOW, SendDesk, ThreadsToArchive, threads_to_archive};
 use crate::calendar_ui::day_and_time;
 use crate::chrome::{Toast, ToastAction, ToastCommand, ToastKind};
 use crate::composer::Composer;
@@ -21,27 +21,6 @@ use crate::shell::Shell;
 
 /// How long the note about a planned mail offers to undo it.
 const PLANNED_TOAST_MS: i64 = 10_000;
-
-/// The answered thread of a mail that waited, unless something new arrived in
-/// the thread since the mail was written.
-pub(super) fn thread_answered_since(
-    conn: &Connection,
-    row: &repos::OutboxRecord,
-    payload: &OutboxPayload,
-) -> rusqlite::Result<Option<(String, Vec<i64>)>> {
-    let Some(answered) = answered_thread(conn, payload)? else {
-        return Ok(None);
-    };
-    let news: bool = conn.query_row(
-        "SELECT EXISTS(
-           SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id
-           WHERE m.thread_key = ?1 AND coalesce(m.internal_date, m.date) > ?2
-             AND coalesce(f.special_use, '') NOT IN ('\\Sent', '\\Drafts'))",
-        rusqlite::params![answered.0, row.created_at],
-        |found| found.get(0),
-    )?;
-    Ok((!news).then_some(answered))
-}
 
 /// Makes drafts of the mails of an account that wait to go out, before the
 /// account and its outbox are deleted.
@@ -54,7 +33,10 @@ pub(super) fn keep_waiting_as_drafts(
     for row in repos::waiting_outbox(tx, account_id)? {
         if repos::cancel_outbox_atomic(tx, row.id)?.is_some() {
             let payload = OutboxPayload::read(&row.payload_json).unwrap_or_else(|rescued| *rescued);
-            draft_store::put_back(tx, &row, &payload, now_ms)?;
+            // Nobody wrote a mail that leaves a newsletter.
+            if payload.unsubscribes.is_none() {
+                draft_store::put_back(tx, &row, &payload, now_ms)?;
+            }
             kept.push(row.id);
         }
     }
@@ -106,22 +88,23 @@ impl Shell {
         cx.notify();
     }
 
-    /// The thread to archive now that a planned reply is out.
-    pub(super) fn thread_answered_by(
+    /// What to archive now that a planned mail is out.
+    pub(super) fn threads_answered_by(
         &mut self,
         outbox_id: i64,
         cx: &mut Context<Self>,
-    ) -> Option<(String, Vec<i64>)> {
-        let answered = self.services.db().read_err(|conn| {
+    ) -> Option<ThreadsToArchive> {
+        let archives = self.services.db().read_err(|conn| {
             let Some(row) = repos::get_outbox(conn, outbox_id)? else {
                 return Ok(None);
             };
             let Ok(payload) = OutboxPayload::read(&row.payload_json) else {
                 return Ok(None);
             };
-            Ok::<_, DbError>(thread_answered_since(conn, &row, &payload)?)
+            let since = Some(row.created_at);
+            Ok::<_, DbError>(threads_to_archive(conn, &payload, since)?)
         });
-        answered.unwrap_or_else(|_| {
+        archives.unwrap_or_else(|_| {
             self.read_failed(cx);
             None
         })
@@ -183,14 +166,14 @@ impl Shell {
             let row =
                 repos::get_outbox(tx, outbox_id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
             let payload = OutboxPayload::read(&row.payload_json).unwrap_or_else(|rescued| *rescued);
-            let answered = thread_answered_since(tx, &row, &payload)?;
-            Ok::<_, DbError>(Some((row, payload, answered)))
+            let archives = threads_to_archive(tx, &payload, Some(row.created_at))?;
+            Ok::<_, DbError>(Some((row, payload, archives)))
         });
         match started {
-            Ok(Some((row, payload, answered))) => {
+            Ok(Some((row, payload, archives))) => {
                 self.services.outbox.wake();
                 self.forget_outgoing(outbox_id, cx);
-                let mail = self.outgoing_mail(&row, &payload, row.send_at, answered);
+                let mail = self.outgoing_mail(&row, &payload, row.send_at, archives);
                 self.count_down(mail, StringKey::ToastSendingIn, cx);
                 self.load_mailbox(cx);
             }

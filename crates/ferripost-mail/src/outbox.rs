@@ -114,6 +114,9 @@ pub struct OutboxPayload {
     pub draft: Option<DraftCopy>,
     #[serde(rename = "icalEvent", default, skip_serializing_if = "Option::is_none")]
     pub calendar: Option<CalendarMessage>,
+    /// Set when the mail only leaves a newsletter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsubscribes: Option<Unsubscribes>,
 }
 
 /// How much of a damaged mail goes into its draft. The files come last in the
@@ -157,6 +160,7 @@ impl OutboxPayload {
             attachments: field(&stored, "attachments").unwrap_or_default(),
             draft,
             calendar: field(&stored, "icalEvent"),
+            unsubscribes: field(&stored, "unsubscribes"),
         }
     }
 }
@@ -172,6 +176,14 @@ pub struct DraftCopy {
     /// A reminder about a mail without an answer. Its thread stays where it is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub follow_up: bool,
+}
+
+/// The newsletter that a mail leaves.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Unsubscribes {
+    pub sender: String,
+    /// The threads with its old issues, archived once the mail is out.
+    pub archive: Vec<String>,
 }
 
 /// The calendar part of an invitation mail (RFC 6047).

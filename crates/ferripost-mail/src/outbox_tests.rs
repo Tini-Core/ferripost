@@ -45,6 +45,7 @@ fn payload() -> OutboxPayload {
         attachments: vec![],
         draft: None,
         calendar: None,
+        unsubscribes: None,
     }
 }
 

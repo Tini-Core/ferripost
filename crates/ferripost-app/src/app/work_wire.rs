@@ -520,6 +520,7 @@ impl Shell {
             attachments: Vec::new(),
             draft: Some(typed),
             calendar: None,
+            unsubscribes: None,
         };
         let now = chrono::Local::now().timestamp_millis();
         let nudged = |tx: &rusqlite::Connection| {
