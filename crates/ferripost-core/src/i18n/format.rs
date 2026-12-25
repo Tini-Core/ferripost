@@ -203,35 +203,6 @@ pub fn format_message_time(lang: Language, ts_ms: Option<i64>, now: DateTime<Loc
     }
 }
 
-/// When a snoozed mail returns or returned: "18:00" today, "tomorrow 08:00",
-/// "Mon 08:00" within six days, otherwise with the date.
-pub fn format_wake_time(lang: Language, ts_ms: i64, now: DateTime<Local>) -> String {
-    let Some(at) = local(ts_ms) else {
-        return String::new();
-    };
-    let time = hhmm(&at);
-    let de = lang == Language::De;
-    match (at.date_naive() - now.date_naive()).num_days() {
-        0 => time,
-        1 => format!("{} {time}", if de { "morgen" } else { "tomorrow" }),
-        -1 => format!("{} {time}", if de { "gestern" } else { "yesterday" }),
-        -6..=6 => format!("{} {time}", weekday_alone(lang, at.weekday())),
-        _ => {
-            let (day, month) = (at.day(), month_short(lang, at.month()));
-            let date = if de {
-                format!("{day}. {month}")
-            } else {
-                format!("{day} {month}")
-            };
-            if at.year() == now.year() {
-                format!("{date} {time}")
-            } else {
-                format!("{date} {} {time}", at.year())
-            }
-        }
-    }
-}
-
 /// How a due date relates to today.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DueWhen {

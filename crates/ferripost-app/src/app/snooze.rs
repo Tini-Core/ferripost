@@ -3,13 +3,14 @@
 //! The change is stored at once, so nothing depends on the undo time or on the
 //! app staying open.
 
-use chrono::{DateTime, Local};
+use chrono::Local;
 use ferripost_core::Language;
-use ferripost_core::i18n::{StringKey, fmt, format_wake_time};
+use ferripost_core::i18n::{StringKey, fmt};
 use ferripost_db::repos::{self, SnoozeBefore};
 use gpui::Context;
 
 use super::mail_actions::REMOVAL_UNDO;
+use crate::calendar_ui::day_and_time;
 use crate::lists::Mbox;
 use crate::shell::Shell;
 
@@ -24,23 +25,14 @@ pub(crate) struct LastSnooze {
 
 /// What the row of a thread says about its snooze. In the inbox only a mail
 /// that is back has something to say.
-pub(super) fn wake_chip(
-    lang: Language,
-    mbox: Mbox,
-    wake_at: i64,
-    now: DateTime<Local>,
-) -> Option<String> {
-    let back = wake_at <= now.timestamp_millis();
+pub(super) fn wake_chip(lang: Language, mbox: Mbox, wake_at: i64, now: i64) -> Option<String> {
+    let back = wake_at <= now;
     let key = match mbox {
         Mbox::Snoozed if !back => StringKey::SnoozedUntil,
         Mbox::Inbox if back => StringKey::SnoozedSince,
         _ => return None,
     };
-    Some(fmt(
-        lang,
-        key,
-        &[("when", &format_wake_time(lang, wake_at, now))],
-    ))
+    Some(fmt(lang, key, &[("when", &day_and_time(lang, wake_at))]))
 }
 
 impl Shell {
@@ -53,15 +45,20 @@ impl Shell {
         let row = list.rows.iter().find(|row| row.thread_key == thread_key);
         let subject = row.map(|row| row.subject.clone()).unwrap_or_default();
         let thread = thread_key.to_owned();
-        self.ask_time(StringKey::SnoozeTitle, None, subject, cx, move |shell, wake_at, cx| {
-            shell.snooze_thread(&thread, wake_at, cx);
-        });
+        self.ask_time(
+            StringKey::SnoozeTitle,
+            None,
+            subject,
+            cx,
+            move |shell, wake_at, cx| {
+                shell.snooze_thread(&thread, wake_at, cx);
+            },
+        );
     }
 
     /// Hides the thread from the inbox until `wake_at`.
     pub(crate) fn snooze_thread(&mut self, thread_key: &str, wake_at: i64, cx: &mut Context<Self>) {
-        let now = Local::now();
-        if wake_at <= now.timestamp_millis() {
+        if wake_at <= Local::now().timestamp_millis() {
             self.toast_key(StringKey::ToastSnoozePast, cx);
             return;
         }
@@ -88,7 +85,7 @@ impl Shell {
             self.select_neighbor_of(thread_key, cx);
         }
         let lang = self.state.read(cx).language;
-        let when = format_wake_time(lang, wake_at, now);
+        let when = day_and_time(lang, wake_at);
         let text = fmt(lang, StringKey::ToastSnoozed, &[("when", &when)]);
         let toast_id = self.push_undo_toast(text, cx);
         let timer = cx.spawn(async move |shell, cx| {

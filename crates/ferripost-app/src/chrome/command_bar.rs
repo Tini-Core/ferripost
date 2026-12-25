@@ -410,6 +410,7 @@ impl CommandBar {
         &self,
         item: &CmdItem,
         density: CommandBarMode,
+        narrowest: f32,
         look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -437,8 +438,9 @@ impl CommandBar {
             .justify_center()
             .gap(px(5.))
             .h(px(34.))
-            .min_w(px(34.))
-            .px(px(7.))
+            .min_w(px(narrowest))
+            // The icon is 18 px wide.
+            .px(px((narrowest - 18.).min(14.) / 2.))
             .rounded(look.control())
             .fs_md()
             .whitespace_nowrap()
@@ -474,6 +476,12 @@ impl Render for CommandBar {
         let width = self.width.min(f32::from(window.viewport_size().width));
         let groups = items_for(self.mbox);
         let density = self.density(width, &groups, window);
+        // In a very narrow window the icons move closer together.
+        let narrowest = if self.needed_width(density, &groups, window) > width {
+            30.
+        } else {
+            34.
+        };
         div()
             .debug_selector(|| "command-bar".into())
             .id("command-bar")
@@ -504,7 +512,7 @@ impl Render for CommandBar {
                     .children(
                         group
                             .iter()
-                            .map(|item| self.button(item, density, look, cx)),
+                            .map(|item| self.button(item, density, narrowest, look, cx)),
                     )
             }))
     }

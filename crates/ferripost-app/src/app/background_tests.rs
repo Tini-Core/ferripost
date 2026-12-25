@@ -43,7 +43,7 @@ fn event_bus() -> Arc<EventBus> {
 type TestServices = (Arc<LiveAppServices>, Arc<AppLockManager>, Arc<DbHandle>);
 
 /// Live services with injectable platform doubles on a fresh database in `dir`.
-fn test_services_with_platform(
+pub(super) fn test_services_with_platform(
     dir: &TempDir,
     sink: Arc<dyn ferripost_macos::notifications::NotificationSink>,
     picker: Arc<StubFilePicker>,

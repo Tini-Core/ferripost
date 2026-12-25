@@ -86,6 +86,8 @@ mod search_index_tests;
 #[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
+mod snooze_tests;
+#[cfg(test)]
 mod wiring_tests;
 #[cfg(test)]
 mod work_wire_tests;

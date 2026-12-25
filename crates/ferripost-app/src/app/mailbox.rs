@@ -184,9 +184,9 @@ impl Shell {
                             ai_summary: row.ai_summary,
                             task_chip,
                             draft_chip: has_draft,
-                            wake_chip: row
-                                .wake_at
-                                .and_then(|at| super::snooze::wake_chip(language, mbox, at, now)),
+                            wake_chip: row.wake_at.and_then(|at| {
+                                super::snooze::wake_chip(language, mbox, at, now.timestamp_millis())
+                            }),
                         }
                     })
                     .collect();

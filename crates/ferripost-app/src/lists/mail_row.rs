@@ -420,9 +420,9 @@ impl InboxList {
                                 .gap(px(6.))
                                 .mt(px(4.))
                                 .children(
-                                    row.wake_chip
-                                        .clone()
-                                        .map(|text| chip(text, palette.text, palette.selected)),
+                                    row.wake_chip.clone().map(|text| {
+                                        chip(text, palette.text, palette.accent_subtle)
+                                    }),
                                 )
                                 .children(
                                     row.task_chip.clone().map(|text| {
