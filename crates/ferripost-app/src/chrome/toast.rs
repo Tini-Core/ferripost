@@ -41,7 +41,7 @@ pub fn priority(kind: ToastKind) -> u8 {
 /// What a button on the toast does. Mails are named by their outbox id.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ToastCommand {
-    /// Takes back the last archive or delete.
+    /// Takes back the last archive, delete or snooze.
     UndoRemoval,
     UndoSend(i64),
     SendNow(i64),

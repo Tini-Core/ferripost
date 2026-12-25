@@ -86,6 +86,11 @@ impl Shell {
                         shell.archive_thread(&key, cx);
                     }
                 }
+                CmdAction::Snooze => {
+                    if let Some(key) = selected {
+                        shell.choose_snooze_time(&key, cx);
+                    }
+                }
                 CmdAction::Delete => {
                     if let Some(key) = selected {
                         shell.delete_thread(&key, cx);
@@ -122,6 +127,7 @@ impl Shell {
             |shell, _, event: &InboxActionEvent, cx| match event {
                 InboxActionEvent::RowAction { thread_key, action } => match action {
                     RowAction::File => shell.archive_thread(thread_key, cx),
+                    RowAction::Snooze => shell.choose_snooze_time(thread_key, cx),
                     RowAction::Delete => shell.delete_thread(thread_key, cx),
                     RowAction::ToggleFlag => shell.toggle_flagged(thread_key, cx),
                 },

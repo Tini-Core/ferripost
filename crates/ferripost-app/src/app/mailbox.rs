@@ -22,6 +22,8 @@ pub(crate) struct Mailbox {
     pub(super) folder_id: Option<i64>,
     /// An archived or deleted thread that can still come back.
     pub(super) pending_removal: Option<super::mail_actions::PendingRemoval>,
+    /// The last snooze, while it can be taken back.
+    pub(super) last_snooze: Option<super::snooze::LastSnooze>,
     /// Replacing it stops the old search and keeps its results out.
     pub(super) search: Option<gpui::Task<()>>,
 }
@@ -33,6 +35,7 @@ impl Default for Mailbox {
             limit: MAILBOX_PAGE,
             folder_id: None,
             pending_removal: None,
+            last_snooze: None,
             search: None,
         }
     }
@@ -65,6 +68,7 @@ impl Shell {
             Mbox::Inbox => repos::Mailbox::Inbox,
             Mbox::Sent => repos::Mailbox::Sent,
             Mbox::Spam => repos::Mailbox::Spam,
+            Mbox::Snoozed => repos::Mailbox::Snoozed,
         };
         let account_id = list
             .account_filter
@@ -135,7 +139,7 @@ impl Shell {
                 let language = shell.state.read(cx).language;
                 let now = chrono::Local::now();
                 let mbox = shell.inbox_list.read(cx).mbox;
-                let (sent, inbox) = (mbox == Mbox::Sent, mbox == Mbox::Inbox);
+                let (sent, inbox) = (mbox == Mbox::Sent, mbox.holds_inbox_mail());
                 let rows: Vec<_> = threads
                     .into_iter()
                     .filter(|row| Some(&row.thread_key) != hidden)
@@ -180,6 +184,9 @@ impl Shell {
                             ai_summary: row.ai_summary,
                             task_chip,
                             draft_chip: has_draft,
+                            wake_chip: row
+                                .wake_at
+                                .and_then(|at| super::snooze::wake_chip(language, mbox, at, now)),
                         }
                     })
                     .collect();
@@ -203,6 +210,7 @@ impl Shell {
                             inbox: counts.inbox as usize,
                             sent: counts.sent as usize,
                             spam: counts.spam as usize,
+                            snoozed: counts.snoozed as usize,
                         };
                         list.total_rows = unfiltered_total;
                         list.unfiltered_unread = unfiltered_unread;
@@ -327,6 +335,7 @@ fn location_label(list: &InboxList) -> String {
         (Mbox::Inbox, Some(_)) => StringKey::FolderInbox,
         (Mbox::Sent, _) => StringKey::FolderSent,
         (Mbox::Spam, _) => StringKey::FolderJunk,
+        (Mbox::Snoozed, _) => StringKey::MboxSnoozed,
     };
     let place = t(list.lang, place);
     let accounts = &list.account_filter.accounts;

@@ -219,6 +219,7 @@ impl Shell {
                 let _ = shell.update(cx, |shell, cx| match event {
                     AppEvent::MessageChanged(_)
                     | AppEvent::AnnotationsChanged
+                    | AppEvent::SnoozedMailReturned
                     | AppEvent::FolderChanged(_)
                     | AppEvent::CalendarChanged(_)
                     | AppEvent::CalendarsRefreshed

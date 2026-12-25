@@ -29,13 +29,14 @@ use crate::reader::{AttachmentSaveState, ReaderEnv};
 pub const SHEET_MAX_WIDTH: f32 = 680.;
 
 /// Which mailbox the open thread lives in — decides the context banner
-/// (spam "Not spam", sent note).
+/// (spam "Not spam", sent note, snoozed "Back to the inbox now").
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum MailboxKind {
     #[default]
     Inbox,
     Spam,
     Sent,
+    Snoozed,
 }
 
 /// Ferris's task suggestion for the open thread (ref: `suggestedTask`).
@@ -56,6 +57,8 @@ pub enum EmailSheetEvent {
     Message(usize, MessageBoxEvent),
     /// "Not spam → inbox" on the spam banner.
     NotSpam,
+    /// The way back for a snoozed thread before its time.
+    WakeNow,
     /// Ferris task suggestion was accepted (Add).
     AddTask,
     /// Ferris task suggestion was dismissed (×).
@@ -444,24 +447,39 @@ fn render_mailbox_banner(
     let (label, note) = match mbox {
         MailboxKind::Spam => (env.t(StringKey::MboxSpam), env.t(StringKey::MboxSpamNote)),
         MailboxKind::Sent => (env.t(StringKey::MboxSent), env.t(StringKey::MboxSentNote)),
+        MailboxKind::Snoozed => (
+            env.t(StringKey::MboxSnoozed),
+            env.t(StringKey::MboxSnoozedNote),
+        ),
         MailboxKind::Inbox => ("", ""),
     };
-    let sheet = cx.weak_entity();
+    let button = |id, label, event: fn() -> EmailSheetEvent| {
+        let sheet = cx.weak_entity();
+        let look = Look::new(env.theme, env.palette());
+        Button::new(look, ButtonKind::Primary, id, env.t(label))
+            .on_click(move |_, cx| {
+                let _ = sheet.update(cx, |_, cx| cx.emit(event()));
+            })
+            .h(px(28.))
+            .px(px(12.))
+    };
+    let way_back = match mbox {
+        MailboxKind::Spam => Some(button(
+            "email-sheet-not-spam",
+            StringKey::NotSpamBtn,
+            || EmailSheetEvent::NotSpam,
+        )),
+        MailboxKind::Snoozed => Some(button(
+            "email-sheet-wake-now",
+            StringKey::SnoozeWakeNow,
+            || EmailSheetEvent::WakeNow,
+        )),
+        MailboxKind::Sent | MailboxKind::Inbox => None,
+    };
     thread_note("email-sheet-mailbox-banner", env)
         .child(note_label(label, env))
         .child(note_text(note, env))
-        .when(mbox == MailboxKind::Spam, |el| {
-            let look = Look::new(env.theme, env.palette());
-            let label = env.t(StringKey::NotSpamBtn);
-            el.child(
-                Button::new(look, ButtonKind::Primary, "email-sheet-not-spam", label)
-                    .on_click(move |_, cx| {
-                        let _ = sheet.update(cx, |_, cx| cx.emit(EmailSheetEvent::NotSpam));
-                    })
-                    .h(px(28.))
-                    .px(px(12.)),
-            )
-        })
+        .children(way_back)
 }
 
 #[cfg(test)]

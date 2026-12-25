@@ -30,6 +30,15 @@ pub enum Mbox {
     Inbox,
     Sent,
     Spam,
+    /// Inbox mail that is hidden until its time comes.
+    Snoozed,
+}
+
+impl Mbox {
+    /// Whether its mail lies in the inbox on the server, hidden or not.
+    pub fn holds_inbox_mail(self) -> bool {
+        matches!(self, Self::Inbox | Self::Snoozed)
+    }
 }
 
 /// The actions of the bar (`CmdAction`); they mirror the mail key actions.
@@ -41,6 +50,7 @@ pub enum CmdAction {
     ScheduleMeeting,
     Dictate,
     File,
+    Snooze,
     Delete,
     Spam,
     NotSpam,
@@ -154,7 +164,7 @@ pub fn items_for(mbox: Mbox) -> Vec<Vec<CmdItem>> {
                 READ_FLAG[1],
             ],
         ],
-        Mbox::Inbox => vec![
+        Mbox::Inbox | Mbox::Snoozed => vec![
             vec![
                 item(
                     CmdAction::Reply,
@@ -195,6 +205,18 @@ pub fn items_for(mbox: Mbox) -> Vec<Vec<CmdItem>> {
                     IconKind::Archive,
                     StringKey::BarArchive,
                     Some("E"),
+                    false,
+                    false,
+                ),
+                item(
+                    CmdAction::Snooze,
+                    IconKind::Clock,
+                    if matches!(mbox, Mbox::Snoozed) {
+                        StringKey::SnoozeAgain
+                    } else {
+                        StringKey::Snooze
+                    },
+                    Some("B"),
                     false,
                     false,
                 ),
@@ -589,6 +611,7 @@ mod tests {
             "cmd-click-reply",
             "cmd-click-dictate",
             "cmd-click-file",
+            "cmd-click-snooze",
             "cmd-click-delete",
             "cmd-click-spam",
             "cmd-click-toggleread",

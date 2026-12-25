@@ -44,6 +44,8 @@ pub enum AppEvent {
     /// Background AI stored a new annotation, suggestion or waiting mail.
     /// Nothing changed on the server, so this never triggers a sync.
     AnnotationsChanged,
+    /// Snoozed mail is back in the inbox.
+    SnoozedMailReturned,
     /// The user wants older mail to be read for tasks.
     TaskScanRequested,
     /// The scan for tasks began, went on or ended.

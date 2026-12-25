@@ -11,10 +11,9 @@ use ferripost_db::repos::{self, MailAction};
 use gpui::Context;
 
 use crate::chrome::{Toast, ToastAction, ToastCommand, ToastKind};
-use crate::lists::Mbox;
 use crate::shell::{Shell, ShellView};
 
-/// How long an archived or deleted thread can come back.
+/// How long an archived, deleted or snoozed thread can come back.
 pub(crate) const REMOVAL_UNDO: Duration = Duration::from_secs(5);
 
 /// A thread that is hidden but still stored.
@@ -29,14 +28,14 @@ pub(crate) struct PendingRemoval {
 
 /// The messages of a thread with the marks an action depends on.
 #[derive(Default)]
-struct ThreadMarks {
-    ids: Vec<i64>,
+pub(super) struct ThreadMarks {
+    pub(super) ids: Vec<i64>,
     any_unread: bool,
     any_flagged: bool,
 }
 
 impl Shell {
-    fn thread_marks(&mut self, key: &str, cx: &mut Context<Self>) -> ThreadMarks {
+    pub(super) fn thread_marks(&mut self, key: &str, cx: &mut Context<Self>) -> ThreadMarks {
         let marks = self.services.db().read(|conn| {
             let mut stmt =
                 conn.prepare("SELECT id, seen, flagged FROM messages WHERE thread_key = ?1")?;
@@ -77,7 +76,7 @@ impl Shell {
         true
     }
 
-    fn confirm_action(&mut self, key: StringKey, cx: &mut Context<Self>) {
+    pub(super) fn confirm_action(&mut self, key: StringKey, cx: &mut Context<Self>) {
         let text = t(self.state.read(cx).language, key).to_owned();
         self.push_info_toast(text, chrono::Local::now().timestamp_millis(), cx);
     }
@@ -118,7 +117,7 @@ impl Shell {
 
     /// Reports the thread as spam. Only mail in the inbox can be reported.
     pub(crate) fn spam_thread(&mut self, thread_key: &str, cx: &mut Context<Self>) {
-        if self.inbox_list.read(cx).mbox != Mbox::Inbox {
+        if !self.inbox_list.read(cx).mbox.holds_inbox_mail() {
             return;
         }
         let marks = self.thread_marks(thread_key, cx);
@@ -147,7 +146,7 @@ impl Shell {
 
     /// Archives the thread. Only the inbox can be archived.
     pub(crate) fn archive_thread(&mut self, thread_key: &str, cx: &mut Context<Self>) {
-        if self.inbox_list.read(cx).mbox == Mbox::Inbox {
+        if self.inbox_list.read(cx).mbox.holds_inbox_mail() {
             self.stage_removal(thread_key, MailAction::Archive, cx);
         }
     }
@@ -164,26 +163,15 @@ impl Shell {
         }
         // Only the latest removal can be taken back.
         self.commit_removal(cx);
+        self.mailbox.last_snooze = None;
         self.select_neighbor_of(thread_key, cx);
 
-        let now = chrono::Local::now().timestamp_millis();
-        let lang = self.state.read(cx).language;
         let text = match action {
             MailAction::Delete => StringKey::ToastDeleted,
             _ => StringKey::ToastFiled,
         };
-        let toast_id = self.toasts.next_id();
-        let mut toast = Toast::info(toast_id, t(lang, text), now);
-        toast.kind = ToastKind::Action;
-        toast.action = Some(ToastAction {
-            label: t(lang, StringKey::ToastUndo).to_owned(),
-            kbd: Some("Z".to_owned()),
-            command: ToastCommand::UndoRemoval,
-        });
-        toast.expires_at_ms = i64::try_from(REMOVAL_UNDO.as_millis())
-            .ok()
-            .map(|window| now + window);
-        self.toasts.push(toast, now);
+        let text = t(self.state.read(cx).language, text).to_owned();
+        let toast_id = self.push_undo_toast(text, cx);
 
         let timer = cx.spawn(async move |shell, cx| {
             cx.background_executor().timer(REMOVAL_UNDO).await;
@@ -197,6 +185,24 @@ impl Shell {
             _timer: timer,
         });
         self.load_mailbox(cx);
+    }
+
+    /// A notice with "Undo" for as long as the last change can be taken back.
+    pub(super) fn push_undo_toast(&mut self, text: String, cx: &mut Context<Self>) -> u64 {
+        let now = chrono::Local::now().timestamp_millis();
+        let id = self.toasts.next_id();
+        let mut toast = Toast::info(id, text, now);
+        toast.kind = ToastKind::Action;
+        toast.action = Some(ToastAction {
+            label: t(self.state.read(cx).language, StringKey::ToastUndo).to_owned(),
+            kbd: Some("Z".to_owned()),
+            command: ToastCommand::UndoRemoval,
+        });
+        toast.expires_at_ms = i64::try_from(REMOVAL_UNDO.as_millis())
+            .ok()
+            .map(|window| now + window);
+        self.toasts.push(toast, now);
+        id
     }
 
     /// Carries out the removal that waits for its undo time.
@@ -219,15 +225,19 @@ impl Shell {
         true
     }
 
-    /// The undo key: the last archive or delete, or else the last send.
+    /// The undo key: the last archive, delete or snooze, or else the last send.
     pub(crate) fn undo_last(&mut self, cx: &mut Context<Self>) {
-        if self.undo_removal(cx) || self.undo_last_send(cx) || self.undo_discard(cx) {
+        if self.undo_removal(cx)
+            || self.undo_snooze(cx)
+            || self.undo_last_send(cx)
+            || self.undo_discard(cx)
+        {
             return;
         }
         self.confirm_action(StringKey::ToastNothingUndo, cx);
     }
 
-    fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(super) fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
         self.toasts
             .dismiss(id, chrono::Local::now().timestamp_millis());
         cx.notify();
