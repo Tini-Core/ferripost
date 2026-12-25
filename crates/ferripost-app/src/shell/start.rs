@@ -16,7 +16,7 @@ use crate::calendar_ui::{
 use crate::chrome::{CommandBar, Sidebar, ToastQueue, TopBar};
 use crate::composer::{AccountSummary, ComposeSheet, ComposerEnv};
 use crate::lists::{InboxList, TasksList, WaitingList};
-use crate::overlays::{HelpOverlay, OverrideMenu, PaperPalette};
+use crate::overlays::{HelpOverlay, OverrideMenu, PaperPalette, TimeMenu};
 use crate::reader::{EmailSheet, FerrisRail, FerrisRailData, ReaderEnv, TaskSheet, WaitingSheet};
 use crate::settings_ui::SettingsView;
 use crate::theme::{Mode, Theme};
@@ -299,6 +299,8 @@ impl Shell {
             help: cx.new(|cx| HelpOverlay::new(theme, mode, language).with_focus(cx)),
             override_menu: cx
                 .new(|cx| OverrideMenu::new(theme, mode, language, String::new()).with_focus(cx)),
+            time_menu: cx.new(|cx| TimeMenu::new(theme, mode, language, cx)),
+            time_question: None,
             add_account: cx.new(|cx| AddAccountDialog::new(env, cx)),
             report_problem: cx.new(|cx| {
                 ReportProblemDialog::from_org_config(
@@ -344,6 +346,7 @@ impl Shell {
         shell.connect_toasts(cx);
         shell.connect_ai_status(cx);
         shell.connect_work(cx);
+        shell.connect_time_menu(cx);
         shell.pick_up_outbox(cx);
         shell.show_storage_notice(cx);
         shell
