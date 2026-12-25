@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use ferripost_core::{Language, OrgConfig};
+use ferripost_mail::server_lookup::{MailServer, MailServers};
 use gpui::{TestAppContext, VisualTestContext};
 
 use super::onboarding::{AiChoice, ObStep, TrainRowState};
@@ -422,4 +423,137 @@ fn the_ai_step_is_filled_in_by_clicks_and_keys(cx: &mut TestAppContext) {
         events.borrow().last(),
         Some(&OnboardingEvent::LocalOnly(true))
     );
+}
+
+fn servers(host: &str, check_domain: Option<&str>) -> MailServers {
+    let server = |port| MailServer {
+        host: host.to_owned(),
+        port,
+    };
+    MailServers {
+        imap: server(143),
+        smtp: server(465),
+        check_domain: check_domain.map(str::to_owned),
+    }
+}
+
+#[gpui::test]
+fn every_provider_takes_several_accounts(cx: &mut TestAppContext) {
+    let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
+    let (view, cx) = cx.add_window_view(|_, cx| OnboardingWizard::new(env, Vec::new(), cx));
+    let (events, _subscription) = collect(&view, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(1200.)));
+    view.update(cx, |w, cx| w.go_step(ObStep::Connect, cx));
+    cx.run_until_parked();
+
+    let mut accounts = Vec::new();
+    for id in 1..=2 {
+        // The name can be typed right away.
+        click(cx, "ob-open-gmail");
+        cx.simulate_input(&format!("Mail {id}"));
+        click(cx, "ob-connect-submit");
+        assert!(matches!(
+            events.borrow().last(),
+            Some(OnboardingEvent::ConnectOAuth { account_name, .. })
+                if *account_name == format!("Mail {id}")
+        ));
+        // A login that runs keeps its form.
+        view.update(cx, |w, cx| w.open_form(FormKind::Imap, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ob-field-Address").is_none());
+
+        accounts.push(account(id, AccountProvider::Gmail));
+        let listed = accounts.clone();
+        view.update(cx, |w, cx| {
+            w.set_accounts(listed, cx);
+            w.mark_connected(id, cx);
+        });
+        cx.run_until_parked();
+        assert!(!view.read_with(cx, |w, _| w.has_open_form()));
+    }
+    let first = cx.debug_bounds("ob-account-1").expect("first account");
+    let second = cx.debug_bounds("ob-account-2").expect("second account");
+    assert!(second.top() >= first.bottom());
+    // Proton counts as IMAP, and there is room for more of these too.
+    accounts.push(account(3, AccountProvider::Proton));
+    view.update(cx, |w, cx| w.set_accounts(accounts, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ob-account-3").is_some());
+    click(cx, "ob-open-imap");
+    assert!(cx.debug_bounds("ob-field-Address").is_some());
+}
+
+#[gpui::test]
+fn the_servers_are_filled_in_and_seen_before_the_password_leaves(cx: &mut TestAppContext) {
+    let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
+    let (view, cx) = cx.add_window_view(|_, cx| OnboardingWizard::new(env, Vec::new(), cx));
+    let (events, _subscription) = collect(&view, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(1200.)));
+    view.update(cx, |w, cx| {
+        w.go_step(ObStep::Connect, cx);
+        w.open_form(FormKind::Imap, cx);
+    });
+    cx.run_until_parked();
+
+    // Leaving the address with Tab starts the lookup.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    click(cx, "ob-field-AccountName");
+    cx.simulate_input("Arbeit");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("lena@example.com");
+    assert!(events.borrow().is_empty(), "nobody is asked while typing");
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    let asked = OnboardingEvent::FindServers("lena@example.com".to_owned());
+    assert_eq!(events.borrow().as_slice(), std::slice::from_ref(&asked));
+
+    // Connect waits for the servers and sends nothing by itself.
+    cx.simulate_input("secret");
+    click(cx, "ob-connect-submit");
+    view.update(cx, |w, cx| {
+        let found = servers("mail.hoster.net", Some("hoster.net"));
+        w.servers_found("lena@example.com", Some(found), cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ob-servers").is_some());
+    assert_eq!(events.borrow().as_slice(), [asked]);
+
+    click(cx, "ob-connect-submit");
+    {
+        let events = events.borrow();
+        let Some(OnboardingEvent::ConnectImap(form)) = events.last() else {
+            panic!("expected ConnectImap");
+        };
+        assert_eq!(form.password.as_str(), "secret");
+        assert_eq!(
+            (form.imap_host.as_str(), form.imap_port),
+            ("mail.hoster.net", 143)
+        );
+        assert_eq!(
+            (form.smtp_host.as_str(), form.smtp_port),
+            ("mail.hoster.net", 465)
+        );
+    }
+
+    // Another address replaces what the lookup filled in ...
+    view.update(cx, |w, cx| {
+        w.mark_connect_failed("nope", cx);
+        w.set_addr("lena@example.org", cx);
+        w.submit_form(cx);
+    });
+    cx.run_until_parked();
+    let asked = OnboardingEvent::FindServers("lena@example.org".to_owned());
+    assert_eq!(events.borrow().last(), Some(&asked));
+    // ... but a server that the user typed meanwhile stays.
+    view.update(cx, |w, cx| {
+        w.set_host("typed.example.org", cx);
+        w.servers_found("lena@example.org", Some(servers("a.example.org", None)), cx);
+        w.submit_form(cx);
+    });
+    cx.run_until_parked();
+    assert!(matches!(
+        events.borrow().last(),
+        Some(OnboardingEvent::ConnectImap(form)) if form.imap_host == "typed.example.org"
+    ));
 }

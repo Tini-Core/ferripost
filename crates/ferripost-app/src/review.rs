@@ -299,10 +299,10 @@ fn main() {
             Some(file) => seed_from_file(runtime.services.db(), Path::new(&file)),
             None => seed_review_data(runtime.services.db()),
         }
-        // More SQL on top, such as another account or a language.
-        if let Some(file) = std::env::var_os("FERRIPOST_REVIEW_EXTRA") {
-            seed_from_file(runtime.services.db(), Path::new(&file));
-        }
+    }
+    // More SQL on top, such as another account or a language.
+    if let Some(file) = std::env::var_os("FERRIPOST_REVIEW_EXTRA") {
+        seed_from_file(runtime.services.db(), Path::new(&file));
     }
     Application::new()
         .with_assets(chrome::turned_text::TurnedText)

@@ -197,6 +197,9 @@ impl OnboardingWizard {
             Field::LocalUrl | Field::LocalKey => self.test_endpoint(EndpointKind::Local, cx),
             Field::CustomUrl | Field::CustomKey => self.test_endpoint(EndpointKind::Custom, cx),
             Field::OrgKey => self.save_org_key_current(cx),
+            Field::AccountName | Field::Address | Field::Password | Field::Host | Field::Port => {
+                self.submit_form(cx);
+            }
             _ => {}
         }
     }
