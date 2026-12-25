@@ -74,6 +74,8 @@ mod ferris_settings_tests;
 #[cfg(test)]
 mod ferris_writes_tests;
 #[cfg(test)]
+mod group_actions_tests;
+#[cfg(test)]
 mod integration_tests;
 #[cfg(test)]
 mod invitations_tests;

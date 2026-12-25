@@ -37,6 +37,8 @@
 - Models can be tested in the settings before Ferris uses them, with the exact answer when something is wrong. Any OpenRouter model can be chosen by its name, and OpenRouter's catalog is offered as a short list. A provider can be edited, tested and saved in one place.
 - Before you send an encrypted mail, Ferripost points out a recipient whose key has changed.
 - After a dictation, "Restore original" brings the mail from before back. While Ferris writes you can see whose style it uses.
+- Several emails can be selected at once: with the box at the left edge of a row, ⌘ or ⇧ and a click, or `m`, `⇧J` and `⇧K`. "All from this sender" adds everything from the same sender in the mailbox, but no thread in which somebody else wrote. The selection is archived, deleted, reported as junk, marked or flagged in one go, and one undo takes all of it back within 10 seconds.
+- Reporting junk and "Not junk" can be undone like archiving. Holding down `e` archives only once.
 
 ### Changed
 

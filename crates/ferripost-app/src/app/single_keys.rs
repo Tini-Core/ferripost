@@ -75,6 +75,9 @@ impl Shell {
         if view == ShellView::Inbox && self.filter_by_account_key(key, event.is_held, cx) {
             return;
         }
+        if view == ShellView::Inbox && self.group_key(key, event, cx) {
+            return;
+        }
         match key {
             "?" => window.dispatch_action(Box::new(OpenHelp), cx),
             "/" => window.dispatch_action(Box::new(OpenPalette), cx),
@@ -103,6 +106,31 @@ impl Shell {
         }
     }
 
+    /// The keys that pick several mails.
+    fn group_key(&mut self, key: &str, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let shift = event.keystroke.modifiers.shift;
+        match key {
+            "J" => self.extend_group(1, cx),
+            "K" => self.extend_group(-1, cx),
+            "ArrowDown" if shift => self.extend_group(1, cx),
+            "ArrowUp" if shift => self.extend_group(-1, cx),
+            "m" if !event.is_held => self.inbox_list.update(cx, |list, cx| {
+                if let Some(open) = list.selected_key.clone() {
+                    list.toggle_in_group(&open, cx);
+                }
+            }),
+            "M" if !event.is_held => self.group_senders(cx),
+            "m" | "M" => {}
+            _ => return false,
+        }
+        true
+    }
+
+    fn extend_group(&mut self, step: isize, cx: &mut Context<Self>) {
+        self.inbox_list
+            .update(cx, |list, cx| list.extend_group(step, cx));
+    }
+
     fn mail_key(&mut self, key: &str, held: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(binding) = mail_key_binding(key) else {
             return;
@@ -118,14 +146,15 @@ impl Shell {
             self.undo_last(cx);
             return;
         }
+        let targets = inbox.targets();
         let Some(thread) = inbox.selected_key.clone() else {
             return;
         };
         match binding.action {
-            MailKeyAction::File => self.archive_thread(&thread, cx),
-            MailKeyAction::Delete => self.delete_thread(&thread, cx),
-            MailKeyAction::ToggleRead => self.toggle_read(&thread, cx),
-            MailKeyAction::ToggleFlag => self.toggle_flagged(&thread, cx),
+            MailKeyAction::File => self.archive_threads(&targets, cx),
+            MailKeyAction::Delete => self.delete_threads(&targets, cx),
+            MailKeyAction::ToggleRead => self.toggle_read(&targets, cx),
+            MailKeyAction::ToggleFlag => self.toggle_flagged(&targets, cx),
             MailKeyAction::Reply => self.open_inline_reply(crate::composer::ReplyMode::Reply, cx),
             MailKeyAction::ReplyAll => {
                 self.open_inline_reply(crate::composer::ReplyMode::ReplyAll, cx);
