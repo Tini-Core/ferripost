@@ -3,6 +3,7 @@
 use super::background::speech::Speech;
 use crate::{composer::DictationState, settings_ui::ModelState, shell::Shell};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use ferripost_ai::apple_fm::bundled_helper;
 use ferripost_ai::dictation::{self, DictationProblem, Writer};
 use ferripost_ai::providers::registry::ProfileRegistry;
 use ferripost_ai::tasks::{AiTask, task_block};
@@ -81,13 +82,7 @@ fn recording(line: &str) -> Result<Vec<u8>, Failure> {
 
 /// The microphone helper. Only the bundled app has one.
 fn helper() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let macos = exe.parent()?;
-    if !macos.ends_with("Contents/MacOS") {
-        return None;
-    }
-    let helper = macos.parent()?.join("Resources/ferripost-fm");
-    helper.is_file().then_some(helper)
+    bundled_helper(&std::env::current_exe().ok()?)
 }
 
 /// Runs the helper until the user stops it. Returns its last line.
