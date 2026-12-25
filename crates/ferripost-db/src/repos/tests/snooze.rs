@@ -204,7 +204,8 @@ fn a_snooze_survives_a_folder_that_the_server_numbered_anew() {
 #[test]
 fn a_snooze_outlives_a_crash_and_the_way_back_from_the_safety_copy() {
     let dir = tempfile::tempdir().expect("dir");
-    let path = dir.path().join("mail.db");
+    // On macOS the temporary folder is behind a link, which is refused.
+    let path = dir.path().canonicalize().expect("path").join("mail.db");
     let key = || DbKey::new([7; 32]);
     let inbox = {
         let db = DbHandle::open(&path, key()).expect("open");
