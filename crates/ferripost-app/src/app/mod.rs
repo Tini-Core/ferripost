@@ -63,6 +63,7 @@ pub(crate) mod snooze;
 pub mod startup;
 pub(crate) mod storage;
 mod task_scan_wire;
+mod unsubscribe_wire;
 pub(crate) mod work_wire;
 
 pub use diagnostics_wire::is_enabled as measures_performance;

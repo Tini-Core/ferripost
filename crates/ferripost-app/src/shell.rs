@@ -30,7 +30,7 @@ use crate::chrome::{CommandBar, Sidebar, ToastQueue, TopBar};
 use crate::composer::{ComposeSheet, Composer as _};
 use crate::keyboard::Overlay;
 use crate::lists::{InboxList, TasksList, WaitingList};
-use crate::overlays::{HelpOverlay, OverrideMenu, PaperPalette, TimeMenu};
+use crate::overlays::{HelpOverlay, OverrideMenu, PaperPalette, TimeMenu, UnsubscribeDialog};
 use crate::reader::{EmailSheet, FerrisRail, TaskSheet, WaitingSheet};
 use crate::settings_ui::SettingsView;
 use crate::theme::{Mode, Theme};
@@ -173,6 +173,7 @@ pub struct Shell {
     pub(crate) override_menu: Entity<OverrideMenu>,
     pub(crate) time_menu: Entity<TimeMenu>,
     pub(crate) time_question: Option<crate::app::ask_time::TimeQuestion>,
+    pub(crate) unsubscribe: Entity<UnsubscribeDialog>,
     pub(crate) add_account: Entity<AddAccountDialog>,
     pub(crate) report_problem: Entity<ReportProblemDialog>,
     pub(crate) update_banner: Entity<UpdateNoticeBanner>,

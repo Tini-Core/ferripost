@@ -173,7 +173,7 @@ impl Shell {
                 let rows: Vec<_> = threads
                     .into_iter()
                     .filter(|row| !hidden.contains(&row.thread_key))
-                    .filter(|row| !inbox || !shell.is_answered(&row.thread_key))
+                    .filter(|row| !inbox || !shell.is_about_to_leave(&row.thread_key))
                     .map(|row| {
                         let account = shell.accounts.iter().find(|a| a.id == row.account_id);
                         let has_draft = draft_keys.contains(&row.thread_key);

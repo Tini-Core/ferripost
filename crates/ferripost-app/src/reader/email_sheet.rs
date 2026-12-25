@@ -22,7 +22,7 @@ use gpui::{Entity, FontWeight, Window, div, px, rgb};
 
 use crate::composer::ReplyComposerCard;
 use crate::reader::message_box::{MessageBox, MessageBoxEvent, MessageData};
-use crate::reader::{AttachmentSaveState, ReaderEnv};
+use crate::reader::{AttachmentSaveState, NewsletterState, ReaderEnv};
 
 /// `max-width: 76ch` at the reading font size is about 680px — the same
 /// measure the mail frame itself uses.
@@ -200,6 +200,12 @@ impl EmailSheet {
         self.messages
             .iter()
             .find_map(|message| message.read(cx).suggestion(id).cloned())
+    }
+
+    /// The latest mail when it is a newsletter that the user still gets.
+    pub fn newsletter(&self, cx: &gpui::App) -> Option<i64> {
+        let latest = self.messages.first()?.read(cx);
+        (latest.newsletter() == Some(NewsletterState::Subscribed)).then(|| latest.id())
     }
 
     pub fn message_count(&self) -> usize {

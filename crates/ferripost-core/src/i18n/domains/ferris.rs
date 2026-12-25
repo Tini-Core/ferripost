@@ -67,6 +67,7 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::CmdSummarize, "Summarize thread", "Unterhaltung zusammenfassen"),
     (StringKey::CmdFerrisGist, "Ferris’s gist", "Ferris fasst zusammen"),
     (StringKey::CmdAcceptTask, "Accept found task", "Gefundene Aufgabe übernehmen"),
+    (StringKey::CmdUnsubscribe, "Unsubscribe from this newsletter", "Diesen Newsletter abbestellen"),
     (StringKey::CmdGoInbox, "Go to Inbox", "Zum Posteingang"),
     (StringKey::CmdGoWaiting, "Go to Waiting", "Zu „Ausstehend“"),
     (StringKey::CmdGoTasks, "Go to Tasks", "Zu „Aufgaben“"),

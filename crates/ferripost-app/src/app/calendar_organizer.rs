@@ -345,6 +345,7 @@ impl ItipOutbox for InvitationOutbox<'_> {
                 method: mail.method.as_str().to_owned(),
                 content: mail.ics.clone(),
             }),
+            unsubscribes: None,
         };
         Ok(self
             .0

@@ -7,6 +7,7 @@ pub mod palette;
 pub mod palette_router;
 pub mod sheet_empty;
 pub mod time_menu;
+pub mod unsubscribe_dialog;
 
 pub use help_overlay::HelpOverlay;
 pub use override_menu::{
@@ -21,3 +22,4 @@ pub use palette_router::{
 };
 pub use sheet_empty::sheet_empty;
 pub use time_menu::{TimeMenu, TimeMenuEvent};
+pub use unsubscribe_dialog::UnsubscribeDialog;
