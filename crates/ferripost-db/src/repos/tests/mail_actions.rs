@@ -205,3 +205,22 @@ fn own_replies_stay_in_sent_when_a_thread_is_archived() {
     mail.act(&[reply], MailAction::Delete);
     assert_eq!(mail.count(), 0);
 }
+
+#[test]
+fn a_large_group_is_split_into_operations_a_server_accepts() {
+    let mail = mailbox("imap");
+    let ids: Vec<i64> = (1..=1201)
+        .map(|uid| mail.add(mail.inbox, uid * 2, ANN, "[]", uid))
+        .collect();
+    assert_eq!(mail.act(&ids, MailAction::Delete), 1201);
+    assert_eq!(mail.count(), 0);
+    let mut named: Vec<i64> = Vec::new();
+    for (kind, op) in mail.ops() {
+        assert_eq!(kind, "move");
+        assert_eq!(op["targetSpecialUse"], "\\Trash");
+        let uids: Vec<i64> = serde_json::from_value(op["uids"].clone()).expect("uids");
+        assert!(uids.len() <= 500);
+        named.extend(uids);
+    }
+    assert_eq!(named, (1..=1201).map(|uid| uid * 2).collect::<Vec<_>>());
+}

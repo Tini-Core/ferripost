@@ -8,7 +8,8 @@ use crate::app::menus::{OpenAddAccount, OpenReportProblem};
 use crate::keyboard::{
     ArchiveMail, DeleteMail, Dictate, EscapeCascade, ForwardMail, GoCalendar, GoFerris, GoInbox,
     GoTasks, GoWaiting, NewCompose, OpenHelp, OpenOverrideMenu, OpenPalette, OpenSettings, Overlay,
-    ReplyAllMail, ReplyMail, TextSizeDown, TextSizeReset, TextSizeUp, ToggleFerrisBar, UndoAction,
+    ReplyAllMail, ReplyMail, SelectAllText, TextSizeDown, TextSizeReset, TextSizeUp,
+    ToggleFerrisBar, UndoAction,
 };
 use crate::settings_ui::SettingsBack;
 use crate::theme::Mode;
@@ -131,13 +132,17 @@ pub(super) fn with_actions(root: Div, cx: &mut Context<Shell>) -> Div {
         this.forward_thread(cx);
     }))
     .on_action(cx.listener(|this, _: &ArchiveMail, _, cx| {
-        if let Some(key) = this.inbox_selection(cx) {
-            this.archive_thread(&key, cx);
-        }
+        this.archive_threads(&this.inbox_targets(cx), cx);
     }))
     .on_action(cx.listener(|this, _: &DeleteMail, _, cx| {
-        if let Some(key) = this.inbox_selection(cx) {
-            this.delete_thread(&key, cx);
+        this.delete_threads(&this.inbox_targets(cx), cx);
+    }))
+    // A text field takes this first when it has the focus.
+    .on_action(cx.listener(|this, _: &SelectAllText, _, cx| {
+        if this.view(cx) == ShellView::Inbox && !this.overlay_active(cx) {
+            this.inbox_list.update(cx, |list, cx| list.group_all(cx));
+        } else {
+            cx.propagate();
         }
     }))
     .on_action(cx.listener(|this, _: &UndoAction, _, cx| {

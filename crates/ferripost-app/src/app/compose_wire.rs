@@ -352,6 +352,14 @@ impl Shell {
         }
     }
 
+    /// The picked mails or the open one, while the inbox is in front.
+    pub(crate) fn inbox_targets(&self, cx: &gpui::App) -> Vec<String> {
+        if self.view(cx) != ShellView::Inbox || self.overlay_active(cx) {
+            return Vec::new();
+        }
+        self.inbox_list.read(cx).targets()
+    }
+
     pub(crate) fn inbox_selection(&self, cx: &gpui::App) -> Option<String> {
         if self.view(cx) != ShellView::Inbox || self.overlay_active(cx) {
             return None;

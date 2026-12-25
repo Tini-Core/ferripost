@@ -445,12 +445,12 @@ impl Shell {
                 }
                 EmailSheetEvent::Message(_, MessageBoxEvent::MoveToJunk) => {
                     if let Some(selected) = shell.inbox_list.read(cx).selected_key.clone() {
-                        shell.spam_thread(&selected, cx);
+                        shell.report_spam(&[selected], cx);
                     }
                 }
                 EmailSheetEvent::NotSpam => {
                     if let Some(selected) = shell.inbox_list.read(cx).selected_key.clone() {
-                        shell.not_spam_thread(&selected, cx);
+                        shell.stage_removal(&[selected], MailAction::NotSpam, cx);
                     }
                 }
                 EmailSheetEvent::AddTask => {

@@ -311,7 +311,7 @@ impl Shell {
         if shown {
             // The thread of a planned reply stays in the list.
             if let Some(thread) = thread.filter(|thread| self.is_answered(thread)) {
-                self.select_neighbor_of(&thread, cx);
+                self.select_neighbor_of(&[thread], cx);
             }
             self.set_view(ShellView::Inbox, cx);
         }

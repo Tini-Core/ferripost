@@ -57,6 +57,7 @@ impl Shell {
                     sel_key: calendar.selected_key.is_some(),
                 },
                 composer,
+                group_picked: !self.inbox_list.read(cx).group.is_empty(),
                 typing: false,
             };
             resolve_escape(&escape)
@@ -124,6 +125,9 @@ impl Shell {
             }
             EscapeTarget::InboxComposerClose => {
                 self.close_inline_reply(true, cx);
+            }
+            EscapeTarget::GroupClear => {
+                self.inbox_list.update(cx, |list, cx| list.clear_group(cx));
             }
             // The open composer handles Esc itself; nothing left to close.
             EscapeTarget::ComposerEscape | EscapeTarget::None => {}

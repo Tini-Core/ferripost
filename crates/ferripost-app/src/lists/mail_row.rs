@@ -291,7 +291,13 @@ impl InboxList {
                         .on_click(move |_, _, cx: &mut App| {
                             cx.stop_propagation();
                             entity.update(cx, |list, cx| {
-                                list.emit_row_action(thread.clone(), action, cx);
+                                // Over a picked row the button means all of them.
+                                let threads = if list.group.contains(&thread) {
+                                    list.group.keys()
+                                } else {
+                                    vec![thread.clone()]
+                                };
+                                list.emit_row_action(threads, action, cx);
                             });
                         })
                     }),
@@ -307,6 +313,12 @@ impl InboxList {
     ) -> AnyElement {
         let palette = look.palette;
         let selected = self.selected_key.as_deref() == Some(row.thread_key.as_str());
+        let picking = !self.group.is_empty();
+        let filled = if picking {
+            self.group.contains(&row.thread_key)
+        } else {
+            selected
+        };
         let initial: String = row.account_label.chars().take(1).collect();
         let time = format_row_time(self.lang, row.date_ms, self.now);
         let (above, below) = self.density.padding();
@@ -338,14 +350,15 @@ impl InboxList {
             .border_color(rgb(palette.border))
             .cursor_pointer()
             .map(|el| {
-                if selected {
+                if filled {
                     el.bg(rgb(palette.selected))
                 } else {
                     el.hover(|el| el.bg(rgb(palette.hover)))
                 }
             })
-            .on_click(move |_, _, cx: &mut App| {
-                list.update(cx, |list, cx| list.select(key.clone(), cx));
+            .on_click(move |event: &gpui::ClickEvent, _, cx: &mut App| {
+                let keys = event.modifiers();
+                list.update(cx, |list, cx| list.click_row(&key, keys, cx));
             })
             .when(selected, |el| el.child(selection_bar(palette)))
             .child(
@@ -353,10 +366,17 @@ impl InboxList {
                     .flex_none()
                     .w(px(8.))
                     .pt(px(7.))
-                    .when(row.unread, |el| {
-                        el.child(div().size(px(8.)).rounded_full().bg(rgb(palette.unread)))
+                    .when(row.unread && !picking, |el| {
+                        el.child(
+                            div()
+                                .size(px(8.))
+                                .rounded_full()
+                                .bg(rgb(palette.unread))
+                                .group_hover("mail-row", |el| el.invisible()),
+                        )
                     }),
             )
+            .child(self.row_box(&row.thread_key, look, entity))
             .child(
                 div()
                     .flex_1()
