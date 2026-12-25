@@ -3,6 +3,7 @@
 //! Bind SQL values with `params!` on the supplied connection or transaction.
 
 pub mod accounts;
+pub mod attachment_texts;
 pub mod contacts;
 pub mod delivery;
 pub mod drafts;
@@ -25,6 +26,7 @@ pub mod threads;
 pub mod vault_labels;
 
 pub use accounts::*;
+pub use attachment_texts::*;
 pub use contacts::*;
 pub use delivery::*;
 pub use drafts::*;

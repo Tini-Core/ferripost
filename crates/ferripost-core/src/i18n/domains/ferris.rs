@@ -44,6 +44,7 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::FerrisFooterHits, "Hits", "Treffer"),
     (StringKey::FerrisFooterOpen, "Open selected · Ask when none", "Öffnet die Auswahl · Ohne Auswahl fragt Ferris"),
     (StringKey::FerrisIndexStatus, "Ferris indexes {n} emails · {coverage}% embedded · Local", "Ferris indexiert {n} E-Mails · {coverage}% semantisch · Lokal"),
+    (StringKey::FerrisFilesWaiting, "Attachments of {n} emails still to be read · Local", "Anhänge von {n} E-Mails werden noch gelesen · Lokal"),
     (StringKey::PalAria, "Command palette", "Befehlspalette"),
     (StringKey::PalCommandMode, "Commands only", "Nur Befehle"),
     (StringKey::PalCommandSection, "Commands", "Befehle"),

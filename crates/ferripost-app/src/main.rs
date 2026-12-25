@@ -97,6 +97,8 @@ fn record_panics(services: &Arc<app::services::LiveAppServices>) {
 }
 
 fn main() {
+    // This process may only be here to read one attached file.
+    app::file_reader::serve_if_asked();
     app::performance::process_start();
     // Post-quantum hybrid TLS process-wide, before ANY network/service init.
     ferripost_mail::loopback_tls::install_hybrid_tls_provider();

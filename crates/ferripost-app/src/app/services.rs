@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::background::attachment_texts::AttachmentTexts;
 use super::background::pace::Pace;
 use super::background::search_index::SearchIndex;
 use super::background::speech::Speech;
@@ -79,6 +80,7 @@ pub struct LiveAppServices {
     cert_store: Arc<SqliteCertStore>,
     search: Arc<HybridSearchEngine>,
     pub(crate) search_index: Arc<SearchIndex>,
+    pub(crate) attachment_texts: AttachmentTexts,
     pub(crate) speech: Arc<Speech>,
     /// When mail is sorted, and when the search index grows. Apart from each
     /// other, because a scan the user asked for hurries only the sorting.
@@ -172,6 +174,7 @@ impl LiveAppServices {
                 Some(question_model),
             )),
             search_index,
+            attachment_texts: AttachmentTexts::default(),
             speech,
             pace: Pace::default(),
             index_pace: Pace::default(),

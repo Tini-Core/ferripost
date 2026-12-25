@@ -27,6 +27,7 @@ fn hit(message_id: i64, thread_key: &str) -> SemanticHit {
         mailbox: Mailbox::Inbox,
         date_ms: 1_000,
         excerpt: "Excerpt".to_owned(),
+        file: None,
         confidence_clear: true,
     }
 }

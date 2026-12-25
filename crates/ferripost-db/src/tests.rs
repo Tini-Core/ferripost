@@ -13,7 +13,10 @@ fn memory_vault_lifecycle() -> std::result::Result<(), vault::VaultError> {
 }
 
 /// Takes the migrations since 059 back, so that they can run again.
-const WITHOUT_059: &str = "DROP TABLE snoozed_messages;
+const WITHOUT_059: &str = "DROP TABLE attachment_words;
+    DROP TABLE attachment_texts;
+    DROP TABLE attachment_queue;
+    DROP TABLE snoozed_messages;
     DROP TABLE message_words;
     DROP TABLE messages_fts;
     CREATE VIRTUAL TABLE messages_fts USING fts5(subject, sender, recipients, body);
@@ -291,7 +294,8 @@ fn migration_061_keeps_the_keys_that_are_there() -> Result<()> {
         VALUES('F', NULL, '[]', 0, NULL, NULL, 'public', 'generated', x'00', 3)";
     db.execute_batch(own_key)?;
     db.execute_batch(
-        "DROP TABLE snoozed_messages; DROP TABLE tofu_pins;
+        "DROP TABLE attachment_words; DROP TABLE attachment_texts; DROP TABLE attachment_queue;
+         DROP TABLE snoozed_messages; DROP TABLE tofu_pins;
          ALTER TABLE outbox DROP COLUMN planned; PRAGMA user_version=60;",
     )?;
     migrate::run(&mut db, None)?;
@@ -300,5 +304,28 @@ fn migration_061_keeps_the_keys_that_are_there() -> Result<()> {
     })?;
     assert_eq!(version, 3);
     assert!(db.table_exists(None, "tofu_pins")?);
+    Ok(())
+}
+
+#[test]
+fn migration_064_queues_mail_that_is_there_already() -> Result<()> {
+    let mut db = open_in_memory()?;
+    db.execute_batch(
+        "DROP TABLE attachment_words; DROP TABLE attachment_texts; DROP TABLE attachment_queue;
+         PRAGMA user_version=63;
+         INSERT INTO accounts(id,account_name,email,provider,credential_type,imap_host,imap_port,
+                              smtp_host,smtp_port,created_at)
+           VALUES(1,'a','a@example.invalid','imap','password','h',993,'h',465,0);
+         INSERT INTO folders(id,account_id,path) VALUES(1,1,'INBOX');
+         INSERT INTO messages(id,account_id,folder_id,uid,thread_key,body_state)
+           VALUES(5,1,1,1,'t','full'),(6,1,1,2,'u','full');
+         INSERT INTO attachments(message_id,part_id,filename,mime_type)
+           VALUES(5,'0.1','a.pdf',NULL),(5,'0.2','b.pdf',NULL),(6,'0.1','c.png','image/png');",
+    )?;
+    migrate::run(&mut db, None)?;
+    let queued: i64 = db.query_row("SELECT message_id FROM attachment_queue", [], |row| {
+        row.get(0)
+    })?;
+    assert_eq!(queued, 5);
     Ok(())
 }

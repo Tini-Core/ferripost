@@ -60,6 +60,8 @@ impl gpui::EventEmitter<FerrisViewEvent> for FerrisView {}
 pub struct FerrisIndexStatus {
     pub searchable_messages: u64,
     pub coverage_percent: u8,
+    /// Mails whose files cannot be found yet.
+    pub files_waiting: u64,
 }
 
 /// Live hits shown while typing (port of the `slice(0, 8)` cap).

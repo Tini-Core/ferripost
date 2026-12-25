@@ -16,6 +16,7 @@ fn hit(thread_key: &str) -> SemanticHit {
         mailbox: Mailbox::Inbox,
         date_ms: 1_000,
         excerpt: "…".to_owned(),
+        file: None,
         confidence_clear: true,
     }
 }

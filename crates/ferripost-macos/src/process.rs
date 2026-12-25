@@ -1,4 +1,5 @@
-//! How much processor time and memory this app uses.
+//! How much processor time and memory this app uses, and how much it leaves
+//! to others.
 
 use std::time::Duration;
 
@@ -60,6 +61,21 @@ pub fn memory() -> Option<u64> {
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     None
+}
+
+/// Lets everything else on the computer go first: this process gets the slow
+/// cores and waits for the disk behind others.
+pub fn step_back() {
+    #[cfg(target_os = "macos")]
+    let (which, priority) = (libc::PRIO_DARWIN_PROCESS, libc::PRIO_DARWIN_BG);
+    #[cfg(not(target_os = "macos"))]
+    let (which, priority) = (libc::PRIO_PROCESS, 19);
+    // SAFETY: the call takes plain numbers. 0 stands for this process. If it
+    // fails, the process only keeps its priority.
+    #[allow(unsafe_code)]
+    unsafe {
+        libc::setpriority(which, 0, priority);
+    }
 }
 
 #[cfg(test)]

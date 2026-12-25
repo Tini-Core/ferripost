@@ -29,6 +29,7 @@ pub(crate) mod dropped_changes;
 mod encryption;
 mod ferris_wire;
 pub(crate) mod ferris_writes;
+pub mod file_reader;
 pub(crate) mod intake;
 pub(crate) mod invitations_wire;
 pub(crate) mod keys_wire;

@@ -21,6 +21,8 @@ const QUERIES: &[(&str, &str)] = &[
     ("two frequent words", "rechnung termin"),
     ("five words", "meeting projekt termin rechnung versicherung"),
     ("rare word", "quittungsblock"),
+    ("word in one file", "gewindestange"),
+    ("rare and frequent, in files", "rechnung gewindestange"),
     ("part of a word", "flächentafel"),
     ("two letters", "re"),
     ("nothing to find", "xylophonquark"),

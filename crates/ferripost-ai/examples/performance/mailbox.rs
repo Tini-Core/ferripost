@@ -2,6 +2,7 @@
 //! some stand in every second mail and most in only a few.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use ferripost_ai::embeddings::{EMBEDDING_DIMENSIONS, EMBEDDING_MODEL, Vector};
 use ferripost_db::{DbError, DbHandle, repos};
@@ -108,6 +109,9 @@ pub fn open(path: &Path, mails: usize) -> Result<DbHandle, DbError> {
     if is_empty("message_vectors")? {
         fill_vectors(&db)?;
     }
+    if is_empty("attachment_texts")? {
+        fill_files(&db)?;
+    }
     Ok(db)
 }
 
@@ -164,6 +168,40 @@ pub fn fill(db: &DbHandle, mails: usize) -> Result<(), DbError> {
             eprintln!("  {start} of {mails} mails");
         }
     }
+    Ok(())
+}
+
+/// Every fifth mail gets a file of one to ten pages. One of them has a word
+/// that no mail has.
+fn fill_files(db: &DbHandle) -> Result<(), DbError> {
+    let words = vocabulary();
+    let mut random = Random::new(3);
+    let ids: Vec<i64> = db.read(|conn| {
+        let mut some = conn.prepare("SELECT id FROM messages WHERE id % 5 = 0 ORDER BY id")?;
+        let ids = some.query_map([], |row| row.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    })?;
+    let mut slowest = Duration::ZERO;
+    for (number, id) in ids.iter().enumerate() {
+        let length = 300 + random.below(3_000);
+        let mut content = text(&mut random, &words, length);
+        if number == ids.len() / 2 {
+            content.push_str(" gewindestange");
+        }
+        let started = Instant::now();
+        db.write(|tx| {
+            tx.execute(
+                "INSERT INTO attachments(message_id, part_id, filename)
+                 VALUES(?1, '0.1', 'document.pdf')",
+                [id],
+            )?;
+            let file = tx.last_insert_rowid();
+            tx.execute("INSERT INTO attachment_queue(message_id) VALUES(?1)", [id])?;
+            repos::store_attachment_texts(tx, *id, &[(file, content)])
+        })?;
+        slowest = slowest.max(started.elapsed());
+    }
+    eprintln!("  {} files, the slowest stored in {slowest:.0?}", ids.len());
     Ok(())
 }
 

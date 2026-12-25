@@ -117,7 +117,11 @@ pub fn fold_for_search(text: &str) -> String {
     let mut folded = String::with_capacity(lowered.len());
     let mut previous_was_ascii_letter = false;
     for ch in lowered.chars() {
-        if let Some((_, replacement)) = FOLD_TABLE.iter().find(|(from, _)| *from == ch) {
+        if ch.is_ascii() {
+            // Most of a long text; the table has none of these.
+            previous_was_ascii_letter = ch.is_ascii_alphabetic();
+            folded.push(ch);
+        } else if let Some((_, replacement)) = FOLD_TABLE.iter().find(|(from, _)| *from == ch) {
             folded.push_str(replacement);
             previous_was_ascii_letter = false;
         } else if ('\u{0300}'..='\u{036f}').contains(&ch) && previous_was_ascii_letter {
@@ -125,7 +129,7 @@ pub fn fold_for_search(text: &str) -> String {
             // lowercasing (İ → i + combining dot) are dropped after a Latin
             // base letter, mirroring the tokenizer's diacritic removal.
         } else {
-            previous_was_ascii_letter = ch.is_ascii_alphabetic();
+            previous_was_ascii_letter = false;
             folded.push(ch);
         }
     }

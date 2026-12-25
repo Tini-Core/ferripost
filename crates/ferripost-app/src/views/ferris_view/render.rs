@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use crate::composer::DictationState;
-use crate::icons::{FerrisPose, ferris_animated};
+use crate::icons::{FerrisPose, IconKind, ferris_animated, icon};
 use crate::one_line::one_line;
 use crate::text_edit::TextField;
 use crate::theme::Palette;
@@ -352,6 +352,18 @@ impl FerrisView {
                         el.child(key_box(p, self.env.t(StringKey::FerrisHitOpen)))
                     }),
             )
+            .children(hit.file.as_ref().map(|file| {
+                div()
+                    .debug_selector(|| "ferris-hit-file".into())
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .fs_xs()
+                    .line_height(relative(1.3))
+                    .text_color(rgb(p.accent))
+                    .child(icon(IconKind::Clip, 12., rgb(p.accent)))
+                    .child(div().flex_1().min_w_0().child(one_line(file.clone())))
+            }))
             .child(
                 div()
                     .w_full()
@@ -669,6 +681,11 @@ impl FerrisView {
     fn render_footer(&self) -> Div {
         let p = self.env.palette();
         let index_status = match self.index_status {
+            Some(status) if status.files_waiting > 0 => i18n::fmt(
+                self.env.language,
+                StringKey::FerrisFilesWaiting,
+                &[("n", &status.files_waiting.to_string())],
+            ),
             Some(status) => i18n::fmt(
                 self.env.language,
                 StringKey::FerrisIndexStatus,
