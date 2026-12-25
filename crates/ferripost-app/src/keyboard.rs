@@ -116,7 +116,8 @@ const fn binding(
 
 /// Single-key inbox shortcuts in display order.
 pub const MAIL_KEYS: &[(&str, MailKeyBinding)] = &[
-    ("e", binding(MailKeyAction::File, true, true, false)),
+    // Held down, it would go on with the mails below a group.
+    ("e", binding(MailKeyAction::File, true, true, true)),
     ("b", binding(MailKeyAction::Snooze, true, true, true)),
     ("r", binding(MailKeyAction::Reply, true, true, false)),
     ("a", binding(MailKeyAction::ReplyAll, true, true, false)),
@@ -296,6 +297,10 @@ pub static SHORTCUTS: LazyLock<Vec<ShortcutHelp>> = LazyLock::new(|| {
         shortcut(G::Write, &["mod+enter"], K::HelpSend),
         shortcut(G::Write, &["enter"], K::HelpEnter),
         shortcut(G::Write, &["escape"], K::HelpLeaveEditor),
+        shortcut(G::Organize, &["m"], K::HelpSelect),
+        shortcut(G::Organize, &["J", "K"], K::HelpSelectRange),
+        shortcut(G::Organize, &["M"], K::HelpSelectSender),
+        shortcut(G::Organize, &["mod+a"], K::HelpSelectAll),
         shortcut(G::Organize, mail(MailKeyAction::File), K::HelpFile),
         shortcut(G::Organize, mail(MailKeyAction::Snooze), K::HelpSnooze),
         shortcut(G::Organize, mail(MailKeyAction::Delete), K::HelpDelete),
@@ -442,6 +447,8 @@ pub struct EscapeState {
     pub ferris_query: bool,
     pub calendar: CalendarState,
     pub composer: ComposerState,
+    /// Several mails are picked in the list.
+    pub group_picked: bool,
     /// The event target is an input/textarea/contenteditable.
     pub typing: bool,
 }
@@ -475,6 +482,8 @@ pub enum EscapeTarget {
     /// Esc outside the editor with an empty reply open: close it (C2). The
     /// first Esc inside the editor only blurs it.
     InboxComposerClose,
+    /// Let go of the picked mails.
+    GroupClear,
     /// Nothing handles Esc.
     None,
 }
@@ -483,7 +492,7 @@ pub enum EscapeTarget {
 /// always takes precedence over the view behind it:
 /// Overlay → ConfirmDialog → AddAccount →
 /// ReportProblem → UpdateNotices → Onboarding → FerrisQueryClear → Calendar →
-/// Compose → Settings → Waiting → InboxComposer.
+/// Compose → Settings → Waiting → GroupClear → InboxComposer.
 pub fn resolve_escape(state: &EscapeState) -> EscapeTarget {
     if state.overlay.is_some() {
         return EscapeTarget::CloseOverlay;
@@ -534,6 +543,9 @@ pub fn resolve_escape(state: &EscapeState) -> EscapeTarget {
     }
     if state.view == Some(View::Waiting) {
         return EscapeTarget::WaitingEscape;
+    }
+    if state.view == Some(View::Inbox) && state.group_picked {
+        return EscapeTarget::GroupClear;
     }
     if state.composer.mode_active {
         return EscapeTarget::ComposerEscape;
@@ -688,6 +700,10 @@ mod tests {
             text_empty: true,
         };
         assert_eq!(resolve_escape(&s), EscapeTarget::ComposerEscape);
+        // Picked mails go first, they are what the next key would act on.
+        s.group_picked = true;
+        assert_eq!(resolve_escape(&s), EscapeTarget::GroupClear);
+        s.group_picked = false;
         s.composer.mode_active = false;
         assert_eq!(resolve_escape(&s), EscapeTarget::InboxComposerClose);
         // Typing inside the editor: the first Esc only blurs (handled there).
@@ -763,7 +779,7 @@ mod tests {
     fn shortcut_table_is_complete_and_consistent() {
         assert_eq!(ShortcutGroup::ALL.len(), 5);
         // Five shortcut groups.
-        assert_eq!(SHORTCUTS.len(), 36);
+        assert_eq!(SHORTCUTS.len(), 40);
         for group in ShortcutGroup::ALL {
             assert!(
                 SHORTCUTS.iter().any(|e| e.group == group),

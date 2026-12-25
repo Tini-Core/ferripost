@@ -33,19 +33,25 @@ use crate::keyboard::{
 use crate::lists::account_filter::{AccountFilter, AccountFilterEvent};
 use crate::lists::empty_state;
 use crate::lists::mail_row::{Density, MailRowData, MailboxCounts, SentEcho};
+use crate::lists::row_group::RowGroup;
 use crate::theme::{Mode, Palette, Theme};
 use crate::ui_kit::Look;
 
 /// How long the refresh arrows turn after a click.
 const REFRESH_SPIN: Duration = Duration::from_millis(2500);
 
-/// A row action (`RowAction` in the renderer): archive, delete or flag one
-/// thread, from the hover quick actions or the mail keys.
+/// What can be done with one or several threads, from the hover quick actions,
+/// the bar of a group or the mail keys.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RowAction {
     File,
     Snooze,
+    /// Bring snoozed mail back to the inbox now.
+    Wake,
     Delete,
+    Spam,
+    NotSpam,
+    ToggleRead,
     ToggleFlag,
 }
 
@@ -55,11 +61,13 @@ pub enum RowAction {
 /// exhaustively) keep compiling unchanged.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum InboxActionEvent {
-    /// Archive / delete / flag one thread.
+    /// Do something with these threads.
     RowAction {
-        thread_key: String,
+        thread_keys: Vec<String>,
         action: RowAction,
     },
+    /// Add everything from the senders of the picked mails, or of the open one.
+    GroupSenders,
     /// The user settles what became of a mail of unknown fate.
     Settle { outbox_id: i64, arrived: bool },
     /// The list was scrolled near the bottom: load the next page.
@@ -81,6 +89,8 @@ pub struct InboxList {
     pub rows: Arc<Vec<MailRowData>>,
     pub echoes: Arc<Vec<SentEcho>>,
     pub selected_key: Option<String>,
+    /// Several mails picked at once.
+    pub(crate) group: RowGroup,
     pub account_filter: AccountFilter,
     pub counts: MailboxCounts,
     /// The header label of the current location.
@@ -134,8 +144,12 @@ impl InboxList {
             .map_or(0, |i| {
                 i.saturating_add_signed(step).min(self.rows.len() - 1)
             });
-        self.scroll.scroll_to_reveal_item(index + self.echoes.len());
+        self.reveal_row(index);
         self.select(self.rows[index].thread_key.clone(), cx);
+    }
+
+    pub(super) fn reveal_row(&self, index: usize) {
+        self.scroll.scroll_to_reveal_item(index + self.echoes.len());
     }
 
     pub(crate) fn select(&mut self, key: String, cx: &mut Context<Self>) {
@@ -155,6 +169,7 @@ impl InboxList {
             rows: Arc::new(Vec::new()),
             echoes: Arc::new(Vec::new()),
             selected_key: None,
+            group: RowGroup::default(),
             account_filter: AccountFilter::default(),
             counts: MailboxCounts::default(),
             location_label: String::new(),
@@ -212,21 +227,22 @@ impl InboxList {
             .count()
     }
 
-    /// Emit one row action for the owning shell.
+    /// Emit a row action for the owning shell.
     pub(crate) fn emit_row_action(
         &mut self,
-        thread_key: String,
+        thread_keys: Vec<String>,
         action: RowAction,
         cx: &mut Context<Self>,
     ) {
-        cx.emit(InboxActionEvent::RowAction { thread_key, action });
+        cx.emit(InboxActionEvent::RowAction {
+            thread_keys,
+            action,
+        });
     }
 
-    /// The row action of a mail key, applied to the selected thread.
+    /// The row action of a mail key, applied to the group or the open thread.
     fn row_action_on_selection(&mut self, action: RowAction, cx: &mut Context<Self>) {
-        if let Some(key) = self.selected_key.clone() {
-            self.emit_row_action(key, action, cx);
-        }
+        self.emit_row_action(self.targets(), action, cx);
     }
 
     /// Toggle the "Needs you" filter and let the shell reload.
@@ -636,6 +652,7 @@ impl Render for InboxList {
             }))
             .child(self.controls(look, &entity))
             .child(div().flex_1().min_h_0().child(rows))
+            .children(self.group_bar(look, &entity))
     }
 }
 
@@ -825,15 +842,15 @@ mod tests {
             row_actions,
             [
                 InboxActionEvent::RowAction {
-                    thread_key: "thread-3".to_owned(),
+                    thread_keys: vec!["thread-3".to_owned()],
                     action: RowAction::File,
                 },
                 InboxActionEvent::RowAction {
-                    thread_key: "thread-3".to_owned(),
+                    thread_keys: vec!["thread-3".to_owned()],
                     action: RowAction::Delete,
                 },
                 InboxActionEvent::RowAction {
-                    thread_key: "thread-3".to_owned(),
+                    thread_keys: vec!["thread-3".to_owned()],
                     action: RowAction::ToggleFlag,
                 },
             ]

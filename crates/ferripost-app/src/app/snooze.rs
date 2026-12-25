@@ -9,19 +9,10 @@ use ferripost_core::i18n::{StringKey, fmt};
 use ferripost_db::repos::{self, SnoozeBefore};
 use gpui::Context;
 
-use super::mail_actions::REMOVAL_UNDO;
+use super::mail_actions::{Step, counted};
 use crate::calendar_ui::day_and_time;
 use crate::lists::Mbox;
 use crate::shell::Shell;
-
-/// A snooze that can still be taken back.
-pub(crate) struct LastSnooze {
-    thread_key: String,
-    before: Vec<SnoozeBefore>,
-    toast_id: u64,
-    /// Forgets the snooze when the time is up.
-    _timer: gpui::Task<()>,
-}
 
 /// What the row of a thread says about its snooze. In the inbox only a mail
 /// that is back has something to say.
@@ -36,33 +27,48 @@ pub(super) fn wake_chip(lang: Language, mbox: Mbox, wake_at: i64, now: i64) -> O
 }
 
 impl Shell {
-    /// Asks when the thread should come back.
-    pub(crate) fn choose_snooze_time(&mut self, thread_key: &str, cx: &mut Context<Self>) {
+    /// Asks when the threads should come back.
+    pub(crate) fn choose_snooze_time(&mut self, thread_keys: &[String], cx: &mut Context<Self>) {
         let list = self.inbox_list.read(cx);
         if !list.mbox.holds_inbox_mail() {
             return;
         }
-        let row = list.rows.iter().find(|row| row.thread_key == thread_key);
-        let subject = row.map(|row| row.subject.clone()).unwrap_or_default();
-        let thread = thread_key.to_owned();
+        let subject = match thread_keys {
+            [] => return,
+            [thread] => {
+                let row = list.rows.iter().find(|row| row.thread_key == *thread);
+                row.map(|row| row.subject.clone()).unwrap_or_default()
+            }
+            group => fmt(
+                self.state.read(cx).language,
+                StringKey::GroupCount,
+                &[("n", &group.len().to_string())],
+            ),
+        };
+        let threads = thread_keys.to_vec();
         self.ask_time(
             StringKey::SnoozeTitle,
             None,
             subject,
             cx,
             move |shell, wake_at, cx| {
-                shell.snooze_thread(&thread, wake_at, cx);
+                shell.snooze_threads(&threads, wake_at, cx);
             },
         );
     }
 
-    /// Hides the thread from the inbox until `wake_at`.
-    pub(crate) fn snooze_thread(&mut self, thread_key: &str, wake_at: i64, cx: &mut Context<Self>) {
+    /// Hides the threads from the inbox until `wake_at`.
+    pub(crate) fn snooze_threads(
+        &mut self,
+        thread_keys: &[String],
+        wake_at: i64,
+        cx: &mut Context<Self>,
+    ) {
         if wake_at <= Local::now().timestamp_millis() {
             self.toast_key(StringKey::ToastSnoozePast, cx);
             return;
         }
-        let ids = self.thread_marks(thread_key, cx).ids;
+        let ids = self.message_ids(thread_keys, cx);
         let stored = self
             .services
             .db()
@@ -78,60 +84,51 @@ impl Shell {
                 return;
             }
         };
-        // Only the latest change can be taken back.
+        // Only the latest action can be taken back.
         self.commit_removal(cx);
-        self.forget_snooze(cx);
         if self.inbox_list.read(cx).mbox == Mbox::Inbox {
-            self.select_neighbor_of(thread_key, cx);
+            self.select_neighbor_of(thread_keys, cx);
         }
+        self.inbox_list.update(cx, |list, cx| list.clear_group(cx));
         let lang = self.state.read(cx).language;
+        let text = if thread_keys.len() > 1 {
+            StringKey::ToastGroupSnoozed
+        } else {
+            StringKey::ToastSnoozed
+        };
+        let count = thread_keys.len().to_string();
         let when = day_and_time(lang, wake_at);
-        let text = fmt(lang, StringKey::ToastSnoozed, &[("when", &when)]);
-        let toast_id = self.push_undo_toast(text, cx);
-        let timer = cx.spawn(async move |shell, cx| {
-            cx.background_executor().timer(REMOVAL_UNDO).await;
-            let _ = shell.update(cx, |shell, _| shell.mailbox.last_snooze = None);
-        });
-        self.mailbox.last_snooze = Some(LastSnooze {
-            thread_key: thread_key.to_owned(),
-            before,
-            toast_id,
-            _timer: timer,
-        });
+        let text = fmt(lang, text, &[("n", &count), ("when", &when)]);
+        self.offer_undo(thread_keys, Step::Snoozed(before), text, cx);
         self.load_mailbox(cx);
     }
 
-    fn forget_snooze(&mut self, cx: &mut Context<Self>) {
-        if let Some(last) = self.mailbox.last_snooze.take() {
-            self.dismiss_toast(last.toast_id, cx);
-        }
-    }
-
-    /// Takes the last snooze back. Returns whether there was one.
-    pub(super) fn undo_snooze(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(last) = self.mailbox.last_snooze.take() else {
-            return false;
-        };
-        self.dismiss_toast(last.toast_id, cx);
+    /// Puts back what was stored before a snooze. Returns whether it worked.
+    pub(super) fn restore_snoozes(
+        &mut self,
+        before: &[SnoozeBefore],
+        cx: &mut Context<Self>,
+    ) -> bool {
         let restored = self
             .services
             .db()
-            .write_err(|tx| repos::restore_snoozes(tx, &last.before));
+            .write_err(|tx| repos::restore_snoozes(tx, before));
         if restored.is_err() {
             self.save_failed(cx);
-            return true;
+            return false;
         }
-        if self.inbox_list.read(cx).mbox == Mbox::Inbox {
-            self.confirm_action(StringKey::ToastBackInbox, cx);
-        }
-        self.open_from_list(last.thread_key, cx);
-        self.load_mailbox(cx);
+        let text = if self.inbox_list.read(cx).mbox == Mbox::Inbox {
+            StringKey::ToastBackInbox
+        } else {
+            StringKey::ToastUndone
+        };
+        self.confirm_action(text, cx);
         true
     }
 
-    /// Brings a snoozed thread back to the inbox before its time.
-    pub(crate) fn wake_thread(&mut self, thread_key: &str, cx: &mut Context<Self>) {
-        let ids = self.thread_marks(thread_key, cx).ids;
+    /// Brings snoozed threads back to the inbox before their time.
+    pub(crate) fn wake_threads(&mut self, thread_keys: &[String], cx: &mut Context<Self>) {
+        let ids = self.message_ids(thread_keys, cx);
         let now = Local::now().timestamp_millis();
         let woken = self
             .services
@@ -140,9 +137,18 @@ impl Shell {
         match woken {
             Ok(0) => {}
             Ok(_) => {
-                self.forget_snooze(cx);
-                self.select_neighbor_of(thread_key, cx);
-                self.confirm_action(StringKey::ToastBackInbox, cx);
+                // Taking back an older snooze would undo this too.
+                self.commit_removal(cx);
+                self.select_neighbor_of(thread_keys, cx);
+                self.inbox_list.update(cx, |list, cx| list.clear_group(cx));
+                let lang = self.state.read(cx).language;
+                let text = counted(
+                    lang,
+                    thread_keys.len(),
+                    StringKey::ToastBackInbox,
+                    StringKey::ToastGroupNotJunk,
+                );
+                self.push_info_toast(text, now, cx);
             }
             Err(_) => {
                 self.save_failed(cx);

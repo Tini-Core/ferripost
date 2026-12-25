@@ -70,7 +70,7 @@ impl Shell {
 
     fn connect_command_bar(&mut self, cx: &mut Context<Self>) {
         cx.subscribe(&self.command_bar, |shell, _, action: &CmdAction, cx| {
-            let selected = shell.inbox_list.read(cx).selected_key.clone();
+            let targets = shell.inbox_list.read(cx).targets();
             match action {
                 CmdAction::Reply => shell.open_inline_reply(ReplyMode::Reply, cx),
                 CmdAction::ReplyAll => shell.open_inline_reply(ReplyMode::ReplyAll, cx),
@@ -81,41 +81,13 @@ impl Shell {
                     shell.schedule_meeting_from_thread(cx);
                 }
                 CmdAction::Dictate => shell.dictate_mail(cx),
-                CmdAction::File => {
-                    if let Some(key) = selected {
-                        shell.archive_thread(&key, cx);
-                    }
-                }
-                CmdAction::Snooze => {
-                    if let Some(key) = selected {
-                        shell.choose_snooze_time(&key, cx);
-                    }
-                }
-                CmdAction::Delete => {
-                    if let Some(key) = selected {
-                        shell.delete_thread(&key, cx);
-                    }
-                }
-                CmdAction::Spam => {
-                    if let Some(key) = selected {
-                        shell.spam_thread(&key, cx);
-                    }
-                }
-                CmdAction::NotSpam => {
-                    if let Some(key) = selected {
-                        shell.not_spam_thread(&key, cx);
-                    }
-                }
-                CmdAction::ToggleRead => {
-                    if let Some(key) = selected {
-                        shell.toggle_read(&key, cx);
-                    }
-                }
-                CmdAction::ToggleFlag => {
-                    if let Some(key) = selected {
-                        shell.toggle_flagged(&key, cx);
-                    }
-                }
+                CmdAction::File => shell.act_on_threads(&targets, RowAction::File, cx),
+                CmdAction::Snooze => shell.act_on_threads(&targets, RowAction::Snooze, cx),
+                CmdAction::Delete => shell.act_on_threads(&targets, RowAction::Delete, cx),
+                CmdAction::Spam => shell.act_on_threads(&targets, RowAction::Spam, cx),
+                CmdAction::NotSpam => shell.act_on_threads(&targets, RowAction::NotSpam, cx),
+                CmdAction::ToggleRead => shell.act_on_threads(&targets, RowAction::ToggleRead, cx),
+                CmdAction::ToggleFlag => shell.act_on_threads(&targets, RowAction::ToggleFlag, cx),
             }
         })
         .detach();
@@ -125,12 +97,11 @@ impl Shell {
         cx.subscribe(
             &self.inbox_list,
             |shell, _, event: &InboxActionEvent, cx| match event {
-                InboxActionEvent::RowAction { thread_key, action } => match action {
-                    RowAction::File => shell.archive_thread(thread_key, cx),
-                    RowAction::Snooze => shell.choose_snooze_time(thread_key, cx),
-                    RowAction::Delete => shell.delete_thread(thread_key, cx),
-                    RowAction::ToggleFlag => shell.toggle_flagged(thread_key, cx),
-                },
+                InboxActionEvent::RowAction {
+                    thread_keys,
+                    action,
+                } => shell.act_on_threads(thread_keys, *action, cx),
+                InboxActionEvent::GroupSenders => shell.group_senders(cx),
                 InboxActionEvent::Settle { outbox_id, arrived } => {
                     shell.settle_unknown(*outbox_id, *arrived, cx);
                 }

@@ -232,7 +232,7 @@ impl Shell {
             }
             "snooze" => {
                 if let Some(thread) = self.thread_for_command(cx) {
-                    self.choose_snooze_time(&thread, cx);
+                    self.choose_snooze_time(&[thread], cx);
                 }
             }
             "task-accept" => self.decide_thread_task_suggestion(true, cx),

@@ -476,7 +476,9 @@ fn toggle_read_updates_messages_and_enqueues_op_atomically(cx: &mut TestAppConte
     assert_eq!(seen, 0);
 
     // Toggle read.
-    shell.update(cx, |shell, cx| shell.toggle_read("thread-1", cx));
+    shell.update(cx, |shell, cx| {
+        shell.toggle_read(&["thread-1".to_owned()], cx)
+    });
     cx.run_until_parked();
 
     // Messages updated.
@@ -519,7 +521,9 @@ fn toggle_read_updates_messages_and_enqueues_op_atomically(cx: &mut TestAppConte
     assert!(payload.contains("\"add\""), "op uses add: {payload}");
 
     // Toggle back to unread.
-    shell.update(cx, |shell, cx| shell.toggle_read("thread-1", cx));
+    shell.update(cx, |shell, cx| {
+        shell.toggle_read(&["thread-1".to_owned()], cx)
+    });
     cx.run_until_parked();
     let seen: i64 = db
         .read(|conn| {
@@ -541,7 +545,9 @@ fn toggle_flagged_updates_messages_and_enqueues_op(cx: &mut TestAppContext) {
     let (shell, cx) = test_shell(cx, services.clone());
     cx.run_until_parked();
 
-    shell.update(cx, |shell, cx| shell.toggle_flagged("thread-1", cx));
+    shell.update(cx, |shell, cx| {
+        shell.toggle_flagged(&["thread-1".to_owned()], cx)
+    });
     cx.run_until_parked();
 
     let flagged: i64 = db
@@ -603,7 +609,9 @@ fn archive_hides_the_thread_and_takes_effect_after_the_undo_time(cx: &mut TestAp
     let (shell, cx) = test_shell(cx, services.clone());
     cx.run_until_parked();
 
-    shell.update(cx, |shell, cx| shell.archive_thread("thread-1", cx));
+    shell.update(cx, |shell, cx| {
+        shell.archive_threads(&["thread-1".to_owned()], cx)
+    });
     cx.run_until_parked();
     // Gone from the list, but nothing is final yet.
     assert!(shell.read_with(cx, |shell, cx| shell.inbox_list.read(cx).rows.is_empty()));
@@ -621,7 +629,9 @@ fn archive_hides_the_thread_and_takes_effect_after_the_undo_time(cx: &mut TestAp
     cx.run_until_parked();
     assert_eq!(thread_and_ops(&db).0, 2);
 
-    shell.update(cx, |shell, cx| shell.archive_thread("thread-1", cx));
+    shell.update(cx, |shell, cx| {
+        shell.archive_threads(&["thread-1".to_owned()], cx)
+    });
     cx.executor().advance_clock(REMOVAL_UNDO);
     cx.run_until_parked();
     assert_eq!(thread_and_ops(&db).0, 0);
@@ -654,14 +664,18 @@ fn a_second_delete_makes_the_first_one_final(cx: &mut TestAppContext) {
     let (shell, cx) = test_shell(cx, services.clone());
     cx.run_until_parked();
 
-    shell.update(cx, |shell, cx| shell.delete_thread("thread-1", cx));
+    shell.update(cx, |shell, cx| {
+        shell.delete_threads(&["thread-1".to_owned()], cx)
+    });
     cx.run_until_parked();
     // The row below takes the selection.
     shell.read_with(cx, |shell, cx| {
         let selected = shell.inbox_list.read(cx).selected_key.clone();
         assert_eq!(selected.as_deref(), Some("thread-2"));
     });
-    shell.update(cx, |shell, cx| shell.delete_thread("thread-2", cx));
+    shell.update(cx, |shell, cx| {
+        shell.delete_threads(&["thread-2".to_owned()], cx)
+    });
     cx.run_until_parked();
     assert_eq!(thread_and_ops(&db).0, 0, "the first delete is final");
     let payload: String = db
@@ -706,7 +720,9 @@ fn a_chosen_thread_is_read_but_the_first_one_stays_unread(cx: &mut TestAppContex
     assert_eq!(unread(), 0);
 
     // Marked as unread, the open thread stays that way until it is chosen again.
-    shell.update(cx, |shell, cx| shell.toggle_read("thread-1", cx));
+    shell.update(cx, |shell, cx| {
+        shell.toggle_read(&["thread-1".to_owned()], cx)
+    });
     cx.run_until_parked();
     assert_eq!(unread(), 2);
     shell.update(cx, |shell, cx| shell.load_mailbox(cx));

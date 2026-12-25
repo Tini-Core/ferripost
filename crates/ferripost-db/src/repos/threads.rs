@@ -37,7 +37,7 @@ impl Mailbox {
 }
 
 /// Query parameters for [`list_threads`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadListQuery {
     /// Restrict to one folder (folder view). Overrides `mailbox`.
     pub folder_id: Option<i64>,
@@ -98,7 +98,10 @@ pub struct ThreadListItem {
 // ---------------------------------------------------------------------------
 
 /// Resolve the target folder ids for a query.
-fn resolve_target_folder_ids(db: &Connection, query: &ThreadListQuery) -> Result<Vec<i64>> {
+pub(super) fn resolve_target_folder_ids(
+    db: &Connection,
+    query: &ThreadListQuery,
+) -> Result<Vec<i64>> {
     if let Some(folder_id) = query.folder_id {
         return match query.account_id {
             Some(account_id) => {
