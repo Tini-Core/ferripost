@@ -260,3 +260,16 @@ async fn poisoned_connection_recovers_on_next_request() {
     );
     sidecar.shutdown().await;
 }
+
+#[test]
+fn the_helper_is_found_where_the_bundle_has_it() {
+    let dir = tempfile::tempdir().expect("folder");
+    let contents = dir.path().join("Ferripost.app/Contents");
+    let exe = contents.join("MacOS/Ferripost");
+    let helper = contents.join("Resources/ferripost-fm");
+    std::fs::create_dir_all(contents.join("Resources")).expect("resources");
+    assert_eq!(bundled_helper(&exe), None);
+    std::fs::write(&helper, "").expect("helper");
+    assert_eq!(bundled_helper(&exe), Some(helper));
+    assert_eq!(bundled_helper(&dir.path().join("target/debug/app")), None);
+}

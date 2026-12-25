@@ -21,7 +21,7 @@
 
 use ferripost_core::AppError;
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -162,6 +162,17 @@ impl ServeConn {
     }
 }
 
+/// The `ferripost-fm` that `scripts/build-rust-mac.sh` puts into the app bundle
+/// of `exe`. A plain `cargo run` has none.
+pub fn bundled_helper(exe: &Path) -> Option<PathBuf> {
+    let macos = exe.parent()?;
+    if !macos.ends_with("Contents/MacOS") {
+        return None;
+    }
+    let helper = macos.parent()?.join("Resources/ferripost-fm");
+    helper.is_file().then_some(helper)
+}
+
 /// Driver for one `ferripost-fm` binary.
 pub struct AppleFmSidecar {
     binary: PathBuf,
@@ -200,8 +211,8 @@ impl AppleFmSidecar {
         self
     }
 
-    /// Default helper path: `FERRIPOST_FM_BINARY` override, then `ferripost-fm`
-    /// next to the current executable.
+    /// Default helper path: `FERRIPOST_FM_BINARY` override, then the helper in
+    /// the app bundle.
     pub fn default_binary_path() -> Option<PathBuf> {
         if let Some(path) = std::env::var_os("FERRIPOST_FM_BINARY")
             && !path.is_empty()
@@ -211,9 +222,7 @@ impl AppleFmSidecar {
                 return Some(candidate);
             }
         }
-        let exe = std::env::current_exe().ok()?;
-        let adjacent = exe.parent()?.join("ferripost-fm");
-        adjacent.is_file().then_some(adjacent)
+        bundled_helper(&std::env::current_exe().ok()?)
     }
 
     fn lock_cache<T>(cache: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {

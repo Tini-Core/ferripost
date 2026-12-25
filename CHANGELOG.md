@@ -65,6 +65,7 @@
 - When your keys or certificates can't be read, Ferripost says so and does not send. Before, it behaved as if there were none. Deleting a certificate also removes its private key from the Keychain.
 - The page in the browser after a failed sign-in is in English and German. Until now it was only in German.
 - An image in the signature did not show in Gmail and Outlook, because they ignore images inside the HTML. It is now a part of the mail. Images above 60 KB were left out without a word and are now scaled down.
+- The app bundle did not find its helper for Apple's on-device model, so that model never sorted mail.
 - The end of long settings pages was cut off. "Sorting with Apple" was stored but not shown as chosen.
 - The buttons above an open mail show only their icons where the labels do not fit. Before, the last ones were cut off in a narrow window.
 - "Undo" after Ferris wrote ends once you change the text, so it no longer throws away what you typed since.
