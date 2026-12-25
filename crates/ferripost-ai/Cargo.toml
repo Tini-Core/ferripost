@@ -34,7 +34,7 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = [
   "tls-rustls",
   "api-22",
 ] }
-tokenizers = { version = "=0.23.1", default-features = false, features = ["fancy-regex"] }
+tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
 chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
 futures-util = "=0.3.34"
 jiff = { version = "=0.2.35", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
