@@ -131,15 +131,15 @@ impl Shell {
                     .mailbox
                     .pending_removal
                     .as_ref()
-                    .map(|r| &r.thread_key);
+                    .map_or(&[][..], |removal| &removal.thread_keys);
                 let language = shell.state.read(cx).language;
                 let now = chrono::Local::now();
                 let mbox = shell.inbox_list.read(cx).mbox;
                 let (sent, inbox) = (mbox == Mbox::Sent, mbox == Mbox::Inbox);
                 let rows: Vec<_> = threads
                     .into_iter()
-                    .filter(|row| Some(&row.thread_key) != hidden)
-                    .filter(|row| !inbox || !shell.is_answered(&row.thread_key))
+                    .filter(|row| !hidden.contains(&row.thread_key))
+                    .filter(|row| !inbox || !shell.is_about_to_leave(&row.thread_key))
                     .map(|row| {
                         let account = shell.accounts.iter().find(|a| a.id == row.account_id);
                         let has_draft = draft_keys.contains(&row.thread_key);

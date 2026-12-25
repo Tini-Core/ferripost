@@ -11,10 +11,11 @@ use crate::type_scale::TypeScale as _;
 use crate::ui_kit::Look;
 use ferripost_core::i18n::{StringKey, format_message_time};
 use gpui::prelude::*;
-use gpui::{FontWeight, Hsla, Window, div, hsla, px, rgb};
+use gpui::{App, FontWeight, Hsla, Window, div, hsla, px, rgb};
 
-use crate::reader::ReaderEnv;
+use crate::overlays::unsubscribe_dialog::day_of;
 use crate::reader::header_details::{Fold, MessageDetails, render_details_panel};
+use crate::reader::{ReaderEnv, WindowHandler};
 
 /// One recipient (name optional, address always present).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -265,6 +266,14 @@ pub fn short_fingerprint(fpr: Option<&str>) -> String {
         .join(" ")
 }
 
+/// Whether the user still gets the newsletter that a mail belongs to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NewsletterState {
+    Subscribed,
+    /// Left at this time (ms).
+    Left(i64),
+}
+
 /// The header of one message. Owns the details-panel toggle so the panel
 /// always travels with its header.
 pub struct MessageHeader {
@@ -279,6 +288,8 @@ pub struct MessageHeader {
     details_open: bool,
     /// The unfolded parts of the details.
     folds: Vec<Fold>,
+    /// Set when the mail can be unsubscribed from, with what a click does.
+    newsletter: Option<(NewsletterState, WindowHandler)>,
 }
 
 impl MessageHeader {
@@ -305,7 +316,35 @@ impl MessageHeader {
             details,
             details_open: false,
             folds: Vec::new(),
+            newsletter: None,
         }
+    }
+
+    /// Offers to leave the newsletter that the mail belongs to.
+    pub fn set_newsletter(
+        &mut self,
+        state: NewsletterState,
+        on_unsubscribe: impl Fn(&mut Window, &mut App) + 'static,
+    ) {
+        self.newsletter = Some((state, std::rc::Rc::new(on_unsubscribe)));
+    }
+
+    fn unsubscribe_button(&self) -> Option<impl IntoElement + use<>> {
+        let (state, on_click) = self.newsletter.as_ref()?;
+        let on_click = on_click.clone();
+        let look = Look::new(self.env.theme, self.env.palette());
+        let label = match state {
+            NewsletterState::Subscribed => self.env.t(StringKey::MailUnsubscribe).to_owned(),
+            NewsletterState::Left(at) => {
+                let day = day_of(self.env.lang, *at);
+                self.env.fmt(StringKey::MailUnsubscribed, &[("date", &day)])
+            }
+        };
+        let button = look
+            .text_button("message-unsubscribe", &label)
+            .underline()
+            .on_click(move |_, window, cx| on_click(window, cx));
+        Some(button)
     }
 
     pub fn details_open(&self) -> bool {
@@ -490,7 +529,8 @@ impl Render for MessageHeader {
                                                 ),
                                             ),
                                         )
-                                    }),
+                                    })
+                                    .children(self.unsubscribe_button()),
                             )
                             .children(recipients),
                     )

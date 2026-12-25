@@ -17,9 +17,9 @@ use crate::shell::{Shell, ShellView};
 /// How long an archived or deleted thread can come back.
 pub(crate) const REMOVAL_UNDO: Duration = Duration::from_secs(5);
 
-/// A thread that is hidden but still stored.
+/// Threads that are hidden but still stored.
 pub(crate) struct PendingRemoval {
-    pub(crate) thread_key: String,
+    pub(crate) thread_keys: Vec<String>,
     ids: Vec<i64>,
     action: MailAction,
     toast_id: u64,
@@ -27,7 +27,7 @@ pub(crate) struct PendingRemoval {
     _timer: gpui::Task<()>,
 }
 
-/// The messages of a thread with the marks an action depends on.
+/// The messages of some threads with the marks an action depends on.
 #[derive(Default)]
 struct ThreadMarks {
     ids: Vec<i64>,
@@ -125,7 +125,7 @@ impl Shell {
         if marks.ids.is_empty() {
             return;
         }
-        self.select_neighbor_of(thread_key, cx);
+        self.select_neighbor_of(&[thread_key.to_owned()], cx);
         if self.act_on_messages(&marks.ids, MailAction::Spam, cx) {
             self.confirm_action(StringKey::ToastJunked, cx);
         }
@@ -148,32 +148,43 @@ impl Shell {
     /// Archives the thread. Only the inbox can be archived.
     pub(crate) fn archive_thread(&mut self, thread_key: &str, cx: &mut Context<Self>) {
         if self.inbox_list.read(cx).mbox == Mbox::Inbox {
-            self.stage_removal(thread_key, MailAction::Archive, cx);
+            self.stage_removal(&[thread_key.to_owned()], MailAction::Archive, cx);
         }
     }
 
     /// Moves the thread to the trash.
     pub(crate) fn delete_thread(&mut self, thread_key: &str, cx: &mut Context<Self>) {
-        self.stage_removal(thread_key, MailAction::Delete, cx);
+        self.stage_removal(&[thread_key.to_owned()], MailAction::Delete, cx);
     }
 
-    fn stage_removal(&mut self, thread_key: &str, action: MailAction, cx: &mut Context<Self>) {
-        let marks = self.thread_marks(thread_key, cx);
-        if marks.ids.is_empty() {
+    /// Hides the threads and removes them once the time to undo it is over.
+    pub(crate) fn stage_removal(
+        &mut self,
+        thread_keys: &[String],
+        action: MailAction,
+        cx: &mut Context<Self>,
+    ) {
+        let mut ids = Vec::new();
+        for key in thread_keys {
+            ids.extend(self.thread_marks(key, cx).ids);
+        }
+        if ids.is_empty() {
             return;
         }
         // Only the latest removal can be taken back.
         self.commit_removal(cx);
-        self.select_neighbor_of(thread_key, cx);
+        self.select_neighbor_of(thread_keys, cx);
 
         let now = chrono::Local::now().timestamp_millis();
         let lang = self.state.read(cx).language;
+        let count = thread_keys.len().to_string();
         let text = match action {
-            MailAction::Delete => StringKey::ToastDeleted,
-            _ => StringKey::ToastFiled,
+            MailAction::Delete => t(lang, StringKey::ToastDeleted).to_owned(),
+            _ if thread_keys.len() > 1 => fmt(lang, StringKey::ToastFiledMany, &[("n", &count)]),
+            _ => t(lang, StringKey::ToastFiled).to_owned(),
         };
         let toast_id = self.toasts.next_id();
-        let mut toast = Toast::info(toast_id, t(lang, text), now);
+        let mut toast = Toast::info(toast_id, text, now);
         toast.kind = ToastKind::Action;
         toast.action = Some(ToastAction {
             label: t(lang, StringKey::ToastUndo).to_owned(),
@@ -190,8 +201,8 @@ impl Shell {
             let _ = shell.update(cx, |shell, cx| shell.commit_removal(cx));
         });
         self.mailbox.pending_removal = Some(PendingRemoval {
-            thread_key: thread_key.to_owned(),
-            ids: marks.ids,
+            thread_keys: thread_keys.to_vec(),
+            ids,
             action,
             toast_id,
             _timer: timer,
@@ -214,7 +225,9 @@ impl Shell {
         };
         self.dismiss_toast(removal.toast_id, cx);
         self.confirm_action(StringKey::ToastBackInbox, cx);
-        self.open_from_list(removal.thread_key, cx);
+        if let Some(thread) = removal.thread_keys.into_iter().next() {
+            self.open_from_list(thread, cx);
+        }
         self.load_mailbox(cx);
         true
     }
@@ -233,18 +246,23 @@ impl Shell {
         cx.notify();
     }
 
-    /// Moves the selection to the row below, or above at the end of the list.
-    pub(crate) fn select_neighbor_of(&mut self, thread_key: &str, cx: &mut Context<Self>) {
+    /// Moves the selection off threads that leave the list: to the next row
+    /// that stays, or above at the end of the list.
+    pub(crate) fn select_neighbor_of(&mut self, leaving: &[String], cx: &mut Context<Self>) {
         let list = self.inbox_list.read(cx);
-        let index = list
-            .rows
-            .iter()
-            .position(|row| row.thread_key == thread_key);
-        let next = index
-            .and_then(|i| {
-                list.rows
-                    .get(i + 1)
-                    .or_else(|| list.rows.get(i.checked_sub(1)?))
+        let leaves = |key: &String| leaving.contains(key);
+        if list.selected_key.as_ref().is_some_and(|key| !leaves(key)) {
+            return;
+        }
+        let at = list.rows.iter().position(|row| match &list.selected_key {
+            Some(selected) => row.thread_key == *selected,
+            None => leaves(&row.thread_key),
+        });
+        let next = at
+            .and_then(|at| {
+                let (above, below) = list.rows.split_at(at);
+                let mut nearest = below.iter().chain(above.iter().rev());
+                nearest.find(|row| !leaves(&row.thread_key))
             })
             .map(|row| row.thread_key.clone());
         self.reading.read_on_open.clone_from(&next);

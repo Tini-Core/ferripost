@@ -121,6 +121,9 @@ impl Shell {
                 let label = t(lang, StringKey::CmdAcceptTask).to_owned();
                 commands.push(command("task-accept", label, due, "t"));
             }
+            if self.email_sheet.read(cx).newsletter(cx).is_some() {
+                commands.push(fixed("unsubscribe", StringKey::CmdUnsubscribe, None, ""));
+            }
         }
 
         let open = fmt(
@@ -232,6 +235,12 @@ impl Shell {
             "schedule-meeting" => {
                 if self.thread_for_command(cx).is_some() {
                     self.schedule_meeting_from_thread(cx);
+                }
+            }
+            "unsubscribe" => {
+                self.set_view(ShellView::Inbox, cx);
+                if let Some(mail) = self.email_sheet.read(cx).newsletter(cx) {
+                    self.ask_to_unsubscribe(mail, cx);
                 }
             }
             "compose" => self.new_compose(cx),
