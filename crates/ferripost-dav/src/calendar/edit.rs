@@ -731,10 +731,7 @@ fn patch_touches_schedule(patch: &EventPatch, master: &Component) -> bool {
             return true;
         }
     }
-    if patch.time.is_some() {
-        return true;
-    }
-    false
+    patch.time.is_some()
 }
 
 /// The component of the series itself.

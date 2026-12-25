@@ -171,14 +171,15 @@ impl ErrorLog {
         if self.entries.len() <= self.capacity {
             return;
         }
-        self.entries.sort_by(|a, b| b.last_at_ms.cmp(&a.last_at_ms));
+        self.entries
+            .sort_by_key(|entry| std::cmp::Reverse(entry.last_at_ms));
         self.entries.truncate(self.capacity);
     }
 
     /// Entries, newest first (by last occurrence).
     pub fn list(&self) -> Vec<&ErrorEntry> {
         let mut entries: Vec<&ErrorEntry> = self.entries.iter().collect();
-        entries.sort_by(|a, b| b.last_at_ms.cmp(&a.last_at_ms));
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.last_at_ms));
         entries
     }
 
@@ -258,7 +259,7 @@ pub fn format_error_report(
     lines.push(env_line);
     lines.push(String::new());
     let mut newest: Vec<&ErrorEntry> = entries.to_vec();
-    newest.sort_by(|a, b| b.last_at_ms.cmp(&a.last_at_ms));
+    newest.sort_by_key(|entry| std::cmp::Reverse(entry.last_at_ms));
     newest.truncate(REPORT_MAX_ENTRIES);
     lines.push(format!(
         "### Recent errors ({} of {}, newest first)",

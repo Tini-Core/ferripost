@@ -32,9 +32,9 @@ fn raw_key(key: &DbKey) -> Zeroizing<[u8; 67]> {
     raw[..2].copy_from_slice(b"x'");
     raw[66] = b'\'';
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    for (byte, pair) in key.iter().zip(raw[2..66].chunks_exact_mut(2)) {
-        pair[0] = HEX[usize::from(byte >> 4)];
-        pair[1] = HEX[usize::from(byte & 15)];
+    for (byte, [high, low]) in key.iter().zip(raw[2..66].as_chunks_mut().0) {
+        *high = HEX[usize::from(byte >> 4)];
+        *low = HEX[usize::from(byte & 15)];
     }
     raw
 }

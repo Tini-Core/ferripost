@@ -529,8 +529,7 @@ impl InvitationCard {
         {
             let current = options.answer_as.as_ref().or(own.address.as_ref());
             for (i, address) in own.choices.iter().enumerate() {
-                let picked =
-                    Some(address.clone()).filter(|_| own.address.as_ref() != Some(address));
+                let picked = (own.address.as_ref() != Some(address)).then(|| address.clone());
                 let mut entry = MenuEntry::new(address, move |card, _| {
                     card.options.answer_as.clone_from(&picked);
                 })
@@ -561,7 +560,7 @@ impl InvitationCard {
                 MenuEntry::new(
                     env.fmt(StringKey::IcMenuOnly, &[("date", &day)]),
                     move |card, _| {
-                        card.options.occurrence = Some(id.clone()).filter(|_| !chosen);
+                        card.options.occurrence = (!chosen).then(|| id.clone());
                     },
                 )
                 .checked(chosen)

@@ -72,8 +72,10 @@ pub fn writer(registry: &ProfileRegistry) -> Result<Writer, AppError> {
 fn samples(wav: &[u8]) -> impl Iterator<Item = i16> {
     let samples = wav.get(WAV_HEADER..).unwrap_or_default();
     samples
-        .chunks_exact(2)
-        .map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
+        .as_chunks()
+        .0
+        .iter()
+        .map(|sample| i16::from_le_bytes(*sample))
 }
 
 /// A WAV file with 16-bit samples in which nobody speaks.

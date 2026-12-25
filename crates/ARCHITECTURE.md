@@ -1,6 +1,6 @@
 # Ferripost workspace
 
-Ferripost is a native macOS mail and calendar client built with Rust and GPUI. Run commands at the repository root with Rust and Cargo 1.94.1 on Apple Silicon. All ten crates use edition 2024 and resolver 3. Cargo writes to `crates/target` and the lockfile belongs in version control.
+Ferripost is a native macOS mail and calendar client built with Rust and GPUI. Run commands at the repository root with Rust and Cargo 1.101.0 on Apple Silicon. All ten crates use edition 2024 and resolver 3. Cargo writes to `crates/target` and the lockfile belongs in version control.
 
 ## Verification
 
