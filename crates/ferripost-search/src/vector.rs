@@ -75,7 +75,9 @@ fn similarity(question: &[f32], stored: &[u8]) -> f32 {
     // Eight sums side by side let the compiler use vector instructions.
     let mut products = [0.0_f32; 8];
     let mut lengths = [0.0_f32; 8];
-    for (question, stored) in question.chunks_exact(8).zip(stored.chunks_exact(8)) {
+    let (question, _) = question.as_chunks::<8>();
+    let (stored, _) = stored.as_chunks::<8>();
+    for (question, stored) in question.iter().zip(stored) {
         for lane in 0..8 {
             let value = f32::from(stored[lane].cast_signed());
             products[lane] += question[lane] * value;
@@ -172,8 +174,10 @@ impl Steps {
             0.0
         };
         weights
-            .chunks_exact(2)
-            .map(|pair| [pair[0], pair[1]].map(|weight| (weight * scale).round() as i16))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| pair.map(|weight| (weight * scale).round() as i16))
             .collect()
     }
 }

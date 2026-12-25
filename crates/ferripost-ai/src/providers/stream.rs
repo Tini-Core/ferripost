@@ -147,10 +147,7 @@ impl BoundedSseDecoder {
             ));
         }
         let mut payloads = Vec::new();
-        loop {
-            let Some(pos) = self.buffer.iter().position(|b| *b == b'\n') else {
-                break;
-            };
+        while let Some(pos) = self.buffer.iter().position(|b| *b == b'\n') {
             let line: Vec<u8> = self.buffer.drain(..=pos).collect();
             let line = String::from_utf8_lossy(&line);
             let line = line.trim_end_matches(['\n', '\r']);

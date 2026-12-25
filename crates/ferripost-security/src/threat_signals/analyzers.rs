@@ -89,10 +89,7 @@ fn link_text(inner: &str, gap: &str) -> String {
 fn each_link(html: &str, mut visit: impl FnMut(&str, String) -> bool) {
     let lower = html.to_ascii_lowercase();
     let mut pos = 0;
-    loop {
-        let Some(open) = lower[pos..].find("<a").map(|at| at + pos) else {
-            break;
-        };
+    while let Some(open) = lower[pos..].find("<a").map(|at| at + pos) {
         // Real anchor tags only, not `<abbr>` or `<article>`.
         let after = lower.as_bytes().get(open + 2);
         if after.is_some_and(|b| !b.is_ascii_whitespace() && *b != b'/' && *b != b'>') {

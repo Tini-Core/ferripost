@@ -250,10 +250,7 @@ pub fn matches(rule: &RuleDefinition, facts: &MessageFacts, ai_condition_met: bo
     {
         return false;
     }
-    if m.ai_condition.is_some() && !ai_condition_met {
-        return false;
-    }
-    true
+    m.ai_condition.is_none() || ai_condition_met
 }
 
 /// Rule engine over the `rules` table.

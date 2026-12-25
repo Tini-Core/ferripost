@@ -265,7 +265,9 @@ impl Loaded {
 pub(super) fn mean(states: &[f32], mask: &[i64]) -> Vector {
     let mut sum = Box::new([0.0_f32; EMBEDDING_DIMENSIONS]);
     for (state, _) in states
-        .chunks_exact(EMBEDDING_DIMENSIONS)
+        .as_chunks::<EMBEDDING_DIMENSIONS>()
+        .0
+        .iter()
         .zip(mask)
         .filter(|(_, on)| **on != 0)
     {

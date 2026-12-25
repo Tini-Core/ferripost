@@ -158,10 +158,9 @@ pub fn fit_attachments(
     existing: &[OutgoingAttachment],
     offered: Vec<OutgoingAttachment>,
 ) -> FitResult {
-    let mut count = existing.len();
     let mut bytes = total_bytes(existing);
     let mut accepted = Vec::new();
-    for file in offered {
+    for (count, file) in (existing.len()..).zip(offered) {
         if count + 1 > MAX_OUTGOING_ATTACHMENTS {
             return FitResult {
                 accepted,
@@ -175,7 +174,6 @@ pub fn fit_attachments(
             };
         }
         bytes += file.size_bytes;
-        count += 1;
         accepted.push(file);
     }
     FitResult {
