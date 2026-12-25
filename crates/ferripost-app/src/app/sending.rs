@@ -306,7 +306,7 @@ impl Shell {
         }
         if shown {
             if let Some(thread) = thread {
-                self.select_neighbor_of(&thread, cx);
+                self.select_neighbor_of(&[thread], cx);
             }
             self.set_view(ShellView::Inbox, cx);
         }

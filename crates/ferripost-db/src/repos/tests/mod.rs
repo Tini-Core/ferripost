@@ -11,6 +11,7 @@ mod drafts_outbox;
 mod headers_security;
 mod mail_actions;
 mod messages;
+mod thread_groups;
 mod threads;
 
 // ---------------------------------------------------------------------------

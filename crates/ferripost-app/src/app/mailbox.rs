@@ -20,8 +20,10 @@ pub(crate) struct Mailbox {
     pub(super) limit: usize,
     /// The chosen folder. `None` for the inbox of all accounts.
     pub(super) folder_id: Option<i64>,
-    /// An archived or deleted thread that can still come back.
-    pub(super) pending_removal: Option<super::mail_actions::PendingRemoval>,
+    /// What the list shows, whatever the page size.
+    pub(super) scope: Option<repos::ThreadListQuery>,
+    /// Archived, deleted or marked threads that can still go back.
+    pub(super) undoable: Option<super::mail_actions::Undoable>,
     /// Replacing it stops the old search and keeps its results out.
     pub(super) search: Option<gpui::Task<()>>,
 }
@@ -32,7 +34,8 @@ impl Default for Mailbox {
             load: None,
             limit: MAILBOX_PAGE,
             folder_id: None,
-            pending_removal: None,
+            scope: None,
+            undoable: None,
             search: None,
         }
     }
@@ -58,8 +61,8 @@ impl Shell {
         self.load_mailbox(cx);
     }
 
-    pub(crate) fn load_mailbox(&mut self, cx: &mut Context<Self>) {
-        let db = self.services.db().clone();
+    /// The threads that belong in the list. `limit` is the page size.
+    pub(super) fn mailbox_query(&self, cx: &gpui::App) -> repos::ThreadListQuery {
         let list = self.inbox_list.read(cx);
         let mailbox = match list.mbox {
             Mbox::Inbox => repos::Mailbox::Inbox,
@@ -70,16 +73,40 @@ impl Shell {
             .account_filter
             .filter
             .and_then(|id| i64::try_from(id).ok());
-        let folder_id = self.mailbox.folder_id;
-        let query = repos::ThreadListQuery {
-            folder_id,
+        repos::ThreadListQuery {
+            folder_id: self.mailbox.folder_id,
             account_id,
             mailbox,
             needs_you_only: list.needs_you_only,
             limit: self.mailbox.limit,
             ..Default::default()
+        }
+    }
+
+    pub(crate) fn load_mailbox(&mut self, cx: &mut Context<Self>) {
+        let db = self.services.db().clone();
+        let mut query = self.mailbox_query(cx);
+        let account_id = query.account_id;
+        let scope = repos::ThreadListQuery {
+            limit: 0,
+            ..query.clone()
         };
-        let unfiltered_query = if list.needs_you_only {
+        if self.mailbox.scope.as_ref() != Some(&scope) {
+            // A group never reaches mail that the list no longer shows.
+            self.mailbox.scope = Some(scope);
+            self.inbox_list.update(cx, |list, cx| list.clear_group(cx));
+        }
+        let group = self.inbox_list.read(cx).group.keys();
+        // Hidden threads do not use up the page.
+        let hidden: HashSet<String> = self
+            .mailbox
+            .undoable
+            .iter()
+            .flat_map(|last| last.hidden())
+            .cloned()
+            .collect();
+        query.limit = query.limit.saturating_add(hidden.len());
+        let unfiltered_query = if query.needs_you_only {
             Some(repos::ThreadListQuery {
                 needs_you_only: false,
                 ..query.clone()
@@ -107,6 +134,9 @@ impl Shell {
                     .collect();
                 let keys: Vec<String> = threads.iter().map(|row| row.thread_key.clone()).collect();
                 let tasks = repos::thread_task_suggestions(conn, &keys)?;
+                let there = repos::threads_in_mailbox(conn, &query, &group)?;
+                let mut gone: HashSet<String> = group.into_iter().collect();
+                gone.retain(|key| !there.contains(key));
                 Ok((
                     threads,
                     counts,
@@ -114,31 +144,34 @@ impl Shell {
                     unfiltered_unread,
                     draft_keys,
                     tasks,
+                    gone,
                 ))
             })
         });
         self.mailbox.load = Some(cx.spawn(async move |shell, cx| {
             let result = read.await;
             let _ = shell.update(cx, |shell, cx| {
-                let Ok((threads, counts, unfiltered_total, unfiltered_unread, draft_keys, tasks)) =
-                    result
+                let Ok((
+                    threads,
+                    counts,
+                    unfiltered_total,
+                    unfiltered_unread,
+                    draft_keys,
+                    tasks,
+                    gone,
+                )) = result
                 else {
                     shell.paint_watch.failed();
                     shell.read_failed(cx);
                     return;
                 };
-                let hidden = shell
-                    .mailbox
-                    .pending_removal
-                    .as_ref()
-                    .map(|r| &r.thread_key);
                 let language = shell.state.read(cx).language;
                 let now = chrono::Local::now();
                 let mbox = shell.inbox_list.read(cx).mbox;
                 let (sent, inbox) = (mbox == Mbox::Sent, mbox == Mbox::Inbox);
                 let rows: Vec<_> = threads
                     .into_iter()
-                    .filter(|row| Some(&row.thread_key) != hidden)
+                    .filter(|row| !hidden.contains(&row.thread_key))
                     .filter(|row| !inbox || !shell.is_answered(&row.thread_key))
                     .map(|row| {
                         let account = shell.accounts.iter().find(|a| a.id == row.account_id);
@@ -207,6 +240,7 @@ impl Shell {
                         list.total_rows = unfiltered_total;
                         list.unfiltered_unread = unfiltered_unread;
                         list.rows = Arc::new(rows);
+                        list.group.remove(&gone);
                         if !list
                             .rows
                             .iter()
