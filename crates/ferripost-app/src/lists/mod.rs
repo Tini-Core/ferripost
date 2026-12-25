@@ -16,7 +16,7 @@ pub mod waiting_list;
 
 pub use account_filter::{AccountFilter, AccountFilterEntry};
 pub use inbox_list::InboxList;
-pub use mail_row::{Density, EchoState, MailRowData, MailboxCounts, SentEcho};
+pub use mail_row::{Density, EchoState, MailRowData, MailboxCounts, PlannedAction, SentEcho};
 pub use tasks_list::{TaskRow, TasksList};
 pub use waiting_list::{WaitingList, WaitingRow};
 

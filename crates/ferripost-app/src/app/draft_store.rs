@@ -296,6 +296,7 @@ mod tests {
             created_at: 5,
             message_id: message_id.map(str::to_owned),
             attempts: 1,
+            planned: false,
         };
         db.write_err(|tx| {
             let rows = [

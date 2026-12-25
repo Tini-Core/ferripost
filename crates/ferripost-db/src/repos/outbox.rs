@@ -25,6 +25,8 @@ pub struct OutboxRecord {
     pub created_at: i64,
     pub message_id: Option<String>,
     pub attempts: i64,
+    /// The user chose `send_at`. Otherwise it ends the time to take the mail back.
+    pub planned: bool,
 }
 
 fn row_to_outbox(row: &rusqlite::Row<'_>) -> rusqlite::Result<OutboxRecord> {
@@ -45,11 +47,12 @@ fn row_to_outbox(row: &rusqlite::Row<'_>) -> rusqlite::Result<OutboxRecord> {
         created_at: row.get("created_at")?,
         message_id: row.get("message_id")?,
         attempts: row.get("attempts")?,
+        planned: row.get("planned")?,
     })
 }
 
 const OUTBOX_COLS: &str = "id, account_id, payload_json, send_at, state, last_error, created_at, \
-     message_id, attempts";
+     message_id, attempts, planned";
 
 /// Enqueue a mail for sending. `message_id` is pre-generated (stable across
 /// restarts, sent as the Message-ID header); `send_at` encodes the undo
@@ -96,20 +99,50 @@ pub fn cancel_outbox_atomic(db: &Connection, id: i64) -> Result<Option<(i64, Str
     Ok(row)
 }
 
-/// End the undo window early ("Send now"). Only a mail still waiting in its
-/// window (pending, no attempts yet) qualifies.
-pub fn send_now(db: &Connection, id: i64, now: i64) -> Result<bool> {
+/// Gives a mail that still waits, and was not tried yet, another time.
+/// `planned` says that the user chose it. `false` when it is too late.
+pub fn reschedule_outbox(db: &Connection, id: i64, send_at: i64, planned: bool) -> Result<bool> {
     let changed = db.execute(
-        "UPDATE outbox SET send_at = ?1 WHERE id = ?2 AND state = 'pending' AND attempts = 0",
-        params![now, id],
+        "UPDATE outbox SET send_at = ?1, planned = ?2
+         WHERE id = ?3 AND state = 'pending' AND attempts = 0",
+        params![send_at, planned, id],
     )?;
     Ok(changed > 0)
 }
 
 /// Mails that wait and were not queued in this run of the app are due only
-/// once the user has seen them: [`resume_overdue`] gives them a new time.
-pub fn hold_waiting_outbox(db: &Connection) -> Result<usize> {
-    Ok(db.execute("UPDATE outbox SET send_at = 0 WHERE state = 'pending'", [])?)
+/// once the user has seen them: [`resume_overdue`] gives them a new time. A
+/// time that the user chose and that is still to come stays.
+pub fn hold_waiting_outbox(db: &Connection, now: i64) -> Result<usize> {
+    Ok(db.execute(
+        "UPDATE outbox SET send_at = 0, planned = 0
+         WHERE state = 'pending' AND NOT (planned = 1 AND send_at > ?1)",
+        [now],
+    )?)
+}
+
+/// Mails that wait for a time the user chose, the next one first.
+pub fn planned_outbox(db: &Connection) -> Result<Vec<OutboxRecord>> {
+    let rows = db
+        .prepare(&format!(
+            "SELECT {OUTBOX_COLS} FROM outbox
+             WHERE state = 'pending' AND planned = 1 ORDER BY send_at, id"
+        ))?
+        .query_map([], row_to_outbox)?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+/// The mails of an account that did not start to go out.
+pub fn waiting_outbox(db: &Connection, account_id: i64) -> Result<Vec<OutboxRecord>> {
+    let rows = db
+        .prepare(&format!(
+            "SELECT {OUTBOX_COLS} FROM outbox
+             WHERE state = 'pending' AND account_id = ?1 ORDER BY id"
+        ))?
+        .query_map([account_id], row_to_outbox)?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
 }
 
 /// Mails that missed their time, oldest first.
@@ -128,7 +161,8 @@ pub fn overdue_outbox(db: &Connection, now: i64) -> Result<Vec<OutboxRecord>> {
 /// waits for that.
 pub fn resume_overdue(db: &Connection, id: i64, now: i64, send_at: i64) -> Result<bool> {
     let changed = db.execute(
-        "UPDATE outbox SET send_at = ?1 WHERE id = ?2 AND state = 'pending' AND send_at <= ?3",
+        "UPDATE outbox SET send_at = ?1, planned = 0
+         WHERE id = ?2 AND state = 'pending' AND send_at <= ?3",
         params![send_at, id, now.saturating_sub(LATEST_START_MS)],
     )?;
     Ok(changed > 0)
@@ -155,7 +189,7 @@ pub fn claim_due_outbox(db: &Connection, now: i64, limit: usize) -> Result<Vec<O
                  )
                  AND state = 'pending' AND send_at <= ?1 AND send_at > ?2
                  RETURNING id, account_id, payload_json, send_at, state, last_error,
-                           created_at, message_id, attempts",
+                           created_at, message_id, attempts, planned",
                 params![now, now.saturating_sub(LATEST_START_MS)],
                 row_to_outbox,
             )
@@ -188,7 +222,7 @@ pub fn retry_outbox(
     error: &str,
 ) -> Result<bool> {
     let changed = db.execute(
-        "UPDATE outbox SET state = 'pending', send_at = ?1, last_error = ?2
+        "UPDATE outbox SET state = 'pending', send_at = ?1, planned = 0, last_error = ?2
          WHERE id = ?3 AND state = 'sending'",
         params![now + delay_ms, error, id],
     )?;

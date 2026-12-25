@@ -36,6 +36,8 @@ pub enum ComposerEvent {
     AttachFiles(OfferedFiles),
     /// The checks passed: this mail goes to the outbox.
     Send(Box<OutgoingDraft>),
+    /// The checks passed: ask when this mail goes out.
+    AskSendTime,
     Discard,
     Ferris(FerrisBarEvent),
     /// ⌘D or the Dictate button: start or stop dictating.
@@ -75,6 +77,8 @@ pub struct MailCore {
     signature: Option<SignatureConfig>,
     guard: SendGuard,
     last_send_blocked: Option<SendBlocker>,
+    /// The open question belongs to a mail that is to go out later.
+    asked_for_later: bool,
     _ferris_events: Subscription,
 }
 
@@ -123,6 +127,7 @@ impl MailCore {
             signature: None,
             guard: SendGuard::default(),
             last_send_blocked: None,
+            asked_for_later: false,
             _ferris_events: ferris_events,
         }
     }
@@ -198,6 +203,7 @@ impl MailCore {
     fn ask_again(&mut self) {
         self.guard.reset();
         self.last_send_blocked = None;
+        self.asked_for_later = false;
     }
 
     /// Checks the mail and builds it, or says why it stays here.
@@ -242,6 +248,7 @@ impl MailCore {
             encrypt: encryption.encrypt(),
             thread_key: envelope.thread_key,
             reply_to_message_id: envelope.reply_to_message_id,
+            send_at: None,
         })
     }
 }
@@ -354,22 +361,63 @@ pub trait Composer: EventEmitter<ComposerEvent> + Sized + 'static {
         }
     }
 
+    /// Sends the mail now. While a question about sending it later is open,
+    /// this is the answer to that.
+    fn send(&mut self, cx: &mut Context<Self>) {
+        if self.core().asked_for_later {
+            self.send_later(cx);
+        } else {
+            self.hand_over(None, cx);
+        }
+    }
+
+    /// Checks the mail before the user chooses a time, so that no question
+    /// comes after that.
+    fn send_later(&mut self, cx: &mut Context<Self>) {
+        if self.phase() == ComposerPhase::Sending {
+            return;
+        }
+        let envelope = self.envelope(cx);
+        let core = self.core_mut();
+        core.asked_for_later = false;
+        match core.prepare(envelope, cx) {
+            Ok(_) => {
+                core.last_send_blocked = None;
+                cx.emit(ComposerEvent::AskSendTime);
+                cx.notify();
+            }
+            Err(blocker) => {
+                core.asked_for_later = blocker.is_question();
+                self.block(blocker, cx);
+            }
+        }
+    }
+
+    /// The user chose the time.
+    fn send_at(&mut self, at: i64, cx: &mut Context<Self>) {
+        self.hand_over(Some(at), cx);
+    }
+
     /// Checks the mail and hands it over as [`ComposerEvent::Send`], or shows
     /// why it stays here.
-    fn send(&mut self, cx: &mut Context<Self>) {
+    fn hand_over(&mut self, send_at: Option<i64>, cx: &mut Context<Self>) {
         if self.phase() == ComposerPhase::Sending {
             return;
         }
         let envelope = self.envelope(cx);
         let core = self.core_mut();
         match core.prepare(envelope, cx) {
-            Ok(draft) => {
+            Ok(mut draft) => {
+                draft.send_at = send_at;
                 core.ask_again();
                 core.phase = ComposerPhase::Sending;
                 cx.emit(ComposerEvent::Send(Box::new(draft)));
                 cx.notify();
             }
-            Err(blocker) => self.block(blocker, cx),
+            Err(blocker) => {
+                core.asked_for_later = send_at.is_some() && blocker.is_question();
+                self.block(blocker, cx);
+            }
         }
     }
 
@@ -513,6 +561,7 @@ fn action_row<C: Composer>(core: &MailCore, actions: Actions, cx: &mut Context<C
         busy: sending
             || dictation == DictationState::Transcribing
             || core.ferris_bar.read(cx).is_busy(),
+        later: true,
         attach: true,
         format_open: core.editor.read(cx).is_format_bar_visible(),
         note: actions
@@ -525,6 +574,7 @@ fn action_row<C: Composer>(core: &MailCore, actions: Actions, cx: &mut Context<C
     .render(move |action, _, cx| {
         composer.update(cx, |composer, cx| match action {
             parts::ComposerAction::Send => composer.send(cx),
+            parts::ComposerAction::SendLater => composer.send_later(cx),
             parts::ComposerAction::Dictate => cx.emit(ComposerEvent::DictateRequested),
             parts::ComposerAction::Attach => cx.emit(ComposerEvent::PickAttachments),
             parts::ComposerAction::Format => composer

@@ -172,7 +172,7 @@ fn every_change_of_a_queued_mail_follows_the_rules() {
             .expect("state");
             let changed = match event {
                 Event::TakeBack => cancel_outbox_atomic(&db, id).expect("cancel").is_some(),
-                Event::Reschedule => send_now(&db, id, t).expect("send now"),
+                Event::Reschedule => reschedule_outbox(&db, id, t, false).expect("send now"),
                 Event::Claim => !claim_due_outbox(&db, t, 1).expect("claim").is_empty(),
                 Event::TryAgain => retry_outbox(&db, id, t, 1, "x").expect("retry"),
                 Event::Delivered => mark_outbox_sent(&db, id).expect("sent"),
@@ -199,7 +199,7 @@ fn a_mail_that_missed_its_time_waits_until_it_gets_a_new_one() {
     assert!(!resume_overdue(&db, id, t, t).expect("not overdue"));
 
     // The app was closed.
-    assert_eq!(hold_waiting_outbox(&db).expect("hold"), 1);
+    assert_eq!(hold_waiting_outbox(&db, t).expect("hold"), 1);
     assert_eq!(next_due_timestamp(&db, t).expect("next"), None);
     assert!(
         claim_due_outbox(&db, t + 5_000, 5)
@@ -212,6 +212,53 @@ fn a_mail_that_missed_its_time_waits_until_it_gets_a_new_one() {
     assert_eq!(next_due_timestamp(&db, t).expect("next"), Some(t + 30_000));
     assert!(claim_due_outbox(&db, t, 5).expect("early").is_empty());
     assert_eq!(claim_due_outbox(&db, t + 30_000, 5).expect("due").len(), 1);
+}
+
+/// A chosen time that is still to come survives a restart. Once it is over,
+/// the mail waits like any other until the user has seen it.
+#[test]
+fn a_chosen_time_stays_until_it_has_passed() {
+    let db = open_in_memory().expect("open db");
+    let acc = make_account(&db, "alice@example.com", "Personal");
+    let t = now();
+    let queue = |at| enqueue_outbox(&db, acc, "{}", at, "<m@example.com>").expect("enqueue");
+    let get = |id| get_outbox(&db, id).expect("get").expect("row");
+    let (later, missed, plain) = (queue(t), queue(t), queue(t + 30_000));
+    assert!(reschedule_outbox(&db, later, t + 60_000, true).expect("plan"));
+    assert!(reschedule_outbox(&db, missed, t - 1, true).expect("plan"));
+
+    assert_eq!(hold_waiting_outbox(&db, t).expect("hold"), 2);
+    assert_eq!((get(later).send_at, get(later).planned), (t + 60_000, true));
+    for id in [missed, plain] {
+        assert_eq!((get(id).send_at, get(id).planned), (0, false));
+    }
+    let planned = planned_outbox(&db).expect("planned");
+    assert_eq!(
+        planned.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [later]
+    );
+    assert_eq!(waiting_outbox(&db, acc).expect("waiting").len(), 3);
+    assert!(waiting_outbox(&db, acc + 1).expect("waiting").is_empty());
+    assert!(
+        claim_due_outbox(&db, t + 59_999, 9)
+            .expect("early")
+            .is_empty()
+    );
+
+    // The computer slept: the new countdown is not the user's time any more.
+    let awake = t + 60_000 + ferripost_core::LATEST_START_MS;
+    assert!(claim_due_outbox(&db, awake, 9).expect("late").is_empty());
+    assert!(resume_overdue(&db, later, awake, awake + 30_000).expect("resume"));
+    assert!(!get(later).planned);
+
+    // A try after a passing error keeps to its own time, too.
+    let next = queue(t);
+    assert!(reschedule_outbox(&db, next, t, true).expect("plan"));
+    assert_eq!(claim_due_outbox(&db, t, 1).expect("claim")[0].id, next);
+    assert!(!reschedule_outbox(&db, next, t, true).expect("too late"));
+    assert!(retry_outbox(&db, next, t, 5, "offline").expect("retry"));
+    assert!(!get(next).planned);
+    assert!(!reschedule_outbox(&db, next, t, true).expect("already tried"));
 }
 
 #[test]
@@ -387,12 +434,12 @@ fn outbox_send_now_and_next_due() {
         Some(future)
     );
 
-    assert!(send_now(&db, id, now()).expect("send now"));
+    assert!(reschedule_outbox(&db, id, now(), false).expect("send now"));
     let row = get_outbox(&db, id).expect("get").expect("exists");
     assert!(row.send_at <= now());
 
     claim_due_outbox(&db, now(), 5).expect("claim");
-    assert!(!send_now(&db, id, now()).expect("send now after claim"));
+    assert!(!reschedule_outbox(&db, id, now(), false).expect("send now after claim"));
 }
 
 #[test]
