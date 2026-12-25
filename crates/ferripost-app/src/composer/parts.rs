@@ -26,6 +26,8 @@ const HIDE_DICTATE_LABEL_BELOW: f32 = 360.;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ComposerAction {
     Send,
+    /// Choose when the mail goes out.
+    SendLater,
     Dictate,
     Attach,
     Format,
@@ -42,6 +44,8 @@ pub struct ActionRow {
     pub can_send: bool,
     pub listening: bool,
     pub busy: bool,
+    /// Offers to choose when the mail goes out.
+    pub later: bool,
     /// Offers to attach files.
     pub attach: bool,
     pub format_open: bool,
@@ -97,7 +101,6 @@ impl ActionRow {
                         .on_click(move |_, window, cx| press(window, cx))
                 })
         };
-        let env = self.env;
         let tip = |label, keys| tooltip_for(env.t(label).to_owned(), keys, env.language);
         let format_color = if self.format_open { p.accent } else { p.text2 };
         div()
@@ -121,6 +124,23 @@ impl ActionRow {
                 .enabled(self.can_send && idle)
                 .on_click(press(ComposerAction::Send)),
             )
+            .when(self.later, |el| {
+                el.child(
+                    tool(
+                        "send-later",
+                        false,
+                        self.can_send && idle,
+                        ComposerAction::SendLater,
+                    )
+                    .tooltip(tip(StringKey::SendLater, Some("⌘⇧↵")))
+                    .child(icon_with_stroke(
+                        IconKind::Clock,
+                        18.,
+                        1.75,
+                        rgb(p.text2),
+                    )),
+                )
+            })
             .child(
                 Button::new(look, ButtonKind::Outline, id("dictate"), dictate_label)
                     .icon(if self.listening {

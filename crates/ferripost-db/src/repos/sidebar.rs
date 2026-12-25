@@ -34,17 +34,19 @@ pub struct SidebarCounts {
 /// Reads the folder tree and the counts of the views. Trash, drafts and "All
 /// Mail" are not fully synced and stay out of the tree.
 pub fn sidebar_counts(db: &Connection) -> Result<SidebarCounts> {
+    let now = ferripost_core::now_ms();
     let mut folders = db.prepare_cached(
         "SELECT f.id, f.account_id, f.path, f.delimiter, f.special_use,
                 count(DISTINCT m.thread_key),
                 count(DISTINCT CASE WHEN m.seen = 0 THEN m.thread_key END)
          FROM folders f LEFT JOIN messages m ON m.folder_id = f.id
+           AND m.id NOT IN (SELECT message_id FROM snoozed_messages WHERE wake_at > ?1)
          WHERE f.sync_mode = 'full'
          GROUP BY f.id
          ORDER BY f.account_id, f.path COLLATE NOCASE",
     )?;
     let folders = folders
-        .query_map([], |row| {
+        .query_map([now], |row| {
             Ok(FolderCounts {
                 id: row.get(0)?,
                 account_id: row.get(1)?,
@@ -63,9 +65,10 @@ pub fn sidebar_counts(db: &Connection) -> Result<SidebarCounts> {
              WHERE f.special_use = '\\Inbox' AND m.thread_key IN (
                SELECT rated.thread_key FROM ai_annotations a
                JOIN messages rated ON rated.id = a.message_id
-               WHERE a.priority >= ?1)",
+               WHERE a.priority >= ?1)
+               AND m.id NOT IN (SELECT message_id FROM snoozed_messages WHERE wake_at > ?2)",
         )?
-        .query_row([NEEDS_YOU_PRIORITY], |row| row.get(0))?;
+        .query_row([NEEDS_YOU_PRIORITY, now], |row| row.get(0))?;
     let open_tasks = db
         .prepare_cached("SELECT count(*) FROM tasks WHERE status = ?1")?
         .query_row([TaskStatus::Open.as_str()], |row| row.get(0))?;

@@ -25,6 +25,7 @@ fn rows(count: usize) -> Vec<MailRowData> {
             ai_summary: None,
             task_chip: None,
             draft_chip: false,
+            wake_chip: None,
         })
         .collect()
 }
@@ -183,8 +184,8 @@ fn the_bar_acts_on_the_whole_group(cx: &mut TestAppContext) {
     // The buttons over a picked row mean the group, over another one only it.
     let over = |screen: &mut Screen, row: &'static str| {
         let row = screen.cx.debug_bounds(row).expect("row");
-        // The first of the three buttons at the right edge of the row.
-        let button = point(row.right() - px(86.), row.top() + px(25.));
+        // The first of the four buttons at the right edge of the row.
+        let button = point(row.right() - px(116.), row.top() + px(25.));
         screen
             .cx
             .simulate_mouse_move(button, None::<MouseButton>, Modifiers::none());

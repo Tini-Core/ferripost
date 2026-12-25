@@ -17,14 +17,14 @@ use crate::composer::{
 };
 use crate::shell::{Shell, ShellView};
 
-struct Desk {
+pub(super) struct Desk {
     dir: TempDir,
     services: Arc<LiveAppServices>,
-    db: Arc<DbHandle>,
-    account: i64,
+    pub(super) db: Arc<DbHandle>,
+    pub(super) account: i64,
 }
 
-fn desk() -> Desk {
+pub(super) fn desk() -> Desk {
     let dir = tempfile::tempdir().expect("dir");
     let (services, _lock, db) = test_services(&dir).expect("services");
     let (account, _, _) = seed_mail(&db).expect("seed");
@@ -37,20 +37,23 @@ fn desk() -> Desk {
 }
 
 impl Desk {
-    fn start<'a>(&self, cx: &'a mut TestAppContext) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    pub(super) fn start<'a>(
+        &self,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Shell>, &'a mut VisualTestContext) {
         let (shell, cx) = test_shell(cx, self.services.clone());
         cx.run_until_parked();
         (shell, cx)
     }
 
-    fn texts(&self) -> Vec<String> {
+    pub(super) fn texts(&self) -> Vec<String> {
         let drafts = self.db.read_err(repos::list_drafts).expect("drafts");
         let mut texts: Vec<_> = drafts.into_iter().map(|draft| draft.text).collect();
         texts.sort();
         texts
     }
 
-    fn outbox(&self) -> Vec<(i64, OutboxState, i64)> {
+    pub(super) fn outbox(&self) -> Vec<(i64, OutboxState, i64)> {
         let ids: Vec<i64> = self
             .db
             .read(|c| {
@@ -66,7 +69,7 @@ impl Desk {
         rows.map(|row| (row.id, row.state, row.send_at)).collect()
     }
 
-    fn queue(&self, payload: &OutboxPayload, send_at: i64) -> i64 {
+    pub(super) fn queue(&self, payload: &OutboxPayload, send_at: i64) -> i64 {
         let json = serde_json::to_string(payload).expect("json");
         let id = format!("<{}@example.invalid>", payload.subject);
         self.db
@@ -75,7 +78,7 @@ impl Desk {
     }
 }
 
-fn mail(subject: &str) -> RestoredDraft {
+pub(super) fn mail(subject: &str) -> RestoredDraft {
     RestoredDraft {
         to: vec!["friend@example.invalid".to_owned()],
         bcc: vec!["quiet@example.invalid".to_owned()],
@@ -91,7 +94,7 @@ fn mail(subject: &str) -> RestoredDraft {
     }
 }
 
-fn payload(subject: &str) -> OutboxPayload {
+pub(super) fn payload(subject: &str) -> OutboxPayload {
     serde_json::from_value(serde_json::json!({
         "to": ["friend@example.invalid"],
         "subject": subject,
@@ -101,7 +104,7 @@ fn payload(subject: &str) -> OutboxPayload {
 }
 
 /// What the compose view holds, without what the restore fills in by itself.
-fn in_sheet(shell: &Entity<Shell>, cx: &VisualTestContext) -> RestoredDraft {
+pub(super) fn in_sheet(shell: &Entity<Shell>, cx: &VisualTestContext) -> RestoredDraft {
     shell.read_with(cx, |shell, cx| {
         let mut draft = shell.compose_sheet.read(cx).snapshot(cx);
         draft.account_id = None;
@@ -314,7 +317,7 @@ fn a_reminder_that_is_taken_back_keeps_its_text(cx: &mut TestAppContext) {
     let (shell, cx) = desk.start(cx);
     shell.update(cx, |shell, cx| {
         shell
-            .queue_mail(desk.account, reminder, |_| Ok(()), cx)
+            .queue_mail(desk.account, reminder, None, |_| Ok(()), cx)
             .expect("queued");
         assert!(!shell.is_about_to_leave("thread-1"), "the thread stays");
     });

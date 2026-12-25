@@ -11,6 +11,7 @@
 mod accounts;
 pub(crate) mod ai_health;
 mod ai_setup;
+pub(crate) mod ask_time;
 pub mod background;
 mod busy_times;
 mod caldav;
@@ -41,6 +42,7 @@ mod oauth;
 pub(crate) mod open_thread;
 mod palette_wire;
 pub mod performance;
+pub(crate) mod planned_mail;
 mod preferences;
 pub(crate) mod rail_wire;
 pub(crate) mod recipients;
@@ -59,6 +61,7 @@ pub(crate) mod shell_panes;
 pub(crate) mod shell_wiring;
 mod signature_image;
 mod single_keys;
+pub(crate) mod snooze;
 pub mod startup;
 pub(crate) mod storage;
 mod task_scan_wire;
@@ -87,6 +90,8 @@ mod recipients_tests;
 mod search_index_tests;
 #[cfg(test)]
 mod settings_tests;
+#[cfg(test)]
+mod snooze_tests;
 #[cfg(test)]
 mod wiring_tests;
 #[cfg(test)]

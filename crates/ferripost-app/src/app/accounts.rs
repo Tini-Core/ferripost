@@ -661,14 +661,17 @@ impl Shell {
             self.save_failed(cx);
             return;
         }
-        let deleted = self
-            .services
-            .db()
-            .write(|tx| repos::delete_account_tx(tx, account_id))
-            .unwrap_or(false);
-        if !deleted {
+        let deleted = self.services.db().write(|tx| {
+            let now = chrono::Local::now().timestamp_millis();
+            let kept = super::planned_mail::keep_waiting_as_drafts(tx, account_id, now)?;
+            Ok(repos::delete_account_tx(tx, account_id)?.then_some(kept))
+        });
+        let Ok(Some(kept)) = deleted else {
             self.save_failed(cx);
             return;
+        };
+        for outbox_id in kept {
+            self.forget_outgoing(outbox_id, cx);
         }
         super::storage::renew_copies(&self.services);
         let text = fmt(

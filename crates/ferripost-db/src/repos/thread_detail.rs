@@ -1,7 +1,9 @@
 //! Thread detail view, mailbox counts and thread-level helpers
 
+use ferripost_core::now_ms;
 use rusqlite::{Connection, params};
 
+use super::snooze::snoozed_threads;
 use crate::Result;
 use crate::repos::messages::Recipient;
 
@@ -39,6 +41,8 @@ pub struct MailboxCounts {
     pub inbox: i64,
     pub sent: i64,
     pub spam: i64,
+    /// Hidden from the inbox until later. Not part of `inbox`.
+    pub snoozed: i64,
 }
 
 /// The names under which the mail servers of a thread's accounts report
@@ -219,12 +223,14 @@ pub fn get_thread_messages(
 /// Thread counts per mailbox (for the segmented control), optionally per
 /// account. Reads the covering index `idx_msg_folder_thread`.
 pub fn get_mailbox_counts(db: &Connection, account_id: Option<i64>) -> Result<MailboxCounts> {
+    let now = now_ms();
     let count_for = |special: &str| -> Result<i64> {
         let n: i64 = db.query_row(
             "SELECT count(DISTINCT m.thread_key) FROM folders f
              CROSS JOIN messages m INDEXED BY idx_msg_folder_thread ON m.folder_id = f.id
-             WHERE f.special_use = ?1 AND (?2 IS NULL OR f.account_id = ?2)",
-            params![special, account_id],
+             WHERE f.special_use = ?1 AND (?2 IS NULL OR f.account_id = ?2)
+               AND m.id NOT IN (SELECT message_id FROM snoozed_messages WHERE wake_at > ?3)",
+            params![special, account_id, now],
             |r| r.get(0),
         )?;
         Ok(n)
@@ -233,6 +239,7 @@ pub fn get_mailbox_counts(db: &Connection, account_id: Option<i64>) -> Result<Ma
         inbox: count_for("\\Inbox")?,
         sent: count_for("\\Sent")?,
         spam: count_for("\\Junk")?,
+        snoozed: i64::try_from(snoozed_threads(db, account_id, now)?.len()).unwrap_or(i64::MAX),
     })
 }
 

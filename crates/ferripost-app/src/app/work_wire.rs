@@ -82,6 +82,7 @@ impl Shell {
                 }
                 CmdAction::Dictate => shell.dictate_mail(cx),
                 CmdAction::File => shell.act_on_threads(&targets, RowAction::File, cx),
+                CmdAction::Snooze => shell.act_on_threads(&targets, RowAction::Snooze, cx),
                 CmdAction::Delete => shell.act_on_threads(&targets, RowAction::Delete, cx),
                 CmdAction::Spam => shell.act_on_threads(&targets, RowAction::Spam, cx),
                 CmdAction::NotSpam => shell.act_on_threads(&targets, RowAction::NotSpam, cx),
@@ -103,6 +104,9 @@ impl Shell {
                 InboxActionEvent::GroupSenders => shell.group_senders(cx),
                 InboxActionEvent::Settle { outbox_id, arrived } => {
                     shell.settle_unknown(*outbox_id, *arrived, cx);
+                }
+                InboxActionEvent::Planned { outbox_id, action } => {
+                    shell.act_on_planned(*outbox_id, *action, cx);
                 }
                 InboxActionEvent::LoadMore => {
                     let list = shell.inbox_list.read(cx);
@@ -524,7 +528,10 @@ impl Shell {
             repos::mark_followup_nudged(tx, message_id, now)?;
             Ok(())
         };
-        if self.queue_mail(account_id, payload, nudged, cx).is_err() {
+        if self
+            .queue_mail(account_id, payload, None, nudged, cx)
+            .is_err()
+        {
             self.save_failed(cx);
             return;
         }

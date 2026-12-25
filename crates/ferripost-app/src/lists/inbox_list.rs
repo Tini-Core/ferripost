@@ -32,7 +32,7 @@ use crate::keyboard::{
 };
 use crate::lists::account_filter::{AccountFilter, AccountFilterEvent};
 use crate::lists::empty_state;
-use crate::lists::mail_row::{Density, MailRowData, MailboxCounts, SentEcho};
+use crate::lists::mail_row::{Density, MailRowData, MailboxCounts, PlannedAction, SentEcho};
 use crate::lists::row_group::RowGroup;
 use crate::theme::{Mode, Palette, Theme};
 use crate::ui_kit::Look;
@@ -45,6 +45,9 @@ const REFRESH_SPIN: Duration = Duration::from_millis(2500);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RowAction {
     File,
+    Snooze,
+    /// Bring snoozed mail back to the inbox now.
+    Wake,
     Delete,
     Spam,
     NotSpam,
@@ -67,6 +70,11 @@ pub(crate) enum InboxActionEvent {
     GroupSenders,
     /// The user settles what became of a mail of unknown fate.
     Settle { outbox_id: i64, arrived: bool },
+    /// A button of a mail that waits for its time.
+    Planned {
+        outbox_id: i64,
+        action: PlannedAction,
+    },
     /// The list was scrolled near the bottom: load the next page.
     LoadMore,
     /// The "Needs you" inbox filter was toggled.
@@ -250,6 +258,15 @@ impl InboxList {
         cx.notify();
     }
 
+    /// Shows another mailbox without its filters.
+    pub(super) fn show(&mut self, mbox: Mbox, cx: &mut Context<Self>) {
+        self.mbox = mbox;
+        self.needs_you_only = false;
+        self.filter_menu_open = false;
+        cx.emit(InboxEvent::Reload);
+        cx.notify();
+    }
+
     /// Clear every inbox filter ("Show all" / "Clear all").
     pub(crate) fn clear_filters(&mut self, cx: &mut Context<Self>) {
         self.needs_you_only = false;
@@ -420,8 +437,18 @@ impl InboxList {
                 el.child(self.account_filter.render(self.lang, look, entity))
                     .child(self.mailbox_tabs(palette, entity))
             })
-            .when(self.mbox == Mbox::Inbox, |el| {
-                el.child(self.filter_menu(look, entity))
+            .when(self.mbox.holds_inbox_mail(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .min_h(px(22.))
+                        .when(self.mbox == Mbox::Inbox, |el| {
+                            el.child(div().flex_1().child(self.filter_menu(look, entity)))
+                        })
+                        .children(self.snoozed_toggle(look, entity)),
+                )
             })
             .into_any_element()
     }
@@ -447,7 +474,9 @@ impl InboxList {
                     .bg(rgb(palette.border)),
             )
             .children(tabs.map(|(mbox, label, count)| {
-                let active = self.mbox == mbox;
+                // Snoozed mail is a part of the inbox and has no tab of its own.
+                let active =
+                    self.mbox == mbox || (mbox == Mbox::Inbox && self.mbox == Mbox::Snoozed);
                 let entity = entity.clone();
                 let id = format!("tab-{label:?}").to_lowercase();
                 let selector = id.clone();
@@ -472,12 +501,7 @@ impl InboxList {
                     .text_color(rgb(if active { palette.text } else { palette.text2 }))
                     .hover(|el| el.text_color(rgb(palette.text)))
                     .on_click(move |_, _, cx: &mut App| {
-                        entity.update(cx, |this, cx| {
-                            this.mbox = mbox;
-                            this.needs_you_only = false;
-                            cx.emit(InboxEvent::Reload);
-                            cx.notify();
-                        });
+                        entity.update(cx, |this, cx| this.show(mbox, cx));
                     })
                     .child(t(self.lang, label))
                     .child(
@@ -531,6 +555,8 @@ impl Render for InboxList {
         let rows: AnyElement = if self.item_count() == 0 {
             let (line, sub) = if self.mbox == Mbox::Inbox && self.needs_you_only {
                 (StringKey::NeedsYouZero, StringKey::NeedsYouZeroSub)
+            } else if self.mbox == Mbox::Snoozed {
+                (StringKey::SnoozedZero, StringKey::SnoozedZeroSub)
             } else {
                 (StringKey::InboxZero, StringKey::InboxZeroSub)
             };
@@ -664,6 +690,7 @@ mod tests {
                 ai_summary: (i % 3 == 0).then(|| format!("AI summary for thread {i}")),
                 task_chip: (i % 11 == 0).then(|| format!("Task · due {i}")),
                 draft_chip: i % 13 == 0,
+                wake_chip: (i % 17 == 0).then(|| "Back since 08:00".to_owned()),
             })
             .collect()
     }
@@ -694,6 +721,7 @@ mod tests {
                         inbox: 1000,
                         sent: 12,
                         spam: 3,
+                        snoozed: 1,
                     };
                     list.selected_key = Some("thread-5".to_owned());
                     window.focus(list.focus.as_ref().expect("focus handle"));

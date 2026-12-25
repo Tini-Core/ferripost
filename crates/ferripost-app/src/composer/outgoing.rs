@@ -67,6 +67,8 @@ pub struct OutgoingDraft {
     /// Reply context (set by the reply card).
     pub thread_key: Option<String>,
     pub reply_to_message_id: Option<i64>,
+    /// When it goes out. `None` means now.
+    pub send_at: Option<i64>,
 }
 
 /// The bilingual warning text for a send blocker.

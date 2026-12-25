@@ -91,3 +91,37 @@ fn only_threads_in_the_mailbox_are_kept() {
     let kept = threads_in_mailbox(&mails.db, &ThreadListQuery::default(), &keys).expect("kept");
     assert_eq!(kept, HashSet::from(["here".to_owned()]));
 }
+
+#[test]
+fn a_group_never_reaches_across_the_line_between_inbox_and_snoozed() {
+    let mails = mails();
+    mails.add(mails.inbox, "here", SHOP);
+    mails.add(mails.inbox, "asleep", SHOP);
+    mails
+        .db
+        .execute(
+            "INSERT INTO snoozed_messages(message_id, wake_at, announced)
+             SELECT id, ?1, 0 FROM messages WHERE thread_key = 'asleep'",
+            [now() + 3_600_000],
+        )
+        .expect("snooze");
+    assert_eq!(mails.same_senders(&["here"]), ["here"]);
+
+    let both = ["here".to_owned(), "asleep".to_owned()];
+    let shown = |mailbox| {
+        let query = ThreadListQuery {
+            mailbox,
+            ..Default::default()
+        };
+        let there = threads_in_mailbox(&mails.db, &query, &both).expect("there");
+        let mut same = threads_from_same_senders(&mails.db, &query, &both[1..]).expect("same");
+        same.sort();
+        (there.into_iter().collect::<Vec<_>>(), same)
+    };
+    assert_eq!(
+        shown(Mailbox::Snoozed),
+        (vec![both[1].clone()], vec![both[1].clone()])
+    );
+    // The picked thread itself always stays part of the result.
+    assert_eq!(shown(Mailbox::Inbox).0, [both[0].clone()]);
+}

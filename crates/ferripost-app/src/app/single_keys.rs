@@ -12,7 +12,6 @@ use crate::keyboard::{
     AccountHotkey, MailKeyAction, OpenHelp, OpenOverrideMenu, OpenPalette,
     account_filter_for_hotkey, is_character_key, key_allowed, mail_key_binding,
 };
-use crate::lists::Mbox;
 use crate::shell::{Shell, ShellView};
 
 /// The name of a pressed key as the shortcut table writes it: `R` is ⇧R.
@@ -137,7 +136,7 @@ impl Shell {
         };
         let inbox = self.inbox_list.read(cx);
         if (binding.inbox_view && self.view(cx) != ShellView::Inbox)
-            || (binding.inbox_only && inbox.mbox != Mbox::Inbox)
+            || (binding.inbox_only && !inbox.mbox.holds_inbox_mail())
             || (binding.once && held)
         {
             return;
@@ -152,6 +151,7 @@ impl Shell {
         };
         match binding.action {
             MailKeyAction::File => self.archive_threads(&targets, cx),
+            MailKeyAction::Snooze => self.choose_snooze_time(&targets, cx),
             MailKeyAction::Delete => self.delete_threads(&targets, cx),
             MailKeyAction::ToggleRead => self.toggle_read(&targets, cx),
             MailKeyAction::ToggleFlag => self.toggle_flagged(&targets, cx),

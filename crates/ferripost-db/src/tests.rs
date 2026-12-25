@@ -16,6 +16,7 @@ fn memory_vault_lifecycle() -> std::result::Result<(), vault::VaultError> {
 const WITHOUT_059: &str = "DROP TABLE attachment_words;
     DROP TABLE attachment_texts;
     DROP TABLE attachment_queue;
+    DROP TABLE snoozed_messages;
     DROP TABLE message_words;
     DROP TABLE messages_fts;
     CREATE VIRTUAL TABLE messages_fts USING fts5(subject, sender, recipients, body);
@@ -86,7 +87,7 @@ fn encrypted_backup_precedes_upgrade_and_survives_reopen() -> Result<()> {
     let db = DbHandle::open(&path, fixture_key())?;
     db.write(|tx| {
         tx.execute_batch(WITHOUT_059)?;
-        Ok(tx.execute_batch("DROP TABLE cal_occurrence_reply; PRAGMA user_version=55;")?)
+        Ok(tx.execute_batch("DROP TABLE cal_occurrence_reply; ALTER TABLE outbox DROP COLUMN planned; PRAGMA user_version=55;")?)
     })?;
     drop(db);
     let db = DbHandle::open(&path, fixture_key())?;
@@ -180,7 +181,7 @@ fn migration_060_keeps_old_mail_searchable() -> Result<()> {
     let mut db = open_in_memory()?;
     db.execute_batch(WITHOUT_059)?;
     db.execute_batch(
-        "PRAGMA user_version=59;
+        "PRAGMA user_version=59; ALTER TABLE outbox DROP COLUMN planned;
         INSERT INTO messages_fts(rowid, subject, sender, recipients, body)
           VALUES(7, 'Wintergarten', 'Lena', 'Jonas', 'Die Heizung fehlt noch');
         CREATE TABLE draft_files(id INTEGER);",
@@ -199,7 +200,7 @@ fn migration_059_brings_every_old_draft_along() -> Result<()> {
     let mut db = open_in_memory()?;
     db.execute_batch(WITHOUT_059)?;
     db.execute_batch(
-        r#"PRAGMA user_version=58;
+        r#"PRAGMA user_version=58; ALTER TABLE outbox DROP COLUMN planned;
         INSERT INTO settings VALUES('compose.draft',
           '{"accountId":7,"to":["a@example.invalid"],"subject":"Plan","body":"short","html":""}');
         INSERT INTO drafts(thread_key,text,html,updated_at) VALUES
@@ -294,7 +295,8 @@ fn migration_061_keeps_the_keys_that_are_there() -> Result<()> {
     db.execute_batch(own_key)?;
     db.execute_batch(
         "DROP TABLE attachment_words; DROP TABLE attachment_texts; DROP TABLE attachment_queue;
-         DROP TABLE tofu_pins; PRAGMA user_version=60;",
+         DROP TABLE snoozed_messages; DROP TABLE tofu_pins;
+         ALTER TABLE outbox DROP COLUMN planned; PRAGMA user_version=60;",
     )?;
     migrate::run(&mut db, None)?;
     let version: i64 = db.query_row("SELECT seal_version FROM pgp_keys_store_own", [], |row| {
@@ -306,11 +308,11 @@ fn migration_061_keeps_the_keys_that_are_there() -> Result<()> {
 }
 
 #[test]
-fn migration_062_queues_mail_that_is_there_already() -> Result<()> {
+fn migration_064_queues_mail_that_is_there_already() -> Result<()> {
     let mut db = open_in_memory()?;
     db.execute_batch(
         "DROP TABLE attachment_words; DROP TABLE attachment_texts; DROP TABLE attachment_queue;
-         PRAGMA user_version=61;
+         PRAGMA user_version=63;
          INSERT INTO accounts(id,account_name,email,provider,credential_type,imap_host,imap_port,
                               smtp_host,smtp_port,created_at)
            VALUES(1,'a','a@example.invalid','imap','password','h',993,'h',465,0);

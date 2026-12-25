@@ -4,6 +4,7 @@
 //! renderer, the optimistic sent-echo renderer and the shared
 //! quick-action/chip widgets. The list view itself lives in `inbox_list.rs`.
 
+use crate::calendar_ui::day_and_time;
 use crate::corners::Corners as _;
 use crate::lists::inbox_list::InboxActionEvent;
 use crate::one_line::one_line;
@@ -58,14 +59,26 @@ pub struct MailRowData {
     /// The task chip text (with due date), when the thread suggests a task.
     pub task_chip: Option<String>,
     pub draft_chip: bool,
+    /// When a snoozed mail returns, or since when it is back.
+    pub wake_chip: Option<String>,
 }
 
 /// The send state of an optimistic echo.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EchoState {
     Sending,
+    /// Waits for the time the user chose.
+    Planned(i64),
     Failed,
     Unknown,
+}
+
+/// What the user can do with a mail that waits for its time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlannedAction {
+    Edit,
+    ChangeTime,
+    SendNow,
 }
 
 /// A freshly sent mail shown immediately until the server copy arrives.
@@ -85,6 +98,7 @@ pub struct MailboxCounts {
     pub inbox: usize,
     pub sent: usize,
     pub spam: usize,
+    pub snoozed: usize,
 }
 
 impl InboxList {
@@ -97,14 +111,15 @@ impl InboxList {
     ) -> AnyElement {
         let palette = look.palette;
         let status = match echo.state {
-            EchoState::Sending => StringKey::EchoSending,
-            EchoState::Failed => StringKey::EchoSendFailed,
-            EchoState::Unknown => StringKey::EchoSendUnknown,
+            EchoState::Sending => t(self.lang, StringKey::EchoSending).to_owned(),
+            EchoState::Planned(at) => day_and_time(self.lang, at),
+            EchoState::Failed => t(self.lang, StringKey::EchoSendFailed).to_owned(),
+            EchoState::Unknown => t(self.lang, StringKey::EchoSendUnknown).to_owned(),
         };
-        let status_color = if echo.state == EchoState::Sending {
-            palette.text2
-        } else {
-            palette.accent
+        let planned = matches!(echo.state, EchoState::Planned(_));
+        let status_color = match echo.state {
+            EchoState::Sending | EchoState::Planned(_) => palette.text2,
+            EchoState::Failed | EchoState::Unknown => palette.accent,
         };
         let initial: String = echo.account_label.chars().take(1).collect();
         div()
@@ -135,12 +150,20 @@ impl InboxList {
                                 &[("name", &echo.to_name)],
                             ))),
                     )
+                    .when(planned, |el| {
+                        el.child(icon_with_stroke(
+                            IconKind::Clock,
+                            13.,
+                            1.75,
+                            rgb(palette.text2),
+                        ))
+                    })
                     .child(
                         div()
                             .flex_none()
                             .fs_sm()
                             .text_color(rgb(status_color))
-                            .child(t(self.lang, status)),
+                            .child(status),
                     ),
             )
             .when(echo.state == EchoState::Unknown, |el| {
@@ -181,6 +204,35 @@ impl InboxList {
                         .child(button("echo-draft", StringKey::ToastOpenDraft, false)),
                 )
             })
+            .when(planned, |el| {
+                el.child(self.planned_actions(echo.outbox_id, look, entity))
+            })
+            .into_any_element()
+    }
+
+    fn planned_actions(&self, outbox_id: i64, look: Look, entity: &Entity<Self>) -> AnyElement {
+        let buttons = [
+            ("edit", StringKey::PlannedEdit, PlannedAction::Edit),
+            ("time", StringKey::PlannedChange, PlannedAction::ChangeTime),
+            ("now", StringKey::ToastSendNow, PlannedAction::SendNow),
+        ];
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.))
+            // The labels line up with the text above.
+            .ml(px(-7.))
+            .children(buttons.map(|(name, label, action)| {
+                let entity = entity.clone();
+                let id = format!("planned-{name}-{outbox_id}");
+                Button::new(look, ButtonKind::Quiet, id, t(self.lang, label)).on_click(
+                    move |_, cx| {
+                        entity.update(cx, |_, cx| {
+                            cx.emit(InboxActionEvent::Planned { outbox_id, action });
+                        });
+                    },
+                )
+            }))
             .into_any_element()
     }
 
@@ -198,6 +250,16 @@ impl InboxList {
                 IconKind::Archive,
                 StringKey::BarArchive,
                 "E",
+            ),
+            (
+                RowAction::Snooze,
+                IconKind::Clock,
+                if self.mbox == Mbox::Snoozed {
+                    StringKey::SnoozeAgain
+                } else {
+                    StringKey::Snooze
+                },
+                "B",
             ),
             (
                 RowAction::Delete,
@@ -226,7 +288,10 @@ impl InboxList {
             .children(
                 actions
                     .into_iter()
-                    .filter(|(action, ..)| *action != RowAction::File || self.mbox == Mbox::Inbox)
+                    .filter(|(action, ..)| {
+                        self.mbox.holds_inbox_mail()
+                            || !matches!(action, RowAction::File | RowAction::Snooze)
+                    })
                     .map(|(action, kind, label, key)| {
                         let key = (self.single_keys || key == "⌫").then_some(key);
                         let entity = entity.clone();
@@ -279,6 +344,7 @@ impl InboxList {
             .filter(|_| self.density == Density::Comfortable);
         let weight =
             |unread: f32, seen: f32| gpui::FontWeight(if row.unread { unread } else { seen });
+        let has_chips = row.task_chip.is_some() || row.draft_chip || row.wake_chip.is_some();
         let list = entity.clone();
         let key = row.thread_key.clone();
 
@@ -416,12 +482,17 @@ impl InboxList {
                             ))
                             .child(div().flex_1().min_w_0().child(one_line(summary)))
                     }))
-                    .when(row.task_chip.is_some() || row.draft_chip, |el| {
+                    .when(has_chips, |el| {
                         el.child(
                             div()
                                 .flex()
                                 .gap(px(6.))
                                 .mt(px(4.))
+                                .children(
+                                    row.wake_chip.clone().map(|text| {
+                                        chip(text, palette.text, palette.accent_subtle)
+                                    }),
+                                )
                                 .children(
                                     row.task_chip.clone().map(|text| {
                                         chip(text, palette.text, palette.accent_subtle)

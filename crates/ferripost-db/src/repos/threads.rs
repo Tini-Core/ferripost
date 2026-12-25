@@ -7,9 +7,11 @@
 //! page's keys are hydrated with set-based queries. Thread detail views and
 //! mailbox counts live in [`super::thread_detail`].
 
+use ferripost_core::now_ms;
 use rusqlite::{Connection, params};
 
 use super::sidebar::NEEDS_YOU_PRIORITY;
+use super::snooze::snoozed_threads;
 use super::thread_merge::ThreadKeyMerge;
 use crate::Result;
 use crate::repos::messages::Recipient;
@@ -20,12 +22,14 @@ pub enum Mailbox {
     Inbox,
     Sent,
     Spam,
+    /// Inbox mail that is hidden until its time comes.
+    Snoozed,
 }
 
 impl Mailbox {
     fn special_use(self) -> &'static str {
         match self {
-            Self::Inbox => "\\Inbox",
+            Self::Inbox | Self::Snoozed => "\\Inbox",
             Self::Sent => "\\Sent",
             Self::Spam => "\\Junk",
         }
@@ -85,6 +89,8 @@ pub struct ThreadListItem {
     pub ai_priority: Option<i64>,
     pub ai_summary: Option<String>,
     pub needs_reply: bool,
+    /// When the thread returns to the inbox, or when it returned.
+    pub wake_at: Option<i64>,
 }
 
 // ---------------------------------------------------------------------------
@@ -306,6 +312,16 @@ pub fn list_threads(db: &Connection, query: &ThreadListQuery) -> Result<Vec<Thre
         return Ok(Vec::new());
     }
 
+    if query.folder_id.is_none() && query.mailbox == Mailbox::Snoozed {
+        let page: Vec<String> = snoozed_threads(db, query.account_id, now_ms())?
+            .into_iter()
+            .map(|(key, _)| key)
+            .skip(query.offset)
+            .take(query.limit)
+            .collect();
+        return hydrate_thread_items(db, &folder_ids, &page);
+    }
+
     let wants = query.limit.saturating_add(query.offset);
     let filtered = query.unread_only || query.flagged_only || query.needs_you_only;
     let mut merge = ThreadKeyMerge::new(db, &folder_ids)?;
@@ -460,6 +476,16 @@ fn hydrate_thread_items(
         }
     }
 
+    let wake_times: std::collections::HashMap<String, i64> = db
+        .prepare(
+            "SELECT m.thread_key, max(s.wake_at)
+             FROM snoozed_messages s JOIN messages m ON m.id = s.message_id
+             WHERE m.thread_key IN (SELECT value FROM json_each(?1))
+             GROUP BY m.thread_key",
+        )?
+        .query_map([&keys_json], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+
     // AI annotation state per thread (same definition as eligibility).
     let ai_map = ai_thread_state_map(db, page_keys)?;
 
@@ -489,6 +515,7 @@ fn hydrate_thread_items(
             ai_priority,
             ai_summary,
             needs_reply,
+            wake_at: wake_times.get(key).copied(),
         });
     }
 

@@ -8,7 +8,9 @@ use gpui::{
     AnyElement, App, Entity, IntoElement, SharedString, Stateful, div, prelude::*, px, rgb,
 };
 
+use crate::chrome::sidebar::tooltip_for;
 use crate::icons::{IconKind, icon_with_stroke};
+use crate::lists::Mbox;
 use crate::lists::inbox_list::InboxList;
 use crate::type_scale::TypeScale as _;
 use crate::ui_kit::Look;
@@ -259,6 +261,53 @@ impl InboxList {
                 )
             })
             .into_any_element()
+    }
+
+    /// The way to the snoozed mail and back. Shown once there is some.
+    pub(super) fn snoozed_toggle(&self, look: Look, entity: &Entity<Self>) -> Option<AnyElement> {
+        let open = self.mbox == Mbox::Snoozed;
+        let count = self.counts.snoozed;
+        if !open && (count == 0 || self.folder_label.is_some()) {
+            return None;
+        }
+        let palette = look.palette;
+        let (frame, color) = if open {
+            (palette.accent, palette.accent)
+        } else {
+            (palette.border, palette.text2)
+        };
+        let toggle = on_list(entity, move |list, cx| {
+            list.show(if open { Mbox::Inbox } else { Mbox::Snoozed }, cx);
+        });
+        let label = t(self.lang, StringKey::MboxSnoozed);
+        let toggle = div()
+            .id("inbox-snoozed")
+            .debug_selector(|| "inbox-snoozed".into())
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .h(px(22.))
+            .px(px(7.))
+            .border_1()
+            .border_color(rgb(frame))
+            .fs_xs()
+            .line_tight()
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(rgb(color))
+            .cursor_pointer()
+            .hover(|el| el.bg(rgb(palette.selected)))
+            .tooltip(tooltip_for(label.to_owned(), None, self.lang))
+            .on_click(move |_, _, cx| toggle(cx))
+            .child(icon_with_stroke(IconKind::Clock, 13., 1.5, rgb(color)))
+            // Next to the chosen filter only the number has room.
+            .child(if self.needs_you_only {
+                count.to_string()
+            } else {
+                format!("{label} · {count}")
+            })
+            .when(open, |el| el.child("×"));
+        Some(toggle.into_any_element())
     }
 
     fn clear_filters_link(

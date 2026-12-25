@@ -215,11 +215,20 @@ impl InboxList {
         let actions = match self.mbox {
             Mbox::Inbox => &[
                 RowAction::File,
+                RowAction::Snooze,
                 RowAction::Delete,
                 RowAction::Spam,
                 RowAction::ToggleRead,
                 RowAction::ToggleFlag,
             ][..],
+            Mbox::Snoozed => &[
+                RowAction::Wake,
+                RowAction::Snooze,
+                RowAction::File,
+                RowAction::Delete,
+                RowAction::ToggleRead,
+                RowAction::ToggleFlag,
+            ],
             Mbox::Sent => &[
                 RowAction::Delete,
                 RowAction::ToggleRead,
@@ -235,6 +244,11 @@ impl InboxList {
         let button = |action: RowAction| {
             let (icon, label, key) = match action {
                 RowAction::File => (IconKind::Archive, StringKey::BarArchive, Some("E")),
+                RowAction::Snooze if self.mbox == Mbox::Snoozed => {
+                    (IconKind::Clock, StringKey::SnoozeAgain, Some("B"))
+                }
+                RowAction::Snooze => (IconKind::Clock, StringKey::Snooze, Some("B")),
+                RowAction::Wake => (IconKind::Inbox, StringKey::SnoozeWakeNow, None),
                 RowAction::Delete => (IconKind::Trash, StringKey::BarDelete, Some("⌫")),
                 RowAction::Spam => (IconKind::Junk, StringKey::BarJunk, None),
                 RowAction::NotSpam => (IconKind::NotJunk, StringKey::BarNotJunk, None),

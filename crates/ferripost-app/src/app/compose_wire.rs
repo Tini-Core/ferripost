@@ -69,6 +69,7 @@ impl Shell {
                 composer.update(cx, |composer, cx| composer.add_attachments(files, cx));
             }
             ComposerEvent::Send(draft) => self.send_draft(composer.into(), (**draft).clone(), cx),
+            ComposerEvent::AskSendTime => self.ask_send_time(composer, cx),
             ComposerEvent::Discard => self.discard_draft(key, cx),
             ComposerEvent::Ferris(event) => self.handle_ferris_bar(desk, event, cx),
             ComposerEvent::DictateRequested => self.dictate_mail(cx),
@@ -258,8 +259,13 @@ impl Shell {
     /// Shows a thread with its stored reply open.
     pub(crate) fn show_reply(&mut self, thread: &str, cx: &mut Context<Self>) {
         self.drafts.reopen = Some(thread.to_owned());
-        self.inbox_list
-            .update(cx, |list, _| list.mbox = crate::lists::Mbox::Inbox);
+        // The list only keeps a thread open that it shows.
+        let mbox = if self.is_snoozed(thread) {
+            crate::lists::Mbox::Snoozed
+        } else {
+            crate::lists::Mbox::Inbox
+        };
+        self.inbox_list.update(cx, |list, _| list.mbox = mbox);
         self.jump_to_thread(thread, cx);
         self.load_mailbox(cx);
     }

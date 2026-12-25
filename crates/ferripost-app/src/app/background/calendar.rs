@@ -56,12 +56,16 @@ pub(crate) async fn run_calendar_loop(services: Arc<LiveAppServices>, cancel: Ca
     }
 }
 
-/// Reminders do not wait for a slow calendar server.
+/// Calendar reminders and the return of snoozed mail. They do not wait for a
+/// slow server.
 pub(crate) async fn run_reminder_loop(services: Arc<LiveAppServices>, cancel: CancellationToken) {
     loop {
         let now = chrono::Local::now().timestamp_millis();
         if let Err(error) = notify::remind(&services, now) {
             eprintln!("ferripost: reminders failed: {error}");
+        }
+        if let Err(error) = notify::return_snoozed(&services, now) {
+            eprintln!("ferripost: snoozed mail was not announced: {error}");
         }
         tokio::select! {
             _ = cancel.cancelled() => return,
