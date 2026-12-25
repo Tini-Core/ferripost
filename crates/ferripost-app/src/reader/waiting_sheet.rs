@@ -221,6 +221,7 @@ impl WaitingSheet {
             can_send: has_text,
             listening: dictation == DictationState::Listening,
             busy: dictation == DictationState::Transcribing || self.ferris_bar.read(cx).is_busy(),
+            later: false,
             attach: false,
             format_open: editor.is_format_bar_visible(),
             note: self
@@ -262,7 +263,7 @@ impl WaitingSheet {
                     ComposerAction::Format => sheet
                         .editor
                         .update(cx, |editor, cx| editor.toggle_format_bar(cx)),
-                    ComposerAction::Attach | ComposerAction::Leave => {}
+                    ComposerAction::SendLater | ComposerAction::Attach | ComposerAction::Leave => {}
                 });
             }))
     }

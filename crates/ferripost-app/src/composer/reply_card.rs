@@ -61,7 +61,13 @@ impl gpui::EventEmitter<ComposerEvent> for ReplyComposerCard {}
 
 actions!(
     ferripost,
-    [ToggleReplyScope, ReplySend, ReplyDiscard, ToggleSubjectEdit]
+    [
+        ToggleReplyScope,
+        ReplySend,
+        ReplySendLater,
+        ReplyDiscard,
+        ToggleSubjectEdit
+    ]
 );
 
 /// The inline reply composer card.
@@ -167,6 +173,7 @@ impl ReplyComposerCard {
         cx.bind_keys([
             gpui::KeyBinding::new("cmd-shift-a", ToggleReplyScope, None),
             gpui::KeyBinding::new("cmd-enter", ReplySend, None),
+            gpui::KeyBinding::new("cmd-shift-enter", ReplySendLater, None),
         ]);
         let mut card = Self {
             core: MailCore::new(
@@ -372,6 +379,7 @@ impl gpui::Render for ReplyComposerCard {
                 this.toggle_scope(cx);
             }))
             .on_action(cx.listener(|this, _: &ReplySend, _, cx| this.send(cx)))
+            .on_action(cx.listener(|this, _: &ReplySendLater, _, cx| this.send_later(cx)))
             .on_action(cx.listener(|this, _: &ReplyDiscard, _, cx| this.discard(cx)))
             .on_action(cx.listener(|this, _: &ToggleSubjectEdit, _, cx| {
                 this.toggle_subject_editing(cx);

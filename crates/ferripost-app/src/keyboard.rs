@@ -293,6 +293,7 @@ pub static SHORTCUTS: LazyLock<Vec<ShortcutHelp>> = LazyLock::new(|| {
         shortcut(G::Write, mail(MailKeyAction::Redraft), K::HelpRedraft),
         shortcut(G::Write, mail(MailKeyAction::Forward), K::HelpForward),
         shortcut(G::Write, &["mod+enter"], K::HelpSend),
+        shortcut(G::Write, &["mod+shift+enter"], K::SendLater),
         shortcut(G::Write, &["enter"], K::HelpEnter),
         shortcut(G::Write, &["escape"], K::HelpLeaveEditor),
         shortcut(G::Organize, &["m"], K::HelpSelect),
@@ -421,6 +422,8 @@ pub enum Overlay {
     Help,
     /// Chooses the category of a mail.
     OverrideMenu,
+    /// Asks for a day and a time.
+    TimeMenu,
     /// Asks before a newsletter is left.
     Unsubscribe,
 }
@@ -776,7 +779,7 @@ mod tests {
     fn shortcut_table_is_complete_and_consistent() {
         assert_eq!(ShortcutGroup::ALL.len(), 5);
         // Five shortcut groups.
-        assert_eq!(SHORTCUTS.len(), 39);
+        assert_eq!(SHORTCUTS.len(), 40);
         for group in ShortcutGroup::ALL {
             assert!(
                 SHORTCUTS.iter().any(|e| e.group == group),

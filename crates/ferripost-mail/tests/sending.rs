@@ -344,7 +344,7 @@ async fn victim() {
     let now = chrono::Utc::now().timestamp_millis();
     // As after a start: what waits goes out only once the user has seen it.
     db.write_err(|tx| {
-        repos::hold_waiting_outbox(tx)?;
+        repos::hold_waiting_outbox(tx, now)?;
         for row in repos::overdue_outbox(tx, now)? {
             repos::resume_overdue(tx, row.id, now, now)?;
         }

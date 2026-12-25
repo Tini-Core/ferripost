@@ -171,7 +171,7 @@ impl Shell {
                 archive: issues.clone(),
             }),
         };
-        let queued = self.queue_mail(question.account_id, payload, |_| Ok(()), cx);
+        let queued = self.queue_mail(question.account_id, payload, None, |_| Ok(()), cx);
         if queued.is_err() {
             self.save_failed(cx);
             return;
