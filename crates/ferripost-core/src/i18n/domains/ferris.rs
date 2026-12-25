@@ -134,7 +134,6 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::HelpSettings, "settings — accounts · key · models", "Einstellungen – Konten · Schlüssel · Modelle"),
     (StringKey::HelpSignoff, "Ferris works while you sleep.", "Ferris arbeitet, während du schläfst."),
     (StringKey::ToastFiled, "Archived.", "Archiviert."),
-    (StringKey::ToastFiledMany, "{n} emails archived.", "{n} E-Mails archiviert."),
     (StringKey::ToastNothingUndo, "Nothing to undo", "Nichts rückgängig zu machen"),
     (StringKey::ToastBackInbox, "Back in the inbox", "Zurück im Posteingang"),
     (StringKey::ToastTaskAdded, "Task added — {label}", "Aufgabe übernommen – {label}"),

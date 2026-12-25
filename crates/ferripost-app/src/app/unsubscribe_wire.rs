@@ -177,6 +177,7 @@ impl Shell {
             return;
         }
         self.select_neighbor_of(&issues, cx);
+        self.inbox_list.update(cx, |list, cx| list.clear_group(cx));
         self.load_mailbox(cx);
     }
 

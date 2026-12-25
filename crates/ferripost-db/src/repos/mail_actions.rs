@@ -10,6 +10,10 @@ use rusqlite::{Transaction, params};
 use super::{OpKind, delete_messages_by_ids, enqueue_op};
 use crate::Result;
 
+/// How many messages one server operation names. A mail server may refuse a
+/// longer command line (RFC 7162 suggests 8,192 bytes, a UID takes up to 11).
+const UIDS_PER_OP: usize = 500;
+
 /// What to do with a set of messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MailAction {
@@ -63,18 +67,18 @@ pub fn apply_mail_action(tx: &Transaction<'_>, ids: &[i64], action: MailAction) 
     for group in folder_groups(tx, ids)? {
         let message_ids: Vec<i64> = group.messages.iter().map(|(id, _)| *id).collect();
         let uids: Vec<i64> = group.messages.iter().map(|(_, uid)| *uid).collect();
-        let (kind, payload) = if let Some(target) = action.target() {
+        let (kind, mut payload) = if let Some(target) = action.target() {
             if group.special_use.as_deref() == Some(target) || !action.moves_from(&group) {
                 continue;
             }
             delete_messages_by_ids(tx, &message_ids)?;
             if action == MailAction::Archive && group.gmail {
                 // Gmail archives by taking the inbox label away.
-                let payload = serde_json::json!({"folderId": group.folder_id, "uids": uids});
+                let payload = serde_json::json!({"folderId": group.folder_id});
                 (OpKind::Delete, payload)
             } else {
                 let payload = serde_json::json!({
-                    "folderId": group.folder_id, "uids": uids, "targetSpecialUse": target,
+                    "folderId": group.folder_id, "targetSpecialUse": target,
                 });
                 (OpKind::Move, payload)
             }
@@ -94,11 +98,14 @@ pub fn apply_mail_action(tx: &Transaction<'_>, ids: &[i64], action: MailAction) 
             )?;
             let change = if on { "add" } else { "remove" };
             let payload = serde_json::json!({
-                "folderId": group.folder_id, "uids": uids, change: [flag],
+                "folderId": group.folder_id, change: [flag],
             });
             (OpKind::SetFlags, payload)
         };
-        enqueue_op(tx, group.account_id, kind, &payload.to_string())?;
+        for some in uids.chunks(UIDS_PER_OP) {
+            payload["uids"] = serde_json::json!(some);
+            enqueue_op(tx, group.account_id, kind, &payload.to_string())?;
+        }
         applied += uids.len();
     }
     Ok(applied)

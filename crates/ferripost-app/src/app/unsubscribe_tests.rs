@@ -261,16 +261,17 @@ fn an_accepted_request_archives_with_one_undo(cx: &mut TestAppContext) {
     assert_eq!(desk.overlay(cx), None);
     assert!(desk.left_at().is_some());
     assert_eq!(desk.listed(cx), ["thread-1"]);
-    assert_eq!(
-        desk.toast(cx),
-        "Unsubscribed from Field Notes. 3 emails archived."
-    );
+    assert_eq!(desk.toast(cx), "Unsubscribed from Field Notes. 3 archived.");
 
     desk.shell.update(cx, |shell, cx| shell.undo_last(cx));
     cx.run_until_parked();
     assert_eq!(desk.listed(cx).len(), 4);
     assert_eq!(desk.count(ARCHIVED), 0);
     // The mail says so from now on, and can still be left again.
+    desk.shell.update(cx, |shell, cx| {
+        shell.open_from_list("issue-3".to_owned(), cx);
+    });
+    cx.run_until_parked();
     click("message-unsubscribe", cx);
     assert!(cx.debug_bounds("unsubscribe-again").is_some());
 }
