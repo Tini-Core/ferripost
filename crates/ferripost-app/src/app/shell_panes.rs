@@ -51,7 +51,8 @@ impl Shell {
             tasks_list,
             palette,
             help,
-            override_menu
+            override_menu,
+            time_menu
         );
         macro_rules! apply_env {
             ($env:ident, $($field:ident),+) => { $(self.$field.update(cx, |view, cx| {
@@ -422,6 +423,7 @@ pub(crate) fn render_overlays(
             ),
             Overlay::Help => ("help-overlay", shell.help.clone().into()),
             Overlay::OverrideMenu => ("override-menu-overlay", shell.override_menu.clone().into()),
+            Overlay::TimeMenu => ("time-menu-overlay", shell.time_menu.clone().into()),
         };
         overlays.push(
             div()

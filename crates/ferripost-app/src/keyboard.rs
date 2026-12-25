@@ -416,6 +416,8 @@ pub enum Overlay {
     Help,
     /// Chooses the category of a mail.
     OverrideMenu,
+    /// Asks for a day and a time.
+    TimeMenu,
 }
 
 /// Everything [`resolve_escape`] needs to know about the current UI.

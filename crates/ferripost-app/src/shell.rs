@@ -30,7 +30,7 @@ use crate::chrome::{CommandBar, Sidebar, ToastQueue, TopBar};
 use crate::composer::{ComposeSheet, Composer as _};
 use crate::keyboard::Overlay;
 use crate::lists::{InboxList, TasksList, WaitingList};
-use crate::overlays::{HelpOverlay, OverrideMenu, PaperPalette};
+use crate::overlays::{HelpOverlay, OverrideMenu, PaperPalette, TimeMenu};
 use crate::reader::{EmailSheet, FerrisRail, TaskSheet, WaitingSheet};
 use crate::settings_ui::SettingsView;
 use crate::theme::{Mode, Theme};
@@ -171,6 +171,8 @@ pub struct Shell {
     pub(crate) palette: Entity<PaperPalette>,
     pub(crate) help: Entity<HelpOverlay>,
     pub(crate) override_menu: Entity<OverrideMenu>,
+    pub(crate) time_menu: Entity<TimeMenu>,
+    pub(crate) time_question: Option<crate::app::ask_time::TimeQuestion>,
     pub(crate) add_account: Entity<AddAccountDialog>,
     pub(crate) report_problem: Entity<ReportProblemDialog>,
     pub(crate) update_banner: Entity<UpdateNoticeBanner>,
@@ -321,6 +323,7 @@ impl gpui::Render for Shell {
             }
             self.focused_once = true;
         }
+        self.follow_time_menu(window, cx);
         // Whatever had the keyboard may be gone with this frame, such as a
         // closed dialog. Then the shortcuts of the shell must still work.
         cx.defer_in(window, |shell, window, cx| {

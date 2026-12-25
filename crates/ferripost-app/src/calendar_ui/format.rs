@@ -107,6 +107,24 @@ pub fn hhmm(ms: i64) -> String {
         .unwrap_or_default()
 }
 
+/// Day and time of a UTC ms timestamp, such as "Sat 26 Dec, 08:00". Another
+/// year than the current one is named.
+pub fn day_and_time(lang: Language, ms: i64) -> String {
+    let Some(at) = local_dt(ms) else {
+        return String::new();
+    };
+    let day = at.date_naive();
+    let (weekday, month) = (weekday_short(lang, day), month_short(lang, day.month()));
+    let mut text = match lang {
+        Language::En => format!("{weekday} {} {month}", day.day()),
+        Language::De => format!("{weekday}, {}. {month}", day.day()),
+    };
+    if day.year() != chrono::Local::now().year() {
+        text = format!("{text} {}", day.year());
+    }
+    format!("{text}, {}", hhmm(ms))
+}
+
 /// `HH:mm–HH:mm` of an event (`timeRange`).
 pub fn time_range(start_utc: i64, end_utc: i64) -> String {
     format!("{}–{}", hhmm(start_utc), hhmm(end_utc))

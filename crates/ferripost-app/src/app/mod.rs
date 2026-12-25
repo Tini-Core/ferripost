@@ -11,6 +11,7 @@
 mod accounts;
 pub(crate) mod ai_health;
 mod ai_setup;
+pub(crate) mod ask_time;
 pub mod background;
 mod busy_times;
 mod caldav;
