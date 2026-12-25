@@ -38,6 +38,7 @@
 - Dictation can be written down by the provider chosen in the settings. Until now Apple's recognition was used whatever was chosen.
 - Models can be tested in the settings before Ferris uses them, with the exact answer when something is wrong. Any OpenRouter model can be chosen by its name, and OpenRouter's catalog is offered as a short list. A provider can be edited, tested and saved in one place.
 - Before you send an encrypted mail, Ferripost points out a recipient whose key has changed.
+- Snooze a mail, or several at once, with `b`, the clock button or the palette, until this evening, tomorrow, Monday or any other time. It leaves the inbox and comes back to the top with a notification, or earlier when somebody replies. "Snoozed" above the list shows what waits, where you can change the time or bring a mail back at once. This works inside Ferripost only: on the server and in other mail programs the mail stays in the inbox.
 - After a dictation, "Restore original" brings the mail from before back. While Ferris writes you can see whose style it uses.
 - Several emails can be selected at once: with the box at the left edge of a row, ⌘ or ⇧ and a click, or `m`, `⇧J` and `⇧K`. "All from this sender" adds everything from the same sender in the mailbox, but no thread in which somebody else wrote. The selection is archived, deleted, reported as junk, marked or flagged in one go, and one undo takes all of it back within 10 seconds.
 - Reporting junk and "Not junk" can be undone like archiving. Holding down `e` archives only once.

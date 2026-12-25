@@ -13,7 +13,8 @@ fn memory_vault_lifecycle() -> std::result::Result<(), vault::VaultError> {
 }
 
 /// Takes the migrations since 059 back, so that they can run again.
-const WITHOUT_059: &str = "DROP TABLE message_words;
+const WITHOUT_059: &str = "DROP TABLE snoozed_messages;
+    DROP TABLE message_words;
     DROP TABLE messages_fts;
     CREATE VIRTUAL TABLE messages_fts USING fts5(subject, sender, recipients, body);
     DROP TABLE message_vectors;
@@ -290,7 +291,8 @@ fn migration_061_keeps_the_keys_that_are_there() -> Result<()> {
         VALUES('F', NULL, '[]', 0, NULL, NULL, 'public', 'generated', x'00', 3)";
     db.execute_batch(own_key)?;
     db.execute_batch(
-        "DROP TABLE tofu_pins; ALTER TABLE outbox DROP COLUMN planned; PRAGMA user_version=60;",
+        "DROP TABLE snoozed_messages; DROP TABLE tofu_pins;
+         ALTER TABLE outbox DROP COLUMN planned; PRAGMA user_version=60;",
     )?;
     migrate::run(&mut db, None)?;
     let version: i64 = db.query_row("SELECT seal_version FROM pgp_keys_store_own", [], |row| {

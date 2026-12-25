@@ -422,6 +422,7 @@ impl Shell {
             Mbox::Inbox => MailboxKind::Inbox,
             Mbox::Sent => MailboxKind::Sent,
             Mbox::Spam => MailboxKind::Spam,
+            Mbox::Snoozed => MailboxKind::Snoozed,
         };
         let sheet = cx.new(|cx| {
             let mut s = EmailSheet::new(env, subject, messages, cx);
@@ -452,6 +453,11 @@ impl Shell {
                 EmailSheetEvent::NotSpam => {
                     if let Some(selected) = shell.inbox_list.read(cx).selected_key.clone() {
                         shell.stage_removal(&[selected], MailAction::NotSpam, cx);
+                    }
+                }
+                EmailSheetEvent::WakeNow => {
+                    if let Some(selected) = shell.inbox_list.read(cx).selected_key.clone() {
+                        shell.wake_threads(&[selected], cx);
                     }
                 }
                 EmailSheetEvent::AddTask => {

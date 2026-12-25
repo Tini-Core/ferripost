@@ -95,6 +95,7 @@ impl Shell {
                         shell.load_waiting(cx);
                         shell.load_tasks(cx);
                     }
+                    AppEvent::SnoozedMailReturned => shell.load_mailbox(cx),
                     AppEvent::TaskScanChanged => shell.show_task_scan(cx),
                     AppEvent::MailFinished {
                         outbox_id,

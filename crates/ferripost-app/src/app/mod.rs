@@ -60,6 +60,7 @@ pub(crate) mod shell_panes;
 pub(crate) mod shell_wiring;
 mod signature_image;
 mod single_keys;
+pub(crate) mod snooze;
 pub mod startup;
 pub(crate) mod storage;
 mod task_scan_wire;
@@ -88,6 +89,8 @@ mod recipients_tests;
 mod search_index_tests;
 #[cfg(test)]
 mod settings_tests;
+#[cfg(test)]
+mod snooze_tests;
 #[cfg(test)]
 mod wiring_tests;
 #[cfg(test)]

@@ -94,10 +94,11 @@ impl Shell {
             .find(|row| Some(&row.thread_key) == inbox.selected_key.as_ref())
             .or(inbox.rows.first());
         if let Some(row) = selected {
-            if inbox.mbox == Mbox::Inbox {
+            if inbox.mbox.holds_inbox_mail() {
                 let label = fmt(lang, StringKey::CmdDictate, &[("name", &row.sender)]);
                 let note = t(lang, StringKey::CmdHeroMove).to_owned();
                 commands.push(command("dictate", label, note, "⌘D"));
+                commands.push(fixed("snooze", StringKey::CmdSnooze, None, "b"));
             }
             commands.extend([
                 fixed(
@@ -175,6 +176,7 @@ impl Shell {
         }));
         commands.extend([
             fixed("folder-inbox", StringKey::CmdFolderInbox, None, ""),
+            fixed("folder-snoozed", StringKey::CmdFolderSnoozed, None, ""),
             fixed("folder-sent", StringKey::CmdFolderSent, None, ""),
             fixed(
                 "folder-spam",
@@ -231,6 +233,11 @@ impl Shell {
                     self.show_summary(&thread, cx);
                 }
             }
+            "snooze" => {
+                if let Some(thread) = self.thread_for_command(cx) {
+                    self.choose_snooze_time(&[thread], cx);
+                }
+            }
             "task-accept" => self.decide_thread_task_suggestion(true, cx),
             "schedule-meeting" => {
                 if self.thread_for_command(cx).is_some() {
@@ -258,6 +265,7 @@ impl Shell {
             }
             "go-calendar" => self.set_view(ShellView::Calendar, cx),
             "folder-inbox" => self.show_mailbox(Mbox::Inbox, cx),
+            "folder-snoozed" => self.show_mailbox(Mbox::Snoozed, cx),
             "folder-sent" => self.show_mailbox(Mbox::Sent, cx),
             "folder-spam" => self.show_mailbox(Mbox::Spam, cx),
             "refresh" => {
@@ -300,7 +308,7 @@ impl Shell {
         Some(key)
     }
 
-    /// Shows one of the three mailboxes, out of any folder.
+    /// Shows one of the mailboxes, out of any folder.
     pub(crate) fn show_mailbox(&mut self, mbox: Mbox, cx: &mut Context<Self>) {
         self.paint_watch.clicked(ferripost_core::Pool::FolderSwitch);
         self.mailbox.folder_id = None;
@@ -364,6 +372,7 @@ mod tests {
         assert_eq!(run("go-tasks").0, ShellView::Tasks);
         let (view, mbox, ..) = run("folder-spam");
         assert_eq!((view, mbox), (ShellView::Inbox, Mbox::Spam));
+        assert_eq!(run("folder-snoozed").1, Mbox::Snoozed);
         assert_eq!(run("folder-inbox").1, Mbox::Inbox);
         let account = ids
             .iter()

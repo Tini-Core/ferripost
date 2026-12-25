@@ -59,6 +59,8 @@ pub struct MailRowData {
     /// The task chip text (with due date), when the thread suggests a task.
     pub task_chip: Option<String>,
     pub draft_chip: bool,
+    /// When a snoozed mail returns, or since when it is back.
+    pub wake_chip: Option<String>,
 }
 
 /// The send state of an optimistic echo.
@@ -96,6 +98,7 @@ pub struct MailboxCounts {
     pub inbox: usize,
     pub sent: usize,
     pub spam: usize,
+    pub snoozed: usize,
 }
 
 impl InboxList {
@@ -249,6 +252,16 @@ impl InboxList {
                 "E",
             ),
             (
+                RowAction::Snooze,
+                IconKind::Clock,
+                if self.mbox == Mbox::Snoozed {
+                    StringKey::SnoozeAgain
+                } else {
+                    StringKey::Snooze
+                },
+                "B",
+            ),
+            (
                 RowAction::Delete,
                 IconKind::Trash,
                 StringKey::BarDelete,
@@ -275,7 +288,10 @@ impl InboxList {
             .children(
                 actions
                     .into_iter()
-                    .filter(|(action, ..)| *action != RowAction::File || self.mbox == Mbox::Inbox)
+                    .filter(|(action, ..)| {
+                        self.mbox.holds_inbox_mail()
+                            || !matches!(action, RowAction::File | RowAction::Snooze)
+                    })
                     .map(|(action, kind, label, key)| {
                         let key = (self.single_keys || key == "⌫").then_some(key);
                         let entity = entity.clone();
@@ -328,6 +344,7 @@ impl InboxList {
             .filter(|_| self.density == Density::Comfortable);
         let weight =
             |unread: f32, seen: f32| gpui::FontWeight(if row.unread { unread } else { seen });
+        let has_chips = row.task_chip.is_some() || row.draft_chip || row.wake_chip.is_some();
         let list = entity.clone();
         let key = row.thread_key.clone();
 
@@ -465,12 +482,17 @@ impl InboxList {
                             ))
                             .child(div().flex_1().min_w_0().child(one_line(summary)))
                     }))
-                    .when(row.task_chip.is_some() || row.draft_chip, |el| {
+                    .when(has_chips, |el| {
                         el.child(
                             div()
                                 .flex()
                                 .gap(px(6.))
                                 .mt(px(4.))
+                                .children(
+                                    row.wake_chip.clone().map(|text| {
+                                        chip(text, palette.text, palette.accent_subtle)
+                                    }),
+                                )
                                 .children(
                                     row.task_chip.clone().map(|text| {
                                         chip(text, palette.text, palette.accent_subtle)

@@ -72,6 +72,7 @@ actions!(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MailKeyAction {
     File,
+    Snooze,
     Reply,
     ReplyAll,
     Redraft,
@@ -91,7 +92,7 @@ pub enum MailKeyAction {
 #[derive(Clone, Copy, Debug)]
 pub struct MailKeyBinding {
     pub action: MailKeyAction,
-    /// Only in the inbox mailbox (not Sent/Junk), where a reply composer exists.
+    /// Only for inbox mail, also while it is snoozed (not Sent/Junk), where a reply composer exists.
     pub inbox_only: bool,
     /// Only while the inbox view is shown. `undo` works from every view.
     pub inbox_view: bool,
@@ -117,6 +118,7 @@ const fn binding(
 pub const MAIL_KEYS: &[(&str, MailKeyBinding)] = &[
     // Held down, it would go on with the mails below a group.
     ("e", binding(MailKeyAction::File, true, true, true)),
+    ("b", binding(MailKeyAction::Snooze, true, true, true)),
     ("r", binding(MailKeyAction::Reply, true, true, false)),
     ("a", binding(MailKeyAction::ReplyAll, true, true, false)),
     ("R", binding(MailKeyAction::Redraft, true, true, false)),
@@ -301,6 +303,7 @@ pub static SHORTCUTS: LazyLock<Vec<ShortcutHelp>> = LazyLock::new(|| {
         shortcut(G::Organize, &["M"], K::HelpSelectSender),
         shortcut(G::Organize, &["mod+a"], K::HelpSelectAll),
         shortcut(G::Organize, mail(MailKeyAction::File), K::HelpFile),
+        shortcut(G::Organize, mail(MailKeyAction::Snooze), K::HelpSnooze),
         shortcut(G::Organize, mail(MailKeyAction::Delete), K::HelpDelete),
         shortcut(G::Organize, mail(MailKeyAction::ToggleRead), K::HelpToggleRead),
         shortcut(G::Organize, mail(MailKeyAction::ToggleFlag), K::HelpFlag),
@@ -779,7 +782,7 @@ mod tests {
     fn shortcut_table_is_complete_and_consistent() {
         assert_eq!(ShortcutGroup::ALL.len(), 5);
         // Five shortcut groups.
-        assert_eq!(SHORTCUTS.len(), 40);
+        assert_eq!(SHORTCUTS.len(), 41);
         for group in ShortcutGroup::ALL {
             assert!(
                 SHORTCUTS.iter().any(|e| e.group == group),

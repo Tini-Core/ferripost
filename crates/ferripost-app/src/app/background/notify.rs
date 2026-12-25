@@ -3,7 +3,7 @@
 //! Only fresh, unread inbox mail that the AI finds important enough makes a
 //! notification. Older mail from a first sync stays silent.
 
-use ferripost_core::i18n::{StringKey, t};
+use ferripost_core::i18n::{StringKey, fmt, t};
 use ferripost_core::{AppError, AppEvent, Language};
 use ferripost_db::{DbError, repos};
 use ferripost_macos::notifications::NativeNotification;
@@ -20,6 +20,16 @@ const EVENT_ID_PREFIX: &str = "event:";
 
 fn is_on(conn: &Connection, key: &str) -> Result<bool, DbError> {
     Ok(repos::get_setting(conn, key)?.is_none_or(|value| value == "1"))
+}
+
+fn language(services: &LiveAppServices) -> Result<Language, DbError> {
+    let stored = services
+        .db()
+        .read_err(|conn| repos::get_setting(conn, "ui.language"))?;
+    Ok(match stored.as_deref() {
+        Some("en") => Language::En,
+        _ => Language::De,
+    })
 }
 
 fn min_priority(conn: &Connection) -> Result<i64, DbError> {
@@ -90,13 +100,7 @@ pub(crate) fn remind(services: &LiveAppServices, now: i64) -> Result<(), AppErro
     if !services.notification_sink().is_available() {
         return Ok(());
     }
-    let lang = services
-        .db()
-        .read_err(|conn| repos::get_setting(conn, "ui.language"))?
-        .map_or(Language::De, |value| match value.as_str() {
-            "en" => Language::En,
-            _ => Language::De,
-        });
+    let lang = language(services)?;
     let due = services
         .db()
         .write(|tx| Ok(ferripost_dav::calendar::take_due_reminders(tx, now, lang)?))
@@ -142,6 +146,66 @@ pub(crate) fn announce_mail(services: &LiveAppServices, message_id: i64, now: i6
     }
 }
 
+/// More returned conversations than this share one notification.
+const RETURNED_ONE_BY_ONE: usize = 3;
+
+fn returned_notifications(
+    threads: Vec<repos::ReturnedThread>,
+    lang: Language,
+) -> Vec<NativeNotification> {
+    let back = t(lang, StringKey::NoticeSnoozeBack);
+    let count = threads.len();
+    let together = count > RETURNED_ONE_BY_ONE;
+    threads
+        .into_iter()
+        .take(if together { 1 } else { count })
+        .map(|thread| {
+            let id = format!("{MAIL_ID_PREFIX}{}", thread.thread_key);
+            let (title, subtitle, body) = if together {
+                let title = fmt(
+                    lang,
+                    StringKey::NoticeSnoozesBack,
+                    &[("n", &count.to_string())],
+                );
+                (title, None, back.to_owned())
+            } else {
+                let sender = thread.sender.unwrap_or_else(|| "Ferripost".to_owned());
+                (sender, thread.subject, back.to_owned())
+            };
+            NativeNotification {
+                id,
+                title,
+                subtitle,
+                body,
+                sound: true,
+                button: None,
+            }
+        })
+        .collect()
+}
+
+/// Shows snoozed mail whose time has come. The list compares the times with
+/// the clock itself, so this only makes it look again and tells the user.
+pub(crate) fn return_snoozed(services: &LiveAppServices, now: i64) -> Result<(), AppError> {
+    let db = services.db();
+    if !db.read_err(|conn| repos::has_returned_threads(conn, now))? {
+        return Ok(());
+    }
+    let threads = db.write_err(|tx| repos::take_returned_threads(tx, now))?;
+    services.events().publish(AppEvent::SnoozedMailReturned);
+    update_badge(services);
+    if !services.notification_sink().is_available()
+        || !db.read_err(|conn| is_on(conn, "notifications.enabled"))?
+    {
+        return Ok(());
+    }
+    let hidden = hides_content(services);
+    for notice in returned_notifications(threads, language(services)?) {
+        services.deliver_notification(NotificationKind::Mail, hidden, notice)?;
+    }
+    Ok(())
+}
+
 /// Important unread threads in the inbox, not every unread mail.
 fn important_unread(conn: &Connection) -> Result<u32, DbError> {
     Ok(conn.query_row(
@@ -151,8 +215,9 @@ fn important_unread(conn: &Connection) -> Result<u32, DbError> {
          JOIN folders f ON f.id = m.folder_id
          WHERE f.special_use = '\\Inbox' AND m.seen = 0
            AND coalesce(a.user_override_category, a.category) NOT IN ('promotions', 'newsletter')
-           AND a.priority >= ?1",
-        [min_priority(conn)?],
+           AND a.priority >= ?1
+           AND m.id NOT IN (SELECT message_id FROM snoozed_messages WHERE wake_at > ?2)",
+        [min_priority(conn)?, ferripost_core::now_ms()],
         |row| row.get(0),
     )?)
 }
@@ -207,6 +272,24 @@ mod tests {
     }
 
     #[test]
+    fn many_returned_mails_make_one_notification() {
+        let thread = |n: usize| repos::ReturnedThread {
+            thread_key: format!("t{n}"),
+            sender: Some("Boss".to_owned()),
+            subject: Some("Bericht".to_owned()),
+        };
+        let some = returned_notifications((0..3).map(thread).collect(), Language::En);
+        assert_eq!(some.len(), 3);
+        assert_eq!(
+            (some[2].id.as_str(), some[2].title.as_str()),
+            ("mail:t2", "Boss")
+        );
+        let many = returned_notifications((0..12).map(thread).collect(), Language::En);
+        assert_eq!(many.len(), 1);
+        assert_eq!(many[0].title, "12 snoozed mails are back");
+    }
+
+    #[test]
     fn a_click_knows_what_it_was_about() {
         assert_eq!(
             clicked("mail:t1", false),
@@ -249,6 +332,15 @@ mod tests {
     #[test]
     fn the_badge_counts_important_threads() {
         let conn = conn();
+        assert_eq!(important_unread(&conn).expect("count"), 1);
+        conn.execute_batch(
+            "INSERT INTO snoozed_messages(message_id, wake_at)
+               SELECT id, 9000000000000 FROM messages WHERE thread_key = 't1'",
+        )
+        .expect("snooze");
+        assert_eq!(important_unread(&conn).expect("count"), 0);
+        conn.execute_batch("UPDATE snoozed_messages SET wake_at = 1")
+            .expect("wake");
         assert_eq!(important_unread(&conn).expect("count"), 1);
         conn.execute("UPDATE messages SET seen = 1 WHERE id < 3", [])
             .expect("read");

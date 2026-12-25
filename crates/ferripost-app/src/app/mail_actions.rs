@@ -1,5 +1,5 @@
 //! What the user does with one thread or a group: read, flag, archive, delete,
-//! spam.
+//! spam. Snoozing is in [`super::snooze`].
 //!
 //! What moves a thread first hides it for [`REMOVAL_UNDO`] or [`GROUP_UNDO`],
 //! so the user can take it back. Marks apply at once.
@@ -8,8 +8,8 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use ferripost_core::i18n::{StringKey, fmt, t};
-use ferripost_core::{AppEvent, MessageId};
-use ferripost_db::repos::{self, MailAction};
+use ferripost_core::{AppEvent, Language, MessageId};
+use ferripost_db::repos::{self, MailAction, SnoozeBefore};
 use gpui::Context;
 
 use crate::chrome::{Toast, ToastAction, ToastCommand, ToastKind};
@@ -18,7 +18,7 @@ use crate::lists::row_group::RowGroup;
 use crate::lists::{MailRowData, Mbox};
 use crate::shell::{Shell, ShellView};
 
-/// How long an archived or deleted thread can come back.
+/// How long an archived, deleted or snoozed thread can come back.
 pub(crate) const REMOVAL_UNDO: Duration = Duration::from_secs(5);
 /// A group is larger, so the user gets more time to see what happened.
 pub(crate) const GROUP_UNDO: Duration = Duration::from_secs(10);
@@ -34,11 +34,13 @@ pub(crate) struct Undoable {
     _timer: gpui::Task<()>,
 }
 
-enum Step {
+pub(super) enum Step {
     /// The threads are hidden but still stored.
     Remove { ids: Vec<i64>, action: MailAction },
     /// The messages changed already. `reverse` restores exactly these.
     Marked { ids: Vec<i64>, reverse: MailAction },
+    /// The snooze is stored already. Undo puts back what was there before.
+    Snoozed(Vec<SnoozeBefore>),
 }
 
 impl Undoable {
@@ -46,9 +48,15 @@ impl Undoable {
     pub(crate) fn hidden(&self) -> &[String] {
         match self.step {
             Step::Remove { .. } => &self.thread_keys,
-            Step::Marked { .. } => &[],
+            Step::Marked { .. } | Step::Snoozed(_) => &[],
         }
     }
+}
+
+/// The text for one thread or for a group of `n`.
+pub(super) fn counted(lang: Language, count: usize, one: StringKey, group: StringKey) -> String {
+    let text = if count > 1 { group } else { one };
+    fmt(lang, text, &[("n", &count.to_string())])
 }
 
 /// A message with the marks an action depends on.
@@ -105,7 +113,7 @@ impl Shell {
         true
     }
 
-    fn confirm_action(&mut self, key: StringKey, cx: &mut Context<Self>) {
+    pub(super) fn confirm_action(&mut self, key: StringKey, cx: &mut Context<Self>) {
         let text = t(self.state.read(cx).language, key).to_owned();
         self.push_info_toast(text, chrono::Local::now().timestamp_millis(), cx);
     }
@@ -185,7 +193,9 @@ impl Shell {
         }
         if thread_keys.len() > 1 {
             self.commit_removal(cx);
-            self.offer_undo(thread_keys, Step::Marked { ids, reverse }, group, cx);
+            let lang = self.state.read(cx).language;
+            let text = counted(lang, thread_keys.len(), one, group);
+            self.offer_undo(thread_keys, Step::Marked { ids, reverse }, text, cx);
         } else {
             self.confirm_action(one, cx);
         }
@@ -200,6 +210,8 @@ impl Shell {
     ) {
         match action {
             RowAction::File => self.archive_threads(thread_keys, cx),
+            RowAction::Snooze => self.choose_snooze_time(thread_keys, cx),
+            RowAction::Wake => self.wake_threads(thread_keys, cx),
             RowAction::Delete => self.delete_threads(thread_keys, cx),
             RowAction::Spam => self.report_spam(thread_keys, cx),
             RowAction::NotSpam => self.stage_removal(thread_keys, MailAction::NotSpam, cx),
@@ -210,14 +222,14 @@ impl Shell {
 
     /// Reports the threads as spam. Only mail in the inbox can be reported.
     pub(crate) fn report_spam(&mut self, thread_keys: &[String], cx: &mut Context<Self>) {
-        if self.inbox_list.read(cx).mbox == Mbox::Inbox {
+        if self.inbox_list.read(cx).mbox.holds_inbox_mail() {
             self.stage_removal(thread_keys, MailAction::Spam, cx);
         }
     }
 
     /// Archives the threads. Only the inbox can be archived.
     pub(crate) fn archive_threads(&mut self, thread_keys: &[String], cx: &mut Context<Self>) {
-        if self.inbox_list.read(cx).mbox == Mbox::Inbox {
+        if self.inbox_list.read(cx).mbox.holds_inbox_mail() {
             self.stage_removal(thread_keys, MailAction::Archive, cx);
         }
     }
@@ -234,11 +246,7 @@ impl Shell {
         action: MailAction,
         cx: &mut Context<Self>,
     ) {
-        let ids: Vec<i64> = self
-            .marks_of(thread_keys, cx)
-            .iter()
-            .map(|m| m.id)
-            .collect();
+        let ids = self.message_ids(thread_keys, cx);
         if ids.is_empty() {
             return;
         }
@@ -259,17 +267,17 @@ impl Shell {
             MailAction::NotSpam => (StringKey::ToastBackInbox, StringKey::ToastGroupNotJunk),
             _ => (StringKey::ToastFiled, StringKey::ToastGroupArchived),
         };
-        let text = if thread_keys.len() > 1 { group } else { one };
+        let text = counted(self.state.read(cx).language, thread_keys.len(), one, group);
         self.offer_undo(thread_keys, Step::Remove { ids, action }, text, cx);
         self.load_mailbox(cx);
     }
 
     /// Shows what happened, with a button that takes it back for a while.
-    fn offer_undo(
+    pub(super) fn offer_undo(
         &mut self,
         thread_keys: &[String],
         step: Step,
-        text: StringKey,
+        text: String,
         cx: &mut Context<Self>,
     ) {
         let time = if thread_keys.len() > 1 {
@@ -280,7 +288,6 @@ impl Shell {
         let now = chrono::Local::now().timestamp_millis();
         let lang = self.state.read(cx).language;
         let toast_id = self.toasts.next_id();
-        let text = fmt(lang, text, &[("n", &thread_keys.len().to_string())]);
         let mut toast = Toast::info(toast_id, text, now);
         toast.kind = ToastKind::Action;
         toast.action = Some(ToastAction {
@@ -306,6 +313,11 @@ impl Shell {
         cx.notify();
     }
 
+    /// The messages of the threads.
+    pub(super) fn message_ids(&mut self, threads: &[String], cx: &mut Context<Self>) -> Vec<i64> {
+        self.marks_of(threads, cx).iter().map(|m| m.id).collect()
+    }
+
     /// Makes the last action final: a removal that waits is carried out.
     pub(crate) fn commit_removal(&mut self, cx: &mut Context<Self>) {
         let Some(last) = self.mailbox.undoable.take() else {
@@ -320,7 +332,7 @@ impl Shell {
         }
     }
 
-    /// Takes the last archive, delete or marking of a group back. Returns
+    /// Takes the last archive, delete, snooze or marking of a group back. Returns
     /// whether there was one.
     fn undo_removal(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(last) = self.mailbox.undoable.take() else {
@@ -330,15 +342,7 @@ impl Shell {
         match last.step {
             Step::Remove { .. } => {
                 self.confirm_action(StringKey::ToastBackInbox, cx);
-                if let [thread] = last.thread_keys.as_slice() {
-                    self.open_from_list(thread.clone(), cx);
-                } else if last.scope == self.mailbox.scope {
-                    // Picked again, for another try.
-                    self.inbox_list.update(cx, |list, cx| {
-                        list.set_group(RowGroup::of(last.thread_keys), cx);
-                    });
-                }
-                self.load_mailbox(cx);
+                self.show_again(last.thread_keys, last.scope, cx);
             }
             Step::Marked { ids, reverse } => {
                 if reverse == MailAction::MarkUnread {
@@ -350,8 +354,31 @@ impl Shell {
                     self.confirm_action(StringKey::ToastUndone, cx);
                 }
             }
+            Step::Snoozed(before) => {
+                if self.restore_snoozes(&before, cx) {
+                    self.show_again(last.thread_keys, last.scope, cx);
+                }
+            }
         }
         true
+    }
+
+    /// Opens the thread that is back in the list, or picks the group again for
+    /// another try.
+    fn show_again(
+        &mut self,
+        thread_keys: Vec<String>,
+        scope: Option<repos::ThreadListQuery>,
+        cx: &mut Context<Self>,
+    ) {
+        if let [thread] = thread_keys.as_slice() {
+            self.open_from_list(thread.clone(), cx);
+        } else if scope == self.mailbox.scope {
+            self.inbox_list.update(cx, |list, cx| {
+                list.set_group(RowGroup::of(thread_keys), cx);
+            });
+        }
+        self.load_mailbox(cx);
     }
 
     /// Picks everything from the senders of the picked mails, or of the open
@@ -394,7 +421,7 @@ impl Shell {
         self.confirm_action(StringKey::ToastNothingUndo, cx);
     }
 
-    fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(super) fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
         self.toasts
             .dismiss(id, chrono::Local::now().timestamp_millis());
         cx.notify();

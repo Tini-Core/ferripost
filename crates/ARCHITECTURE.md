@@ -51,9 +51,11 @@ Use the workspace libraries and native frameworks for cryptography, TLS, MIME, X
 
 Use one shared `DbHandle` per file. `read` borrows whichever of two read-only WAL connections is free. `write` serializes a transaction, commits on success and rolls back on error. Keep callbacks synchronous, bounded and non-recursive. Bind every SQL value. Disk opens require `Zeroizing<[u8; 32]>`. The driver uses a scrubbed raw-hex buffer with `sqlite3_key_v2` and `cipher_compatibility=4`. No plaintext fallback. The vault contract distinguishes absent entries from failures. `MemoryVault` is for fixtures only.
 
-[Migrations](ferripost-db/src/migrate.rs) embed 001–061 SQL in index order from `crates/ferripost-db/migrations/`. Append only. Reject downgrades before WAL setup. Existing versioned databases get an encrypted, reopened and verified `.bak-vN` via `VACUUM INTO` before upgrades. Foreign key enforcement pauses for table rebuilds. Each transaction checks foreign keys before advancing `user_version`. Backups currently remain per source version.
+[Migrations](ferripost-db/src/migrate.rs) embed 001–063 SQL in index order from `crates/ferripost-db/migrations/`. Append only. Reject downgrades before WAL setup. Existing versioned databases get an encrypted, reopened and verified `.bak-vN` via `VACUUM INTO` before upgrades. Foreign key enforcement pauses for table rebuilds. Each transaction checks foreign keys before advancing `user_version`. Backups currently remain per source version.
 
 Search uses `message_words` (whole words and their beginnings), `messages_fts` (three-letter pieces, for parts of words) and `message_vectors` (meaning, one byte per number). Both text indexes are contentless. The meaning search keeps an outline of every vector in memory, four bits per number, picks 4% of the mails with it (at least 1,000) and compares only their stored vectors. Searches carrying an operator, quotes or an exclusion use words only.
+
+Snoozing never moves a mail. A row in `snoozed_messages` hides it while `wake_at` lies ahead, and the list and all counts compare that with the clock. So a mail is back in time after a crash or while nothing ran, and a lost row can only bring it back early. The reminder loop only announces the return.
 
 Background AI asks [`Pace`](ferripost-app/src/app/background/pace.rs) before and after each piece of work, so it stays out of the user's way. Jobs with `ai_jobs.requested = 1` come from "Scan for tasks", run without pauses, and never apply rules or the spam filter to mail older than 30 days.
 

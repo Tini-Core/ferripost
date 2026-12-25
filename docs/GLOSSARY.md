@@ -41,6 +41,7 @@ Keep English and German copy together in the [domain tables](../crates/ferripost
 | Gesendet                                   | Sent                         |
 | Entwürfe, Entwurf                          | Drafts, draft                |
 | Archiv, archivieren                        | Archive, archive             |
+| Zurückstellen, zurückgestellt              | Snooze, snoozed              |
 | Papierkorb                                 | Trash                        |
 | Spam                                       | Spam                         |
 | Absender                                   | sender                       |

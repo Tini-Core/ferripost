@@ -82,6 +82,7 @@ impl Shell {
                 }
                 CmdAction::Dictate => shell.dictate_mail(cx),
                 CmdAction::File => shell.act_on_threads(&targets, RowAction::File, cx),
+                CmdAction::Snooze => shell.act_on_threads(&targets, RowAction::Snooze, cx),
                 CmdAction::Delete => shell.act_on_threads(&targets, RowAction::Delete, cx),
                 CmdAction::Spam => shell.act_on_threads(&targets, RowAction::Spam, cx),
                 CmdAction::NotSpam => shell.act_on_threads(&targets, RowAction::NotSpam, cx),

@@ -259,8 +259,13 @@ impl Shell {
     /// Shows a thread with its stored reply open.
     pub(crate) fn show_reply(&mut self, thread: &str, cx: &mut Context<Self>) {
         self.drafts.reopen = Some(thread.to_owned());
-        self.inbox_list
-            .update(cx, |list, _| list.mbox = crate::lists::Mbox::Inbox);
+        // The list only keeps a thread open that it shows.
+        let mbox = if self.is_snoozed(thread) {
+            crate::lists::Mbox::Snoozed
+        } else {
+            crate::lists::Mbox::Inbox
+        };
+        self.inbox_list.update(cx, |list, _| list.mbox = mbox);
         self.jump_to_thread(thread, cx);
         self.load_mailbox(cx);
     }

@@ -325,6 +325,17 @@ fn stage_folder_metadata(tx: &Transaction<'_>, folder_id: i64) -> Result<usize> 
         params![folder_id, now],
     )?;
 
+    // snoozed_messages (the row cascades on message delete).
+    staged += tx.execute(
+        "INSERT INTO uidvalidity_relink_staging
+           (account_id, folder_id, message_id_header, gm_msgid, kind, row_json, created_at)
+         SELECT m.account_id, m.folder_id, m.message_id, m.gm_msgid, 'snooze',
+                json_object('wake_at', s.wake_at, 'announced', s.announced), ?2
+         FROM snoozed_messages s JOIN messages m ON m.id = s.message_id
+         WHERE m.folder_id = ?1",
+        params![folder_id, now],
+    )?;
+
     // tasks: the task row itself survives (no FK to messages) — stage only
     // its identity and ORIGINAL task_id; the reset detaches `source_id` and
     // the relink re-attaches it in place.
@@ -546,6 +557,7 @@ pub fn relink_staged_metadata(tx: &Transaction<'_>, account_id: i64) -> Result<u
             "message_security" => {
                 relink_message_security(tx, new_id, row.content_hash.as_deref(), &row.row_json)?
             }
+            "snooze" => relink_snooze(tx, new_id, &row.row_json)?,
             "task" => relink_task(tx, new_id, row.task_id)?,
             _ => None,
         };
@@ -617,6 +629,21 @@ fn relink_followup(tx: &Transaction<'_>, new_id: i64, row_json: &str) -> Result<
         ],
     )?;
     Ok(Some(true))
+}
+
+/// Snooze the re-synced message again, unless the user did so meanwhile. A row
+/// without a time is dropped, which leaves the mail in the inbox.
+fn relink_snooze(tx: &Transaction<'_>, new_id: i64, row_json: &str) -> Result<Option<bool>> {
+    let v: serde_json::Value = serde_json::from_str(row_json)?;
+    let Some(wake_at) = v["wake_at"].as_i64() else {
+        return Ok(Some(false));
+    };
+    let linked = tx.execute(
+        "INSERT OR IGNORE INTO snoozed_messages(message_id, wake_at, announced)
+         VALUES (?1, ?2, ?3)",
+        params![new_id, wake_at, v["announced"].as_i64().unwrap_or(0)],
+    )?;
+    Ok(Some(linked > 0))
 }
 
 /// Restore staged message security state onto the re-synced message.

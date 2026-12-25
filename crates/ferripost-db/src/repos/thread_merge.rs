@@ -4,6 +4,7 @@
 //! Per-folder cursors read keyset batches and advance only as needed for
 //! `offset + limit` — a `limit = 1` query never materializes a whole folder.
 
+use ferripost_core::now_ms;
 use rusqlite::{Connection, params};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -70,6 +71,9 @@ impl PartialOrd for HeapEntry {
     }
 }
 
+/// The folder index of entries that come from no folder cursor.
+const RETURNED: usize = usize::MAX;
+
 /// Rows per keyset batch a folder cursor pulls from the covering index.
 const CURSOR_BATCH: usize = 128;
 
@@ -99,7 +103,7 @@ impl FolderCursor {
     }
 
     /// Next row in DESC order, refilling the keyset batch only when drained.
-    fn next(&mut self, db: &Connection) -> Result<Option<FolderKeyRow>> {
+    fn next(&mut self, db: &Connection, now: i64) -> Result<Option<FolderKeyRow>> {
         loop {
             if self.pos < self.batch.len() {
                 let row = self.batch[self.pos].clone();
@@ -110,11 +114,11 @@ impl FolderCursor {
             if self.exhausted {
                 return Ok(None);
             }
-            self.fill(db)?;
+            self.fill(db, now)?;
         }
     }
 
-    fn fill(&mut self, db: &Connection) -> Result<()> {
+    fn fill(&mut self, db: &Connection, now: i64) -> Result<()> {
         let (last_date, last_key): (Option<i64>, Option<String>) = match &self.last {
             Some(row) => (Some(row.eff_date), Some(row.thread_key.clone())),
             None => (None, None),
@@ -123,6 +127,7 @@ impl FolderCursor {
             "SELECT coalesce(date, internal_date, 0) AS eff_date, thread_key
              FROM messages
              WHERE folder_id = ?1
+               AND id NOT IN (SELECT message_id FROM snoozed_messages WHERE wake_at > ?5)
                AND (?2 IS NULL OR coalesce(date, internal_date, 0) < ?2
                     OR (coalesce(date, internal_date, 0) = ?2 AND thread_key < ?3))
              ORDER BY coalesce(date, internal_date, 0) DESC, thread_key DESC
@@ -130,7 +135,13 @@ impl FolderCursor {
         )?;
         let rows = stmt
             .query_map(
-                params![self.folder_id, last_date, last_key, CURSOR_BATCH as i64],
+                params![
+                    self.folder_id,
+                    last_date,
+                    last_key,
+                    CURSOR_BATCH as i64,
+                    now
+                ],
                 |r| {
                     Ok(FolderKeyRow {
                         eff_date: r.get(0)?,
@@ -156,6 +167,8 @@ pub(crate) struct ThreadKeyMerge<'a> {
     cursors: Vec<FolderCursor>,
     heap: BinaryHeap<HeapEntry>,
     seen: std::collections::HashSet<String>,
+    /// Mails that are snoozed beyond this time are left out.
+    now: i64,
     /// Index rows fed into the merge (batch prefetch excluded).
     scanned: usize,
     finished: bool,
@@ -168,17 +181,47 @@ impl<'a> ThreadKeyMerge<'a> {
             cursors: folder_ids.iter().map(|id| FolderCursor::new(*id)).collect(),
             heap: BinaryHeap::new(),
             seen: std::collections::HashSet::new(),
+            now: now_ms(),
             scanned: 0,
             finished: false,
         };
         for idx in 0..merge.cursors.len() {
             merge.advance_cursor(idx)?;
         }
+        merge.raise_returned(folder_ids)?;
         Ok(merge)
     }
 
+    /// A snoozed mail that is back sorts by the time of its return, not by its
+    /// own old date.
+    fn raise_returned(&mut self, folder_ids: &[i64]) -> Result<()> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT max(s.wake_at), m.thread_key
+             FROM snoozed_messages s JOIN messages m ON m.id = s.message_id
+             WHERE m.folder_id = ?1 AND s.wake_at <= ?2
+             GROUP BY m.thread_key",
+        )?;
+        for id in folder_ids {
+            let mut rows = stmt.query([*id, self.now])?;
+            while let Some(row) = rows.next()? {
+                self.heap.push(HeapEntry {
+                    row: FolderKeyRow {
+                        eff_date: row.get(0)?,
+                        thread_key: row.get(1)?,
+                    },
+                    folder_index: RETURNED,
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn advance_cursor(&mut self, idx: usize) -> Result<()> {
-        if let Some(row) = self.cursors[idx].next(self.db)? {
+        // The entries of returned mails have no cursor behind them.
+        let Some(cursor) = self.cursors.get_mut(idx) else {
+            return Ok(());
+        };
+        if let Some(row) = cursor.next(self.db, self.now)? {
             self.scanned += 1;
             self.heap.push(HeapEntry {
                 row,
