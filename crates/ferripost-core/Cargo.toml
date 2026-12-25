@@ -18,7 +18,7 @@ serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
 zeroize.workspace = true
-psl = "=2.1.281"
+psl = "=2.1.282"
 rustls = { version = "=0.23.49", features = ["aws_lc_rs"] }
 chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
 icu_normalizer = "=2.4.0"

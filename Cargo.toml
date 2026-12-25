@@ -11,7 +11,7 @@ license = "MIT"
 repository = "https://github.com/Tini-Core/ferripost"
 
 [workspace.dependencies]
-libc = "=0.2.191"
+libc = "=0.2.192"
 ferripost-core = { path = "crates/ferripost-core" }
 ferripost-db = { path = "crates/ferripost-db" }
 gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "runtime_shaders"] }
@@ -22,7 +22,7 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 tempfile = "=3.27.0"
 thiserror = "=2.0.21"
-tokio = { version = "=1.54.2", features = ["sync"] }
+tokio = { version = "=1.55.0", features = ["sync"] }
 url = "=2.5.9"
 zeroize = "=1.9.2"
 

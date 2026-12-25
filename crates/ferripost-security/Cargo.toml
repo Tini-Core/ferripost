@@ -60,7 +60,7 @@ sec1 = { version = "0.8", features = ["alloc", "pem", "std"] }
 x509-cert = { version = "0.3", features = ["std", "pem"] }
 pgp = { version = "0.22", default-features = false, features = ["pqc"] }
 mail-parser = { version = "=0.11.1", features = ["full_encoding"] }
-psl = "=2.1.281"
+psl = "=2.1.282"
 reqwest = { version = "=0.12.28", default-features = false, features = ["blocking", "rustls-tls"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
