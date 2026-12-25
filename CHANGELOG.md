@@ -20,6 +20,7 @@
 - An error log on the device behind "Report a problem" and an overview of all network connections.
 - Performance diagnostics in the expert settings: live processor, memory and database load, performance budgets for the start and for clicks, the slowest operations, a benchmark with your own mailbox and a ZIP export. Only names of operations and numbers are recorded, and nothing leaves the device unless you share the file.
 - "Scan for tasks" in the task list and the palette reads the mail of the last 12 months on request, with progress and a stop button. What Ferris finds is listed as a suggestion until you add or dismiss it.
+- Newsletters can be left from the open mail with "Unsubscribe". Ferripost asks first and names the host or address that hears of it, then sends one request, or a mail that can be taken back, or opens the sender's website. The old issues in the inbox can be archived at the same time. With "Local only" on, no request goes to a website.
 - Search operators: `from:`, `to:`, `subject:`, `has:attachment`, `after:`, `before:`, "exact words" and `-without`, also in German (`von:`, `an:`, `betreff:`, `hat:anhang`, `nach:`, `vor:`).
 - Search finds the text inside attachments: PDF, Word, Excel, PowerPoint and OpenDocument files, electronic invoices and plain text. The result names the file and shows the passage. Files are read on this Mac while it has time, each in a locked-down process of its own. Scanned pages without text and files with a password can't be read.
 

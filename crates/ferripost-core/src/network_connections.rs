@@ -20,6 +20,7 @@ pub enum ConnectionKind {
     SpeechModel,
     PgpLookup,
     ServerLookup,
+    Unsubscribe,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,6 +245,20 @@ pub fn build_network_connections(input: &NetworkConnectionsInput) -> Vec<Network
         tasks: Vec::new(),
     });
 
+    // The senders of newsletters that the user leaves
+    rows.push(NetworkConnection {
+        kind: ConnectionKind::Unsubscribe,
+        label: String::new(),
+        host: "List-Unsubscribe".into(),
+        scope: ConnectionScope::External,
+        status: if input.local_only {
+            ConnectionStatus::Blocked
+        } else {
+            ConnectionStatus::OnDemand
+        },
+        tasks: Vec::new(),
+    });
+
     rows
 }
 
@@ -317,5 +332,11 @@ mod tests {
             .find(|r| r.kind == ConnectionKind::ServerLookup)
             .expect("directory of mail providers");
         assert_eq!(directory.status, ConnectionStatus::Blocked);
+
+        let newsletters = rows
+            .iter()
+            .find(|r| r.kind == ConnectionKind::Unsubscribe)
+            .expect("newsletters");
+        assert_eq!(newsletters.status, ConnectionStatus::Blocked);
     }
 }

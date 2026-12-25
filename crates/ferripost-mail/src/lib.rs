@@ -12,6 +12,7 @@ pub mod outbox;
 pub mod server_lookup;
 pub mod smtp;
 pub mod threading;
+pub mod unsubscribe;
 
 pub use loopback_tls::PinningLoopbackVerifier;
 pub use mime::RichMimeParser;

@@ -22,7 +22,7 @@ use crate::reader::ReaderEnv;
 use crate::reader::attachments::{AttachmentInfo, AttachmentSaveState, MessageAttachments};
 use crate::reader::header_details::MessageDetails;
 use crate::reader::mail_frame_view::{MailFrameInput, MailFrameView};
-use crate::reader::message_header::{EncryptionInfo, MessageHeader, Recipient};
+use crate::reader::message_header::{EncryptionInfo, MessageHeader, NewsletterState, Recipient};
 use crate::reader::plain_text::PlainTextBody;
 use crate::reader::quotes::{split_html_quote, split_text_quote};
 use crate::reader::security_banner::MailSecurityBanner;
@@ -46,6 +46,8 @@ pub enum MessageBoxEvent {
     Invitation(InvitationEvent),
     /// Something was chosen on an event suggestion.
     Suggestion(i64, SuggestionAction),
+    /// The user wants to leave the newsletter that this mail belongs to.
+    Unsubscribe(i64),
 }
 
 impl gpui::EventEmitter<MessageBoxEvent> for MessageBox {}
@@ -72,6 +74,8 @@ pub struct MessageData {
     pub threat: Option<ThreatAssessment>,
     /// The message lies in the inbox (the banner offers "Move to junk").
     pub in_inbox: bool,
+    /// Set when the mail is a newsletter that can be left.
+    pub newsletter: Option<NewsletterState>,
     pub details: Option<MessageDetails>,
     pub remote_images_allowed: bool,
     pub sender_domain_verified: bool,
@@ -97,6 +101,7 @@ impl Default for MessageData {
             encryption: None,
             threat: None,
             in_inbox: false,
+            newsletter: None,
             details: None,
             remote_images_allowed: false,
             sender_domain_verified: false,
@@ -131,6 +136,7 @@ pub struct MessageBox {
     header: Entity<MessageHeader>,
     banner: Entity<MailSecurityBanner>,
     id: i64,
+    newsletter: Option<NewsletterState>,
     invitations: Vec<Entity<InvitationCard>>,
     suggestions: Vec<EventSuggestionView>,
     html_frame: Option<Entity<MailFrameView>>,
@@ -209,6 +215,7 @@ impl MessageBox {
             header,
             banner,
             id: data.id,
+            newsletter: data.newsletter,
             invitations: Vec::new(),
             suggestions: Vec::new(),
             html_frame,
@@ -230,6 +237,14 @@ impl MessageBox {
             self.banner.update(cx, |banner, _| {
                 banner.set_on_move_to_junk(move |_, cx| {
                     let _ = weak.update(cx, |_, cx| cx.emit(MessageBoxEvent::MoveToJunk));
+                });
+            });
+        }
+        if let Some(newsletter) = self.newsletter {
+            let (id, weak) = (self.id, weak.clone());
+            self.header.update(cx, |header, _| {
+                header.set_newsletter(newsletter, move |_, cx| {
+                    let _ = weak.update(cx, |_, cx| cx.emit(MessageBoxEvent::Unsubscribe(id)));
                 });
             });
         }
@@ -286,6 +301,10 @@ impl MessageBox {
 
     pub fn id(&self) -> i64 {
         self.id
+    }
+
+    pub fn newsletter(&self) -> Option<NewsletterState> {
+        self.newsletter
     }
 
     /// Shows invitations and suggestions as they are now. A card that is

@@ -2981,6 +2981,7 @@ dependencies = [
  "imap-proto",
  "mail-parser",
  "markup5ever_rcdom",
+ "percent-encoding",
  "rand 0.8.8",
  "rcgen",
  "reqwest",

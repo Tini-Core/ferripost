@@ -47,6 +47,7 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::TechNetKindMail, "Email server", "E-Mail-Server"),
     (StringKey::TechNetKindCalendar, "Calendar server", "Kalenderserver"),
     (StringKey::TechNetKindKeys, "Key lookup", "Schlüsselsuche"),
+    (StringKey::TechNetKindUnsubscribe, "Unsubscribing", "Abbestellen"),
     (StringKey::TechNetKindServers, "Mail server lookup", "Suche nach Mailservern"),
     (StringKey::TechNetKindOauth, "Sign-in (OAuth)", "Anmeldung (OAuth)"),
     (StringKey::TechNetKindAi, "AI profile", "KI-Profil"),

@@ -316,7 +316,7 @@ fn a_reminder_that_is_taken_back_keeps_its_text(cx: &mut TestAppContext) {
         shell
             .queue_mail(desk.account, reminder, |_| Ok(()), cx)
             .expect("queued");
-        assert!(!shell.is_answered("thread-1"), "the thread stays");
+        assert!(!shell.is_about_to_leave("thread-1"), "the thread stays");
     });
     assert_eq!(desk.texts(), ["my answer"], "another draft is not touched");
     shell.update(cx, |shell, cx| {
