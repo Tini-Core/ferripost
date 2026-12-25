@@ -334,7 +334,7 @@ fn boot_foundation(
     // Without this a mail could go out that nobody sees, so it must work.
     let now = chrono::Local::now().timestamp_millis();
     db.write_err(|tx| {
-        ferripost_db::repos::hold_waiting_outbox(tx)?;
+        ferripost_db::repos::hold_waiting_outbox(tx, now)?;
         ferripost_db::repos::expire_discarded_drafts(tx, now)
     })
     .map_err(|_| AppError::Unavailable)?;

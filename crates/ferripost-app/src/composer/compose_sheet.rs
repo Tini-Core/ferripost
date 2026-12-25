@@ -22,7 +22,13 @@ impl gpui::EventEmitter<ComposerEvent> for ComposeSheet {}
 
 actions!(
     ferripost,
-    [ComposeSend, ComposeDiscard, ToggleCc, ToggleBcc]
+    [
+        ComposeSend,
+        ComposeSendLater,
+        ComposeDiscard,
+        ToggleCc,
+        ToggleBcc
+    ]
 );
 
 /// The full new-message composer sheet.
@@ -83,6 +89,7 @@ impl ComposeSheet {
         // shortcuts). The shell may re-scope these bindings when mounting.
         cx.bind_keys([
             gpui::KeyBinding::new("cmd-enter", ComposeSend, Some("Compose")),
+            gpui::KeyBinding::new("cmd-shift-enter", ComposeSendLater, Some("Compose")),
             gpui::KeyBinding::new("cmd-shift-c", ToggleCc, Some("Compose")),
             gpui::KeyBinding::new("cmd-shift-b", ToggleBcc, Some("Compose")),
         ]);
@@ -226,6 +233,7 @@ impl gpui::Render for ComposeSheet {
             .bg(rgb(p.content))
             .text_color(rgb(p.text))
             .on_action(cx.listener(|this, _: &ComposeSend, _, cx| this.send(cx)))
+            .on_action(cx.listener(|this, _: &ComposeSendLater, _, cx| this.send_later(cx)))
             .on_action(cx.listener(|this, _: &ComposeDiscard, _, cx| this.discard(cx)))
             .on_action(cx.listener(|this, _: &ToggleCc, window, cx| {
                 this.show_cc = true;

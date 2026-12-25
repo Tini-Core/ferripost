@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
-use ferripost_core::AppError;
+use ferripost_core::{AppError, LATEST_START_MS};
 pub use ferripost_core::{MAX_SEND_ATTEMPTS, retry_delay_ms};
 use ferripost_db::repos::outbox::{self as outbox_repo, OutboxRecord};
 use ferripost_db::{DbError, DbHandle};
@@ -25,6 +25,11 @@ pub use crate::smtp::{DeliveryPhase, SendErrorKind, SendFailure, SendFailureKind
 pub const DEFAULT_UNDO_SECONDS: u64 = 30;
 /// Maximum undo window in seconds.
 pub const MAX_UNDO_SECONDS: u64 = 120;
+
+/// The longest wait without a look at the clock. Timers stand still while the
+/// computer sleeps, and a mail has to start within [`LATEST_START_MS`].
+const LONGEST_NAP: Duration = Duration::from_secs(30);
+const _: () = assert!(LONGEST_NAP.as_millis() * 2 < LATEST_START_MS as u128);
 
 /// The time a mail can be taken back, from the setting `compose.undoSeconds`.
 pub fn undo_window(setting: Option<&str>) -> Duration {
@@ -310,10 +315,11 @@ impl EventDrivenOutboxWorker {
                 self.send_due(&db, &courier).await?;
                 continue;
             }
+            let nap = Duration::from_millis(wait.unwrap_or(0)).min(LONGEST_NAP);
             tokio::select! {
                 () = self.cancel.cancelled() => return Ok(()),
                 () = self.notify.notified() => {}
-                () = tokio::time::sleep(Duration::from_millis(wait.unwrap_or(0))), if wait.is_some() => {}
+                () = tokio::time::sleep(nap), if wait.is_some() => {}
             }
         }
         Ok(())

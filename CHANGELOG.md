@@ -24,6 +24,7 @@
 
 - Drafts keep everything: recipients, subject, formatting, files and the encryption choice. Several new emails can be open as drafts at once, and a discarded draft can be brought back.
 - Ferripost asks before it sends a mail without text or subject, a mail that mentions a missing attachment, or a mail with an unused note to Ferris. A half-typed address stops the send.
+- "Send later": the clock beside Send, or ⌘⇧↵, asks for a day and a time. Scheduled mails are listed first under Sent, where you can edit them, change the time or send them now. Ferripost has to be running at that time. Otherwise the mail goes out when it is opened again, after a countdown that you can stop.
 - A mail that was still waiting when Ferripost closed or the Mac slept shows its countdown again before it goes out. If it is unclear whether a mail arrived, it is never sent again on its own: you decide in the Sent list.
 - A safety copy of the encrypted storage every day, without what the mail server has anyway. A damaged storage is repaired from it at the next start, and the damaged file is kept. If Ferripost can't start, a window says why.
 - Tasks sync with the calendar chosen in the settings, in both directions. A task that was changed here and on the server is kept in both versions.

@@ -4,6 +4,7 @@
 //! renderer, the optimistic sent-echo renderer and the shared
 //! quick-action/chip widgets. The list view itself lives in `inbox_list.rs`.
 
+use crate::calendar_ui::day_and_time;
 use crate::corners::Corners as _;
 use crate::lists::inbox_list::InboxActionEvent;
 use crate::one_line::one_line;
@@ -64,8 +65,18 @@ pub struct MailRowData {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EchoState {
     Sending,
+    /// Waits for the time the user chose.
+    Planned(i64),
     Failed,
     Unknown,
+}
+
+/// What the user can do with a mail that waits for its time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlannedAction {
+    Edit,
+    ChangeTime,
+    SendNow,
 }
 
 /// A freshly sent mail shown immediately until the server copy arrives.
@@ -97,14 +108,15 @@ impl InboxList {
     ) -> AnyElement {
         let palette = look.palette;
         let status = match echo.state {
-            EchoState::Sending => StringKey::EchoSending,
-            EchoState::Failed => StringKey::EchoSendFailed,
-            EchoState::Unknown => StringKey::EchoSendUnknown,
+            EchoState::Sending => t(self.lang, StringKey::EchoSending).to_owned(),
+            EchoState::Planned(at) => day_and_time(self.lang, at),
+            EchoState::Failed => t(self.lang, StringKey::EchoSendFailed).to_owned(),
+            EchoState::Unknown => t(self.lang, StringKey::EchoSendUnknown).to_owned(),
         };
-        let status_color = if echo.state == EchoState::Sending {
-            palette.text2
-        } else {
-            palette.accent
+        let planned = matches!(echo.state, EchoState::Planned(_));
+        let status_color = match echo.state {
+            EchoState::Sending | EchoState::Planned(_) => palette.text2,
+            EchoState::Failed | EchoState::Unknown => palette.accent,
         };
         let initial: String = echo.account_label.chars().take(1).collect();
         div()
@@ -135,12 +147,20 @@ impl InboxList {
                                 &[("name", &echo.to_name)],
                             ))),
                     )
+                    .when(planned, |el| {
+                        el.child(icon_with_stroke(
+                            IconKind::Clock,
+                            13.,
+                            1.75,
+                            rgb(palette.text2),
+                        ))
+                    })
                     .child(
                         div()
                             .flex_none()
                             .fs_sm()
                             .text_color(rgb(status_color))
-                            .child(t(self.lang, status)),
+                            .child(status),
                     ),
             )
             .when(echo.state == EchoState::Unknown, |el| {
@@ -181,6 +201,35 @@ impl InboxList {
                         .child(button("echo-draft", StringKey::ToastOpenDraft, false)),
                 )
             })
+            .when(planned, |el| {
+                el.child(self.planned_actions(echo.outbox_id, look, entity))
+            })
+            .into_any_element()
+    }
+
+    fn planned_actions(&self, outbox_id: i64, look: Look, entity: &Entity<Self>) -> AnyElement {
+        let buttons = [
+            ("edit", StringKey::PlannedEdit, PlannedAction::Edit),
+            ("time", StringKey::PlannedChange, PlannedAction::ChangeTime),
+            ("now", StringKey::ToastSendNow, PlannedAction::SendNow),
+        ];
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.))
+            // The labels line up with the text above.
+            .ml(px(-7.))
+            .children(buttons.map(|(name, label, action)| {
+                let entity = entity.clone();
+                let id = format!("planned-{name}-{outbox_id}");
+                Button::new(look, ButtonKind::Quiet, id, t(self.lang, label)).on_click(
+                    move |_, cx| {
+                        entity.update(cx, |_, cx| {
+                            cx.emit(InboxActionEvent::Planned { outbox_id, action });
+                        });
+                    },
+                )
+            }))
             .into_any_element()
     }
 

@@ -128,6 +128,9 @@ impl Shell {
                 InboxActionEvent::Settle { outbox_id, arrived } => {
                     shell.settle_unknown(*outbox_id, *arrived, cx);
                 }
+                InboxActionEvent::Planned { outbox_id, action } => {
+                    shell.act_on_planned(*outbox_id, *action, cx);
+                }
                 InboxActionEvent::LoadMore => {
                     let list = shell.inbox_list.read(cx);
                     let loaded = list.total_rows.unwrap_or(list.rows.len());
@@ -547,7 +550,10 @@ impl Shell {
             repos::mark_followup_nudged(tx, message_id, now)?;
             Ok(())
         };
-        if self.queue_mail(account_id, payload, nudged, cx).is_err() {
+        if self
+            .queue_mail(account_id, payload, None, nudged, cx)
+            .is_err()
+        {
             self.save_failed(cx);
             return;
         }

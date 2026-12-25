@@ -373,7 +373,7 @@ async fn an_overdue_mail_is_reported_and_not_sent() {
     let (db, account) = seed_db(465);
     let worker = Arc::new(EventDrivenOutboxWorker::new());
     let late = enqueue(&db, &worker, account, 0);
-    db.write_err(|tx| outbox_repo::hold_waiting_outbox(tx))
+    db.write_err(|tx| outbox_repo::hold_waiting_outbox(tx, now_ms() + 1))
         .expect("held");
     let courier = TestCourier::new(Ok(()));
     let running = tokio::spawn({
@@ -390,6 +390,35 @@ async fn an_overdue_mail_is_reported_and_not_sent() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(*courier.told.lock().expect("told"), ["overdue"]);
     assert_eq!(row(&db, late).state, outbox_repo::OutboxState::Pending);
+    worker.cancellation_token().cancel();
+    running.await.expect("join").expect("run");
+}
+
+/// The timer stands still while a computer sleeps, so a long wait has to look
+/// at the clock in between.
+#[tokio::test(start_paused = true)]
+async fn a_long_wait_looks_at_the_clock_in_between() {
+    let (db, account) = seed_db(465);
+    let worker = Arc::new(EventDrivenOutboxWorker::new());
+    let id = enqueue(&db, &worker, account, 0);
+    let hours = 8 * 3_600_000;
+    db.write_err(|tx| outbox_repo::reschedule_outbox(tx, id, now_ms() + hours, true))
+        .expect("planned");
+    let courier = TestCourier::new(Ok(()));
+    let running = tokio::spawn({
+        let (worker, db, courier) = (worker.clone(), db.clone(), courier.clone());
+        async move { worker.run(db, courier).await }
+    });
+    tokio::time::sleep(LONGEST_NAP).await;
+    assert_eq!(row(&db, id).state, outbox_repo::OutboxState::Pending);
+    // Its time has come after a sleep, and nobody wakes the worker.
+    db.write_err(|tx| outbox_repo::reschedule_outbox(tx, id, now_ms(), true))
+        .expect("due");
+    // Far less than the eight hours of the timer.
+    for _ in 0..20 {
+        tokio::time::sleep(LONGEST_NAP).await;
+    }
+    assert_eq!(row(&db, id).state, outbox_repo::OutboxState::Sent);
     worker.cancellation_token().cancel();
     running.await.expect("join").expect("run");
 }

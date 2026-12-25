@@ -1,4 +1,4 @@
-//! What happens to a mail after Send: the time it can be taken back, the row
+//! What happens to a mail after Send (see also [`super::planned_mail`]): the time it can be taken back, the row
 //! in the Sent list until the server's copy arrives, and the way back to the
 //! composer when it was taken back or could not be sent.
 //!
@@ -17,6 +17,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 use super::compose_assist::resolve_forward_attachments_async;
 use super::draft_store;
+use super::planned_mail::thread_answered_since;
 use crate::chrome::{Countdown, Toast, ToastAction, ToastCommand, ToastKind};
 use crate::composer::attachments::AttachmentSource;
 use crate::composer::{
@@ -32,12 +33,14 @@ pub(crate) struct OutgoingMail {
     account_id: i64,
     from_addr: String,
     to: Option<String>,
-    subject: String,
+    pub(super) subject: String,
     queued_at_ms: i64,
     /// Until then the mail can be taken back.
-    undo_until_ms: i64,
+    pub(super) undo_until_ms: i64,
+    /// The user chose the time it goes out.
+    pub(super) planned: bool,
     outcome: Option<MailOutcome>,
-    toast_id: u64,
+    pub(super) toast_id: u64,
     /// The answered thread with its messages.
     answered: Option<(String, Vec<i64>)>,
 }
@@ -63,7 +66,7 @@ impl From<Entity<ReplyComposerCard>> for SendDesk {
 
 impl SendDesk {
     /// Whether the user still looks at it.
-    fn is_shown(&self, shell: &Shell, cx: &Context<Shell>) -> bool {
+    pub(super) fn is_shown(&self, shell: &Shell, cx: &Context<Shell>) -> bool {
         match self {
             Self::Sheet(_) => shell.view(cx) == ShellView::Compose,
             Self::Card(card) => {
@@ -96,7 +99,7 @@ impl SendDesk {
 }
 
 /// The least time for a mail from earlier to be seen and taken back.
-const SHORTEST_RESUME_WINDOW: Duration = Duration::from_secs(15);
+pub(super) const SHORTEST_RESUME_WINDOW: Duration = Duration::from_secs(15);
 
 /// How long a row stays in the Sent list when the server's copy never comes.
 /// A mail of unknown fate stays until that is settled.
@@ -118,7 +121,7 @@ fn messages_of(tx: &Connection, thread: &str) -> rusqlite::Result<(String, Vec<i
 }
 
 /// The thread that is archived once this mail is out.
-fn answered_thread(
+pub(super) fn answered_thread(
     tx: &Connection,
     payload: &OutboxPayload,
 ) -> rusqlite::Result<Option<(String, Vec<i64>)>> {
@@ -233,7 +236,7 @@ impl Shell {
             return;
         };
         if let Some(payload) = outbox_payload(&draft, self.services.db()) {
-            self.queue_draft(&desk, account_id, payload, cx);
+            self.queue_draft(&desk, account_id, payload, draft.send_at, cx);
             return;
         }
         let Some(runtime) = self.services.tokio() else {
@@ -252,7 +255,7 @@ impl Shell {
             desk.block(SendBlocker::SendFailed, cx);
             return;
         }
-        let thread = draft.thread_key.clone();
+        let (thread, send_at) = (draft.thread_key.clone(), draft.send_at);
         let services = self.services.clone();
         let work = runtime.spawn(async move {
             let mut draft = draft;
@@ -267,7 +270,7 @@ impl Shell {
                     return;
                 }
                 match payload {
-                    Ok(payload) => shell.queue_draft(&desk, account_id, payload, cx),
+                    Ok(payload) => shell.queue_draft(&desk, account_id, payload, send_at, cx),
                     Err(blocker) => {
                         desk.block(blocker, cx);
                         if !desk.is_shown(shell, cx) {
@@ -285,10 +288,11 @@ impl Shell {
         desk: &SendDesk,
         account_id: i64,
         payload: OutboxPayload,
+        send_at: Option<i64>,
         cx: &mut Context<Self>,
     ) {
         let thread = payload.draft.as_ref().and_then(|d| d.thread_key.clone());
-        let queued = self.queue_mail(account_id, payload, |_| Ok(()), cx);
+        let queued = self.queue_mail(account_id, payload, send_at, |_| Ok(()), cx);
         if queued.is_err() {
             desk.block(SendBlocker::SendFailed, cx);
             return;
@@ -305,7 +309,8 @@ impl Shell {
             }
         }
         if shown {
-            if let Some(thread) = thread {
+            // The thread of a planned reply stays in the list.
+            if let Some(thread) = thread.filter(|thread| self.is_answered(thread)) {
                 self.select_neighbor_of(&thread, cx);
             }
             self.set_view(ShellView::Inbox, cx);
@@ -313,27 +318,33 @@ impl Shell {
         self.load_mailbox(cx);
     }
 
-    /// Puts a mail into the outbox and starts the time to take it back.
-    /// `also` runs in the same transaction.
+    /// Puts a mail into the outbox. It goes out at `send_at`, or once the time
+    /// to take it back is over. `also` runs in the same transaction.
     pub(crate) fn queue_mail(
         &mut self,
         account_id: i64,
         mut payload: OutboxPayload,
+        send_at: Option<i64>,
         also: impl FnOnce(&Connection) -> Result<(), DbError>,
         cx: &mut Context<Self>,
     ) -> Result<(), AppError> {
-        let from_addr = self
-            .accounts
-            .iter()
-            .find(|account| account.id == account_id)
-            .map(|account| account.email.clone())
-            .ok_or(AppError::Unavailable)?;
+        if !self.accounts.iter().any(|account| account.id == account_id) {
+            return Err(AppError::Unavailable);
+        }
         let services = self.services.clone();
         let queued = services.db().write(|tx| {
             thread_headers(tx, &mut payload)?;
             let setting = repos::get_setting(tx, "compose.undoSeconds")?;
             let undo = undo_window(setting.as_deref());
-            let queued = services.outbox.enqueue(tx, account_id, &payload, undo)?;
+            let (id, undo_until) = services.outbox.enqueue(tx, account_id, &payload, undo)?;
+            // A chosen time may have passed while files were fetched.
+            let planned = send_at.filter(|at| *at > undo_until);
+            if let Some(at) = planned
+                && !repos::reschedule_outbox(tx, id, at, true)?
+            {
+                return Err(DbError::InvalidInput("time of a planned mail"));
+            }
+            let row = repos::get_outbox(tx, id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
             // The outbox has it all now, in the same transaction.
             let answered = answered_thread(tx, &payload)?;
             if let Some(draft) = payload.draft.as_ref().filter(|draft| !draft.follow_up) {
@@ -341,35 +352,46 @@ impl Shell {
                 repos::delete_draft(tx, key.unwrap_or(NEW_MESSAGE_SLOT))?;
             }
             also(tx)?;
-            Ok((queued, answered))
+            Ok((row, answered))
         });
-        let Ok(((outbox_id, undo_until_ms), answered)) = queued else {
+        let Ok((row, answered)) = queued else {
             return Err(AppError::Unavailable);
         };
         services.outbox.wake();
 
-        let toast_id = self.toasts.next_id();
-        let mail = OutgoingMail {
-            outbox_id,
-            account_id,
-            from_addr,
-            to: payload.to.first().cloned(),
-            subject: payload.subject,
-            queued_at_ms: chrono::Local::now().timestamp_millis(),
-            undo_until_ms,
-            outcome: None,
-            toast_id,
-            answered,
-        };
+        let until = row.send_at;
+        let mail = self.outgoing_mail(&row, &payload, until, answered);
+        if mail.planned {
+            self.show_planned(mail.toast_id, mail.outbox_id, until, cx);
+            self.outgoing.insert(0, mail);
+            self.show_echoes(cx);
+        } else {
+            self.count_down(mail, StringKey::ToastSendingIn, cx);
+        }
+        Ok(())
+    }
+
+    /// Shows how long a mail can be taken back, and the mail in the Sent list.
+    /// `text` may name its subject and recipient.
+    pub(super) fn count_down(
+        &mut self,
+        mail: OutgoingMail,
+        text: StringKey,
+        cx: &mut Context<Self>,
+    ) {
         let text = fmt(
             self.state.read(cx).language,
-            StringKey::ToastSendingIn,
-            &[("addr", &mail.from_addr), ("n", "{n}")],
+            text,
+            &[
+                ("addr", &mail.from_addr),
+                ("subject", &mail.subject),
+                ("name", mail.to.as_deref().unwrap_or("—")),
+                ("n", "{n}"),
+            ],
         );
         self.show_countdown(&mail, text, cx);
         self.outgoing.insert(0, mail);
         self.show_echoes(cx);
-        Ok(())
     }
 
     fn show_countdown(&mut self, mail: &OutgoingMail, text: String, cx: &mut Context<Self>) {
@@ -399,6 +421,7 @@ impl Shell {
     pub(crate) fn is_answered(&self, thread_key: &str) -> bool {
         self.outgoing.iter().any(|mail| {
             mail.outcome.is_none()
+                && !mail.planned
                 && mail
                     .answered
                     .as_ref()
@@ -418,10 +441,13 @@ impl Shell {
                     ToastCommand::UndoSend(id) => Some(id),
                     _ => None,
                 });
+        // A planned mail can wait for days. The key takes it back only while the
+        // toast offers that.
         let mut waiting = self
             .outgoing
             .iter()
             .filter(|mail| mail.outcome.is_none() && now < mail.undo_until_ms)
+            .filter(|mail| !mail.planned || Some(mail.outbox_id) == shown)
             .map(|mail| mail.outbox_id);
         let latest = waiting.clone().next();
         // The one whose countdown is on the screen comes first.
@@ -467,7 +493,7 @@ impl Shell {
         let sent = self
             .services
             .db()
-            .write_err(|tx| repos::send_now(tx, outbox_id, now));
+            .write_err(|tx| repos::reschedule_outbox(tx, outbox_id, now, false));
         if sent.is_err() {
             self.save_failed(cx);
             return;
@@ -531,7 +557,7 @@ impl Shell {
                 };
                 until += window;
                 if repos::resume_overdue(tx, row.id, now, until)? {
-                    let answered = answered_thread(tx, &payload)?;
+                    let answered = thread_answered_since(tx, &row, &payload)?;
                     resumed.push((row, payload, until, answered));
                 }
             }
@@ -546,22 +572,12 @@ impl Shell {
         for (row, payload, until, answered) in resumed.into_iter().rev() {
             self.outgoing.retain(|mail| mail.outbox_id != row.id);
             let mail = self.outgoing_mail(&row, &payload, until, answered);
-            let text = fmt(
-                self.state.read(cx).language,
-                StringKey::ToastStillWaiting,
-                &[
-                    ("subject", &mail.subject),
-                    ("name", mail.to.as_deref().unwrap_or("—")),
-                    ("n", "{n}"),
-                ],
-            );
-            self.show_countdown(&mail, text, cx);
-            self.outgoing.insert(0, mail);
+            self.count_down(mail, StringKey::ToastStillWaiting, cx);
         }
         self.show_echoes(cx);
     }
 
-    fn outgoing_mail(
+    pub(super) fn outgoing_mail(
         &mut self,
         row: &repos::OutboxRecord,
         payload: &OutboxPayload,
@@ -578,6 +594,7 @@ impl Shell {
             subject: payload.subject.clone(),
             queued_at_ms: chrono::Local::now().timestamp_millis(),
             undo_until_ms,
+            planned: row.planned,
             outcome: None,
             toast_id,
             answered,
@@ -586,11 +603,19 @@ impl Shell {
 
     /// What earlier runs of the app left in the outbox.
     pub(crate) fn pick_up_outbox(&mut self, cx: &mut Context<Self>) {
-        let unknown = self.services.db().read_err(repos::unknown_outbox);
-        let Ok(unknown) = unknown else {
+        let left = self.services.db().read_err(|conn| {
+            Ok::<_, DbError>((repos::planned_outbox(conn)?, repos::unknown_outbox(conn)?))
+        });
+        let Ok((planned, unknown)) = left else {
             self.read_failed(cx);
             return;
         };
+        for row in planned {
+            // It answers a thread that stays in the list, see `mail_finished`.
+            let payload = OutboxPayload::read(&row.payload_json).unwrap_or_else(|rescued| *rescued);
+            let mail = self.outgoing_mail(&row, &payload, row.send_at, None);
+            self.outgoing.push(mail);
+        }
         for row in unknown {
             let payload = OutboxPayload::read(&row.payload_json).unwrap_or_else(|rescued| *rescued);
             if payload.calendar.is_none() || payload.draft.is_some() {
@@ -701,9 +726,11 @@ impl Shell {
         let lang = self.state.read(cx).language;
         let mut answered = None;
         let mut sent_as = None;
+        let mut planned = false;
         if let Some(mail) = self.outgoing.iter_mut().find(|m| m.outbox_id == outbox_id) {
             mail.outcome = Some(outcome);
-            answered = mail.answered.take();
+            answered = mail.answered.take().filter(|_| !mail.planned);
+            planned = mail.planned;
             sent_as = Some(mail.from_addr.clone());
             let id = mail.toast_id;
             self.toasts.dismiss(id, now);
@@ -714,6 +741,9 @@ impl Shell {
                 })
                 .detach();
             }
+        }
+        if planned && outcome == MailOutcome::Sent {
+            answered = self.thread_answered_by(outbox_id, cx);
         }
         let problem = match (outcome, invitation) {
             (MailOutcome::Sent, _) => None,
@@ -789,7 +819,7 @@ impl Shell {
         }
     }
 
-    fn forget_outgoing(&mut self, outbox_id: i64, cx: &mut Context<Self>) {
+    pub(super) fn forget_outgoing(&mut self, outbox_id: i64, cx: &mut Context<Self>) {
         let now = chrono::Local::now().timestamp_millis();
         if let Some(index) = self.outgoing.iter().position(|m| m.outbox_id == outbox_id) {
             let mail = self.outgoing.remove(index);
@@ -804,11 +834,14 @@ impl Shell {
         self.settle_arrived(cx);
         let list = self.inbox_list.read(cx);
         let echoes: Vec<SentEcho> = if list.mbox == Mbox::Sent {
-            self.outgoing
+            let mut shown: Vec<_> = self
+                .outgoing
                 .iter()
                 .filter(|mail| !list.rows.iter().any(|row| is_copy_of(mail, row)))
-                .map(|mail| self.echo(mail))
-                .collect()
+                .collect();
+            // Planned mails come last, the next one first.
+            shown.sort_by_key(|mail| mail.planned.then_some(mail.undo_until_ms));
+            shown.into_iter().map(|mail| self.echo(mail)).collect()
         } else {
             Vec::new()
         };
@@ -834,6 +867,7 @@ impl Shell {
             state: match mail.outcome {
                 Some(MailOutcome::Failed) => EchoState::Failed,
                 Some(MailOutcome::Unknown) => EchoState::Unknown,
+                None if mail.planned => EchoState::Planned(mail.undo_until_ms),
                 None | Some(MailOutcome::Sent) => EchoState::Sending,
             },
         }

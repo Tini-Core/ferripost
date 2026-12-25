@@ -41,6 +41,7 @@ mod oauth;
 pub(crate) mod open_thread;
 mod palette_wire;
 pub mod performance;
+pub(crate) mod planned_mail;
 mod preferences;
 pub(crate) mod rail_wire;
 pub(crate) mod recipients;

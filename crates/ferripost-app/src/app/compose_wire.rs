@@ -69,6 +69,7 @@ impl Shell {
                 composer.update(cx, |composer, cx| composer.add_attachments(files, cx));
             }
             ComposerEvent::Send(draft) => self.send_draft(composer.into(), (**draft).clone(), cx),
+            ComposerEvent::AskSendTime => self.ask_send_time(composer, cx),
             ComposerEvent::Discard => self.discard_draft(key, cx),
             ComposerEvent::Ferris(event) => self.handle_ferris_bar(desk, event, cx),
             ComposerEvent::DictateRequested => self.dictate_mail(cx),

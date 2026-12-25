@@ -32,7 +32,7 @@ use crate::keyboard::{
 };
 use crate::lists::account_filter::{AccountFilter, AccountFilterEvent};
 use crate::lists::empty_state;
-use crate::lists::mail_row::{Density, MailRowData, MailboxCounts, SentEcho};
+use crate::lists::mail_row::{Density, MailRowData, MailboxCounts, PlannedAction, SentEcho};
 use crate::theme::{Mode, Palette, Theme};
 use crate::ui_kit::Look;
 
@@ -61,6 +61,11 @@ pub(crate) enum InboxActionEvent {
     },
     /// The user settles what became of a mail of unknown fate.
     Settle { outbox_id: i64, arrived: bool },
+    /// A button of a mail that waits for its time.
+    Planned {
+        outbox_id: i64,
+        action: PlannedAction,
+    },
     /// The list was scrolled near the bottom: load the next page.
     LoadMore,
     /// The "Needs you" inbox filter was toggled.
