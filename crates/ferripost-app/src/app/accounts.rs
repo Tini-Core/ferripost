@@ -11,6 +11,7 @@ use ferripost_core::i18n::{StringKey, fmt, t};
 use ferripost_core::{AppError, AppEvent, SettingsKey, UserFacingError};
 use ferripost_db::DbError;
 use ferripost_db::repos::{self, CredentialType, NewAccount, Provider};
+use ferripost_mail::server_lookup::MailServers;
 use gpui::Context;
 use zeroize::Zeroizing;
 
@@ -270,6 +271,46 @@ impl Shell {
         .detach();
     }
 
+    /// Looks for the servers behind a mail address and tells the form.
+    fn find_servers(&self, address: String, from: AddedFrom, cx: &mut Context<Self>) {
+        use ferripost_mail::server_lookup::{LiveNetwork, find_mail_servers};
+        let Some(runtime) = self.services.tokio() else {
+            self.servers_found(&address, None, from, cx);
+            return;
+        };
+        // "Local only" keeps the question away from Thunderbird's directory.
+        let directory = !self.services.ai_registry().local_only();
+        let typed = address.clone();
+        let search = runtime.spawn(async move {
+            let network = LiveNetwork::new().ok()?;
+            find_mail_servers(&typed, directory, &network).await
+        });
+        cx.spawn(async move |shell, cx| {
+            let servers = search.await.ok().flatten();
+            let _ = shell.update(cx, |shell, cx| {
+                shell.servers_found(&address, servers, from, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn servers_found(
+        &self,
+        address: &str,
+        servers: Option<MailServers>,
+        from: AddedFrom,
+        cx: &mut Context<Self>,
+    ) {
+        match from {
+            AddedFrom::Onboarding => self
+                .onboarding
+                .update(cx, |w, cx| w.servers_found(address, servers, cx)),
+            AddedFrom::Dialog => self
+                .add_account
+                .update(cx, |d, cx| d.servers_found(address, servers, cx)),
+        }
+    }
+
     /// Checks a new password for an account with the server. Until it is
     /// accepted, the old one stays.
     pub(super) fn change_password(
@@ -486,6 +527,9 @@ impl Shell {
             OnboardingEvent::ConnectImap(form) => {
                 shell.add_imap_account(form, AddedFrom::Onboarding, cx);
             }
+            OnboardingEvent::FindServers(address) => {
+                shell.find_servers(address.clone(), AddedFrom::Onboarding, cx);
+            }
             OnboardingEvent::Notice(text) => {
                 let now = chrono::Local::now().timestamp_millis();
                 shell.push_info_toast(text.clone(), now, cx);
@@ -564,6 +608,9 @@ impl Shell {
         cx.subscribe(&self.add_account, |shell, _, event, cx| match event {
             AddAccountEvent::SubmitImap(form) => {
                 shell.add_imap_account(form, AddedFrom::Dialog, cx);
+            }
+            AddAccountEvent::FindServers(address) => {
+                shell.find_servers(address.clone(), AddedFrom::Dialog, cx);
             }
             AddAccountEvent::Close => {
                 shell.oauth_task = None;

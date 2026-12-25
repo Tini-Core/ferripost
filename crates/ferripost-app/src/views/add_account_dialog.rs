@@ -11,10 +11,12 @@
 
 use ferripost_core::EmailAddress;
 use ferripost_core::i18n::StringKey;
+use ferripost_mail::server_lookup::MailServers;
 use gpui::{Context, FocusHandle, actions};
 use zeroize::Zeroizing;
 
 use super::onboarding_wizard::ImapConnectForm;
+use super::server_lookup::ServerLookup;
 use crate::composer::ComposerEnv;
 
 actions!(ferripost, [AddAccountSubmit, AddAccountClose]);
@@ -154,6 +156,8 @@ pub enum AddAccountEvent {
     },
     /// IMAP: connect with the validated form.
     SubmitImap(ImapConnectForm),
+    /// IMAP: look for the servers of this address.
+    FindServers(String),
     /// The dialog closed. A login that still waits for the browser ends.
     Close,
 }
@@ -172,6 +176,7 @@ impl std::fmt::Debug for AddAccountEvent {
                 .field("sync_days", sync_days)
                 .finish(),
             Self::SubmitImap(form) => f.debug_tuple("SubmitImap").field(form).finish(),
+            Self::FindServers(_) => f.write_str("FindServers"),
             Self::Close => f.write_str("Close"),
         }
     }
@@ -192,6 +197,9 @@ pub struct AddAccountDialog {
     imap_port: String,
     smtp_host: String,
     smtp_port: String,
+    lookup: ServerLookup,
+    /// Looks for the servers when the address is typed.
+    address_left: Option<gpui::Subscription>,
     sync_range: SyncRange,
     /// The list of ranges is open.
     sync_open: bool,
@@ -218,6 +226,8 @@ impl AddAccountDialog {
             imap_port: "993".to_owned(),
             smtp_host: String::new(),
             smtp_port: "465".to_owned(),
+            lookup: ServerLookup::default(),
+            address_left: None,
             sync_range: SyncRange::Default,
             sync_open: false,
             busy: false,
@@ -258,15 +268,55 @@ impl AddAccountDialog {
         self.account_name.clear();
         self.email.clear();
         self.password = Zeroizing::new(String::new());
-        self.imap_host.clear();
-        self.imap_port = "993".to_owned();
-        self.smtp_host.clear();
-        self.smtp_port = "465".to_owned();
+        self.clear_servers();
+        self.lookup = ServerLookup::default();
         self.sync_range = SyncRange::Default;
         self.sync_open = false;
         self.busy = false;
         self.error = None;
         cx.emit(AddAccountEvent::Close);
+        cx.notify();
+    }
+
+    fn clear_servers(&mut self) {
+        self.imap_host.clear();
+        self.imap_port = "993".to_owned();
+        self.smtp_host.clear();
+        self.smtp_port = "465".to_owned();
+    }
+
+    /// Looks for the servers of the typed address, unless the user typed a
+    /// server already.
+    fn look_up(&mut self, cx: &mut Context<Self>) {
+        if !self.lookup.may_fill(&self.imap_host) {
+            return;
+        }
+        let Some(address) = self.lookup.start(&self.email) else {
+            return;
+        };
+        self.clear_servers();
+        cx.emit(AddAccountEvent::FindServers(address));
+        cx.notify();
+    }
+
+    /// The answer to [`AddAccountEvent::FindServers`]. The user sees the
+    /// servers before the password goes there.
+    pub fn servers_found(
+        &mut self,
+        address: &str,
+        servers: Option<MailServers>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(found) = self.lookup.finish(address, servers)
+            && self.imap_host.trim().is_empty()
+            && self.smtp_host.trim().is_empty()
+        {
+            self.imap_host = found.imap.host.clone();
+            self.imap_port = found.imap.port.to_string();
+            self.smtp_host = found.smtp.host.clone();
+            self.smtp_port = found.smtp.port.to_string();
+            self.error = None;
+        }
         cx.notify();
     }
 
@@ -335,6 +385,10 @@ impl AddAccountDialog {
                 cx.notify();
             }
             AccountKind::Imap => {
+                self.look_up(cx);
+                if self.imap_host.trim().is_empty() && self.lookup.searching() {
+                    return;
+                }
                 match validate_imap_form(
                     &account_name,
                     &self.email,
@@ -500,6 +554,58 @@ mod tests {
         cx.run_until_parked();
         assert!(!view.read_with(cx, |d, _| d.is_open()));
         assert_eq!(events.borrow().last(), Some(&AddAccountEvent::Close));
+    }
+
+    #[gpui::test]
+    fn the_address_fills_in_all_servers(cx: &mut TestAppContext) {
+        use ferripost_mail::server_lookup::MailServer;
+        let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
+        let (view, cx) = cx.add_window_view(|_, cx| AddAccountDialog::new(env, cx));
+        let (events, _subscription) = collect(&view, cx);
+        view.update(cx, |d, cx| {
+            d.open(cx);
+            d.set_provider(AccountKind::Imap, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let address = cx.debug_bounds("add-account-field-1").expect("address");
+        cx.simulate_click(address.center(), gpui::Modifiers::default());
+        cx.simulate_input("lena@example.com");
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        let asked = AddAccountEvent::FindServers("lena@example.com".to_owned());
+        assert_eq!(events.borrow().as_slice(), [asked]);
+
+        let server = |host: &str, port| MailServer {
+            host: host.to_owned(),
+            port,
+        };
+        let found = MailServers {
+            imap: server("imap.example.com", 143),
+            smtp: server("smtp.example.com", 587),
+            check_domain: None,
+        };
+        view.update(cx, |d, cx| {
+            d.servers_found("lena@example.com", Some(found), cx);
+            d.set_account_name("Arbeit", cx);
+            d.set_password("secret", cx);
+            d.submit(cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("add-account-servers").is_some());
+        let events = events.borrow();
+        let Some(AddAccountEvent::SubmitImap(form)) = events.last() else {
+            panic!("expected SubmitImap");
+        };
+        assert_eq!(
+            (form.imap_host.as_str(), form.imap_port),
+            ("imap.example.com", 143)
+        );
+        assert_eq!(
+            (form.smtp_host.as_str(), form.smtp_port),
+            ("smtp.example.com", 587)
+        );
     }
 
     #[gpui::test]

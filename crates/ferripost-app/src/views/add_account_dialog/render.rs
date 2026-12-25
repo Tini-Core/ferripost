@@ -16,6 +16,12 @@ use crate::ui_kit::{Button, ButtonKind, Look, drop_shadow};
 
 impl gpui::Render for AddAccountDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.address_left.is_none() {
+            let left = cx.on_blur(&self.inputs[1].clone(), window, |this, _, cx| {
+                this.look_up(cx);
+            });
+            self.address_left = Some(left);
+        }
         let p = self.env.palette();
         let top = window.viewport_size().height * 0.14;
         div()
@@ -246,7 +252,8 @@ impl AddAccountDialog {
                                     &mut v.smtp_port
                                 }),
                             )),
-                    ),
+                    )
+                    .children(self.render_lookup()),
             )
             .children(self.render_error().map(|el| el.mt(px(12.))))
             .child(
@@ -291,6 +298,19 @@ impl AddAccountDialog {
                         let _ = submit.update(cx, |this, cx| this.submit(cx));
                     }),
             )
+    }
+
+    /// What the lookup of the servers found.
+    fn render_lookup(&self) -> Option<Div> {
+        let p = self.env.palette();
+        let (line, warning) = self.lookup.line(self.env.language, &self.imap_host)?;
+        let line = div()
+            .debug_selector(|| "add-account-servers".into())
+            .fs_xs()
+            .line_height(relative(1.5))
+            .text_color(rgb(if warning { p.warning } else { p.text2 }))
+            .child(line);
+        Some(line)
     }
 
     fn render_error(&self) -> Option<Div> {

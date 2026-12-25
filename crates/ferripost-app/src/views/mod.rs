@@ -18,6 +18,7 @@ pub mod ferris_view;
 pub mod onboarding;
 pub mod onboarding_wizard;
 pub mod report_problem;
+mod server_lookup;
 pub mod update_notices;
 
 #[cfg(test)]

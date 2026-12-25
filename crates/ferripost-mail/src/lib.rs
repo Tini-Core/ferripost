@@ -9,6 +9,7 @@ mod mime_body;
 pub mod mime_builder;
 pub mod oauth;
 pub mod outbox;
+pub mod server_lookup;
 pub mod smtp;
 pub mod threading;
 

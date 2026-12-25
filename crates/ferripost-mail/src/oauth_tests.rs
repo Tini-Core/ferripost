@@ -39,6 +39,17 @@ fn auth_url_contains_all_params() {
 }
 
 #[test]
+fn every_login_lets_the_user_choose_the_account() {
+    for (endpoints, prompt) in [
+        (OAuthEndpoints::google(), "prompt=consent+select_account&"),
+        (OAuthEndpoints::microsoft(), "prompt=select_account&"),
+    ] {
+        let url = build_auth_url(&endpoints, "id", "http://127.0.0.1:1/", "c", "s");
+        assert!(url.contains(prompt), "{url}");
+    }
+}
+
+#[test]
 fn auth_url_uses_standard_form_encoding() {
     let endpoints = OAuthEndpoints::google();
     let url = build_auth_url(

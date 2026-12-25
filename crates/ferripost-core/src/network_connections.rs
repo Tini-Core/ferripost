@@ -5,6 +5,10 @@
 
 use crate::KeyLookup;
 
+/// Thunderbird's directory of mail providers. It is asked for the servers of a
+/// new account when its mail domain names none.
+pub const MAIL_DIRECTORY_HOST: &str = "autoconfig.thunderbird.net";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionKind {
     Mail,
@@ -15,6 +19,7 @@ pub enum ConnectionKind {
     Embeddings,
     SpeechModel,
     PgpLookup,
+    ServerLookup,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,6 +230,20 @@ pub fn build_network_connections(input: &NetworkConnectionsInput) -> Vec<Network
         tasks: Vec::new(),
     });
 
+    // Mail servers of a new account
+    rows.push(NetworkConnection {
+        kind: ConnectionKind::ServerLookup,
+        label: String::new(),
+        host: MAIL_DIRECTORY_HOST.into(),
+        scope: ConnectionScope::External,
+        status: if input.local_only {
+            ConnectionStatus::Blocked
+        } else {
+            ConnectionStatus::OnDemand
+        },
+        tasks: Vec::new(),
+    });
+
     rows
 }
 
@@ -292,5 +311,11 @@ mod tests {
             .find(|r| r.kind == ConnectionKind::SpeechModel)
             .expect("speech model");
         assert_eq!(speech.status, ConnectionStatus::Blocked);
+
+        let directory = rows
+            .iter()
+            .find(|r| r.kind == ConnectionKind::ServerLookup)
+            .expect("directory of mail providers");
+        assert_eq!(directory.status, ConnectionStatus::Blocked);
     }
 }

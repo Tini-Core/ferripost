@@ -16,6 +16,8 @@ use zeroize::Zeroizing;
 use crate::composer::ComposerEnv;
 use crate::ui_kit::Look;
 
+use super::server_lookup::ServerLookup;
+
 use super::onboarding::{
     AiChoice, AiStepState, CloudKind, EnterAction, EnterContext, ObStep, TrainRowFlags,
     TrainRowState, ai_step_ready, ai_training_runs, enter_action, finish_cta_enabled,
@@ -143,6 +145,8 @@ pub enum OnboardingEvent {
         account_name: String,
     },
     CancelOAuth,
+    /// IMAP: look for the servers of this address.
+    FindServers(String),
     /// Something to tell the user in a toast.
     Notice(String),
     /// IMAP: connect with the validated form.
@@ -181,6 +185,7 @@ impl std::fmt::Debug for OnboardingEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::CancelOAuth => f.write_str("CancelOAuth"),
+            Self::FindServers(_) => f.write_str("FindServers"),
             Self::Notice(text) => f.debug_tuple("Notice").field(text).finish(),
             Self::DetectLocal => f.write_str("DetectLocal"),
             Self::ConnectOAuth {
@@ -273,6 +278,9 @@ pub struct OnboardingWizard {
     host: String,
     port: String,
     pass: Zeroizing<String>,
+    lookup: ServerLookup,
+    /// Looks for the servers when the address is typed.
+    address_left: Option<gpui::Subscription>,
     busy: Option<FormKind>,
     // Step 3 state.
     ai_choice: AiChoice,
@@ -321,6 +329,8 @@ impl OnboardingWizard {
             host: String::new(),
             port: String::new(),
             pass: Zeroizing::default(),
+            lookup: ServerLookup::default(),
+            address_left: None,
             busy: None,
             ai_choice: AiChoice::Local,
             apple_available: false,
@@ -760,7 +770,12 @@ const ALL_FIELDS: [Field; FIELDS] = [
 ];
 
 impl gpui::Render for OnboardingWizard {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.address_left.is_none() {
+            let address = self.field(Field::Address).clone();
+            let left = cx.on_blur(&address, window, |this, _, cx| this.look_up(cx));
+            self.address_left = Some(left);
+        }
         let p = self.env.palette();
         let (body, actions) = match self.step {
             ObStep::Welcome => self.render_welcome(cx),

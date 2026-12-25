@@ -28,6 +28,8 @@
 - A safety copy of the encrypted storage every day, without what the mail server has anyway. A damaged storage is repaired from it at the next start, and the damaged file is kept. If Ferripost can't start, a window says why.
 - Tasks sync with the calendar chosen in the settings, in both directions. A task that was changed here and on the server is kept in both versions.
 - The signature editor shows all blocks at a glance, their arrangement, the frame, distance and background of the image, and a preview as the recipients see it. An image can be dropped on it.
+- The onboarding takes several accounts from the same provider, and Google and Microsoft always let you choose which account to sign in with.
+- The IMAP and SMTP servers of a new account are found from the mail address: from the provider's own settings file (mailcow and others publish one), the DNS, Thunderbird's directory, or the usual server names. You see the servers before the password goes there. The directory only learns the domain and is not asked while "Local only" is on.
 - A mail account can fill in the form for a calendar account, with its password if you want. The test says which server was found and which calendars it has.
 - A speech model on this Mac can write down dictations instead of Apple's recognition, which stays the default. It is downloaded once, about 670 MB, and hears by itself which of 25 European languages is spoken.
 - When macOS can't recognize a language on the Mac, dictation says so and what helps.

@@ -44,6 +44,9 @@ pub struct OAuthEndpoints {
     pub auth_url: String,
     pub token_url: String,
     pub scope: String,
+    /// Always lets the user choose the account, or a second one would end up
+    /// in the login that the browser remembers.
+    pub prompt: &'static str,
 }
 
 impl OAuthEndpoints {
@@ -52,6 +55,8 @@ impl OAuthEndpoints {
             auth_url: "https://accounts.google.com/o/oauth2/v2/auth".to_owned(),
             token_url: "https://oauth2.googleapis.com/token".to_owned(),
             scope: "https://mail.google.com/ openid email".to_owned(),
+            // Without "consent" a repeated login brings no refresh token.
+            prompt: "consent select_account",
         }
     }
 
@@ -60,6 +65,8 @@ impl OAuthEndpoints {
             auth_url: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize".to_owned(),
             token_url: "https://login.microsoftonline.com/common/oauth2/v2.0/token".to_owned(),
             scope: "https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send offline_access".to_owned(),
+            // Microsoft takes one value only and asks for consent when needed.
+            prompt: "select_account",
         }
     }
 }
@@ -113,7 +120,7 @@ pub fn build_auth_url(
         .append_pair("response_type", "code")
         .append_pair("scope", &endpoints.scope)
         .append_pair("access_type", "offline")
-        .append_pair("prompt", "consent")
+        .append_pair("prompt", endpoints.prompt)
         .append_pair("code_challenge", challenge)
         .append_pair("code_challenge_method", "S256")
         .append_pair("state", state)

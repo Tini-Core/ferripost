@@ -5,16 +5,17 @@ use std::time::Duration;
 
 use ferripost_core::i18n::{self, StringKey};
 use ferripost_core::{EmailAddress, is_loopback_host};
+use ferripost_mail::server_lookup::{MailServer, MailServers};
 use gpui::{
-    Animation, AnimationExt as _, Context, Div, FontWeight, div, ease_in_out, prelude::*, px,
-    relative, rgb,
+    Animation, AnimationExt as _, Context, Div, FontWeight, KeyDownEvent, Window, div, ease_in_out,
+    prelude::*, px, relative, rgb,
 };
 use zeroize::Zeroizing;
 
 use super::super::onboarding::ObStep;
 use super::{
     AccountProvider, Field, FormKind, OAuthProvider, OnboardingAccount, OnboardingEvent,
-    OnboardingWizard, SyncProgress,
+    OnboardingWizard, ServerLookup, SyncProgress,
 };
 use crate::icons::{FerrisPose, ferris_animated};
 use crate::one_line::one_line;
@@ -163,37 +164,33 @@ impl OnboardingWizard {
         cx: &Context<Self>,
     ) -> Div {
         let p = self.env.palette();
-        let account = self.accounts.iter().find(|a| kind.matches(a.provider));
-        let busy = self.busy == Some(kind);
+        let mut accounts = self
+            .accounts
+            .iter()
+            .filter(|a| kind.matches(a.provider))
+            .peekable();
         let id = match kind {
             FormKind::Gmail => "ob-open-gmail",
             FormKind::Microsoft => "ob-open-microsoft",
             FormKind::Imap => "ob-open-imap",
         };
-        let button = match account {
-            Some(_) => self
-                .button(id, self.env.t(StringKey::ObConnected), false)
-                .cursor_default()
-                .text_color(rgb(p.text2)),
-            None => self
-                .button(
-                    id,
-                    if busy {
-                        "···"
-                    } else {
-                        self.env.t(StringKey::ObConnect)
-                    },
-                    true,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.open_form(kind, cx))),
+        let first = accounts.peek().is_none();
+        let label = match (self.busy == Some(kind), first) {
+            (true, _) => "···",
+            (false, true) => self.env.t(StringKey::ObConnect),
+            (false, false) => self.env.t(StringKey::ObAddAnother),
         };
-        self.frame(false)
-            .debug_selector(move || format!("ob-provider-{glyph}"))
-            .flex_row()
+        let button =
+            self.button(id, label, first)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_form(kind, cx);
+                    window.focus(this.field(Field::AccountName));
+                }));
+        let header = div()
+            .flex()
+            .w_full()
             .items_center()
             .gap(px(12.))
-            .px(px(14.))
-            .py(px(12.))
             .child(
                 div()
                     .flex()
@@ -209,36 +206,52 @@ impl OnboardingWizard {
             )
             .child(
                 div()
-                    .flex()
-                    .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .fs_base()
-                            .line_tight()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(name),
-                    )
-                    .children(account.map(|a| {
-                        div()
-                            .mt(px(1.))
-                            .w_full()
-                            .fs_sm()
-                            .line_height(relative(1.45))
-                            .text_color(rgb(p.text2))
-                            .child(one_line(format!("{} · {}", a.name, a.email)))
-                    })),
+                    .fs_base()
+                    .line_tight()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(name),
+            )
+            .child(button.px(px(12.)).py(px(5.)));
+        self.frame(false)
+            .debug_selector(move || format!("ob-provider-{glyph}"))
+            .gap(px(6.))
+            .px(px(14.))
+            .py(px(12.))
+            .child(header)
+            .children(accounts.map(|account| self.render_account(account)))
+    }
+
+    /// A connected account below its provider.
+    fn render_account(&self, account: &OnboardingAccount) -> Div {
+        let p = self.env.palette();
+        let id = account.id;
+        div()
+            .debug_selector(move || format!("ob-account-{id}"))
+            .flex()
+            .w_full()
+            .items_center()
+            .gap(px(12.))
+            // In line with the name of the provider.
+            .pl(px(38.))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .fs_sm()
+                    .line_height(relative(1.45))
+                    .text_color(rgb(p.text2))
+                    .child(one_line(format!("{} · {}", account.name, account.email))),
             )
             .child(
                 div()
                     .flex_none()
                     .fs_xs()
                     .text_color(rgb(p.accent))
-                    .children(account.map(|account| self.render_progress(account)))
-                    .when(busy, |el| el.child("···")),
+                    .child(self.render_progress(account)),
             )
-            .child(button.px(px(12.)).py(px(5.)))
     }
 
     /// The form below a provider: a name for the account, for IMAP also the
@@ -284,6 +297,7 @@ impl OnboardingWizard {
             );
             [
                 address.into_any_element(),
+                password.into_any_element(),
                 div()
                     .flex()
                     .w_full()
@@ -291,7 +305,6 @@ impl OnboardingWizard {
                     .child(div().flex_1().min_w_0().child(host))
                     .child(div().flex_none().w(px(70.)).child(port))
                     .into_any_element(),
-                password.into_any_element(),
             ]
         });
         let submit = if self.busy.is_some() {
@@ -301,10 +314,21 @@ impl OnboardingWizard {
         };
         self.frame(true)
             .debug_selector(|| "ob-form".into())
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "tab" {
+                    this.cycle_fields(kind, event.keystroke.modifiers.shift, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .gap(px(8.))
             .p(px(14.))
             .child(name)
             .children(imap.into_iter().flatten())
+            .children(
+                (kind == FormKind::Imap)
+                    .then(|| self.render_lookup())
+                    .flatten(),
+            )
             .child(
                 div()
                     .flex()
@@ -324,6 +348,48 @@ impl OnboardingWizard {
                     )
                     .child(self.footnote(note).flex_1().line_height(relative(1.4))),
             )
+    }
+}
+
+impl OnboardingWizard {
+    /// What the lookup of the servers found.
+    fn render_lookup(&self) -> Option<Div> {
+        let p = self.env.palette();
+        let (line, warning) = self.lookup.line(self.env.language, &self.host)?;
+        let color = if warning { p.warning } else { p.text2 };
+        let note = self.note(line).text_color(rgb(color));
+        Some(note.debug_selector(|| "ob-servers".into()))
+    }
+
+    /// Tab goes through the fields of the open form.
+    fn cycle_fields(
+        &self,
+        kind: FormKind,
+        backwards: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let fields: &[Field] = match kind {
+            FormKind::Imap => &[
+                Field::AccountName,
+                Field::Address,
+                Field::Password,
+                Field::Host,
+                Field::Port,
+            ],
+            FormKind::Gmail | FormKind::Microsoft => &[Field::AccountName],
+        };
+        let count = fields.len();
+        let current = fields
+            .iter()
+            .position(|f| self.field(*f).is_focused(window));
+        let next = match current {
+            Some(i) if backwards => (i + count - 1) % count,
+            Some(i) => (i + 1) % count,
+            None => 0,
+        };
+        window.focus(self.field(fields[next]));
+        cx.notify();
     }
 }
 
@@ -360,7 +426,7 @@ impl std::fmt::Debug for ImapConnectForm {
 /// Step 2 logic: the connect forms (owned here with their rendering).
 impl OnboardingWizard {
     pub fn open_form(&mut self, kind: FormKind, cx: &mut Context<Self>) {
-        if self.accounts.iter().any(|a| kind.matches(a.provider)) {
+        if self.busy.is_some() {
             return;
         }
         self.form = Some(kind);
@@ -403,6 +469,38 @@ impl OnboardingWizard {
         cx.notify();
     }
 
+    /// Looks for the servers of the typed address, unless the user typed a
+    /// server already.
+    pub(super) fn look_up(&mut self, cx: &mut Context<Self>) {
+        if !self.lookup.may_fill(&self.host) {
+            return;
+        }
+        let Some(address) = self.lookup.start(&self.addr) else {
+            return;
+        };
+        self.host.clear();
+        self.port.clear();
+        cx.emit(OnboardingEvent::FindServers(address));
+        cx.notify();
+    }
+
+    /// The answer to [`OnboardingEvent::FindServers`]. The user sees the
+    /// servers before the password goes there.
+    pub fn servers_found(
+        &mut self,
+        address: &str,
+        servers: Option<MailServers>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(found) = self.lookup.finish(address, servers)
+            && self.host.trim().is_empty()
+        {
+            self.host = found.imap.host.clone();
+            self.port = found.imap.port.to_string();
+        }
+        cx.notify();
+    }
+
     /// Connect the expanded form: OAuth providers emit their browser flow,
     /// IMAP validates inline and emits the form.
     pub fn submit_form(&mut self, cx: &mut Context<Self>) {
@@ -428,6 +526,7 @@ impl OnboardingWizard {
                 });
                 cx.notify();
             }
+            FormKind::Imap if self.waits_for_servers(cx) => {}
             FormKind::Imap => match self.validate_imap(&account_name) {
                 Ok(form) => {
                     self.busy = Some(kind);
@@ -437,6 +536,12 @@ impl OnboardingWizard {
                 Err(key) => self.notify_user(key, cx),
             },
         }
+    }
+
+    /// No server is there yet, but the lookup may still find it.
+    fn waits_for_servers(&mut self, cx: &mut Context<Self>) -> bool {
+        self.look_up(cx);
+        self.host.trim().is_empty() && self.lookup.searching()
     }
 
     /// Validates the IMAP fields (port of `connectForm`): address, host and
@@ -459,24 +564,30 @@ impl OnboardingWizard {
             .ok()
             .filter(|p| *p > 0)
             .unwrap_or(if loopback { 1143 } else { 993 });
-        let smtp_host = if loopback {
-            host.clone()
+        let found = self.lookup.found().filter(|found| found.imap.host == host);
+        let smtp = if let Some(found) = found {
+            found.smtp.clone()
+        } else if loopback {
+            MailServer {
+                host: host.clone(),
+                port: 1025,
+            }
         } else {
             // smtp.* instead of imap.* — the common provider convention.
-            match host.strip_prefix("imap.") {
+            let host = match host.strip_prefix("imap.") {
                 Some(rest) => format!("smtp.{rest}"),
                 None => host.clone(),
-            }
+            };
+            MailServer { host, port: 587 }
         };
-        let smtp_port = if loopback { 1025 } else { 587 };
         Ok(ImapConnectForm {
             account_name: account_name.to_owned(),
             email: email.to_owned(),
             password: self.pass.clone(),
             imap_host: host,
             imap_port,
-            smtp_host,
-            smtp_port,
+            smtp_host: smtp.host,
+            smtp_port: smtp.port,
             sync_days: None,
         })
     }
@@ -492,6 +603,7 @@ impl OnboardingWizard {
         self.host.clear();
         self.port.clear();
         self.pass = Zeroizing::new(String::new());
+        self.lookup = ServerLookup::default();
         cx.emit(OnboardingEvent::Notice(i18n::fmt(
             self.env.language,
             StringKey::ToastConnected,
