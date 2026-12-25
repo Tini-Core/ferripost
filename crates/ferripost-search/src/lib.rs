@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod engine;
+mod file_text;
 mod found;
 mod fts;
 mod fuzzy_sender;
@@ -20,6 +21,7 @@ pub use engine::{
     search_with_conn,
 };
 pub use ferripost_core::{HybridSearchQuery, SearchHit};
+pub use file_text::{MAX_TEXT_CHARS, file_text};
 pub use found::{FoundMail, describe_hits};
 pub use query::{fold_for_search, query_terms, quote_fts5, short_terms};
 pub use vector::{EMBEDDING_DIMENSIONS, QueryEmbedder, encode_vector};

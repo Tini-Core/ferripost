@@ -84,6 +84,8 @@ pub struct SemanticHit {
     pub mailbox: Mailbox,
     pub date_ms: i64,
     pub excerpt: String,
+    /// The attached file that the excerpt comes from.
+    pub file: Option<String>,
     pub confidence_clear: bool,
 }
 

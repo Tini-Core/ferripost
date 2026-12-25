@@ -295,6 +295,8 @@ pub struct SearchModelView {
     pub state: ModelState,
     pub eligible: i64,
     pub indexed: i64,
+    /// Mails whose files are still to be read.
+    pub files_waiting: i64,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

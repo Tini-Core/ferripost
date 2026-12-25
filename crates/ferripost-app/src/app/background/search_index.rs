@@ -74,6 +74,7 @@ pub(crate) fn status(services: &LiveAppServices) -> SearchModelView {
         state: services.search_index.state(),
         eligible: counts.eligible,
         indexed: counts.indexed,
+        files_waiting: super::attachment_texts::waiting(services),
     }
 }
 

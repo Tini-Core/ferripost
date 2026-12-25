@@ -392,6 +392,7 @@ impl Shell {
                 let footer = crate::views::FerrisIndexStatus {
                     searchable_messages: u64::try_from(status.eligible).unwrap_or(0),
                     coverage_percent: coverage.and_then(|n| u8::try_from(n).ok()).unwrap_or(100),
+                    files_waiting: u64::try_from(status.files_waiting).unwrap_or(0),
                 };
                 shell.ferris_view.update(cx, |view, cx| {
                     view.set_index_status(Some(footer), cx);

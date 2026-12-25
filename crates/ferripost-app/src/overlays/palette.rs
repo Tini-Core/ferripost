@@ -38,6 +38,8 @@ pub struct SearchHit {
     pub account_name: String,
     pub mailbox: MailboxKind,
     pub date_ms: Option<i64>,
+    /// The attached file that the words stand in.
+    pub file: Option<String>,
 }
 
 /// One selectable row of the palette.
@@ -356,7 +358,12 @@ impl PaperPalette {
                 } else {
                     hit.subject.clone()
                 };
-                row.child(icon(IconKind::Inbox, 16., rgb(p.text2))).child(
+                // A hit in a file says so first, since the subject may not fit.
+                let (kind, meta) = match &hit.file {
+                    Some(file) => (IconKind::Clip, format!("{file} · {meta}")),
+                    None => (IconKind::Inbox, meta),
+                };
+                row.child(icon(kind, 16., rgb(p.text2))).child(
                     div()
                         .flex()
                         .flex_col()
@@ -628,6 +635,7 @@ mod tests {
                 account_name: "Private".to_owned(),
                 mailbox: MailboxKind::Inbox,
                 date_ms: None,
+                file: None,
             }];
             // A query that prefixes a command label runs commands first.
             palette.query = "new".to_owned();
@@ -654,6 +662,7 @@ mod tests {
                 account_name: "Private".to_owned(),
                 mailbox: MailboxKind::Inbox,
                 date_ms: None,
+                file: None,
             }];
             palette.selection = PaletteSelection {
                 id: Some("hit:m1".to_owned()),

@@ -2,13 +2,14 @@
 //!
 //! 1. Mail with all words, in the index of whole words. A word also stands for
 //!    longer ones that begin with it.
-//! 2. Mail with all words anywhere, also inside of longer words, in the index
+//! 2. Mail that has all words together with its attached files.
+//! 3. Mail with all words anywhere, also inside of longer words, in the index
 //!    of three-letter pieces.
-//! 3. Mail with some of the words, for questions in full sentences.
-//! 4. One or two letters anywhere in the subject or the sender.
+//! 4. Mail with some of the words, for questions in full sentences.
+//! 5. One or two letters anywhere in the subject or the sender.
 //!
 //! A step runs only while the ones before it left room. A question with
-//! conditions (see [`crate::operators`]) stops after step 2.
+//! conditions (see [`crate::operators`]) stops after step 3.
 
 use ferripost_core::{AccountId, MessageId};
 use rusqlite::{Connection, params};
@@ -27,30 +28,36 @@ const BROAD_SAMPLE: usize = 5_000;
 const RECENCY_WEIGHT: f64 = 0.4;
 const RANK_DAMPING: f64 = 60.0;
 
-/// The two full-text indexes. Both have the same columns.
+/// The full-text indexes. All have the same columns, `Files` has one more.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Index {
     Words,
+    /// Whole words of mails with files, and of these files.
+    Files,
     Parts,
 }
 
 impl Index {
+    /// From exact to loose.
+    const ALL: [Self; 3] = [Self::Words, Self::Files, Self::Parts];
+
     fn table(self) -> &'static str {
         match self {
             Self::Words => "message_words",
+            Self::Files => "attachment_words",
             Self::Parts => "messages_fts",
         }
     }
 
     /// Whether a text of this length can be looked up.
     fn holds(self, text: &str) -> bool {
-        self == Self::Words || text.chars().count() >= 3
+        self != Self::Parts || text.chars().count() >= 3
     }
 
-    /// One quoted phrase. In the index of whole words, `open` also finds longer
-    /// words; the other index does that by itself.
+    /// One quoted phrase. In an index of whole words, `open` also finds longer
+    /// words; the index of parts does that by itself.
     fn phrase(self, text: &str, open: bool) -> String {
-        let star = if open && self == Self::Words { "*" } else { "" };
+        let star = if open && self != Self::Parts { "*" } else { "" };
         format!("{}{star}", quote_fts5(text))
     }
 
@@ -114,7 +121,7 @@ pub(crate) fn word_candidates(
         }
         return Ok(found.ranked());
     }
-    for index in [Index::Words, Index::Parts] {
+    for index in Index::ALL {
         if !found.is_full()
             && let Some(expression) = index.all_of(request)
         {
@@ -125,13 +132,17 @@ pub(crate) fn word_candidates(
         return Ok(found.ranked());
     }
     if !found.is_full() && request.words.len() > 1 {
-        let some = any_of(conn, Index::Words, &request.words)?;
-        // Only what is no word of its own is looked up inside of other words.
-        let parts = any_of(conn, Index::Parts, &some.missing)?;
-        for (index, some) in [(Index::Words, some), (Index::Parts, parts)] {
-            if !some.expression.is_empty() && !found.is_full() {
+        // A word goes on to the next index only if no mail has it here.
+        let mut words = request.words.clone();
+        for index in Index::ALL {
+            if found.is_full() {
+                break;
+            }
+            let some = any_of(conn, index, &words)?;
+            if !some.expression.is_empty() {
                 found.add(best_matches(conn, index, &some.expression, &scope, limit)?);
             }
+            words = some.missing;
         }
     }
     if !found.is_full() && !short.is_empty() {
@@ -253,7 +264,7 @@ fn best_matches(
 }
 
 /// Ids with their BM25 score. Smaller is better. The weights belong to the
-/// subject, the sender, the recipients and the text.
+/// subject, the sender, the recipients and the text. Files count like the text.
 fn top_scored(
     conn: &Connection,
     index: Index,
@@ -508,6 +519,55 @@ mod tests {
         let account = seed_account(&db.conn, "a").map_err(unavailable)?;
         let folder = seed_folder(&db.conn, account, "INBOX").map_err(unavailable)?;
         Ok((db, account, folder))
+    }
+
+    /// Stores the text of a file as if it came with the mail.
+    fn attach(db: &TestDb, message: MessageId, text: &str) -> Result<(), AppError> {
+        db.conn
+            .execute(
+                "INSERT INTO attachment_words(rowid, subject, sender, recipients, body, files)
+                 SELECT id, subject, coalesce(from_addr, ''), '', '', ?2
+                 FROM messages WHERE id = ?1",
+                params![message.0.get(), text],
+            )
+            .map(|_| ())
+            .map_err(unavailable)
+    }
+
+    #[test]
+    fn mail_is_found_by_the_words_in_its_files() -> Result<(), AppError> {
+        let (db, _account, folder) = fixture()?;
+        let add = |uid, subject, sender, body| {
+            let thread = format!("t-{uid}");
+            let sender = Some(sender);
+            seed_message(
+                &db.conn, folder, uid, &thread, subject, sender, None, 0, body,
+            )
+            .map_err(unavailable)
+        };
+        let invoice = add(1, "Your order", "shop@example.invalid", "See the file")?;
+        attach(&db, invoice, "Rechnung 2026-00417 Wintergarten")?;
+        let mail = add(2, "Wintergarten", "mia@example.invalid", "")?;
+        let other = add(3, "Notes", "mia@example.invalid", "")?;
+        attach(&db, other, "Protokoll")?;
+        let ids = |text| -> Result<Vec<_>, AppError> {
+            let hits = fts_candidates(&db.conn, text, None, 10)?;
+            Ok(hits.into_iter().map(|(id, _)| id).collect())
+        };
+        assert_eq!(ids("2026-00417")?, [invoice]);
+        assert_eq!(
+            ids("wintergarten")?,
+            [mail, invoice],
+            "the mail itself first"
+        );
+        // The sender stands in the mail and the word in the file.
+        assert_eq!(ids("shop wintergarten")?[0], invoice);
+        assert_eq!(ids("from:shop \"rechnung 2026\"")?, [invoice]);
+        assert_eq!(ids("from:mia rechnung")?, []);
+        assert_eq!(ids("wintergarten -rechnung")?, [mail]);
+        // Not all words fit, and this one is only in a file.
+        assert_eq!(ids("protokoll xylophonquark")?, [other]);
+        Ok(())
     }
 
     #[test]

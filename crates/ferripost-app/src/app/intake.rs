@@ -146,6 +146,21 @@ pub(crate) async fn fetch_raw_mail(
     Ok(raw)
 }
 
+/// Fetches a whole message on a connection of the caller.
+pub(crate) async fn fetch_raw_mail_on(
+    services: &LiveAppServices,
+    session: &dyn ImapSession,
+    message_id: i64,
+    cancel: &CancellationToken,
+) -> Result<Vec<u8>, AppError> {
+    fetch_from(session, &locate(services, message_id)?, cancel).await
+}
+
+/// The mail behind its encryption, or the mail itself.
+pub(crate) fn decrypted(services: &LiveAppServices, raw: &[u8]) -> Vec<u8> {
+    open_secure(services, raw, false).source
+}
+
 async fn fetch_from(
     session: &dyn ImapSession,
     mail: &MailLocation,
@@ -275,6 +290,11 @@ pub(crate) fn store_raw_mail(
         })?;
     RulesEngine::new(Arc::clone(services.db()))
         .apply_ingest_with_actions(MessageId::try_from(message_id)?)?;
+    if !parsed.attachments.is_empty() {
+        services
+            .attachment_texts
+            .offer(services, message_id, secure.source);
+    }
     Ok(())
 }
 
@@ -418,7 +438,7 @@ pub(crate) async fn load_attachment(
     }
     let raw = fetch_raw_mail(services, message_id).await?;
     // Attachments of an encrypted mail lie inside the ciphertext.
-    let source = open_secure(services, &raw, false).source;
+    let source = decrypted(services, &raw);
     let content = RichMimeParser::new()
         .extract_attachment(&source, &part_id, filename.as_deref())
         .ok_or(AppError::Unavailable)?;
@@ -443,7 +463,7 @@ pub(crate) async fn load_inline_images(
     message_id: i64,
 ) -> Result<HashMap<String, InlineImage>, AppError> {
     let raw = fetch_raw_mail(services, message_id).await?;
-    let source = open_secure(services, &raw, false).source;
+    let source = decrypted(services, &raw);
     let parser = RichMimeParser::new();
     let mut images = HashMap::new();
     for part in parser.parse_rich(&source).attachments {

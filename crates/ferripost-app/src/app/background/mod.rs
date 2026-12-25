@@ -2,7 +2,8 @@
 //! behind the four canonical [`BackgroundStageId`]s — `Network` (IMAP sync +
 //! folder discovery + op-queue drain + body backfill + event-driven outbox
 //! over the wire clients), `Ai` (the sorting queue, the search for mail
-//! without an answer and the index for the search by meaning),
+//! without an answer, the index for the search by meaning and the text of
+//! attached files),
 //! `Calendar` (reminder ticks + CalDAV sync through the lock-gated
 //! notification sink) and `Updates` (bounded, policy-gated release check
 //! surfacing `AppEvent::UpdateAvailable`).
@@ -27,6 +28,7 @@
 //! or `auto_update` is off.
 
 mod ai;
+pub(crate) mod attachment_texts;
 mod calendar;
 mod model_download;
 pub(crate) mod network;
@@ -234,6 +236,17 @@ pub fn live_stages(
                         });
                     }
                     BackgroundStageId::Ai => {
+                        let file_services = Arc::clone(&services);
+                        let file_cancel = cancel.clone();
+                        handle.spawn(async move {
+                            supervise_stage(
+                                "attachment texts",
+                                file_services,
+                                file_cancel,
+                                attachment_texts::run_attachment_loop,
+                            )
+                            .await;
+                        });
                         let index_services = Arc::clone(&services);
                         let index_cancel = cancel.clone();
                         handle.spawn(async move {

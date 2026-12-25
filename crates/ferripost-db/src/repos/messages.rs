@@ -10,6 +10,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::attachment_texts::{queue_files, refresh_attachment_words};
 use crate::Result;
 
 /// One recipient as stored in the `to_json` / `cc_json` columns.
@@ -90,7 +91,7 @@ pub fn recipients_json(list: &[Recipient]) -> String {
 }
 
 /// Fold `ß` to `ss` for the trigram FTS index (migration 021).
-fn fold_sharp_s(value: &str) -> String {
+pub(super) fn fold_sharp_s(value: &str) -> String {
     value.replace('ß', "ss")
 }
 
@@ -126,13 +127,21 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// Everything the search looks through: whole words, and parts of words.
-pub(crate) const FULL_TEXT_TABLES: [&str; 2] = ["message_words", "messages_fts"];
+/// Everything the search looks through: whole words, parts of words, and the
+/// words of mails together with those of their files.
+pub(crate) const FULL_TEXT_TABLES: [&str; 3] = [MAIL_TABLES[0], MAIL_TABLES[1], "attachment_words"];
+/// The tables that hold every mail.
+const MAIL_TABLES: [&str; 2] = ["message_words", "messages_fts"];
 
-/// Rebuild the full-text rows and the `message_embedding_state` content hash from
-/// the current local snapshot. When the hash is unchanged the existing FTS
-/// row and vector are kept; otherwise the vector is invalidated.
-pub fn refresh_message_search_index(db: &Connection, message_id: i64) -> Result<()> {
+/// A mail the way the search looks at it.
+pub(super) struct SearchableMail {
+    /// Subject, sender, recipients and text, folded for the index.
+    pub columns: [String; 4],
+    content_hash: String,
+}
+
+/// `None` when there is no such mail.
+pub(super) fn searchable_mail(db: &Connection, message_id: i64) -> Result<Option<SearchableMail>> {
     let row = db
         .query_row(
             "SELECT m.subject, m.from_addr, m.from_name, m.to_json, m.cc_json,
@@ -168,7 +177,7 @@ pub fn refresh_message_search_index(db: &Connection, message_id: i64) -> Result<
         html_raw,
     )) = row
     else {
-        return Ok(());
+        return Ok(None);
     };
 
     let attachments: Vec<String> = {
@@ -206,7 +215,7 @@ pub fn refresh_message_search_index(db: &Connection, message_id: i64) -> Result<
     .trim()
     .to_string();
 
-    let hash = content_hash(
+    let content_hash = content_hash(
         subject.as_deref().unwrap_or(""),
         &sender,
         &recipients,
@@ -214,6 +223,28 @@ pub fn refresh_message_search_index(db: &Connection, message_id: i64) -> Result<
         &body_text,
         &attachments,
     );
+
+    let columns = [
+        subject.as_deref().unwrap_or(""),
+        &sender,
+        &recipients,
+        &searchable_body,
+    ]
+    .map(fold_sharp_s);
+    Ok(Some(SearchableMail {
+        columns,
+        content_hash,
+    }))
+}
+
+/// Rebuild the full-text rows and the `message_embedding_state` content hash from
+/// the current local snapshot. When the hash is unchanged the existing FTS
+/// row and vector are kept; otherwise the vector is invalidated.
+pub fn refresh_message_search_index(db: &Connection, message_id: i64) -> Result<()> {
+    let Some(mail) = searchable_mail(db, message_id)? else {
+        return Ok(());
+    };
+    let hash = mail.content_hash;
 
     let previous: Option<String> = db
         .query_row(
@@ -234,15 +265,8 @@ pub fn refresh_message_search_index(db: &Connection, message_id: i64) -> Result<
 
     let unchanged = previous.as_deref() == Some(hash.as_str()) && fts_exists;
     if !unchanged {
-        let columns = [
-            subject.as_deref().unwrap_or(""),
-            &sender,
-            &recipients,
-            &searchable_body,
-        ]
-        .map(fold_sharp_s);
-        let [subject, sender, recipients, body] = &columns;
-        for table in FULL_TEXT_TABLES {
+        let [subject, sender, recipients, body] = &mail.columns;
+        for table in MAIL_TABLES {
             db.prepare_cached(&format!("DELETE FROM {table} WHERE rowid = ?1"))?
                 .execute([message_id])?;
             db.prepare_cached(&format!(
@@ -251,6 +275,7 @@ pub fn refresh_message_search_index(db: &Connection, message_id: i64) -> Result<
             ))?
             .execute(params![message_id, subject, sender, recipients, body])?;
         }
+        refresh_attachment_words(db, message_id)?;
     }
 
     if previous.as_deref() != Some(hash.as_str()) {
@@ -598,6 +623,9 @@ pub fn store_body_in_tx(tx: &Transaction<'_>, message_id: i64, body: &BodyInput)
         ],
     )?;
 
+    // The rows of the files are new, so their old texts are gone.
+    refresh_attachment_words(tx, message_id)?;
+    queue_files(tx, message_id)?;
     refresh_message_search_index(tx, message_id)?;
     Ok(())
 }

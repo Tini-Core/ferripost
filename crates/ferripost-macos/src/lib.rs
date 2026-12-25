@@ -13,6 +13,7 @@
 //! - [`file_picker`]: bounded attachment picker (`NSOpenPanel`).
 //! - [`power`]: battery, heat and the time since the last input.
 //! - [`process`]: processor time and memory of the app.
+//! - [`sandbox`]: shuts a process off before it opens untrusted files.
 //! - [`webview`]: native `WKWebView` + `WKContentRuleListStore` bridge.
 //!
 //! All bindings fail closed: when the OS facility is unavailable (wrong
@@ -29,4 +30,5 @@ pub mod lock_monitor;
 pub mod notifications;
 pub mod power;
 pub mod process;
+pub mod sandbox;
 pub mod webview;

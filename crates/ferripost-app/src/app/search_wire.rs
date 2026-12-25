@@ -147,6 +147,7 @@ impl Shell {
                 mailbox: mailbox_of(hit.special_use.as_deref()),
                 date_ms: hit.date_ms,
                 excerpt: hit.excerpt.clone(),
+                file: hit.file.clone(),
                 confidence_clear: hit.clear,
             })
             .collect();
@@ -168,6 +169,7 @@ impl Shell {
                     Mailbox::Other => MailboxKind::Other,
                 },
                 date_ms: Some(hit.date_ms),
+                file: hit.file.clone(),
             })
             .collect();
         self.palette.update(cx, |palette, cx| {
@@ -191,6 +193,7 @@ mod tests {
             special_use: None,
             date_ms: 0,
             excerpt: String::new(),
+            file: None,
             clear,
         }
     }

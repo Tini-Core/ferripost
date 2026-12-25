@@ -23,6 +23,8 @@ pub struct FoundMail {
     pub date_ms: i64,
     /// The part of the text where the question was found.
     pub excerpt: String,
+    /// The attached file that the excerpt comes from. `None` for the mail.
+    pub file: Option<String>,
     /// More than one sign speaks for this mail.
     pub clear: bool,
 }
@@ -49,13 +51,17 @@ pub fn describe_hits(
          LEFT JOIN message_bodies b ON b.message_id = m.id
          WHERE m.id = ?1",
     )?;
+    let mut files = conn.prepare(
+        "SELECT coalesce(a.filename, ''), t.text
+         FROM attachments a JOIN attachment_texts t ON t.attachment_id = a.id
+         WHERE a.message_id = ?1 ORDER BY a.id",
+    )?;
     let mut found = Vec::with_capacity(hits.len());
     for hit in hits {
+        let id = hit.message.0.get();
         let mail = statement
-            .query_row([hit.message.0.get()], |row| {
+            .query_row([id], |row| {
                 let subject: Option<String> = row.get(1)?;
-                let from_name: Option<String> = row.get(2)?;
-                let from_addr: Option<String> = row.get(3)?;
                 let snippet: Option<String> = row.get(7)?;
                 let plain: Option<String> = row.get(8)?;
                 let html: Option<String> = row.get(9)?;
@@ -67,43 +73,66 @@ pub fn describe_hits(
                     .or(snippet)
                     .or_else(|| subject.clone())
                     .unwrap_or_default();
-                let text = format!("{text} {attachments}");
-                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                let sender = format!(
-                    "{} {}",
-                    from_name.as_deref().unwrap_or_default(),
-                    from_addr.as_deref().unwrap_or_default()
-                );
-                let heading = subject.as_deref().unwrap_or_default();
-                let clear = (hit.by_words && hit.by_meaning)
-                    || count_terms(heading, &terms) > 0
-                    || count_terms(&sender, &terms) > 0
-                    || (hit.by_words && count_terms(&text, &terms) >= 2);
-                Ok(FoundMail {
-                    message_id: hit.message.0.get(),
+                let mail = FoundMail {
+                    message_id: id,
                     thread_key: row.get(0)?,
                     account_name: row.get(4)?,
                     special_use: row.get(5)?,
                     date_ms: row.get(6)?,
-                    excerpt: excerpt(&text, &terms),
-                    clear,
+                    excerpt: String::new(),
+                    file: None,
+                    clear: false,
                     subject,
-                    from_name,
-                    from_addr,
-                })
+                    from_name: row.get(2)?,
+                    from_addr: row.get(3)?,
+                };
+                Ok((mail, format!("{text} {attachments}")))
             })
             .optional()?;
-        found.extend(mail);
+        let Some((mut mail, text)) = mail else {
+            continue;
+        };
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let heading = [&mail.subject, &mail.from_name, &mail.from_addr]
+            .map(|part| part.as_deref().unwrap_or_default())
+            .join(" ");
+        let in_heading = found_terms(&heading, &terms);
+        let mut in_text = found_terms(&text, &terms);
+        let missing: Vec<String> = terms
+            .iter()
+            .filter(|term| !in_heading.contains(term) && !in_text.contains(term))
+            .cloned()
+            .collect();
+        mail.excerpt = excerpt(&text, &terms);
+        if hit.by_words && !missing.is_empty() {
+            // What the mail lacks stands in one of its files.
+            let mut rows = files.query([id])?;
+            while let Some(row) = rows.next()? {
+                let text: String = row.get(1)?;
+                let in_file = found_terms(&text, &missing);
+                if !in_file.is_empty() {
+                    mail.excerpt = excerpt(&text.replace('\n', " "), &missing);
+                    mail.file = Some(row.get(0)?);
+                    in_text.extend(terms.iter().filter(|term| in_file.contains(term)));
+                    break;
+                }
+            }
+        }
+        mail.clear = (hit.by_words && hit.by_meaning)
+            || !in_heading.is_empty()
+            || (hit.by_words && in_text.len() >= 2);
+        found.push(mail);
     }
     Ok(found)
 }
 
-fn count_terms(text: &str, terms: &[String]) -> usize {
+/// The terms that stand in the text.
+fn found_terms<'a>(text: &str, terms: &'a [String]) -> Vec<&'a String> {
     let text = fold_for_search(text);
     terms
         .iter()
         .filter(|term| text.contains(term.as_str()))
-        .count()
+        .collect()
 }
 
 /// The text around the first found word.
@@ -190,5 +219,21 @@ mod tests {
         assert!(describe("mia", hit(message, false, false)).clear);
         assert!(!describe("bill", hit(message, false, true)).clear);
         assert_eq!(one_word.account_name, "Private");
+        assert_eq!(one_word.file, None);
+
+        conn.execute_batch(
+            "INSERT INTO attachments(id, message_id, part_id, filename)
+               SELECT 1, id, '0.1', 'terms.pdf' FROM messages;
+             INSERT INTO attachments(id, message_id, part_id, filename)
+               SELECT 2, id, '0.2', 'bill.pdf' FROM messages;
+             INSERT INTO attachment_texts VALUES
+               (1, 'General terms'), (2, 'Bill for Mia' || char(10) || 'Number 00417');",
+        )
+        .expect("files");
+        let in_file = describe("garden 00417", hit(message, true, false));
+        assert_eq!(in_file.file.as_deref(), Some("bill.pdf"));
+        assert_eq!(in_file.excerpt, "Bill for Mia Number 00417");
+        assert!(in_file.clear, "one word in the mail and one in its file");
+        assert_eq!(describe("invoice", hit(message, true, false)).file, None);
     }
 }

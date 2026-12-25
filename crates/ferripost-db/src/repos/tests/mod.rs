@@ -5,6 +5,7 @@ use crate::repos::*;
 
 mod accounts_folders;
 mod ai_state;
+mod attachment_texts;
 mod contacts_rules_tasks;
 mod drafts_outbox;
 mod headers_security;
