@@ -1,0 +1,23 @@
+name: Probe
+on:
+  push:
+    branches: [claude/project-thread-iujwm6]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - working-directory: probe
+        run: |
+          cargo build --release --target-dir /tmp/t; P=/tmp/t/release/probe
+          echo "first ever"; $P early
+          for w in never late early never late early; do $P $w; done
+          echo "disk cache emptied before each"
+          for w in never late early never late early; do sudo purge; $P $w; done
+          echo "while all cores are busy"
+          for i in 1 2 3 4; do yes > /dev/null & done
+          for w in never late early never late early; do $P $w; done
+          kill $(jobs -p)
