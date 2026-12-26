@@ -17,7 +17,7 @@ use ferripost_mail::imap::{
 };
 use ferripost_mail::loopback_tls::{PinStore, PinningLoopbackVerifier};
 use ferripost_mail::smtp::SmtpConfig;
-use futures_util::{StreamExt, stream::FuturesUnordered};
+use futures_util::{FutureExt as _, StreamExt, stream::FuturesUnordered};
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
@@ -259,7 +259,7 @@ async fn sync_account(
             }
             Err(AppError::Cancelled) => return Err(AppError::Cancelled),
             // One failing folder does not hold up the others.
-            Err(error) => eprintln!("ferripost sync failed for folder {}: {error:?}", folder.id),
+            Err(error) => services.report("folder sync", &error),
         }
     }
     result
@@ -345,6 +345,10 @@ async fn load_bodies(
                 .map(|(_, source)| source);
             let stored =
                 source.is_some_and(|source| store_raw_mail(services, mail.id, source).is_ok());
+            if !stored && services.db().disk_full() {
+                // Not the fault of the mail, so it keeps its attempts.
+                return Err(AppError::Unavailable);
+            }
             if !stored {
                 services.db().write_err::<_, ferripost_db::DbError>(|tx| {
                     repos::record_body_attempt(tx, mail.id)
@@ -444,26 +448,40 @@ async fn sync_everything(
             }
             async move {
                 if services.mail_sync.sign_in_needed(account.id) {
-                    return (own, Err(ferripost_mail::imap::sign_in_rejected()));
+                    let rejected = Err(ferripost_mail::imap::sign_in_rejected());
+                    return (account.id, own, rejected);
                 }
                 services.mail_sync.started(account.id, services.events());
-                let result =
-                    sync_with_retry(services, account, &mut own, Scope::Everything, cancel).await;
+                // A crash over one account leaves the others in sync.
+                let pass = sync_with_retry(services, account, &mut own, Scope::Everything, cancel);
+                let pass = std::panic::AssertUnwindSafe(pass).catch_unwind().await;
+                let result = pass.unwrap_or(Err(AppError::Unavailable));
                 services
                     .mail_sync
                     .ended(account.id, &result, services.events());
-                (own, result)
+                (account.id, own, result)
             }
         })
         .collect();
     let mut any_synced = accounts.is_empty();
-    while let Some((own, result)) = passes.next().await {
+    let mut failed = Vec::new();
+    while let Some((id, own, result)) = passes.next().await {
         connections.0.extend(own.0);
         match result {
             Ok(()) => any_synced = true,
             Err(AppError::Cancelled) => return Err(AppError::Cancelled),
-            Err(error) => eprintln!("ferripost account sync error: {error:?}"),
+            Err(error) => {
+                services.report("mail sync", &error);
+                // A rejected sign-in has a notice of its own.
+                if !services.mail_sync.sign_in_needed(id) {
+                    failed.push(id);
+                }
+            }
         }
+    }
+    if services.mail_sync.take_asked() && !failed.is_empty() {
+        let events = services.events();
+        events.publish(AppEvent::SyncRequestFailed(failed));
     }
     if any_synced {
         Ok(())
@@ -521,7 +539,15 @@ pub(crate) async fn run_network_loop(services: Arc<LiveAppServices>, cancel: Can
         services.mail_sessions().reset();
         let mut connections = Connections::default();
         let Ok(accounts) = services.account_records() else {
-            if !supervise(&cancel, &mut backoff, "network", Err(AppError::Unavailable)).await {
+            if !supervise(
+                &services,
+                &cancel,
+                &mut backoff,
+                "network",
+                Err(AppError::Unavailable),
+            )
+            .await
+            {
                 return;
             }
             continue;
@@ -606,7 +632,8 @@ async fn serve(
                     Ok(false) => {}
                     Err(AppError::Cancelled) => return Wake::Stop,
                     // The next pass tries again on a new connection.
-                    Err(_) => {
+                    Err(error) => {
+                        services.report("mail texts", &error);
                         connections.0.remove(&account.id);
                     }
                 }
@@ -623,7 +650,7 @@ async fn serve(
                 if let Err(error) =
                     sync_with_retry(services, account, connections, scope, cancel).await
                 {
-                    eprintln!("ferripost inbox sync error: {error:?}");
+                    services.report("inbox sync", &error);
                 }
                 if !missing.iter().any(|known| known.id == id) {
                     missing.push(account);

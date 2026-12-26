@@ -77,6 +77,8 @@ pub struct EmailSheet {
     reply_card: Option<Entity<ReplyComposerCard>>,
     /// The mailbox the thread lives in (drives the context banner).
     mbox: MailboxKind,
+    /// Why the sheet is empty, if not because the mailbox is.
+    empty_note: Option<StringKey>,
     /// Ferris's task suggestion for this thread, when present.
     suggested_task: Option<SuggestedTask>,
     /// Subscription handles keeping the MessageBox → EmailSheet event
@@ -105,6 +107,7 @@ impl EmailSheet {
             messages,
             reply_card: None,
             mbox: MailboxKind::Inbox,
+            empty_note: None,
             suggested_task: None,
             _subscriptions: Vec::new(),
         };
@@ -232,6 +235,10 @@ impl EmailSheet {
         cx.notify();
     }
 
+    pub fn set_empty_note(&mut self, note: Option<StringKey>) {
+        self.empty_note = note;
+    }
+
     pub fn mailbox(&self) -> MailboxKind {
         self.mbox
     }
@@ -286,17 +293,18 @@ impl Render for EmailSheet {
                                 .gap_1()
                                 .py_10()
                                 .child(
-                                    div()
-                                        .fs_lg()
-                                        .text_color(rgb(p.text2))
-                                        .child(env.t(StringKey::InboxZero)),
+                                    div().fs_lg().text_color(rgb(p.text2)).child(
+                                        env.t(self.empty_note.unwrap_or(StringKey::InboxZero)),
+                                    ),
                                 )
-                                .child(
-                                    div()
-                                        .fs_md()
-                                        .text_color(rgb(p.text3))
-                                        .child(env.t(StringKey::InboxZeroSub)),
-                                ),
+                                .when(self.empty_note.is_none(), |el| {
+                                    el.child(
+                                        div()
+                                            .fs_md()
+                                            .text_color(rgb(p.text3))
+                                            .child(env.t(StringKey::InboxZeroSub)),
+                                    )
+                                }),
                         )
                     })
                     .when(!empty, |el| {

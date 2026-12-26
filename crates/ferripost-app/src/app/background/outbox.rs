@@ -306,10 +306,10 @@ pub(crate) async fn run_outbox_loop(services: Arc<LiveAppServices>, cancel: Canc
             result = worker.run(services.db().clone(), courier) => result,
         };
         let mapped = result.map_err(|error| {
-            eprintln!("outbox worker stopped: {error}");
+            services.report("outbox worker", &error);
             AppError::Unavailable
         });
-        if !supervise(&cancel, &mut backoff, "outbox", mapped).await {
+        if !supervise(&services, &cancel, &mut backoff, "outbox", mapped).await {
             return;
         }
     }

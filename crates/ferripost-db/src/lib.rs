@@ -1,7 +1,11 @@
 #![deny(unsafe_code)]
-// The only native operations are SQLite extension registration and SQLCipher keying.
+// The only native operations are SQLite extension registration, SQLCipher
+// keying and reading SQLite's last error.
 #[allow(unsafe_code)]
 mod cipher;
+#[allow(unsafe_code)]
+mod failure;
+pub use failure::Failure;
 mod migrate;
 pub use migrate::LATEST_VERSION;
 pub mod repos;
@@ -165,6 +169,7 @@ fn free_reader<'a>(
 /// [`Self::write_with`].
 pub struct DbHandle {
     pool: DbPool,
+    failures: failure::Failures,
 }
 
 impl DbHandle {
@@ -211,6 +216,7 @@ impl DbHandle {
                 path: path.to_path_buf(),
                 key: Zeroizing::new(*key),
             },
+            failures: Default::default(),
         })
     }
 
@@ -219,6 +225,7 @@ impl DbHandle {
     pub fn open_in_memory() -> Result<Self> {
         Ok(Self {
             pool: DbPool::InMemory(Mutex::new(open_in_memory()?)),
+            failures: Default::default(),
         })
     }
 
@@ -227,6 +234,7 @@ impl DbHandle {
     pub fn from_connection(conn: Connection) -> Self {
         Self {
             pool: DbPool::InMemory(Mutex::new(conn)),
+            failures: Default::default(),
         }
     }
 
@@ -269,7 +277,18 @@ impl DbHandle {
     where
         E: From<DbError>,
     {
-        transact(&mut Relaxed::new(self.writer())?.0, f)
+        transact(&mut Relaxed::new(self.writer())?.0, &self.failures, f)
+    }
+
+    /// What SQLite said about the last operation that failed here. `None` when
+    /// the operation failed for another reason. Holds no stored content.
+    pub fn last_failure(&self) -> Option<Failure> {
+        self.failures.last()
+    }
+
+    /// Whether storing failed for lack of space and nothing was stored since.
+    pub fn disk_full(&self) -> bool {
+        self.failures.disk_full()
     }
 
     fn writer(&self) -> MutexGuard<'_, Connection> {
@@ -288,20 +307,19 @@ impl DbHandle {
     where
         E: From<DbError>,
     {
-        match &self.pool {
+        let db = match &self.pool {
             DbPool::Wal {
                 readers,
                 next_reader,
                 ..
-            } => {
-                let db = free_reader(readers, next_reader);
-                f(&db)
-            }
-            DbPool::InMemory(conn) => {
-                let db = lock(conn);
-                f(&db)
-            }
+            } => free_reader(readers, next_reader),
+            DbPool::InMemory(conn) => lock(conn),
+        };
+        let result = f(&db);
+        if result.is_err() {
+            self.failures.note(&db);
         }
+        result
     }
 
     /// Synchronous transactional write closure returning a custom domain error
@@ -313,7 +331,7 @@ impl DbHandle {
     where
         E: From<DbError>,
     {
-        transact(&mut self.writer(), f)
+        transact(&mut self.writer(), &self.failures, f)
     }
 
     /// Async read bridge preserving a domain error type `E`.
@@ -345,12 +363,21 @@ impl DbHandle {
 
 fn transact<T, E: From<DbError>>(
     db: &mut Connection,
+    failures: &failure::Failures,
     f: impl FnOnce(&Transaction<'_>) -> std::result::Result<T, E>,
 ) -> std::result::Result<T, E> {
     let tx = db.transaction().map_err(DbError::from)?;
-    let result = f(&tx)?;
-    tx.commit().map_err(DbError::from)?;
-    Ok(result)
+    let result = f(&tx).and_then(|result| {
+        // `tx.commit` would roll back before SQLite could be asked for the
+        // reason. Dropping `tx` still undoes what was not committed.
+        tx.execute_batch("COMMIT").map_err(DbError::from)?;
+        Ok(result)
+    });
+    match &result {
+        Ok(_) => failures.stored(),
+        Err(_) => failures.note(&tx),
+    }
+    result
 }
 
 #[cfg(test)]

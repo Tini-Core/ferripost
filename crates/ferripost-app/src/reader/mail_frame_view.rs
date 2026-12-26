@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use ferripost_core::contained;
 use ferripost_core::i18n::StringKey;
 use ferripost_security::InlineImage;
 use gpui::prelude::*;
@@ -294,7 +295,9 @@ impl MailFrameView {
                 );
             }
         }
-        surface.child(ferripost_mail::mime::html_to_text(html))
+        // Without its look a mail is still worth reading.
+        let text = contained(|| ferripost_mail::mime::html_to_text(html));
+        surface.child(text.unwrap_or_else(|| self.env.t(StringKey::MailNotShown).to_owned()))
     }
 }
 

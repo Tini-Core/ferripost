@@ -105,9 +105,11 @@ pub(crate) fn remind(services: &LiveAppServices, now: i64) -> Result<(), AppErro
         .db()
         .write(|tx| Ok(ferripost_dav::calendar::take_due_reminders(tx, now, lang)?))
         .map_err(|_| AppError::Unavailable)?;
+    // They are marked as shown, so one that fails must not take the rest along.
+    let mut result = Ok(());
     for notice in due {
         let part = notice.recurrence_id.unwrap_or_default();
-        services.deliver_notification(
+        let shown = services.deliver_notification(
             NotificationKind::Calendar,
             hides_content(services),
             NativeNotification {
@@ -120,9 +122,10 @@ pub(crate) fn remind(services: &LiveAppServices, now: i64) -> Result<(), AppErro
                     .can_join
                     .then(|| t(lang, StringKey::RailAgendaJoin).to_owned()),
             },
-        )?;
+        );
+        result = result.and(shown.map(|_| ()));
     }
-    Ok(())
+    result
 }
 
 /// Announces a freshly sorted mail when it is important enough.
@@ -142,7 +145,7 @@ pub(crate) fn announce_mail(services: &LiveAppServices, message_id: i64, now: i6
             Ok(())
         });
     if let Err(error) = result {
-        eprintln!("ferripost: mail notification failed: {error}");
+        services.report("mail notification", &error);
     }
 }
 
@@ -200,10 +203,12 @@ pub(crate) fn return_snoozed(services: &LiveAppServices, now: i64) -> Result<(),
         return Ok(());
     }
     let hidden = hides_content(services);
+    let mut result = Ok(());
     for notice in returned_notifications(threads, language(services)?) {
-        services.deliver_notification(NotificationKind::Mail, hidden, notice)?;
+        let shown = services.deliver_notification(NotificationKind::Mail, hidden, notice);
+        result = result.and(shown.map(|_| ()));
     }
-    Ok(())
+    result
 }
 
 /// Important unread threads in the inbox, not every unread mail.

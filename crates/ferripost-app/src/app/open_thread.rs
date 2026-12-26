@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ferripost_core::i18n::{StringKey, fmt};
-use ferripost_core::{AppError, AppEvent, span};
+use ferripost_core::{AppError, AppEvent, contained, span};
 use ferripost_db::repos::{self, MailAction};
 use ferripost_mail::mime::is_visible_attachment;
 use ferripost_security::{InlineImage, ThreatLevel};
@@ -114,6 +114,8 @@ pub(crate) struct Reading {
     inline_images: Arc<InlineImageCache>,
     /// Messages the decision model was already asked about.
     threat_checks: HashSet<i64>,
+    /// The app crashed last time, so no mail opens until the user picks one.
+    pub(super) after_crash: bool,
     /// The link that waits for "Open anyway".
     pub(super) suspicious_link: Option<String>,
 }
@@ -135,12 +137,18 @@ impl Shell {
         let key_for_read = key.clone();
         let read = cx.background_executor().spawn(async move {
             let _span = span("thread.load");
-            db.read_err::<_, ferripost_db::DbError>(|conn| load_thread(conn, &key_for_read, policy))
+            // The mail on top opens by itself. If it crashed the app, no start
+            // would work any more.
+            contained(|| {
+                db.read_err::<_, ferripost_db::DbError>(|conn| {
+                    load_thread(conn, &key_for_read, policy)
+                })
+            })
         });
         self.reading.load = Some(cx.spawn(async move |shell, cx| {
             let result = read.await;
             let _ = shell.update(cx, |shell, cx| {
-                let Ok(thread) = result else {
+                let Some(Ok(thread)) = result else {
                     shell.paint_watch.failed();
                     shell.display_thread(String::new(), Vec::new(), cx);
                     shell.read_failed(cx);
@@ -424,9 +432,17 @@ impl Shell {
             Mbox::Spam => MailboxKind::Spam,
             Mbox::Snoozed => MailboxKind::Snoozed,
         };
+        let list = self.inbox_list.read(cx);
+        let empty_note = if self.reading.after_crash && !list.rows.is_empty() {
+            Some(StringKey::ChooseMail)
+        } else {
+            // A chosen mail without content is one that could not be shown.
+            list.selected_key.as_ref().map(|_| StringKey::MailNotShown)
+        };
         let sheet = cx.new(|cx| {
             let mut s = EmailSheet::new(env, subject, messages, cx);
             s.set_mailbox(mbox, cx);
+            s.set_empty_note(empty_note);
             s
         });
         self.reading._events = Some(cx.subscribe(

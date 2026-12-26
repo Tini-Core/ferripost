@@ -44,6 +44,7 @@ impl Shell {
                             shell.check_outgoing(cx);
                             shell.resume_overdue_mails(cx);
                             shell.show_storage_notice(cx);
+                            shell.report_rejected_sign_ins(cx);
                         });
                         continue;
                     }
@@ -88,6 +89,7 @@ impl Shell {
                     }
                     AppEvent::SyncStateChanged(_) => {
                         shell.show_sync_states(cx);
+                        shell.report_rejected_sign_ins(cx);
                         shell.report_dropped_changes(cx);
                     }
                     AppEvent::AnnotationsChanged => {
@@ -107,6 +109,10 @@ impl Shell {
                         shell.report_refused(&refused, cx);
                     }
                     AppEvent::MailOverdue => shell.resume_overdue_mails(cx),
+                    AppEvent::SyncRequestFailed(accounts) => {
+                        shell.report_failed_sync(&accounts, cx);
+                    }
+                    AppEvent::DiskFull => shell.show_disk_full(cx),
                     AppEvent::StorageDamaged => shell.show_storage_notice(cx),
                     AppEvent::OpenEvent {
                         object_id,

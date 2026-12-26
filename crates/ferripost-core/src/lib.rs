@@ -56,6 +56,8 @@ pub enum AppEvent {
     SyncStateChanged(AccountId),
     /// The user asked to look for new mail now.
     SyncRequested,
+    /// The user asked for new mail, but these accounts did not get any.
+    SyncRequestFailed(Vec<i64>),
     /// The user clicked the notification of this thread.
     OpenThread(String),
     /// The user clicked a calendar reminder.
@@ -92,6 +94,8 @@ pub enum AppEvent {
     MailOverdue,
     /// The database is damaged. The next start repairs it.
     StorageDamaged,
+    /// Nothing more can be stored until the user makes room on the disk.
+    DiskFull,
     /// The search model was fetched or failed, or the index has grown.
     SearchIndexChanged,
     /// A newer release is available; carries the latest version string.

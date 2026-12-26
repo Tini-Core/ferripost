@@ -103,6 +103,10 @@ pub struct LiveAppServices {
     /// headless/test boots; set via [`Self::set_tokio`] after construction.
     tokio: Mutex<Option<tokio::runtime::Handle>>,
     storage_notice: Mutex<Option<StorageNotice>>,
+    /// The window knows that the disk is full.
+    pub(super) disk_full_told: AtomicBool,
+    /// The app crashed the last time, and the window has not said so yet.
+    pub(crate) crashed: AtomicBool,
 }
 
 impl LiveAppServices {
@@ -193,6 +197,8 @@ impl LiveAppServices {
             key_discovery: super::encryption::KeyDiscovery::default(),
             tokio: Mutex::new(None),
             storage_notice: Mutex::new(None),
+            disk_full_told: AtomicBool::new(false),
+            crashed: AtomicBool::new(false),
         })
     }
 

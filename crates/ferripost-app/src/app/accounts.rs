@@ -75,7 +75,11 @@ pub(crate) fn create_imap_account(
 /// Reloads the shell's account list from the DB and pushes it into the
 /// onboarding wizard, compose picker and settings accounts page.
 pub(crate) fn reload_accounts(shell: &mut Shell, cx: &mut Context<Shell>) {
-    let accounts = shell.services.account_records().unwrap_or_default();
+    // Unknown is not the same as none: the accounts on screen stay.
+    let Ok(accounts) = shell.services.account_records() else {
+        shell.read_failed(cx);
+        return;
+    };
     let language = shell.state.read(cx).language;
     let entries = account_entries(&shell.services, &accounts, language);
     let onboarding: Vec<OnboardingAccount> = accounts
@@ -260,12 +264,11 @@ impl Shell {
         form.password = without_spaces(&form.password);
         let checked = runtime.spawn(async move { (check_login(&form).await, form) });
         cx.spawn(async move |shell, cx| {
-            let Ok((result, form)) = checked.await else {
-                return;
-            };
-            let _ = shell.update(cx, |shell, cx| match result {
-                Ok(()) => shell.save_imap_account(&form, from, cx),
-                Err(error) => shell.account_failed(from, &error, cx),
+            let checked = checked.await;
+            let _ = shell.update(cx, |shell, cx| match checked {
+                Ok((Ok(()), form)) => shell.save_imap_account(&form, from, cx),
+                Ok((Err(error), _)) => shell.account_failed(from, &error, cx),
+                Err(_) => shell.account_failed(from, &both(StringKey::AccountServerFailed), cx),
             });
         })
         .detach();
@@ -577,12 +580,15 @@ impl Shell {
                 // The wizard is done (Finish or Skip): persist
                 // `ferripost.onboarded` so the next boot skips onboarding.
                 let db = shell.services.db();
-                let _ = db.write(|tx| {
+                let stored = db.write(|tx| {
                     repos::set_setting(tx, "ferripost.onboarded", "1")?;
                     repos::set_setting(tx, "ferripost.onboardingStarted", "1")
                 });
                 shell.show_onboarding = false;
-                shell.toast_key(StringKey::ToastWelcome, cx);
+                match stored {
+                    Ok(()) => shell.toast_key(StringKey::ToastWelcome, cx),
+                    Err(_) => shell.save_failed(cx),
+                }
                 shell.load_mailbox(cx);
                 shell.load_calendar(cx);
                 cx.notify();

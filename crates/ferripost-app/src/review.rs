@@ -32,6 +32,7 @@ use gpui::{
 };
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 gpui::actions!(ferripost, [Quit]);
 
@@ -327,6 +328,9 @@ fn main() {
                 return cx.activate(true);
             }
             cx.open_window(window_options(cx), move |window, cx| {
+                let crashed = arg.as_deref() == Some("crashed");
+                let services = &runtime.services;
+                services.crashed.store(crashed, Ordering::Relaxed);
                 let view = cx
                     .new(|cx| shell::Shell::with_services(cx, runtime.services, runtime.scheduler));
                 let launched = app::performance::process_start();
@@ -348,6 +352,12 @@ fn main() {
                                 cx,
                             );
                         });
+                    }
+                    Some("disk-full") => {
+                        view.update(cx, |v, cx| v.show_disk_full(cx));
+                    }
+                    Some("no-connection") => {
+                        view.update(cx, |v, cx| v.report_failed_sync(&[1], cx));
                     }
                     Some("compose") => {
                         view.update(cx, |v, cx| v.new_compose(cx));

@@ -35,7 +35,7 @@ use std::collections::HashMap;
 
 use std::sync::Arc;
 
-use ferripost_core::AppError;
+use ferripost_core::{AppError, contained};
 use ferripost_core::{LinkRisk, link_host_mismatch, link_risks, strip_tracking_params};
 use ferripost_security::{
     InlineImage, MailHtmlSanitizer, SanitizeOptions, build_mail_srcdoc, link_texts,
@@ -243,7 +243,8 @@ impl std::fmt::Debug for PreparedMailFrame {
 }
 
 /// Runs the preparation pipeline: sanitize (fail-closed) then build the
-/// srcdoc. Remote images stay blocked unless `config.remote_allowed`.
+/// srcdoc. Remote images stay blocked unless `config.remote_allowed`. A mail
+/// that crashes the parser is refused like one that can't be sanitized.
 pub fn prepare_mail_frame(
     html: &str,
     inline_cid_images: &HashMap<String, InlineImage>,
@@ -253,14 +254,17 @@ pub fn prepare_mail_frame(
         remote_images_allowed: config.remote_allowed,
         inline_cid_images: inline_cid_images.clone(),
     };
-    let sanitized = MailHtmlSanitizer::new().sanitize_with_options(html, &options)?;
-    let srcdoc = build_mail_srcdoc(&sanitized, config.remote_allowed, config.text_scale);
-    Ok(PreparedMailFrame {
-        srcdoc: srcdoc.into(),
-        blocked_remote_images: sanitized.blocked_remote_images,
-        stripped_tracking_pixels: sanitized.stripped_tracking_pixels,
-        remote_allowed: config.remote_allowed,
-    })
+    let prepared = contained(|| {
+        let sanitized = MailHtmlSanitizer::new().sanitize_with_options(html, &options)?;
+        let srcdoc = build_mail_srcdoc(&sanitized, config.remote_allowed, config.text_scale);
+        Ok(PreparedMailFrame {
+            srcdoc: srcdoc.into(),
+            blocked_remote_images: sanitized.blocked_remote_images,
+            stripped_tracking_pixels: sanitized.stripped_tracking_pixels,
+            remote_allowed: config.remote_allowed,
+        })
+    });
+    prepared.unwrap_or(Err(AppError::Unavailable))
 }
 
 /// Native and headless hosts share the same mail policy.

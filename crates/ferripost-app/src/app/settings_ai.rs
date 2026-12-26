@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use ferripost_ai::dictation::LOCAL;
-use ferripost_ai::model_test::{test_decision_model, test_model};
+use ferripost_ai::model_test::{ModelProblem, ModelTest, test_decision_model, test_model};
 use ferripost_ai::providers::local_detect::{detect_local_servers, pick_local_models};
 use ferripost_ai::providers::registry::{ProfileInput, ProfilePatch, ProfileRegistry};
 use ferripost_ai::providers::{ChatCompletionsProvider, ModelInfo, ResponsesProvider};
@@ -259,6 +259,7 @@ impl Shell {
         let Some(runtime) = self.services.tokio() else {
             return;
         };
+        let failed = t(self.state.read(cx).language, StringKey::KeyActionFailed).to_owned();
         let asked = id.clone();
         let work = runtime.spawn(async move {
             let start = Instant::now();
@@ -266,9 +267,7 @@ impl Shell {
             (models, start.elapsed().as_millis())
         });
         cx.spawn(async move |_, cx| {
-            let Ok((models, ms)) = work.await else {
-                return;
-            };
+            let (models, ms) = work.await.unwrap_or((Err(failed), 0));
             let _ = settings.update(cx, |view, cx| {
                 if test {
                     let result = match &models {
@@ -298,13 +297,22 @@ impl Shell {
         let Some(runtime) = self.services.tokio() else {
             return;
         };
+        let failed = t(self.state.read(cx).language, StringKey::KeyActionFailed).to_owned();
         let work = runtime.spawn(work);
         cx.spawn(async move |_, cx| {
-            if let Ok(outcome) = work.await {
-                let _ = settings.update(cx, |view, cx| {
-                    view.finish_model_test(slot, &profile, &model, outcome, cx);
-                });
-            }
+            let outcome = work.await.unwrap_or_else(|_| {
+                let problem = ModelProblem::Request(failed);
+                match slot {
+                    "decision" => Outcome::Decision(Err(problem)),
+                    _ => Outcome::Text(ModelTest {
+                        problem: Some(problem),
+                        ..ModelTest::default()
+                    }),
+                }
+            });
+            let _ = settings.update(cx, |view, cx| {
+                view.finish_model_test(slot, &profile, &model, outcome, cx);
+            });
         })
         .detach();
     }
@@ -343,9 +351,7 @@ impl Shell {
             }
         });
         cx.spawn(async move |shell, cx| {
-            let Ok(problem) = work.await else {
-                return;
-            };
+            let problem = work.await.unwrap_or(Some(StringKey::SetNoLocalServer));
             let _ = shell.update(cx, |shell, cx| {
                 let still = shell.settings.read(cx).state.ferris_mode == FerrisMode::Local;
                 shell.settings.update(cx, |view, cx| {

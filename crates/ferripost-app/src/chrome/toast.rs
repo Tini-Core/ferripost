@@ -55,6 +55,9 @@ pub enum ToastCommand {
     UndoDiscard,
     /// Opens the suspicious link the user was warned about.
     OpenLink,
+    ReportProblem,
+    /// Opens the settings page of the mail accounts.
+    OpenAccounts,
 }
 
 /// A button on the toast. The key chip acts identically to the button.
@@ -123,6 +126,8 @@ impl Toast {
 
 /// Display duration of an info toast (the old PaperToast timing).
 pub const INFO_TOAST_MS: i64 = 3600;
+/// Longer errors take several lines.
+const ONE_LINE_CHARS: usize = 60;
 /// Displaced infos only come back as long as they are younger than 8 s.
 pub const RESHOW_FRESH_MS: i64 = 8000;
 
@@ -197,8 +202,16 @@ impl ToastQueue {
     }
 
     /// New toast: displaces equal or lower rank, otherwise queues at the back
-    /// (`pushToast`).
+    /// (`pushToast`). It takes the place of an older one with the same id.
     pub fn push(&mut self, toast: Toast, now: i64) {
+        self.queue.retain(|waiting| waiting.id != toast.id);
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|shown| shown.id == toast.id)
+        {
+            self.advance(now);
+        }
         let Some(current) = self.current.take() else {
             self.current = Some(materialize(&toast, now));
             return;
@@ -319,6 +332,9 @@ pub fn toast_host(
     let show_dismiss = current.kind == ToastKind::Error || current.dismiss;
     let has_buttons = current.action.is_some() || current.secondary.is_some() || show_dismiss;
     let is_error = current.kind == ToastKind::Error;
+    // What went wrong has to be readable to the end. Such a text needs a bar
+    // of known width, or GPUI breaks it after each letter.
+    let wraps = is_error && text.chars().count() > ONE_LINE_CHARS;
 
     let dot = if show_ferris_eyes(current) {
         // Ferris origin: two accent eyes instead of a square.
@@ -362,7 +378,13 @@ pub fn toast_host(
                 .fs_sm()
                 .line_tight()
                 .text_color(colors.on_ink)
-                .child(one_line(text)),
+                .map(|el| {
+                    if wraps {
+                        el.flex_1().child(div().min_w_0().child(text))
+                    } else {
+                        el.child(one_line(text))
+                    }
+                }),
         );
 
     if let Some(secondary) = &current.secondary {
@@ -440,6 +462,7 @@ pub fn toast_host(
                 div()
                     .relative()
                     .max_w(relative(0.7))
+                    .when(wraps, |el| el.w(px(640.)))
                     .child(bar)
                     .child(crate::native_cover::notice()),
             )
@@ -589,6 +612,26 @@ mod tests {
         queue.push(toast(2, ToastKind::Info, 100), 100);
         assert_eq!(queue.current.as_ref().map(|t| t.id), Some(2));
         assert_eq!(queue.queue[0].id, 1);
+    }
+
+    #[test]
+    fn a_toast_replaces_the_one_with_its_id() {
+        let mut queue = ToastQueue::default();
+        queue.push(toast(1, ToastKind::Info, 0), 0);
+        for at in 1..4 {
+            queue.push(toast(5, ToastKind::Error, at), at);
+        }
+        assert_eq!(queue.current.as_ref().map(|t| t.created_at_ms), Some(3));
+        assert_eq!(queue.queue.len(), 1);
+        queue.dismiss(5, 100);
+        assert_eq!(queue.current.as_ref().map(|t| t.id), Some(1));
+
+        // Also while it waits behind something more important.
+        queue.push(toast(7, ToastKind::Error, 5), 5);
+        queue.push(toast(1, ToastKind::Info, 6), 6);
+        assert_eq!(queue.current.as_ref().map(|t| t.id), Some(7));
+        assert_eq!(queue.queue.len(), 1);
+        assert_eq!(queue.queue[0].created_at_ms, 6);
     }
 
     #[test]

@@ -29,6 +29,8 @@
 - "Send later": the clock beside Send, or ⌘⇧↵, asks for a day and a time. Scheduled mails are listed first under Sent, where you can edit them, change the time or send them now. Ferripost has to be running at that time. Otherwise the mail goes out when it is opened again, after a countdown that you can stop.
 - A mail that was still waiting when Ferripost closed or the Mac slept shows its countdown again before it goes out. If it is unclear whether a mail arrived, it is never sent again on its own: you decide in the Sent list.
 - A safety copy of the encrypted storage every day, without what the mail server has anyway. A damaged storage is repaired from it at the next start, and the damaged file is kept. If Ferripost can't start, a window says why.
+- Ferripost says what went wrong and what it means for you: when the disk is full, when a mail server rejects the sign-in or can't be reached, and when Ferripost closed unexpectedly. The error log for "Report a problem" names the cause.
+- One broken mail or one failing account no longer stops the others from arriving, and it can't close Ferripost.
 - Tasks sync with the calendar chosen in the settings, in both directions. A task that was changed here and on the server is kept in both versions.
 - The signature editor shows all blocks at a glance, their arrangement, the frame, distance and background of the image, and a preview as the recipients see it. An image can be dropped on it.
 - The onboarding takes several accounts from the same provider, and Google and Microsoft always let you choose which account to sign in with.

@@ -12,7 +12,7 @@ use ferripost_core::{
 };
 use ferripost_dav::calendar::repo as cal_repo;
 use ferripost_dav::contacts as card_repo;
-use ferripost_db::repos;
+use ferripost_db::{DbError, repos};
 use gpui::Context;
 
 use crate::settings_ui::{
@@ -34,7 +34,172 @@ impl Shell {
         let biometrics = lock_mgr.biometrics_available();
         let has_pw = lock_mgr.has_password();
 
-        let (
+        let read = db.read(|conn| {
+            let mut sigs = std::collections::HashMap::new();
+            let mut styles = std::collections::HashMap::new();
+            for a in &accounts {
+                let uid = a.id.unsigned_abs();
+                if let Some(raw) = repos::get_setting(conn, &format!("sig.{}", a.id))?
+                    && let Some(cfg) = parse_signature_config(&raw)
+                {
+                    sigs.insert(uid, cfg);
+                }
+                let learn = repos::get_setting(conn, &format!("ai.style.learn.{}", a.id))?
+                    .is_none_or(|v| v != "0");
+                let instr = repos::get_setting(conn, &format!("ai.styleInstructions.{}", a.id))?
+                    .unwrap_or_default();
+                let profile = ferripost_ai::drafts::stored_profile(conn, a.id);
+                let closing = profile
+                    .as_ref()
+                    .and_then(|profile| profile.closings.first().cloned());
+                let traits = profile.map(style_traits).unwrap_or_default();
+                let learned = repos::get_setting(conn, &format!("ai.styleMeta.{}", a.id))?
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                    .and_then(|v| Some((v["replies"].as_u64()?, v["updatedAt"].as_i64()?)));
+                styles.insert(
+                    uid,
+                    WritingStyleView {
+                        learn_enabled: learn,
+                        learned,
+                        traits,
+                        closing,
+                        instructions: instr,
+                        ..WritingStyleView::default()
+                    },
+                );
+            }
+
+            let get = |k: &str| {
+                let read = repos::get_setting(conn, k);
+                read.map(Option::unwrap_or_default)
+            };
+            // OpenRouter works without a choice, so its default shows.
+            let model = |task: AiTask| match get(task.model_key())? {
+                none if none.is_empty() && get(task.profile_key())? == "openrouter" => {
+                    Ok(task.openrouter_default().unwrap_or_default().to_owned())
+                }
+                model => Ok::<_, DbError>(model),
+            };
+            let sorts_with_apple = get("ai.triageProvider")? == "apple";
+            let task_models = TaskModelAssignments {
+                triage_profile: if sorts_with_apple {
+                    "apple".to_owned()
+                } else {
+                    get("ai.triageProfile")?
+                },
+                triage_model: model(AiTask::Triage)?,
+                draft_profile: get("ai.draftProfile")?,
+                draft_model: model(AiTask::Draft)?,
+                decision_profile: get("ai.decisionProfile")?,
+                decision_model: get("ai.decisionModel")?,
+                stt_profile: match get("ai.sttProfile")? {
+                    none if none.is_empty() => APPLE.to_owned(),
+                    profile => profile,
+                },
+                stt_model: get("ai.sttModel")?,
+            };
+
+            let rules: Vec<RuleItemView> = repos::list_rules(conn)?
+                .into_iter()
+                .map(|r| RuleItemView {
+                    id: r.id,
+                    name: r.name,
+                    description: r.description.unwrap_or_default(),
+                    enabled: r.enabled,
+                    has_ai_condition: r.rule_json.contains("aiCondition"),
+                    hit_count: r.hits,
+                })
+                .collect();
+
+            let cal_accounts = cal_repo::list_cal_accounts(conn)?;
+            let mut cal_cards = Vec::new();
+            for acc in cal_accounts {
+                let cals: Vec<CalItemView> = cal_repo::list_calendars(conn, acc.id)?
+                    .into_iter()
+                    .map(|c| CalItemView {
+                        id: c.id,
+                        display_name: c.display_name,
+                        color: c.color,
+                        visible: c.visible,
+                        read_only: c.read_only,
+                    })
+                    .collect();
+                let (pending_ops, dead_ops) = cal_repo::count_account_ops(conn, acc.id)?;
+                let card_acc = card_repo::get_contacts_account(conn, acc.id)?;
+                let books: Vec<AddressBookView> = card_repo::list_addressbooks(conn, acc.id)?
+                    .into_iter()
+                    .map(|b| AddressBookView {
+                        id: b.id,
+                        display_name: b.display_name,
+                        enabled: b.enabled,
+                        contact_count: b.contact_count,
+                    })
+                    .collect();
+                let host = url::Url::parse(&acc.server_url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_owned))
+                    .unwrap_or_else(|| acc.server_url.clone());
+                cal_cards.push(CalAccountCardView {
+                    id: acc.id,
+                    name: acc.name,
+                    username: acc.username,
+                    host,
+                    state: acc.state,
+                    last_error: acc.last_error,
+                    last_sync: acc.last_sync,
+                    pending_ops,
+                    dead_ops,
+                    auto_schedule: acc.auto_schedule,
+                    itip_sender: acc.itip_sender.unwrap_or_else(|| {
+                        if acc.auto_schedule {
+                            "server".into()
+                        } else {
+                            "ferripost".into()
+                        }
+                    }),
+                    calendars: cals,
+                    carddav_enabled: card_acc.as_ref().is_some_and(|c| c.enabled),
+                    carddav_error: card_acc.as_ref().and_then(|c| c.error.clone()),
+                    carddav_last_sync: card_acc.and_then(|c| c.last_sync),
+                    address_books: books,
+                    busy: false,
+                    problem: None,
+                });
+            }
+
+            let vtodo_cals: Vec<VtodoCalendarChoice> = cal_repo::list_vtodo_calendars(conn)?
+                .into_iter()
+                .map(|(id, acc, name)| VtodoCalendarChoice {
+                    id,
+                    label: format!("{acc} / {name}"),
+                })
+                .collect();
+            let tasks_sync_cal = repos::get_setting(conn, "tasks.caldavCalendar")?
+                .and_then(|v| v.parse::<i64>().ok());
+            let guest_updates = repos::get_setting(conn, "calendar.guestUpdates")?
+                .filter(|v| v == "ask" || v == "auto")
+                .unwrap_or_else(|| "ask".into());
+            let jitsi_server =
+                repos::get_setting(conn, "meetings.jitsiServer")?.unwrap_or_default();
+            let meeting_rooms = repos::get_setting(conn, "meetings.rooms")?
+                .and_then(|raw| parse_meeting_rooms(Some(&raw)))
+                .unwrap_or_default();
+
+            Ok((
+                sigs,
+                styles,
+                task_models,
+                rules,
+                cal_cards,
+                vtodo_cals,
+                tasks_sync_cal,
+                guest_updates,
+                jitsi_server,
+                meeting_rooms,
+            ))
+        });
+        // What is on screen stays: empty fields would look like lost settings.
+        let Ok((
             sigs,
             styles,
             task_models,
@@ -45,180 +210,11 @@ impl Shell {
             guest_updates,
             jitsi_server,
             meeting_rooms,
-        ) = db
-            .read(|conn| {
-                let mut sigs = std::collections::HashMap::new();
-                let mut styles = std::collections::HashMap::new();
-                for a in &accounts {
-                    let uid = a.id.unsigned_abs();
-                    if let Some(raw) = repos::get_setting(conn, &format!("sig.{}", a.id))?
-                        && let Some(cfg) = parse_signature_config(&raw)
-                    {
-                        sigs.insert(uid, cfg);
-                    }
-                    let learn = repos::get_setting(conn, &format!("ai.style.learn.{}", a.id))?
-                        .is_none_or(|v| v != "0");
-                    let instr =
-                        repos::get_setting(conn, &format!("ai.styleInstructions.{}", a.id))?
-                            .unwrap_or_default();
-                    let profile = ferripost_ai::drafts::stored_profile(conn, a.id);
-                    let closing = profile
-                        .as_ref()
-                        .and_then(|profile| profile.closings.first().cloned());
-                    let traits = profile.map(style_traits).unwrap_or_default();
-                    let learned = repos::get_setting(conn, &format!("ai.styleMeta.{}", a.id))?
-                        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-                        .and_then(|v| Some((v["replies"].as_u64()?, v["updatedAt"].as_i64()?)));
-                    styles.insert(
-                        uid,
-                        WritingStyleView {
-                            learn_enabled: learn,
-                            learned,
-                            traits,
-                            closing,
-                            instructions: instr,
-                            ..WritingStyleView::default()
-                        },
-                    );
-                }
-
-                let get = |k: &str| {
-                    repos::get_setting(conn, k)
-                        .ok()
-                        .flatten()
-                        .unwrap_or_default()
-                };
-                // OpenRouter works without a choice, so its default shows.
-                let model = |task: AiTask| match get(task.model_key()) {
-                    none if none.is_empty() && get(task.profile_key()) == "openrouter" => {
-                        task.openrouter_default().unwrap_or_default().to_owned()
-                    }
-                    model => model,
-                };
-                let sorts_with_apple = get("ai.triageProvider") == "apple";
-                let task_models = TaskModelAssignments {
-                    triage_profile: if sorts_with_apple {
-                        "apple".to_owned()
-                    } else {
-                        get("ai.triageProfile")
-                    },
-                    triage_model: model(AiTask::Triage),
-                    draft_profile: get("ai.draftProfile"),
-                    draft_model: model(AiTask::Draft),
-                    decision_profile: get("ai.decisionProfile"),
-                    decision_model: get("ai.decisionModel"),
-                    stt_profile: match get("ai.sttProfile") {
-                        none if none.is_empty() => APPLE.to_owned(),
-                        profile => profile,
-                    },
-                    stt_model: get("ai.sttModel"),
-                };
-
-                let rules: Vec<RuleItemView> = repos::list_rules(conn)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|r| RuleItemView {
-                        id: r.id,
-                        name: r.name,
-                        description: r.description.unwrap_or_default(),
-                        enabled: r.enabled,
-                        has_ai_condition: r.rule_json.contains("aiCondition"),
-                        hit_count: r.hits,
-                    })
-                    .collect();
-
-                let cal_accounts = cal_repo::list_cal_accounts(conn).unwrap_or_default();
-                let mut cal_cards = Vec::new();
-                for acc in cal_accounts {
-                    let cals: Vec<CalItemView> = cal_repo::list_calendars(conn, acc.id)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|c| CalItemView {
-                            id: c.id,
-                            display_name: c.display_name,
-                            color: c.color,
-                            visible: c.visible,
-                            read_only: c.read_only,
-                        })
-                        .collect();
-                    let (pending_ops, dead_ops) =
-                        cal_repo::count_account_ops(conn, acc.id).unwrap_or((0, 0));
-                    let card_acc = card_repo::get_contacts_account(conn, acc.id).ok().flatten();
-                    let books: Vec<AddressBookView> = card_repo::list_addressbooks(conn, acc.id)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|b| AddressBookView {
-                            id: b.id,
-                            display_name: b.display_name,
-                            enabled: b.enabled,
-                            contact_count: b.contact_count,
-                        })
-                        .collect();
-                    let host = url::Url::parse(&acc.server_url)
-                        .ok()
-                        .and_then(|u| u.host_str().map(str::to_owned))
-                        .unwrap_or_else(|| acc.server_url.clone());
-                    cal_cards.push(CalAccountCardView {
-                        id: acc.id,
-                        name: acc.name,
-                        username: acc.username,
-                        host,
-                        state: acc.state,
-                        last_error: acc.last_error,
-                        last_sync: acc.last_sync,
-                        pending_ops,
-                        dead_ops,
-                        auto_schedule: acc.auto_schedule,
-                        itip_sender: acc.itip_sender.unwrap_or_else(|| {
-                            if acc.auto_schedule {
-                                "server".into()
-                            } else {
-                                "ferripost".into()
-                            }
-                        }),
-                        calendars: cals,
-                        carddav_enabled: card_acc.as_ref().is_some_and(|c| c.enabled),
-                        carddav_error: card_acc.as_ref().and_then(|c| c.error.clone()),
-                        carddav_last_sync: card_acc.and_then(|c| c.last_sync),
-                        address_books: books,
-                        busy: false,
-                        problem: None,
-                    });
-                }
-
-                let vtodo_cals: Vec<VtodoCalendarChoice> = cal_repo::list_vtodo_calendars(conn)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|(id, acc, name)| VtodoCalendarChoice {
-                        id,
-                        label: format!("{acc} / {name}"),
-                    })
-                    .collect();
-                let tasks_sync_cal = repos::get_setting(conn, "tasks.caldavCalendar")?
-                    .and_then(|v| v.parse::<i64>().ok());
-                let guest_updates = repos::get_setting(conn, "calendar.guestUpdates")?
-                    .filter(|v| v == "ask" || v == "auto")
-                    .unwrap_or_else(|| "ask".into());
-                let jitsi_server =
-                    repos::get_setting(conn, "meetings.jitsiServer")?.unwrap_or_default();
-                let meeting_rooms = repos::get_setting(conn, "meetings.rooms")?
-                    .and_then(|raw| parse_meeting_rooms(Some(&raw)))
-                    .unwrap_or_default();
-
-                Ok((
-                    sigs,
-                    styles,
-                    task_models,
-                    rules,
-                    cal_cards,
-                    vtodo_cals,
-                    tasks_sync_cal,
-                    guest_updates,
-                    jitsi_server,
-                    meeting_rooms,
-                ))
-            })
-            .unwrap_or_default();
+        )) = read
+        else {
+            self.read_failed(cx);
+            return;
+        };
 
         // AI profiles
         let ai_profiles: Vec<AiProfileView> = registry
