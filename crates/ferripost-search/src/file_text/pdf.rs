@@ -39,8 +39,11 @@ pub(super) fn read(
         if letters.nth(MIN_LETTERS - 1).is_none()
             && let Some(recognised) = recognise(page)
         {
-            text.push(&recognised);
-            text.push("\n");
+            // The picture shows the written lines as well.
+            for line in recognised.lines().filter(|line| !written.contains(line)) {
+                text.push(line);
+                text.push("\n");
+            }
         }
     }
     Some(())

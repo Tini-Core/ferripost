@@ -70,6 +70,14 @@ fn scanned_pages_are_noticed_and_their_text_gets_its_place() {
         text.as_deref(),
         Some("Anschreiben zum Angebot der Terrasse\nSeite 0\nSeite 1\nSeite 3")
     );
+    let whole_page = scan_text(scan, |page| {
+        (page == 0).then(|| "Angebot der Terrasse\nStempel".to_owned())
+    });
+    assert_eq!(
+        whole_page.as_deref(),
+        Some("Anschreiben zum Angebot der Terrasse\nStempel"),
+        "a line that is written on the page does not come twice"
+    );
     assert_eq!(scan_text(fixture!("password.pdf"), |_| None), None);
 }
 
