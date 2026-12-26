@@ -264,7 +264,7 @@ pub enum ProviderError {
     Cancelled,
     #[error("service unavailable: {0}")]
     Unavailable(String),
-    /// P0 #10: the stream ended before a protocol-specific terminal event
+    /// The stream ended before a protocol-specific terminal event
     /// ([DONE] / response.completed). Accumulated text is NEVER returned.
     #[error("incomplete stream: terminated before protocol completion")]
     IncompleteStream,
@@ -367,7 +367,7 @@ pub fn validate_base_url(base_url: &str, local_only: bool) -> Result<(), Provide
 /// enforces BOTH transport security (HTTPS / no embedded credentials /
 /// `local_only`) AND the canonical AI privacy gate (`AiPolicy` +
 /// `DispatchContext` against the ACTUAL resolved endpoint locality) BEFORE
-/// returning a URL (P0-1).
+/// returning a URL.
 pub fn secure_endpoint(
     base_url: &str,
     path: &str,
@@ -434,10 +434,10 @@ pub fn map_reqwest_error(
     ProviderError::Network(error.to_string())
 }
 
-// --- P0 #04: Live LocalOnlyGate ---------------------------------------------
+// --- Live LocalOnlyGate ---------------------------------------------
 
 /// A LIVE `local_only` kill-switch, checked immediately before every HTTP
-/// request, retry and fallback (P0 #04). Clients hold a `LocalOnlyGate`
+/// request, retry and fallback. Clients hold a `LocalOnlyGate`
 /// instead of a snapshotted `bool`, so toggling the switch takes effect on
 /// the very next dispatch — even for clients constructed before the toggle.
 #[derive(Clone, Debug)]
@@ -472,7 +472,7 @@ impl LocalOnlyGate {
     }
 }
 
-// --- Canonical AI privacy gate adapter (P0-1, P2 #1) ------------------------
+// --- Canonical AI privacy gate adapter ------------------------
 
 /// Derives the canonical [`ProtectedMailClass`] from `message_security` columns
 /// (`encrypted` flag + `signature` status). Both encrypted and signed PGP/S/MIME

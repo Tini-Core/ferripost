@@ -3,39 +3,37 @@
 
 use crate::corners::Corners as _;
 use crate::type_scale::TypeScale as _;
-use gpui::{
-    AnyElement, Context, Div, IntoElement, SharedString, div, prelude::*, px, relative, rgb,
-};
+use gpui::{Context, Div, SharedString, div, prelude::*, px, relative, rgb};
 
 use ferripost_core::Language;
-use ferripost_core::i18n::{StringKey, t};
+use ferripost_core::i18n::{StringKey, fmt, t};
 
 use crate::theme::{Mode, Palette, Theme};
 
 use super::events::SettingsAction;
-use super::rows::{
-    link_text, page_head, section_header, segment, segmented_track, setting_row, switch_track,
-};
+use super::page::{Group, choice, page, section, setting, switch, toggle};
+use super::rows::{link_button, link_text};
 use super::{ColorMode, Density, SettingsState, SettingsView, TextSize};
 
-/// The three color modes (`COLOR_MODES`).
-pub const COLOR_MODES: [ColorMode; 3] = [ColorMode::Light, ColorMode::Dark, ColorMode::System];
+/// The languages of the app, each by its own name.
+const LANGUAGES: [(Language, &str); 2] = [(Language::En, "English"), (Language::De, "Deutsch")];
 
-fn mode_label(mode: ColorMode) -> StringKey {
-    match mode {
-        ColorMode::Light => StringKey::ModeLight,
-        ColorMode::Dark => StringKey::ModeDark,
-        ColorMode::System => StringKey::SetModeSystem,
-    }
-}
+const COLOR_MODES: [(ColorMode, StringKey); 3] = [
+    (ColorMode::Light, StringKey::ModeLight),
+    (ColorMode::Dark, StringKey::ModeDark),
+    (ColorMode::System, StringKey::SetModeSystem),
+];
 
-fn text_size_label(size: TextSize) -> StringKey {
-    match size {
-        TextSize::Default => StringKey::TextSizeDefault,
-        TextSize::Large => StringKey::TextSizeLarge,
-        TextSize::Larger => StringKey::TextSizeLarger,
-    }
-}
+const TEXT_SIZES: [(TextSize, StringKey); 3] = [
+    (TextSize::Default, StringKey::TextSizeDefault),
+    (TextSize::Large, StringKey::TextSizeLarge),
+    (TextSize::Larger, StringKey::TextSizeLarger),
+];
+
+const DENSITIES: [(Density, StringKey); 2] = [
+    (Density::Comfortable, StringKey::DensityComfortable),
+    (Density::Compact, StringKey::DensityCompact),
+];
 
 fn theme_name(theme: Theme) -> StringKey {
     match theme {
@@ -87,11 +85,7 @@ fn theme_swatch(theme: Theme, mode: Mode) -> Div {
 }
 
 /// The theme picker: 5 live window miniatures over the whole width.
-fn theme_picker(
-    s: &SettingsState,
-    p: &'static Palette,
-    cx: &mut Context<SettingsView>,
-) -> AnyElement {
+fn theme_picker(s: &SettingsState, p: &'static Palette, cx: &mut Context<SettingsView>) -> Div {
     let mode = s.resolved_mode();
     let radius = (crate::chrome::card_radius(s.theme) - 4.).max(0.);
     let options = Theme::ALL.map(|theme| {
@@ -142,353 +136,152 @@ fn theme_picker(
         .mb(px(-2.))
         .mx(px(-4.))
         .children(options)
-        .into_any_element()
-}
-
-/// A segmented control row: label left, segments right.
-#[allow(clippy::too_many_arguments)]
-fn segmented_row(
-    s: &SettingsState,
-    p: &'static Palette,
-    id: &str,
-    label: &str,
-    desc: Option<&str>,
-    options: &[(&str, bool)],
-    on_pick: impl Fn(usize, &mut SettingsView) + 'static + Clone,
-    cx: &mut Context<SettingsView>,
-) -> AnyElement {
-    let theme = s.theme;
-    let segments: Vec<AnyElement> = options
-        .iter()
-        .enumerate()
-        .map(|(i, (label, selected))| {
-            let on_pick = on_pick.clone();
-            div()
-                .id(SharedString::from(format!("seg-{id}-{i}")))
-                .cursor_pointer()
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    on_pick(i, view);
-                    cx.notify();
-                }))
-                .child(segment(p, theme, label, *selected, false))
-                .into_any_element()
-        })
-        .collect();
-    setting_row(
-        p,
-        s.language,
-        id,
-        label,
-        desc,
-        false,
-        s.focused_setting == id,
-        Some(segmented_track(p, theme, segments).into_any_element()),
-        None,
-    )
-    .into_any_element()
-}
-
-/// A toggle row: label left, switch right.
-#[allow(clippy::too_many_arguments)]
-fn toggle_row(
-    s: &SettingsState,
-    p: &'static Palette,
-    id: &str,
-    label: &str,
-    desc: Option<&str>,
-    expert: bool,
-    checked: bool,
-    disabled: bool,
-    on_toggle: impl Fn(&mut SettingsView) + 'static + Clone,
-    cx: &mut Context<SettingsView>,
-) -> AnyElement {
-    let control = div()
-        .id(SharedString::from(format!("toggle-{id}")))
-        .cursor_pointer()
-        .when(!disabled, |el| {
-            el.on_click(cx.listener(move |view, _, _, cx| {
-                on_toggle(view);
-                cx.notify();
-            }))
-        })
-        .child(switch_track(p, checked, disabled))
-        .into_any_element();
-    setting_row(
-        p,
-        s.language,
-        id,
-        label,
-        desc,
-        expert,
-        s.focused_setting == id,
-        Some(control),
-        None,
-    )
-    .into_any_element()
 }
 
 /// Render the General page.
-pub fn render(
-    view: &SettingsView,
-    p: &'static Palette,
-    cx: &mut Context<SettingsView>,
-) -> AnyElement {
+pub fn render(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsView>) -> Div {
+    page(&view.state, StringKey::SetGeneral, StringKey::SetGeneralSub)
+        .children(language(view, p, cx))
+        .children(appearance(&view.state, p, cx))
+        .children(updates(&view.state, p, cx))
+        .children(keyboard(&view.state, cx))
+        .children(expert_mode(&view.state, cx))
+}
+
+fn language(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsView>) -> Group {
     let s = &view.state;
+    let names = LANGUAGES.map(|(_, name)| name.into()).to_vec();
+    let chosen = LANGUAGES.iter().position(|(lang, _)| *lang == s.language);
+    let choices = view.select("lang", p, names, chosen, cx, |view, i, _| {
+        view.state.language = LANGUAGES[i].0;
+    });
+    section(s, StringKey::SetLanguageHead)
+        .child(setting(s, "language", t(s.language, StringKey::SetLanguage)).control(choices))
+}
+
+fn appearance(s: &SettingsState, p: &'static Palette, cx: &mut Context<SettingsView>) -> Group {
     let lang = s.language;
-    let expert = s.expert;
-    let mut page = div().flex().flex_col().w_full().child(page_head(
-        p,
-        t(lang, StringKey::SetGeneral),
-        t(lang, StringKey::SetGeneralSub),
-    ));
-
-    // ── Language ────────────────────────────────────────────────
-    page = page.child(section_header(
-        p,
-        lang,
-        t(lang, StringKey::SetLanguageHead),
-        false,
-    ));
-    const LANGUAGES: [Language; 2] = [Language::En, Language::De];
-    let language = view.select(
-        "lang",
-        p,
-        vec!["English".into(), "Deutsch".into()],
-        LANGUAGES.iter().position(|l| *l == lang),
-        cx,
-        |view, i, _| view.state.language = LANGUAGES[i],
-    );
-    page = page.child(
-        setting_row(
-            p,
-            lang,
-            "language",
-            t(lang, StringKey::SetLanguage),
-            None,
-            false,
-            s.focused_setting == "language",
-            Some(language.into_any_element()),
-            None,
-        )
-        .into_any_element(),
-    );
-
-    // ── Appearance ──────────────────────────────────────────────
-    page = page.child(section_header(
-        p,
-        lang,
-        t(lang, StringKey::AppearanceHead),
-        false,
-    ));
-    // Theme picker with 5 live miniatures, full-width below the label.
-    page = page.child(
-        setting_row(
-            p,
-            lang,
-            "theme",
-            t(lang, StringKey::ThemePickHead),
-            None,
-            false,
-            s.focused_setting == "theme",
-            None,
-            Some(theme_picker(s, p, cx)),
-        )
-        .into_any_element(),
-    );
-    // Mode: Light | Dark | System.
-    let mode_options: Vec<(&str, bool)> = COLOR_MODES
-        .iter()
-        .map(|m| (t(lang, mode_label(*m)), s.color_mode == *m))
-        .collect();
-    page = page.child(segmented_row(
+    let mode = choice(
         s,
-        p,
         "mode",
-        t(lang, StringKey::ModeHead),
-        None,
-        &mode_options,
-        |i, view| view.state.color_mode = COLOR_MODES[i],
+        &COLOR_MODES,
+        s.color_mode,
+        |view, mode, _| view.state.color_mode = mode,
         cx,
-    ));
-    // Text size: Default | Large | Larger.
-    let size_options: Vec<(&str, bool)> = TextSize::ALL
-        .iter()
-        .map(|sz| (t(lang, text_size_label(*sz)), s.text_size == *sz))
-        .collect();
-    page = page.child(segmented_row(
+    );
+    let text_size = choice(
         s,
-        p,
         "textSize",
-        t(lang, StringKey::TextSizeHead),
-        Some(t(lang, StringKey::TextSizeHint)),
-        &size_options,
-        |i, view| view.state.text_size = TextSize::ALL[i],
+        &TEXT_SIZES,
+        s.text_size,
+        |view, size, _| view.state.text_size = size,
         cx,
-    ));
-    // Density: Comfortable | Compact.
-    let density_options: Vec<(&str, bool)> = Density::ALL
-        .iter()
-        .map(|d| {
-            let label = match d {
-                Density::Comfortable => t(lang, StringKey::DensityComfortable),
-                Density::Compact => t(lang, StringKey::DensityCompact),
-            };
-            (label, s.density == *d)
-        })
-        .collect();
-    page = page.child(segmented_row(
+    );
+    let density = choice(
         s,
-        p,
         "density",
-        t(lang, StringKey::DensityHead),
-        Some(t(lang, StringKey::DensityHint)),
-        &density_options,
-        |i, view| view.state.density = Density::ALL[i],
+        &DENSITIES,
+        s.density,
+        |view, density, _| view.state.density = density,
         cx,
-    ));
-    // Expert: reset pane widths.
-    if expert {
-        page = page.child(
-            setting_row(
-                p,
-                lang,
-                "paneWidths",
-                t(lang, StringKey::SetPaneWidths),
-                Some(t(lang, StringKey::SetPaneWidthsDesc)),
-                true,
-                s.focused_setting == "paneWidths",
-                Some(
-                    div()
-                        .id("reset-panes")
-                        .cursor_pointer()
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(SettingsAction::ResetPaneWidths);
-                        }))
-                        .child(link_text(p, t(lang, StringKey::PanesReset), false, false))
-                        .into_any_element(),
-                ),
-                None,
-            )
-            .into_any_element(),
-        );
-    }
-
-    // ── Updates ─────────────────────────────────────────────────
-    page = page.child(section_header(
-        p,
-        lang,
-        t(lang, StringKey::UpdatesHead),
-        false,
-    ));
-    let local_only = s.local_only;
-    page = page.child(toggle_row(
-        s,
-        p,
-        "autoUpdate",
-        t(lang, StringKey::SetAutoUpdate),
-        Some(t(
-            lang,
-            if local_only {
-                StringKey::SetAutoUpdateLocalOnly
-            } else {
-                StringKey::SetAutoUpdateDesc
-            },
-        )),
-        false,
-        s.auto_update && !local_only,
-        local_only,
-        |view| view.state.auto_update = !view.state.auto_update,
-        cx,
-    ));
-    let version_label = ferripost_core::i18n::fmt(
-        lang,
-        StringKey::SetVersion,
-        &[("v", env!("CARGO_PKG_VERSION"))],
     );
-    let version_desc = s
-        .update_status
-        .as_deref()
-        .unwrap_or_else(|| t(lang, StringKey::SetUpdatePrivacy));
-    page = page.child(
-        setting_row(
-            p,
-            lang,
-            "version",
-            &version_label,
-            Some(version_desc),
-            false,
-            s.focused_setting == "version",
-            Some(
-                div()
-                    .id("check-now")
-                    .debug_selector(|| "check-now".into())
-                    .when(!s.update_checking, |el| {
-                        el.cursor_pointer().on_click(cx.listener(|view, _, _, cx| {
-                            view.state.update_checking = true;
-                            view.state.update_status = None;
-                            cx.emit(SettingsAction::CheckUpdatesNow);
-                            cx.notify();
-                        }))
-                    })
-                    .child(link_text(
-                        p,
-                        t(
-                            lang,
-                            if s.update_checking {
-                                StringKey::SetChecking
-                            } else {
-                                StringKey::SetCheckNow
-                            },
-                        ),
-                        false,
-                        s.update_checking,
-                    ))
-                    .into_any_element(),
-            ),
-            None,
+    section(s, StringKey::AppearanceHead)
+        .child(setting(s, "theme", t(lang, StringKey::ThemePickHead)).below(theme_picker(s, p, cx)))
+        .child(setting(s, "mode", t(lang, StringKey::ModeHead)).control(mode))
+        .child(
+            setting(s, "textSize", t(lang, StringKey::TextSizeHead))
+                .desc(t(lang, StringKey::TextSizeHint))
+                .control(text_size),
         )
-        .into_any_element(),
+        .child(
+            setting(s, "density", t(lang, StringKey::DensityHead))
+                .desc(t(lang, StringKey::DensityHint))
+                .control(density),
+        )
+        .when(s.expert, |el| {
+            let reset = link_button(p, "reset-panes", t(lang, StringKey::PanesReset))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsAction::ResetPaneWidths)));
+            el.child(
+                setting(s, "paneWidths", t(lang, StringKey::SetPaneWidths))
+                    .desc(t(lang, StringKey::SetPaneWidthsDesc))
+                    .expert()
+                    .control(reset),
+            )
+        })
+}
+
+fn updates(s: &SettingsState, p: &'static Palette, cx: &mut Context<SettingsView>) -> Group {
+    let lang = s.language;
+    // "Local only" allows no request to the update server.
+    let allowed = !s.local_only;
+    let auto_note = if allowed {
+        StringKey::SetAutoUpdateDesc
+    } else {
+        StringKey::SetAutoUpdateLocalOnly
+    };
+    let auto = switch(
+        s,
+        "autoUpdate",
+        s.auto_update && allowed,
+        allowed,
+        |s| &mut s.auto_update,
+        cx,
     );
 
-    // ── Keyboard ────────────────────────────────────────────────
-    page = page.child(section_header(
-        p,
-        lang,
-        t(lang, StringKey::KeyboardHead),
-        false,
-    ));
-    page = page.child(toggle_row(
+    let version = [("v", env!("CARGO_PKG_VERSION"))];
+    let status = match &s.update_status {
+        Some(status) => status.clone().into(),
+        None => SharedString::from(t(lang, StringKey::SetUpdatePrivacy)),
+    };
+    let check_label = if s.update_checking {
+        StringKey::SetChecking
+    } else {
+        StringKey::SetCheckNow
+    };
+    let check = div()
+        .id("check-now")
+        .debug_selector(|| "check-now".into())
+        .when(!s.update_checking, |el| {
+            el.cursor_pointer().on_click(cx.listener(|view, _, _, cx| {
+                view.state.update_checking = true;
+                view.state.update_status = None;
+                cx.emit(SettingsAction::CheckUpdatesNow);
+                cx.notify();
+            }))
+        })
+        .child(link_text(p, t(lang, check_label), false, s.update_checking));
+
+    section(s, StringKey::UpdatesHead)
+        .child(
+            setting(s, "autoUpdate", t(lang, StringKey::SetAutoUpdate))
+                .desc(t(lang, auto_note))
+                .control(auto),
+        )
+        .child(
+            setting(s, "version", fmt(lang, StringKey::SetVersion, &version))
+                .desc(status)
+                .control(check),
+        )
+}
+
+fn keyboard(s: &SettingsState, cx: &mut Context<SettingsView>) -> Group {
+    section(s, StringKey::KeyboardHead).child(toggle(
         s,
-        p,
         "singleKeys",
-        t(lang, StringKey::SingleKeysLabel),
-        Some(t(lang, StringKey::SetSingleKeysDesc)),
-        false,
+        (StringKey::SingleKeysLabel, StringKey::SetSingleKeysDesc),
         s.single_keys,
-        false,
-        |view| view.state.single_keys = !view.state.single_keys,
+        |s| &mut s.single_keys,
         cx,
-    ));
+    ))
+}
 
-    // ── Expert mode ─────────────────────────────────────────────
-    page = page.child(section_header(
-        p,
-        lang,
-        t(lang, StringKey::SetExpertHead),
-        false,
-    ));
-    page = page.child(toggle_row(
+fn expert_mode(s: &SettingsState, cx: &mut Context<SettingsView>) -> Group {
+    section(s, StringKey::SetExpertHead).child(toggle(
         s,
-        p,
         "expert",
-        t(lang, StringKey::SetExpertLabel),
-        Some(t(lang, StringKey::SetExpertDesc)),
-        false,
+        (StringKey::SetExpertLabel, StringKey::SetExpertDesc),
         s.expert,
-        false,
-        |view| view.state.expert = !view.state.expert,
+        |s| &mut s.expert,
         cx,
-    ));
-
-    page.into_any_element()
+    ))
 }

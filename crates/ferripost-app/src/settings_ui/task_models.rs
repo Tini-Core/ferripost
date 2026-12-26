@@ -7,7 +7,8 @@ use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*, 
 
 use super::SettingsView;
 use super::model_panel::{Outcome, failure_details, verdict};
-use super::rows::{help, plain_button, setting_row, strong_button};
+use super::page::{SettingRow, setting};
+use super::rows::{help, plain_button, strong_button};
 use crate::select::Select;
 use crate::text_edit::TextField;
 use crate::theme::Palette;
@@ -48,7 +49,7 @@ pub fn task_model_row(
     task: ModelTask,
     p: &'static Palette,
     cx: &mut Context<SettingsView>,
-) -> Div {
+) -> SettingRow {
     use StringKey::*;
     let lang = view.state.language;
     let (id, label, note) = match task {
@@ -62,18 +63,11 @@ pub fn task_model_row(
     } else {
         task_card(view, task, p, cx)
     };
-    setting_row(
-        p,
-        lang,
-        id,
-        t(lang, label),
+    setting(&view.state, id, t(lang, label))
+        .expert()
         // Dictation has its explanation in the row above.
-        (task != ModelTask::Dictate).then(|| t(lang, note)),
-        true,
-        view.state.focused_setting == id,
-        None,
-        Some(below.into_any_element()),
-    )
+        .when(task != ModelTask::Dictate, |row| row.desc(t(lang, note)))
+        .below(below)
 }
 
 /// The provider of a task, why it rests, and the models to choose from.
