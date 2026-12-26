@@ -15,7 +15,7 @@
 use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ferripost_core::{AppError, FileKind};
 use ferripost_macos::page_reader::PageReader;
@@ -30,18 +30,20 @@ pub(crate) const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
 const WATCH_INTERVAL: Duration = Duration::from_millis(10);
 /// Deeply nested files need a deep stack.
 const STACK_BYTES: usize = 64 * 1024 * 1024;
-/// The app waits a little longer than the process gives itself.
-const GRACE: Duration = Duration::from_secs(5);
 /// The process answers with this code when the file may have scanned pages. The
 /// text of the other pages comes as usual.
 const MAY_BE_SCANNED: i32 = 3;
 /// The process ends when it needs more than this.
 const MAX_MEMORY: u64 = 768 * 1024 * 1024;
-const MAX_TIME: Duration = Duration::from_secs(60);
-const MAX_SCAN_TIME: Duration = Duration::from_secs(180);
-/// After this time no further page is recognised, so that the text of the
+/// Limits of processor time. While the computer is busy, a process in the
+/// background hardly gets any. That must not count against the file.
+const MAX_WORK: Duration = Duration::from_secs(60);
+const MAX_SCAN_WORK: Duration = Duration::from_secs(300);
+/// After so much work no further page is recognised, so that the text of the
 /// pages before is not lost.
-const RECOGNITION_TIME: Duration = Duration::from_secs(120);
+const RECOGNITION_WORK: Duration = Duration::from_secs(200);
+/// Then the app gives up on a process, however busy the computer is.
+const MAX_WAIT: Duration = Duration::from_secs(30 * 60);
 
 /// Reads one file and ends the process, if it was started for that. The app
 /// calls this before anything else.
@@ -59,8 +61,9 @@ pub fn serve_if_asked() {
 }
 
 fn serve_file(kind: FileKind) -> Option<i32> {
-    let content = prepare()?;
-    let file = read_locked(MAX_TIME, move || file_text(kind, &content))?;
+    ferripost_macos::process::step_back();
+    let content = take_content()?;
+    let file = read_locked(MAX_WORK, move || file_text(kind, &content))?;
     let code = match (file.may_be_scanned, file.text.is_empty()) {
         (true, _) => MAY_BE_SCANNED,
         (false, true) => return None,
@@ -71,14 +74,15 @@ fn serve_file(kind: FileKind) -> Option<i32> {
 }
 
 fn serve_scan() -> Option<i32> {
-    let content = prepare()?;
-    // Loads its models, which is not possible later.
+    let content = take_content()?;
+    // Loads its models, which is not possible later. In the background it would
+    // take up to ten times as long, because the disk serves others first.
     let reader = PageReader::new().ok()?;
-    let started = Instant::now();
-    let text = read_locked(MAX_SCAN_TIME, move || {
+    ferripost_macos::process::step_back();
+    let text = read_locked(MAX_SCAN_WORK, move || {
         let pages = reader.open(&content)?;
         scan_text(&content, |page| {
-            (started.elapsed() < RECOGNITION_TIME)
+            worked_less_than(RECOGNITION_WORK)
                 .then(|| pages.read(page))
                 .flatten()
         })
@@ -88,10 +92,9 @@ fn serve_scan() -> Option<i32> {
 }
 
 /// Takes the file from the standard input.
-fn prepare() -> Option<Vec<u8>> {
+fn take_content() -> Option<Vec<u8>> {
     // Messages of the libraries may quote the file.
     std::panic::set_hook(Box::new(|_| {}));
-    ferripost_macos::process::step_back();
     let mut content = Vec::new();
     std::io::stdin()
         .take(MAX_FILE_BYTES as u64)
@@ -102,11 +105,11 @@ fn prepare() -> Option<Vec<u8>> {
 
 /// Opens the file only after this process is shut off from everything else.
 fn read_locked<T: Send + 'static>(
-    time: Duration,
+    work: Duration,
     read: impl FnOnce() -> Option<T> + Send + 'static,
 ) -> Option<T> {
     ferripost_macos::sandbox::shut_off().ok()?;
-    std::thread::spawn(move || end_in_time(time));
+    std::thread::spawn(move || end_in_time(work));
     std::thread::Builder::new()
         .stack_size(STACK_BYTES)
         .spawn(read)
@@ -115,15 +118,18 @@ fn read_locked<T: Send + 'static>(
         .ok()?
 }
 
-/// Ends this process when it takes too long or too much memory.
-fn end_in_time(time: Duration) {
-    let started = Instant::now();
-    while started.elapsed() < time
+/// Ends this process when it takes too much work or memory.
+fn end_in_time(work: Duration) {
+    while worked_less_than(work)
         && ferripost_macos::process::memory().is_some_and(|bytes| bytes < MAX_MEMORY)
     {
         std::thread::sleep(WATCH_INTERVAL);
     }
     std::process::exit(1);
+}
+
+fn worked_less_than(limit: Duration) -> bool {
+    ferripost_macos::process::cpu_time().is_some_and(|work| work < limit)
 }
 
 /// Starts the processes that read files.
@@ -160,7 +166,7 @@ impl FileReader {
             return Ok(None);
         }
         let answer = self
-            .ask(&[ARGUMENT, kind.name()], content, MAX_TIME + GRACE)
+            .ask(&[ARGUMENT, kind.name()], content, MAX_WAIT)
             .await?;
         let Some((code, text)) = answer else {
             return Ok(None);
@@ -169,9 +175,7 @@ impl FileReader {
         if code != Some(MAY_BE_SCANNED) {
             return Ok(text.filter(|_| code == Some(0)));
         }
-        let scan = self
-            .ask(&[SCAN_ARGUMENT], content, MAX_SCAN_TIME + GRACE)
-            .await?;
+        let scan = self.ask(&[SCAN_ARGUMENT], content, MAX_WAIT).await?;
         Ok(match scan {
             Some((Some(0), all)) if !all.is_empty() => Some(all),
             // The pages that are not scanned can still be found.
