@@ -155,7 +155,7 @@ pub fn sanitize_verdict(raw: &serde_json::Value) -> TriageVerdict {
     }
 }
 
-// --- Canonical PGP/S/MIME AI policy adapters (P0-1, P2 #1) ------------------
+// --- Canonical PGP/S/MIME AI policy adapters ------------------
 
 /// Settings key of the PGP AI policy.
 pub const PGP_AI_POLICY_KEY: &str = "pgp.aiPolicy";
