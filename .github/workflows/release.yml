@@ -29,6 +29,13 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@1.101.0
 
+      # A release is built from scratch.
+      - uses: Swatinem/rust-cache@v2
+        if: github.event_name == 'pull_request'
+        with:
+          workspaces: ". -> crates/target"
+          cache-on-failure: true
+
       - name: check that the tag names the version
         if: github.ref_type == 'tag'
         run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml

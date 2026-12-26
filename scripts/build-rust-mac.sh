@@ -28,6 +28,19 @@ VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
 # otherwise be built for the macOS of this machine.
 export MACOSX_DEPLOYMENT_TARGET=14.0
 
+# The licenses come first, so that a missing one shows before the long build.
+RUST_LICENSES=""
+if command -v cargo-about >/dev/null; then
+  mkdir -p target/bundle
+  RUST_LICENSES="target/bundle/rust-licenses.txt"
+  # cargo-about looks at the crates of every platform, a build only fetches its own.
+  cargo fetch --locked
+  cargo about generate --locked --offline --fail -c build/licenses/about.toml \
+    -m crates/ferripost-app/Cargo.toml build/licenses/about.hbs -o "$RUST_LICENSES"
+else
+  echo "[build-rust-mac] cargo-about is missing: this bundle lacks the licenses of the Rust libraries, don't pass it on"
+fi
+
 echo "[build-rust-mac] cargo build --locked --release -p ferripost-app"
 cargo build --locked --release -p ferripost-app
 
@@ -74,13 +87,7 @@ mkdir -p "$LICENSES"
 cp LICENSE "$LICENSES/Ferripost.txt"
 cp build/licenses/native.txt "$LICENSES/Native libraries.txt"
 cp resources/fonts/LICENSE-*.txt "$LICENSES/"
-if command -v cargo-about >/dev/null; then
-  cargo about generate --locked --offline --fail -c build/licenses/about.toml \
-    -m crates/ferripost-app/Cargo.toml build/licenses/about.hbs \
-    -o "$LICENSES/Rust libraries.txt"
-else
-  echo "[build-rust-mac] cargo-about is missing: this bundle lacks the licenses of the Rust libraries, don't pass it on"
-fi
+[ -z "$RUST_LICENSES" ] || mv "$RUST_LICENSES" "$LICENSES/Rust libraries.txt"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
