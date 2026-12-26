@@ -78,3 +78,7 @@ xattr -w com.apple.quarantine "0081;$(printf %x "$(date +%s)");Safari;" "$APP"
 spctl --assess --type execute --verbose=4 "$APP" || true
 (open "$APP" || true) & sleep 20
 screencapture -x "$EVIDENCE/quarantined.png" || true
+for shot in started updated quarantined; do
+  sips -Z 1000 -s format jpeg -s formatOptions 55 "$EVIDENCE/$shot.png" --out "/tmp/$shot.jpg" >/dev/null || continue
+  echo "SHOT $shot"; base64 -i "/tmp/$shot.jpg" | fold -w 1000; echo "SHOTEND"
+done

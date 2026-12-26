@@ -15,6 +15,8 @@ STAGE=$(mktemp -d "${TMPDIR:-/tmp}/ferripost-dmg.XXXXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
 ditto "$APP" "$STAGE/Ferripost.app"
 ln -s /Applications "$STAGE/Applications"
+# mktemp makes it private, and the disk image keeps that.
+chmod 755 "$STAGE"
 cp build/first-start.txt "$STAGE/First start – Erster Start.txt"
 
 hdiutil create -volname Ferripost -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG"
