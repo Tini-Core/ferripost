@@ -1,0 +1,32 @@
+FERRIPOST
+
+1. Drag Ferripost into the Applications folder and open it there.
+2. macOS says that Apple could not verify Ferripost. Click "Done".
+3. Open System Settings > Privacy & Security and scroll down to "Security".
+   Click "Open Anyway" next to Ferripost and confirm with your password.
+   The button is there for about an hour after step 2.
+
+You do this once for each version. The warning appears because Ferripost
+is not registered with Apple, which costs a yearly fee.
+
+After an update, macOS also asks whether Ferripost may use its own entries in
+the Keychain. Enter the password of your Mac and click "Always Allow".
+
+More: https://github.com/Tini-Core/ferripost/blob/main/docs/INSTALL.md
+
+
+DEUTSCH
+
+1. Ziehe Ferripost in den Ordner "Programme" (Applications) und öffne es dort.
+2. macOS meldet, dass Apple Ferripost nicht überprüfen konnte. Klicke auf
+   "Fertig".
+3. Öffne Systemeinstellungen > Datenschutz & Sicherheit und scrolle zu
+   "Sicherheit". Klicke neben Ferripost auf "Dennoch öffnen" und bestätige mit
+   deinem Passwort. Die Taste ist nach Schritt 2 etwa eine Stunde lang da.
+
+Das ist einmal pro Version nötig. Die Warnung erscheint, weil Ferripost nicht
+bei Apple registriert ist, denn das kostet eine jährliche Gebühr.
+
+Nach einem Update fragt macOS außerdem, ob Ferripost seine eigenen Einträge im
+Schlüsselbund benutzen darf. Gib das Passwort deines Mac ein und klicke auf
+"Immer erlauben".

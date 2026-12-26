@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the native Rust Ferripost.app bundle at target/bundle/Ferripost.app.
 #
-#   scripts/build-rust-mac.sh [--sign]
+#   scripts/build-rust-mac.sh
 #
 # Steps:
 #   1. cargo build --locked --release -p ferripost-app (the GPUI app, workspace root).
@@ -9,9 +9,11 @@
 #      best effort and only with a macOS 26 SDK. Without it the app reports the
 #      missing helper cleanly in the settings.
 #   3. Package target/bundle/Ferripost.app with an Info.plist (speech and
-#      microphone usage descriptions, LSFileQuarantineEnabled) and the app icon.
-#   4. Code signing is documented below and runs with --sign (or when
-#      CODESIGN_IDENTITY is set); notarization follows scripts/notarize-app.sh.
+#      microphone usage descriptions, LSFileQuarantineEnabled), the app icon and
+#      the licenses of the libraries (needs cargo-about, left out without it).
+#   4. Sign it: with the Developer ID certificate named in CODESIGN_IDENTITY,
+#      otherwise ad hoc. Notarization follows scripts/notarize-app.sh, the disk
+#      image scripts/package-dmg.sh.
 
 set -eu
 
@@ -20,6 +22,11 @@ cd "$ROOT"
 
 APP="target/bundle/Ferripost.app"
 BUNDLE_ID="dev.ferripost.app"
+VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+
+# The oldest macOS the app starts on. The C libraries and the helper would
+# otherwise be built for the macOS of this machine.
+export MACOSX_DEPLOYMENT_TARGET=14.0
 
 echo "[build-rust-mac] cargo build --locked --release -p ferripost-app"
 cargo build --locked --release -p ferripost-app
@@ -33,7 +40,7 @@ if [ -f native/fm-helper/main.swift ] && [ "$SDK_MAJOR" -ge 26 ] 2>/dev/null; th
   # The Info.plist is embedded into the binary: TCC reads the speech usage
   # text from it even when the helper runs as a child process of the app.
   build_helper() {
-    swiftc -parse-as-library -O "$@" \
+    swiftc -parse-as-library -O -target "arm64-apple-macos$MACOSX_DEPLOYMENT_TARGET" "$@" \
     native/fm-helper/main.swift native/fm-helper/speech.swift \
     -Xlinker -sectcreate -Xlinker __TEXT \
     -Xlinker __info_plist -Xlinker native/fm-helper/Info.plist \
@@ -62,6 +69,19 @@ fi
 cp build/icon.icns "$APP/Contents/Resources/icon.icns"
 cp -R resources/dictionaries "$APP/Contents/Resources/dictionaries"
 
+LICENSES="$APP/Contents/Resources/licenses"
+mkdir -p "$LICENSES"
+cp LICENSE "$LICENSES/Ferripost.txt"
+cp build/licenses/native.txt "$LICENSES/Native libraries.txt"
+cp resources/fonts/LICENSE-*.txt "$LICENSES/"
+if command -v cargo-about >/dev/null; then
+  cargo about generate --locked --offline --fail -c build/licenses/about.toml \
+    -m crates/ferripost-app/Cargo.toml build/licenses/about.hbs \
+    -o "$LICENSES/Rust libraries.txt"
+else
+  echo "[build-rust-mac] cargo-about is missing: this bundle lacks the licenses of the Rust libraries, don't pass it on"
+fi
+
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -80,11 +100,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
+  <string>$VERSION</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>$VERSION</string>
   <key>LSMinimumSystemVersion</key>
-  <string>14.0</string>
+  <string>$MACOSX_DEPLOYMENT_TARGET</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSSpeechRecognitionUsageDescription</key>
@@ -100,21 +120,6 @@ PLIST
 echo "[build-rust-mac] bundled $APP"
 
 # --- 4. Code signing ---------------------------------------------------------
-# Manual signing with a Developer ID certificate (hardened runtime with
-# entitlements from build/entitlements.mac.plist):
-#
-#   codesign --deep --force --options runtime --timestamp \
-#     --entitlements build/entitlements.mac.plist \
-#     --sign "Developer ID Application: <Name> (<TEAM_ID>)" "$APP"
-#
-# Notarization then follows scripts/notarize-app.sh (xcrun notarytool).
-# --sign (or CODESIGN_IDENTITY) performs the signing step above:
-if [ "${1:-}" = "--sign" ] || [ -n "${CODESIGN_IDENTITY:-}" ]; then
-  IDENTITY=${CODESIGN_IDENTITY:?"set CODESIGN_IDENTITY to the Developer ID certificate name"}
-  codesign --deep --force --options runtime --timestamp \
-    --entitlements build/entitlements.mac.plist \
-    --sign "$IDENTITY" "$APP"
-  echo "[build-rust-mac] signed $APP as $IDENTITY"
-else
-  echo "[build-rust-mac] unsigned (pass --sign or set CODESIGN_IDENTITY to sign)"
-fi
+# An app with no signature at all is called "damaged" once it was downloaded,
+# and macOS offers no way to open it.
+python3 scripts/sign-app.py "$APP" --identity "${CODESIGN_IDENTITY:--}"

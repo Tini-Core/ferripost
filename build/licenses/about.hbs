@@ -1,0 +1,15 @@
+Ferripost contains the open source software listed below. Thank you to everybody who wrote it.
+
+The source code of every Rust library is at https://crates.io/crates/<name>.
+
+{{#each licenses}}
+================================================================================
+{{name}}
+
+{{#each used_by}}
+  {{crate.name}} {{crate.version}}{{#if crate.repository}}  {{crate.repository}}{{/if}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

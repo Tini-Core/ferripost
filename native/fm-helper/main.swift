@@ -3,6 +3,7 @@ import Foundation
 import FoundationModels
 
 // Ferripost helper for Apple Foundation Models (macOS 26+, Apple Silicon).
+// It also starts on macOS 14 and 15, where only the speech modes work.
 // Two modes:
 //   ferripost-fm check  → one JSON line with the availability
 //   ferripost-fm serve  → line protocol on stdin/stdout:
@@ -11,6 +12,7 @@ import FoundationModels
 // Guided generation guarantees the structure; the value ranges (category
 // enum, priority clamp) are validated by the TypeScript caller.
 
+@available(macOS 26.0, *)
 @Generable
 struct FMActionItem {
   @Guide(description: "Concrete task for the recipient, short, in the language the instructions ask for")
@@ -19,6 +21,7 @@ struct FMActionItem {
   var due: String
 }
 
+@available(macOS 26.0, *)
 @Generable
 struct FMGate {
   @Guide(
@@ -30,6 +33,7 @@ struct FMGate {
   var reason: String
 }
 
+@available(macOS 26.0, *)
 @Generable
 struct FMTriage {
   @Guide(
@@ -64,6 +68,7 @@ func jsonLine(_ object: [String: Any]) {
 }
 
 #if !SPEECH_ONLY
+@available(macOS 26.0, *)
 func availabilityPayload() -> [String: Any] {
   switch SystemLanguageModel.default.availability {
   case .available:
@@ -80,6 +85,7 @@ func availabilityPayload() -> [String: Any] {
   }
 }
 
+@available(macOS 26.0, *)
 func triagePayload(_ result: FMTriage) -> [String: Any] {
   [
     "category": result.category,
@@ -136,6 +142,11 @@ struct Helper {
     jsonLine(["ok": true, "state": "unavailable", "reason": "modelNotReady"])
     if mode != "check" { exit(3) }
     #else
+    guard #available(macOS 26.0, *) else {
+      jsonLine(["ok": true, "state": "unavailable", "reason": "deviceNotEligible"])
+      if mode != "check" { exit(3) }
+      return
+    }
     if mode == "check" {
       jsonLine(availabilityPayload())
       return

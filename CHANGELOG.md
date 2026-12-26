@@ -4,6 +4,7 @@
 
 ### Added
 
+- A ready-made download for Macs with an Apple chip, see the [installation guide](docs/INSTALL.md).
 - Native macOS inbox, reader and composer with IMAP and SMTP, keyboard navigation, five themes, and English and German interfaces.
 - CalDAV calendars, invitation handling, contact suggestions, tasks and follow-up tracking.
 - Ferris, a pixel-art assistant for search, triage and drafting. Ollama is the default local provider. On-device dictation uses the optional Swift helper.

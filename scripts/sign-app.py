@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Sign a macOS .app bundle inside-out with a Developer ID certificate.
+"""Sign a macOS .app bundle inside-out with a Developer ID certificate, or ad hoc.
+
+Without a certificate, `--identity -` signs ad hoc: macOS then checks that the app
+is complete, but can't name its developer and warns before the first start.
 
 Apple notarization requires every Mach-O executable, library,
 nested helper app, and framework inside the bundle to carry a hardened-runtime
@@ -26,6 +29,7 @@ import sys
 import time
 
 
+AD_HOC = '-'
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ENTITLEMENTS = ROOT / 'build/entitlements.mac.plist'
 
@@ -140,7 +144,8 @@ def codesign(path, entitlements, identity, keychain, attempts=3):
         '--force',
         '--sign',
         identity,
-        '--timestamp',
+        # Apple's time stamp service only accepts signatures with a certificate.
+        '--timestamp=none' if identity == AD_HOC else '--timestamp',
         '--options',
         'runtime',
     ]
@@ -165,7 +170,7 @@ def main():
     parser.add_argument(
         '--identity',
         default=os.environ.get('CODESIGN_IDENTITY'),
-        help='Developer ID Application identity (default: $CODESIGN_IDENTITY)',
+        help='Developer ID Application identity, or - for ad hoc (default: $CODESIGN_IDENTITY)',
     )
     parser.add_argument('--keychain', help='keychain path containing the signing identity')
     parser.add_argument(
@@ -179,7 +184,7 @@ def main():
 
     if not args.identity:
         parser.error('--identity or CODESIGN_IDENTITY is required.')
-    if not args.identity.startswith('Developer ID Application:'):
+    if args.identity != AD_HOC and not args.identity.startswith('Developer ID Application:'):
         parser.error("Notarization requires a 'Developer ID Application: ...' identity.")
 
     app = args.app.resolve(strict=True)
@@ -230,7 +235,8 @@ def main():
     if failures:
         sys.exit('Signature verification failed:\n' + '\n'.join(failures))
 
-    print(f'Signed {app.name} as {args.identity}.')
+    signer = 'ad hoc' if args.identity == AD_HOC else f'as {args.identity}'
+    print(f'Signed {app.name} {signer}.')
 
 
 if __name__ == '__main__':

@@ -9,11 +9,17 @@ Ferripost puts your inbox, calendar and follow-ups in one window. Turn a request
 
 ![Ferripost inbox showing a print proof, a suggested task and today's agenda, all from synthetic data](docs/images/inbox.png)
 
+## Install
+
+Download [Ferripost.dmg](https://github.com/Tini-Core/ferripost/releases/latest/download/Ferripost.dmg) for Macs with an Apple chip and macOS 14 or later. macOS warns before the first start because Ferripost isn't registered with Apple. The [installation guide](docs/INSTALL.md) shows how to open it anyway.
+
+Ferripost is under development. Start with a test account.
+
 ## Try it without an account
 
-Ferripost is under development. The preview uses a temporary profile, an in-memory vault and fictional accounts. You can try it before connecting a mailbox.
+The preview uses a temporary profile, an in-memory vault and fictional accounts. You can try it before connecting a mailbox.
 
-On an Apple Silicon Mac, install the Xcode Command Line Tools and Rust 1.101.0. The app bundle targets macOS 14 or later. Building the optional speech and Foundation Models helper requires the macOS 26 SDK.
+This needs the source code. On an Apple Silicon Mac, install the Xcode Command Line Tools and Rust 1.101.0. The app bundle targets macOS 14 or later. Building the optional speech and Foundation Models helper requires the macOS 26 SDK.
 
 ```sh
 git clone https://github.com/Tini-Core/ferripost.git
@@ -52,6 +58,7 @@ Run `scripts/build-rust-mac.sh` to create `target/bundle/Ferripost.app`. Debug a
 
 ## Guides
 
+- [Installation, updates and releases](docs/INSTALL.md)
 - [Organization configuration](docs/ORG-CONFIG.md) and [example settings](build/org-config.example.json)
 - [On-device dictation](docs/DICTATION.md) and [decision models](docs/DECISIONS.md)
 - [Diagnostics and bug reports](docs/DIAGNOSTICS.md) and [UI writing guide](docs/GLOSSARY.md)
