@@ -9,8 +9,7 @@
 use crate::corners::Corners as _;
 use crate::type_scale::TypeScale as _;
 use gpui::{
-    AnyElement, Div, IntoElement, SharedString, Stateful, canvas, div, prelude::*, px, relative,
-    rgb,
+    AnyElement, Div, IntoElement, SharedString, Stateful, div, prelude::*, px, relative, rgb,
 };
 
 use ferripost_core::Language;
@@ -106,104 +105,6 @@ pub fn org_locked_badge(p: &'static Palette, lang: Language) -> impl IntoElement
         .child(t(lang, StringKey::PgpManaged))
 }
 
-/// The left text column of a row: label (with optional expert tag) and an
-/// optional description line below it.
-pub fn row_text(
-    p: &'static Palette,
-    lang: Language,
-    label: &str,
-    desc: Option<&str>,
-    expert: bool,
-) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w_0()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .flex_wrap()
-                .fs_base()
-                .line_height(relative(1.4))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(rgb(p.text))
-                .child(label.to_owned())
-                .when(expert, |el| el.child(expert_tag(p, lang))),
-        )
-        .children(desc.map(|desc| {
-            div()
-                .mt(px(3.))
-                .max_w(px(540.))
-                .fs_md()
-                .line_height(relative(1.45))
-                .text_color(rgb(p.text2))
-                .child(desc.to_owned())
-        }))
-}
-
-/// Asks the page to scroll to the row around it.
-fn show_here() -> impl IntoElement {
-    canvas(
-        |bounds, window, _| window.request_autoscroll(bounds),
-        |_, (), _, _| {},
-    )
-    .absolute()
-    .size_full()
-}
-
-/// One uniform settings row: text left, control right, hairline bottom border.
-/// `id` becomes the debug selector `setting-<id>` so tests and the focus
-/// flash can find the row; `focused` paints the deep-link highlight.
-#[allow(clippy::too_many_arguments)]
-pub fn setting_row(
-    p: &'static Palette,
-    lang: Language,
-    id: &str,
-    label: &str,
-    desc: Option<&str>,
-    expert: bool,
-    focused: bool,
-    control: Option<AnyElement>,
-    below: Option<AnyElement>,
-) -> Div {
-    let selector = format!("setting-{id}");
-    let mut row = div()
-        .debug_selector(move || selector.clone())
-        .relative()
-        .flex()
-        .flex_col()
-        .w_full()
-        .py(px(ROW_PY))
-        .border_b_1()
-        .border_color(rgb(p.border))
-        .when(focused, |el| el.bg(rgb(p.accent_subtle)).child(show_here()));
-    let mut main = div()
-        .flex()
-        .items_center()
-        .gap(px(20.))
-        .min_h(px(32.))
-        .w_full()
-        .child(row_text(p, lang, label, desc, expert));
-    if let Some(control) = control {
-        main = main.child(div().flex_none().child(control));
-    }
-    row = row.child(main);
-    if let Some(below) = below {
-        row = row.child(
-            div()
-                .mt(px(12.))
-                .flex_none()
-                .flex()
-                .flex_col()
-                .w_full()
-                .child(below),
-        );
-    }
-    row
-}
-
 /// A row that belongs to the switch above it.
 pub fn sub_row(row: impl IntoElement) -> Div {
     stack().pl(px(28.)).child(row)
@@ -213,45 +114,6 @@ pub fn sub_row(row: impl IntoElement) -> Div {
 /// doesn't do in a plain `div` that is nested in other columns.
 pub fn stack() -> Div {
     div().flex().flex_col().flex_none().w_full()
-}
-
-/// A full-width block inside a group (a list of accounts, keys, rules),
-/// split from its neighbours by the same hairline (`Block` in `SettingsUi`).
-pub fn block_row(p: &'static Palette, id: &str, focused: bool, content: AnyElement) -> Div {
-    let selector = format!("setting-{id}");
-    div()
-        .debug_selector(move || selector.clone())
-        .relative()
-        .flex()
-        .flex_col()
-        .w_full()
-        .py(px(ROW_PY))
-        .border_b_1()
-        .border_color(rgb(p.border))
-        .fs_md()
-        .line_height(relative(1.45))
-        .when(focused, |el| el.bg(rgb(p.accent_subtle)).child(show_here()))
-        .child(content)
-}
-
-/// A titled group of rows (`Group` in `SettingsUi`): heading with space above,
-/// then the rows. Expert groups only render while expert mode is on — the
-/// caller decides by not calling this at all.
-pub fn section_header(p: &'static Palette, lang: Language, title: &str, expert: bool) -> Div {
-    div()
-        // Lines stand only between rows, so this covers the one of the last row.
-        .mt(px(-1.))
-        .pt(px(45.))
-        .pb(px(4.))
-        .bg(rgb(p.content))
-        .flex()
-        .items_center()
-        .fs_lg()
-        .line_height(relative(1.3))
-        .font_weight(gpui::FontWeight::BOLD)
-        .text_color(rgb(p.text))
-        .child(title.to_owned())
-        .when(expert, |el| el.child(expert_tag(p, lang)))
 }
 
 /// The page title and subtitle at the top of the content column
@@ -456,6 +318,18 @@ pub fn link_text(p: &'static Palette, label: &str, danger: bool, disabled: bool)
         .text_color(rgb(color))
         .when(!disabled, |el| el.hover(|el| el.bg(rgb(p.hover))))
         .child(label.to_owned())
+}
+
+/// A text button in accent color that can always be clicked.
+pub fn link_button(
+    p: &'static Palette,
+    id: impl Into<gpui::ElementId>,
+    label: &str,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .child(link_text(p, label, false, false))
 }
 
 /// The main action inside a panel.

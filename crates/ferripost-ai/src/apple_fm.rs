@@ -491,7 +491,7 @@ impl AppleFmSidecar {
         }
     }
 
-    /// Task gate (M88): the narrow yes/no question "is a human asking the
+    /// Task gate: the narrow yes/no question "is a human asking the
     /// account owner personally?". Errors count conservatively as no.
     pub async fn gate_question(
         &self,

@@ -7,6 +7,7 @@
 
 pub mod account_filter;
 pub mod filter_controls;
+mod inbox_header;
 pub mod inbox_list;
 pub mod mail_row;
 pub(crate) mod row_group;

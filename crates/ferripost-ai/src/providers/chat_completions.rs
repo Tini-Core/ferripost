@@ -7,9 +7,9 @@
 //! - Local servers default to `reasoning_effort: "none"`; a server that
 //!   rejects the field with HTTP 400 gets one retry without it, and a local
 //!   model that only produced reasoning gets one retry with `"none"`.
-//! - P0 #04: the `local_only` kill-switch is a LIVE [`LocalOnlyGate`]
+//! - The `local_only` kill-switch is a LIVE [`LocalOnlyGate`]
 //!   checked before every request, retry and fallback — never a snapshot.
-//! - P0 #10: SSE streams use the shared [`BoundedSseDecoder`] with strict
+//! - SSE streams use the shared [`BoundedSseDecoder`] with strict
 //!   `[DONE]` completion proof; unexpected EOF returns
 //!   [`ProviderError::IncompleteStream`]. Error bodies are bounded and
 //!   redacted.
@@ -43,11 +43,11 @@ const OPENROUTER_HEADERS: [(&str, &str); 2] = [
 pub struct ChatCompletionsProvider {
     profile: AiProfile,
     api_key: Option<ApiKey>,
-    /// P0 #04: LIVE gate, checked before every request — never a snapshot.
+    /// LIVE gate, checked before every request — never a snapshot.
     local_only: LocalOnlyGate,
-    /// P0-1: LIVE AI privacy gate checked on every request via `secure_endpoint`.
+    /// LIVE AI privacy gate checked on every request via `secure_endpoint`.
     ai_policy: AiPolicyGate,
-    /// P1-10: transactional budget enforcer for billable OpenRouter requests.
+    /// Transactional budget enforcer for billable OpenRouter requests.
     budget: Option<Arc<BudgetEnforcer>>,
     client: reqwest::Client,
     catalog_client: reqwest::Client,
@@ -155,7 +155,7 @@ impl ChatCompletionsProvider {
         (Cow::Owned(req), Some(ReasoningEffort::Low))
     }
 
-    /// P0 #04: checks the LIVE local_only gate against this profile's
+    /// Checks the LIVE local_only gate against this profile's
     /// target locality immediately before dispatch.
     fn check_live_gate(&self) -> Result<(), ProviderError> {
         let base = self.base_url();
@@ -231,7 +231,7 @@ impl ChatCompletionsProvider {
         ctx: DispatchContext,
         cancel: &CancellationToken,
     ) -> Result<reqwest::Response, ProviderError> {
-        // P0 #04 / P0-1: check LIVE local_only + AI privacy gate immediately
+        // Check LIVE local_only + AI privacy gate immediately
         // before every HTTP request, retry, and fallback.
         self.check_live_gate()?;
         let url = secure_endpoint(
@@ -382,7 +382,7 @@ impl ChatCompletionsProvider {
             status = response.status().as_u16();
         }
         if !(200..300).contains(&status) {
-            // P0 #10: bounded, redacted error body.
+            // Bounded, redacted error body.
             return Err(http_error_safe(status, response, cancel).await);
         }
         let text = response
@@ -399,7 +399,7 @@ impl ChatCompletionsProvider {
     /// arrives. Mid-stream cancellation aborts immediately and releases any
     /// budget reservation cleanly.
     ///
-    /// P0 #10: the stream MUST terminate with `[DONE]`; unexpected EOF
+    /// The stream MUST terminate with `[DONE]`; unexpected EOF
     /// returns [`ProviderError::IncompleteStream`] — accumulated text is
     /// never returned as a complete answer.
     pub async fn stream_request(
@@ -482,7 +482,7 @@ impl ChatCompletionsProvider {
             return Err(http_error_safe(status, response, cancel).await);
         }
         let mut stream = response.bytes_stream();
-        // P0 #10: shared bounded decoder with strict [DONE] completion.
+        // Shared bounded decoder with strict [DONE] completion.
         let mut decoder = BoundedSseDecoder::new(StreamProtocol::ChatCompletions);
         let mut result = LlmResult::default();
         let mut saw_usage = false;
@@ -505,7 +505,7 @@ impl ChatCompletionsProvider {
                     accumulate_stream_part(&part, &mut result, on_delta, self.openrouter());
             }
         }
-        // P0 #10: prove protocol completion — unexpected EOF is an error.
+        // Prove protocol completion — unexpected EOF is an error.
         decoder.finish()?;
         if !saw_usage {
             result.usage = estimate_stream_usage(result.text.len(), self.openrouter());
@@ -518,7 +518,7 @@ impl ChatCompletionsProvider {
         &self,
         cancel: &CancellationToken,
     ) -> Result<Vec<ModelInfo>, ProviderError> {
-        // P0 #04: check the LIVE gate immediately before the HTTP request.
+        // Check the LIVE gate immediately before the HTTP request.
         self.check_live_gate()?;
         let url = secure_endpoint(
             &self.base_url(),
@@ -753,7 +753,7 @@ mod tests {
         assert!(matches!(result, Err(ProviderError::PolicyDenied(_))));
     }
 
-    /// P0 #04: a client built BEFORE the local_only toggle must be blocked
+    /// A client built BEFORE the local_only toggle must be blocked
     /// immediately after the toggle — the gate is LIVE, not a snapshot.
     #[tokio::test]
     async fn live_gate_blocks_client_built_before_toggle() {
@@ -779,7 +779,7 @@ mod tests {
             .await;
         assert!(
             matches!(result, Err(ProviderError::PolicyDenied(_))),
-            "client built before toggle must be blocked after toggle (P0 #04)"
+            "client built before toggle must be blocked after toggle"
         );
     }
 
