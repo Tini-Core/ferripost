@@ -7,8 +7,8 @@
 //!   `response.failed`/`error`.
 //! - Same transport security as all providers: no redirects, HTTPS-only
 //!   except loopback, `local_only` kill-switch, explicit timeouts.
-//! - P0 #04: LIVE [`LocalOnlyGate`] checked before every request.
-//! - P0 #10: shared [`BoundedSseDecoder`] with strict `response.completed`
+//! - LIVE [`LocalOnlyGate`] checked before every request.
+//! - Shared [`BoundedSseDecoder`] with strict `response.completed`
 //!   proof; bounded, redacted error bodies.
 
 use std::sync::Arc;
@@ -31,11 +31,11 @@ use crate::budget::{BudgetEnforcer, reserve_dispatch, today_key};
 pub struct ResponsesProvider {
     profile: AiProfile,
     api_key: Option<ApiKey>,
-    /// P0 #04: LIVE gate, checked before every request.
+    /// LIVE gate, checked before every request.
     local_only: LocalOnlyGate,
-    /// P0-1: LIVE AI privacy gate checked on every request via `secure_endpoint`.
+    /// LIVE AI privacy gate checked on every request via `secure_endpoint`.
     ai_policy: AiPolicyGate,
-    /// P1-10: transactional budget enforcer for billable OpenRouter requests.
+    /// Transactional budget enforcer for billable OpenRouter requests.
     budget: Option<Arc<BudgetEnforcer>>,
     client: reqwest::Client,
     catalog_client: reqwest::Client,
@@ -119,7 +119,7 @@ impl ResponsesProvider {
             .or_else(|| self.default_effort().filter(|_| !req.allow_thinking))
     }
 
-    /// P0 #04: checks the LIVE local_only gate before dispatch.
+    /// Checks the LIVE local_only gate before dispatch.
     fn check_live_gate(&self) -> Result<(), ProviderError> {
         let is_loopback = super::registry::is_loopback_url(&self.profile.base_url);
         self.local_only.check(is_loopback)
@@ -170,7 +170,7 @@ impl ResponsesProvider {
         ctx: DispatchContext,
         cancel: &CancellationToken,
     ) -> Result<reqwest::Response, ProviderError> {
-        // P0 #04 / P0-1: check LIVE local_only + AI privacy gate immediately
+        // Check LIVE local_only + AI privacy gate immediately
         // before every HTTP request.
         self.check_live_gate()?;
         let url = secure_endpoint(
@@ -258,7 +258,7 @@ impl ResponsesProvider {
     /// Streaming response; `on_delta` receives each `output_text` delta.
     /// Mid-stream cancellation aborts immediately and releases any budget hold.
     ///
-    /// P0 #10: the stream MUST terminate with `response.completed` (or
+    /// The stream MUST terminate with `response.completed` (or
     /// `response.incomplete`/`response.failed`); unexpected EOF returns
     /// [`ProviderError::IncompleteStream`].
     pub async fn stream_request(
@@ -335,7 +335,7 @@ impl ResponsesProvider {
             return Err(http_error_safe(status, response, cancel).await);
         }
         let mut stream = response.bytes_stream();
-        // P0 #10: shared bounded decoder with strict completion proof.
+        // Shared bounded decoder with strict completion proof.
         let mut decoder = BoundedSseDecoder::new(StreamProtocol::Responses);
         let mut result = LlmResult::default();
         let mut saw_usage = false;
@@ -357,7 +357,7 @@ impl ResponsesProvider {
                 saw_usage |= accumulate_event(&event, &mut result, on_delta)?;
             }
         }
-        // P0 #10: prove protocol completion.
+        // Prove protocol completion.
         decoder.finish()?;
         if !saw_usage {
             let chars = result.text.len();

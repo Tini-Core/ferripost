@@ -1,127 +1,65 @@
 //! Settings › Mail and Settings › Calendar.
 
-use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*};
+use gpui::{Context, Div, prelude::*};
 
 use ferripost_core::i18n::{StringKey, t};
 
 use crate::theme::Palette;
 
-use super::FerrisMode;
-use super::rows::{
-    NoteTone, block_row, note_line, page_head, section_header, setting_row, switch_track,
-};
-use super::{SettingsState, SettingsView};
-
-/// A toggle row: label left, switch right.
-#[allow(clippy::too_many_arguments)]
-fn toggle_row(
-    s: &SettingsState,
-    p: &'static Palette,
-    id: &str,
-    label: &str,
-    desc: Option<&str>,
-    checked: bool,
-    on_toggle: impl Fn(&mut SettingsView) + 'static + Clone,
-    cx: &mut Context<SettingsView>,
-) -> AnyElement {
-    let control = div()
-        .id(SharedString::from(format!("toggle-{id}")))
-        .cursor_pointer()
-        .on_click(cx.listener(move |view, _, _, cx| {
-            on_toggle(view);
-            cx.notify();
-        }))
-        .child(switch_track(p, checked, false))
-        .into_any_element();
-    setting_row(
-        p,
-        s.language,
-        id,
-        label,
-        desc,
-        false,
-        s.focused_setting == id,
-        Some(control),
-        None,
-    )
-    .into_any_element()
-}
+use super::SettingsView;
+use super::invitations::{render_invitations_section, tasks_sync_choice};
+use super::page::{Group, block, page, section, setting, toggle};
+use super::rows::{NoteTone, note_line};
+use super::rules::render_rules_section;
 
 /// Render the Mail page.
 pub fn render_mail(
     view: &SettingsView,
     p: &'static Palette,
     cx: &mut Context<SettingsView>,
-) -> AnyElement {
+) -> Div {
+    page(&view.state, StringKey::SetMail, StringKey::SetMailSub)
+        .children(inbox(view, p, cx))
+        .when(view.ferris_on(), |el| el.children(rules(view, p, cx)))
+}
+
+fn inbox(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsView>) -> Group {
     let s = &view.state;
-    let lang = s.language;
-    let ferris_on = s.ferris_mode != FerrisMode::Off;
-    let mut page = div().flex().flex_col().w_full().child(page_head(
-        p,
-        t(lang, StringKey::SetMail),
-        t(lang, StringKey::SetMailSub),
-    ));
-
-    // ── Inbox ───────────────────────────────────────────────────
-    page = page.child(section_header(
-        p,
-        lang,
-        t(lang, StringKey::SetInboxHead),
-        false,
-    ));
-    page = page.child(toggle_row(
-        s,
-        p,
-        "showFolders",
-        t(lang, StringKey::ShowFoldersLabel),
-        Some(t(lang, StringKey::SetShowFoldersDesc)),
-        s.show_folders,
-        |view| view.state.show_folders = !view.state.show_folders,
-        cx,
-    ));
-    if ferris_on {
-        page = page.child(toggle_row(
+    section(s, StringKey::SetInboxHead)
+        .child(toggle(
             s,
-            p,
-            "autoJunk",
-            t(lang, StringKey::SetAutoJunk),
-            Some(t(lang, StringKey::SetAutoJunkDesc)),
-            s.auto_junk,
-            |view| view.state.auto_junk = !view.state.auto_junk,
+            "showFolders",
+            (StringKey::ShowFoldersLabel, StringKey::SetShowFoldersDesc),
+            s.show_folders,
+            |s| &mut s.show_folders,
             cx,
-        ));
-    }
-    page = page.child(note_line(
-        p,
-        t(lang, StringKey::JunkAlwaysNote),
-        NoteTone::Plain,
-    ));
-
-    // ── Rules (only when Ferris is on) ─────────────────────────
-    if ferris_on {
-        page = page.child(section_header(
+        ))
+        .when(view.ferris_on(), |el| {
+            el.child(toggle(
+                s,
+                "autoJunk",
+                (StringKey::SetAutoJunk, StringKey::SetAutoJunkDesc),
+                s.auto_junk,
+                |s| &mut s.auto_junk,
+                cx,
+            ))
+        })
+        .child(note_line(
             p,
-            lang,
-            t(lang, StringKey::RulesHead),
-            false,
-        ));
-        page = page.child(note_line(
-            p,
-            t(lang, StringKey::SetRulesDesc),
+            t(s.language, StringKey::JunkAlwaysNote),
             NoteTone::Plain,
-        ));
-        page = page.child(
-            block_row(
-                p,
-                "rules",
-                s.focused_setting == "rules",
-                super::rules::render_rules_section(view, p, cx).into_any_element(),
-            )
-            .into_any_element(),
-        );
-    }
+        ))
+}
 
-    page.into_any_element()
+fn rules(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsView>) -> Group {
+    let s = &view.state;
+    section(s, StringKey::RulesHead)
+        .child(note_line(
+            p,
+            t(s.language, StringKey::SetRulesDesc),
+            NoteTone::Plain,
+        ))
+        .child(block(s, "rules", render_rules_section(view, p, cx)))
 }
 
 /// Render the Calendar page.
@@ -129,63 +67,29 @@ pub fn render_calendar(
     view: &SettingsView,
     p: &'static Palette,
     cx: &mut Context<SettingsView>,
-) -> AnyElement {
+) -> Div {
+    let s = &view.state;
+    page(s, StringKey::SetCalendar, StringKey::SetCalendarSub)
+        .children(calendars(view, p, cx))
+        .children(section(s, StringKey::IvSetHead).child(block(
+            s,
+            "invitations",
+            render_invitations_section(view, p, cx),
+        )))
+}
+
+fn calendars(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsView>) -> Group {
     let s = &view.state;
     let lang = s.language;
-    let mut page = div().flex().flex_col().w_full().child(page_head(
-        p,
-        t(lang, StringKey::SetCalendar),
-        t(lang, StringKey::SetCalendarSub),
-    ));
-
-    // ── Calendar accounts & CardDAV address books ───────────────
-    page = page.child(section_header(
-        p,
-        lang,
-        t(lang, StringKey::SetCalendarsHead),
-        false,
-    ));
-    page = page.child(
-        block_row(
-            p,
-            "calendars",
-            s.focused_setting == "calendars",
-            view.calendar_accounts_section(p, cx).into_any_element(),
-        )
-        .into_any_element(),
-    );
-
     // Without a calendar that keeps tasks there is nothing to choose.
-    if !view.vtodo_calendars.is_empty() || view.tasks_sync_calendar.is_some() {
-        page = page.child(setting_row(
-            p,
-            lang,
-            "tasksSync",
-            t(lang, StringKey::TaskSyncHead),
-            Some(t(lang, StringKey::TaskSyncNote)),
-            false,
-            s.focused_setting == "tasksSync",
-            Some(super::invitations::tasks_sync_choice(view, p, cx).into_any_element()),
-            None,
-        ));
-    }
-
-    // ── Invitations ─────────────────────────────────────────────
-    page = page.child(section_header(
-        p,
-        lang,
-        t(lang, StringKey::IvSetHead),
-        false,
-    ));
-    page = page.child(
-        block_row(
-            p,
-            "invitations",
-            s.focused_setting == "invitations",
-            super::invitations::render_invitations_section(view, p, cx).into_any_element(),
-        )
-        .into_any_element(),
-    );
-
-    page.into_any_element()
+    let keeps_tasks = !view.vtodo_calendars.is_empty() || view.tasks_sync_calendar.is_some();
+    section(s, StringKey::SetCalendarsHead)
+        .child(block(s, "calendars", view.calendar_accounts_section(p, cx)))
+        .when(keeps_tasks, |el| {
+            el.child(
+                setting(s, "tasksSync", t(lang, StringKey::TaskSyncHead))
+                    .desc(t(lang, StringKey::TaskSyncNote))
+                    .control(tasks_sync_choice(view, p, cx)),
+            )
+        })
 }

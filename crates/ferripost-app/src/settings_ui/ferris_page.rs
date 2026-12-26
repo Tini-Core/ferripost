@@ -1,8 +1,8 @@
 //! Settings › Ferris: on/off and where it thinks, what it does, dictation, and
 //! the expert sections (providers, per-task models, fine-tuning).
 //!
-//! . The OpenRouter key field
-//! is write-only: it stores into [`Zeroizing`] and never echoes a saved key.
+//! The OpenRouter key field is write-only: it stores into [`zeroize::Zeroizing`]
+//! and never echoes a saved key.
 
 use crate::type_scale::TypeScale as _;
 use gpui::{
@@ -11,7 +11,6 @@ use gpui::{
 };
 
 use ferripost_ai::dictation::{APPLE, LOCAL};
-use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, fmt, t};
 
 use crate::chrome::ai_status::AiHealthState;
@@ -19,14 +18,23 @@ use crate::theme::Palette;
 use crate::views::DraftBlock;
 
 use super::events::{AiAction, ModelState, SettingsAction};
+use super::page::{
+    Group, SettingRow, block, choice, expert_section, page, section, setting, toggle,
+};
 use super::rows::{
-    NoteTone, StatusTone, block_row, help, link_text, note_line, org_locked_badge, page_head,
-    plain_button, section_header, segment, segmented_track, setting_row, status_line, sub_row,
-    switch_track,
+    NoteTone, StatusTone, help, link_button, link_text, note_line, org_locked_badge, plain_button,
+    status_line, sub_row,
 };
 use super::task_models::{ModelTask, task_model_row};
 use super::text_field::Edit;
-use super::{FerrisMode, SettingsState, SettingsView};
+use super::{FerrisMode, SettingsView};
+
+/// Where Ferris can think.
+const MODES: [(FerrisMode, StringKey); 3] = [
+    (FerrisMode::Off, StringKey::SetFerrisOff),
+    (FerrisMode::Local, StringKey::SetFerrisLocal),
+    (FerrisMode::Cloud, StringKey::SetFerrisCloud),
+];
 
 /// The follow-up wait days (`WAIT_DAYS`).
 pub const WAIT_DAYS: [u32; 7] = [2, 3, 5, 7, 10, 14, 21];
@@ -42,7 +50,7 @@ fn server_row(
     view: &SettingsView,
     p: &'static Palette,
     cx: &mut Context<SettingsView>,
-) -> Option<Div> {
+) -> Option<SettingRow> {
     let s = &view.state;
     let lang = s.language;
     let writer = &view.task_models.draft_profile;
@@ -67,10 +75,8 @@ fn server_row(
     } else {
         (profile.name.clone(), host)
     };
-    let change = div()
-        .id("server-change")
+    let change = link_button(p, "server-change", t(lang, StringKey::SetChange))
         .debug_selector(|| "server-change".into())
-        .cursor_pointer()
         .on_click(cx.listener(|view, _, _, cx| {
             let entry = super::search::SETTINGS_INDEX
                 .iter()
@@ -78,24 +84,17 @@ fn server_row(
             if let Some(entry) = entry {
                 view.open_entry(entry, cx);
             }
-        }))
-        .child(link_text(p, t(lang, StringKey::SetChange), false, false));
-    Some(setting_row(
-        p,
-        lang,
-        "server",
-        &label,
-        Some(&desc),
-        false,
-        s.focused_setting == "server",
-        Some(change.into_any_element()),
-        None,
-    ))
+        }));
+    Some(setting(s, "server", label).desc(desc).control(change))
 }
 
 /// Who writes down what is said: Apple or the speech model on this Mac, or a
 /// provider.
-fn dictation_row(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsView>) -> Div {
+fn dictation_row(
+    view: &SettingsView,
+    p: &'static Palette,
+    cx: &mut Context<SettingsView>,
+) -> SettingRow {
     let s = &view.state;
     let lang = s.language;
     let current = match view.task_models.stt_profile.as_str() {
@@ -127,17 +126,12 @@ fn dictation_row(view: &SettingsView, p: &'static Palette, cx: &mut Context<Sett
     let choice = view.select("dictation-choice", p, names, chosen, cx, move |v, i, cx| {
         v.choose_provider(ModelTask::Dictate, &ids[i], cx);
     });
-    setting_row(
-        p,
-        lang,
-        "dictation",
-        t(lang, StringKey::SetDictation),
-        Some(t(lang, desc)),
-        false,
-        s.focused_setting == "dictation",
-        Some(choice.into_any_element()),
-        (current == LOCAL).then(|| speech_model_line(view, p, cx)),
-    )
+    setting(s, "dictation", t(lang, StringKey::SetDictation))
+        .desc(t(lang, desc))
+        .control(choice)
+        .when(current == LOCAL, |row| {
+            row.below(speech_model_line(view, p, cx))
+        })
 }
 
 /// Whether the speech model is there, and the button that fetches it.
@@ -171,42 +165,6 @@ fn speech_model_line(
             ))
         }))
         .into_any_element()
-}
-
-/// A toggle row: label left, switch right.
-#[allow(clippy::too_many_arguments)]
-fn toggle_row(
-    s: &SettingsState,
-    p: &'static Palette,
-    id: &str,
-    label: &str,
-    desc: Option<&str>,
-    expert: bool,
-    checked: bool,
-    on_toggle: impl Fn(&mut SettingsView) + 'static + Clone,
-    cx: &mut Context<SettingsView>,
-) -> AnyElement {
-    let control = div()
-        .id(SharedString::from(format!("toggle-{id}")))
-        .cursor_pointer()
-        .on_click(cx.listener(move |view, _, _, cx| {
-            on_toggle(view);
-            cx.notify();
-        }))
-        .child(switch_track(p, checked, false))
-        .into_any_element();
-    setting_row(
-        p,
-        s.language,
-        id,
-        label,
-        desc,
-        expert,
-        s.focused_setting == id,
-        Some(control),
-        None,
-    )
-    .into_any_element()
 }
 
 /// Whether Ferris works, and with what.
@@ -285,399 +243,310 @@ fn status(view: &SettingsView) -> (StatusTone, String, String) {
     (tone, title, detail)
 }
 
-/// Render Ferris page.
+/// Render the Ferris page.
 pub fn render(
     view: &SettingsView,
     p: &'static Palette,
     window: &mut Window,
     cx: &mut Context<SettingsView>,
-    api_key_display: &SharedString,
-    api_key_focus: &gpui::FocusHandle,
-) -> AnyElement {
+) -> Div {
     let s = &view.state;
-    let lang = s.language;
-    let expert = s.expert;
-    let mode = s.ferris_mode;
-    let mut page = div().flex().flex_col().w_full().child(page_head(
-        p,
-        t(lang, StringKey::SetFerris),
-        t(lang, StringKey::SetFerrisSub),
-    ));
-
-    // ── Status banner ───────────────────────────────────────────
-    let (tone, title, detail) = status(view);
-    let test_action = div()
-        .id("ferris-test")
-        .debug_selector(|| "ferris-test".into())
-        .when(!s.ferris_testing, |el| {
-            el.cursor_pointer().on_click(cx.listener(|view, _, _, cx| {
-                view.state.ferris_testing = true;
-                cx.emit(super::events::SettingsAction::Ai(AiAction::TestHealth));
-                cx.notify();
-            }))
+    page(s, StringKey::SetFerris, StringKey::SetFerrisSub)
+        .child(banner(view, p, cx))
+        .children(place(view, p, cx))
+        .when(view.ferris_on(), |el| el.children(duties(view, p, cx)))
+        .children(section(s, StringKey::SetDictationHead).child(dictation_row(view, p, cx)))
+        .when(s.expert, |el| {
+            cx.defer_in(window, |view, _, cx| view.load_missing_models(cx));
+            el.children(providers(view, p, cx))
+                .when(view.ferris_on(), |el| el.children(models(view, p, cx)))
+                .children(
+                    expert_section(s, StringKey::SetModelDictationHead).child(task_model_row(
+                        view,
+                        ModelTask::Dictate,
+                        p,
+                        cx,
+                    )),
+                )
+                .children(fine_tuning(view, p, cx))
         })
-        .child(link_text(
-            p,
-            t(
-                lang,
-                if s.ferris_testing {
-                    StringKey::SetChecking
-                } else {
-                    StringKey::SetTest
-                },
-            ),
-            false,
-            s.ferris_testing,
-        ))
-        .into_any_element();
-    let action = (mode != FerrisMode::Off).then_some(test_action);
-    page = page.child(status_line(p, tone, &title, Some(&detail), action));
+}
 
-    // ── Where Ferris runs ──────────────────────────────────────
-    page = page.child(section_header(
-        p,
-        lang,
-        t(lang, StringKey::SetFerrisWhereHead),
-        false,
-    ));
-    let mode_options: Vec<AnyElement> = [
-        (FerrisMode::Off, StringKey::SetFerrisOff),
-        (FerrisMode::Local, StringKey::SetFerrisLocal),
-        (FerrisMode::Cloud, StringKey::SetFerrisCloud),
-    ]
-    .into_iter()
-    .map(|(m, label_key)| {
-        let selected = mode == m;
-        div()
-            .id(SharedString::from(
-                format!("ferris-mode-{m:?}").to_lowercase(),
-            ))
-            .cursor_pointer()
-            .on_click(cx.listener(move |view, _, _, cx| {
-                view.state.ferris_mode = m;
-                cx.emit(super::events::SettingsAction::Ai(AiAction::SwitchMode(m)));
-                cx.notify();
-            }))
-            .child(segment(p, s.theme, t(lang, label_key), selected, false))
-            .into_any_element()
-    })
-    .collect();
-    let where_desc = match mode {
-        FerrisMode::Off => t(lang, StringKey::SetFerrisWhereOff),
-        FerrisMode::Local => t(lang, StringKey::SetFerrisWhereLocal),
-        FerrisMode::Cloud => t(lang, StringKey::SetFerrisWhereCloud),
+/// Whether Ferris works, and a button that tries it.
+fn banner(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsView>) -> Div {
+    let testing = view.state.ferris_testing;
+    let label = if testing {
+        StringKey::SetChecking
+    } else {
+        StringKey::SetTest
     };
-    page = page.child(
-        setting_row(
-            p,
-            lang,
-            "ferrisMode",
-            t(lang, StringKey::SetFerrisWhere),
-            Some(where_desc),
-            false,
-            s.focused_setting == "ferrisMode",
-            Some(segmented_track(p, s.theme, mode_options).into_any_element()),
-            None,
-        )
-        .into_any_element(),
-    );
-    if mode == FerrisMode::Cloud && s.local_only {
-        page = page.child(note_line(
-            p,
-            t(lang, StringKey::SetCloudLocalOnly),
-            NoteTone::Danger,
-        ));
-    }
-
-    if let Some(problem) = view.models.local_problem {
-        page = page.child(
-            note_line(p, t(lang, problem), NoteTone::Danger)
-                .debug_selector(|| "no-local-models".into()),
-        );
-    }
-    page = page.children(server_row(view, p, cx));
-
-    // OpenRouter key row: write-only, never echoes a saved key.
-    if mode == FerrisMode::Cloud && view.task_models.draft_profile == "openrouter" {
-        let key_control: AnyElement = if s.openrouter_has_key && !s.openrouter_editing {
-            div()
-                .id("or-replace")
-                .cursor_pointer()
-                .on_click(cx.listener(|view, _, _, cx| {
-                    view.state.openrouter_editing = true;
+    let test = view.ferris_on().then(|| {
+        div()
+            .id("ferris-test")
+            .debug_selector(|| "ferris-test".into())
+            .when(!testing, |el| {
+                el.cursor_pointer().on_click(cx.listener(|view, _, _, cx| {
+                    view.state.ferris_testing = true;
+                    cx.emit(SettingsAction::Ai(AiAction::TestHealth));
                     cx.notify();
                 }))
-                .child(link_text(p, t(lang, StringKey::SetReplace), false, false))
-                .into_any_element()
-        } else {
-            // The write-only key field: masked bullets, Zeroizing buffer.
-            // Clicking focuses it; keystrokes route to `api_key.apply_key`.
-            // The display string and focus handle come from the caller (the
-            // render function only holds `&SettingsState`, not the view).
-            div()
-                .id("or-key-field")
-                .debug_selector(|| "or-key-field".into())
-                .track_focus(api_key_focus)
-                .cursor(gpui::CursorStyle::IBeam)
-                .on_click(cx.listener(|view, _, window, cx| {
-                    view.focus_api_key(window, cx);
-                }))
-                .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
-                    // ⌘V pastes clipboard text into the key field.
-                    if event.keystroke.modifiers.platform && event.keystroke.key == "v" {
-                        let pasted = cx.read_from_clipboard().and_then(|item| item.text());
-                        if let Some(text) = pasted
-                            && view.api_key.apply_paste(&text) == Edit::Changed
-                        {
-                            cx.notify();
-                        }
-                        cx.stop_propagation();
-                        return;
-                    }
-                    match view.api_key.apply_key(event) {
-                        Edit::Changed => {
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                        Edit::Submitted => save_api_key(view, cx),
-                        // Esc is handled by the SettingsEsc action (bindings
-                        // dispatch before key-down listeners).
-                        Edit::Cancelled | Edit::Ignored => {}
-                    }
-                }))
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .min_h(px(28.))
-                        .px_2()
-                        .py_1()
-                        .rounded(px(crate::chrome::control_radius(s.theme)))
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .bg(rgb(p.content))
-                        .fs_sm()
-                        .text_color(rgb(p.text3))
-                        .child(api_key_display.clone()),
-                )
-                .child(
-                    div()
-                        .id("or-key-save")
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            save_api_key(view, cx);
-                        }))
-                        .child(link_text(p, t(lang, StringKey::Save), false, false)),
-                )
-                .into_any_element()
-        };
-        page = page.child(
-            setting_row(
+            })
+            .child(link_text(p, t(view.state.language, label), false, testing))
+            .into_any_element()
+    });
+    let (tone, title, detail) = status(view);
+    status_line(p, tone, &title, Some(&detail), test)
+}
+
+/// Where Ferris runs, and what it needs there.
+fn place(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsView>) -> Group {
+    let s = &view.state;
+    let lang = s.language;
+    let desc = match s.ferris_mode {
+        FerrisMode::Off => StringKey::SetFerrisWhereOff,
+        FerrisMode::Local => StringKey::SetFerrisWhereLocal,
+        FerrisMode::Cloud => StringKey::SetFerrisWhereCloud,
+    };
+    let cloud = s.ferris_mode == FerrisMode::Cloud;
+    let modes = choice(
+        s,
+        "ferrisMode",
+        &MODES,
+        s.ferris_mode,
+        |view, mode, cx| {
+            view.state.ferris_mode = mode;
+            cx.emit(SettingsAction::Ai(AiAction::SwitchMode(mode)));
+        },
+        cx,
+    );
+    section(s, StringKey::SetFerrisWhereHead)
+        .child(
+            setting(s, "ferrisMode", t(lang, StringKey::SetFerrisWhere))
+                .desc(t(lang, desc))
+                .control(modes),
+        )
+        .when(cloud && s.local_only, |el| {
+            el.child(note_line(
                 p,
-                lang,
-                "openrouterKey",
-                t(lang, StringKey::SetOrKey),
-                Some(t(
-                    lang,
-                    if s.openrouter_has_key {
-                        StringKey::SetOrKeySaved
-                    } else {
-                        StringKey::SetOrKeyDesc
-                    },
-                )),
-                false,
-                s.focused_setting == "openrouterKey",
-                Some(key_control),
-                None,
-            )
-            .into_any_element(),
+                t(lang, StringKey::SetCloudLocalOnly),
+                NoteTone::Danger,
+            ))
+        })
+        .children(view.models.local_problem.map(|problem| {
+            note_line(p, t(lang, problem), NoteTone::Danger)
+                .debug_selector(|| "no-local-models".into())
+        }))
+        .children(server_row(view, p, cx))
+        .when(
+            cloud && view.task_models.draft_profile == "openrouter",
+            |el| el.child(openrouter_key_row(view, p, cx)),
+        )
+}
+
+fn openrouter_key_row(
+    view: &SettingsView,
+    p: &'static Palette,
+    cx: &mut Context<SettingsView>,
+) -> SettingRow {
+    let s = &view.state;
+    let lang = s.language;
+    let row = setting(s, "openrouterKey", t(lang, StringKey::SetOrKey)).desc(t(
+        lang,
+        if s.openrouter_has_key {
+            StringKey::SetOrKeySaved
+        } else {
+            StringKey::SetOrKeyDesc
+        },
+    ));
+    if s.openrouter_has_key && !s.openrouter_editing {
+        return row.control(
+            link_button(p, "or-replace", t(lang, StringKey::SetReplace)).on_click(cx.listener(
+                |view, _, _, cx| {
+                    view.state.openrouter_editing = true;
+                    cx.notify();
+                },
+            )),
         );
     }
+    row.control(openrouter_key_field(view, p, cx))
+}
 
-    // ── Duties (only when Ferris is on) ────────────────────────
-    if mode != FerrisMode::Off {
-        page = page.child(section_header(
+/// The write-only key field: masked bullets, Zeroizing buffer. Clicking
+/// focuses it; keystrokes go to `api_key.apply_key`.
+fn openrouter_key_field(
+    view: &SettingsView,
+    p: &'static Palette,
+    cx: &mut Context<SettingsView>,
+) -> impl IntoElement + use<> {
+    let s = &view.state;
+    let value = div()
+        .flex()
+        .items_center()
+        .min_h(px(28.))
+        .px_2()
+        .py_1()
+        .rounded(px(crate::chrome::control_radius(s.theme)))
+        .border_1()
+        .border_color(rgb(p.border))
+        .bg(rgb(p.content))
+        .fs_sm()
+        .text_color(rgb(p.text3))
+        .child(view.api_key.display());
+    div()
+        .id("or-key-field")
+        .debug_selector(|| "or-key-field".into())
+        .track_focus(&view.api_key_focus)
+        .cursor(gpui::CursorStyle::IBeam)
+        .on_click(cx.listener(|view, _, window, cx| view.focus_api_key(window, cx)))
+        .on_key_down(cx.listener(|view, event, _, cx| type_api_key(view, event, cx)))
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(value)
+        .child(
+            link_button(p, "or-key-save", t(s.language, StringKey::Save))
+                .on_click(cx.listener(|view, _, _, cx| save_api_key(view, cx))),
+        )
+}
+
+fn type_api_key(
+    view: &mut SettingsView,
+    event: &gpui::KeyDownEvent,
+    cx: &mut Context<SettingsView>,
+) {
+    // ⌘V pastes clipboard text into the key field.
+    if event.keystroke.modifiers.platform && event.keystroke.key == "v" {
+        let pasted = cx.read_from_clipboard().and_then(|item| item.text());
+        if let Some(text) = pasted
+            && view.api_key.apply_paste(&text) == Edit::Changed
+        {
+            cx.notify();
+        }
+        cx.stop_propagation();
+        return;
+    }
+    match view.api_key.apply_key(event) {
+        Edit::Changed => {
+            cx.stop_propagation();
+            cx.notify();
+        }
+        Edit::Submitted => save_api_key(view, cx),
+        // Esc is handled by the SettingsEsc action (bindings dispatch before
+        // key-down listeners).
+        Edit::Cancelled | Edit::Ignored => {}
+    }
+}
+
+/// What Ferris does without being asked.
+fn duties(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsView>) -> Group {
+    let s = &view.state;
+    let has_calendar = !(view.calendar_accounts.is_empty() && view.cal_account_cards.is_empty());
+    section(s, StringKey::SetFerrisDoesHead)
+        .child(note_line(
             p,
-            lang,
-            t(lang, StringKey::SetFerrisDoesHead),
-            false,
-        ));
-        page = page.child(note_line(
-            p,
-            t(lang, StringKey::SetFerrisAlwaysOn),
+            t(s.language, StringKey::SetFerrisAlwaysOn),
             NoteTone::Plain,
-        ));
-        page = page.child(toggle_row(
+        ))
+        .child(toggle(
             s,
-            p,
             "tasksAuto",
-            t(lang, StringKey::SetTasksAuto),
-            Some(t(lang, StringKey::SetTasksAutoDesc)),
-            false,
+            (StringKey::SetTasksAuto, StringKey::SetTasksAutoDesc),
             s.tasks_auto,
-            |view| view.state.tasks_auto = !view.state.tasks_auto,
+            |s| &mut s.tasks_auto,
             cx,
-        ));
-        page = page.child(toggle_row(
+        ))
+        .child(toggle(
             s,
-            p,
             "followups",
-            t(lang, StringKey::SetFollowups),
-            Some(t(lang, StringKey::SetFollowupsDesc)),
-            false,
+            (StringKey::SetFollowups, StringKey::SetFollowupsDesc),
             s.followups,
-            |view| view.state.followups = !view.state.followups,
+            |s| &mut s.followups,
             cx,
-        ));
-        if s.followups {
-            let mut waits = WAIT_DAYS.to_vec();
-            if !waits.contains(&s.followup_days) {
-                waits.insert(0, s.followup_days);
-            }
-            let label = |days: &u32| {
-                ferripost_core::i18n::fmt(
-                    lang,
-                    StringKey::FollowupDays,
-                    &[("n", &days.to_string())],
-                )
-                .into()
-            };
-            let choice = view.select(
-                "followup-days",
-                p,
-                waits.iter().map(label).collect(),
-                waits.iter().position(|days| *days == s.followup_days),
-                cx,
-                move |v, i, _| v.state.followup_days = waits[i],
-            );
-            page = page.child(sub_row(setting_row(
-                p,
-                lang,
-                "followupDays",
-                t(lang, StringKey::SetRemindAfter),
-                None,
-                false,
-                s.focused_setting == "followupDays",
-                Some(choice.into_any_element()),
-                None,
-            )));
-        }
-        if !(view.calendar_accounts.is_empty() && view.cal_account_cards.is_empty()) {
-            page = page.child(toggle_row(
+        ))
+        .when(s.followups, |el| {
+            el.child(sub_row(followup_days(view, p, cx)))
+        })
+        .when(has_calendar, |el| {
+            el.child(toggle(
                 s,
-                p,
                 "draftCalendar",
-                t(lang, StringKey::SetDraftCalendar),
-                Some(t(lang, StringKey::SetDraftCalendarDesc)),
-                false,
+                (StringKey::SetDraftCalendar, StringKey::SetDraftCalendarDesc),
                 s.draft_calendar,
-                |view| view.state.draft_calendar = !view.state.draft_calendar,
+                |s| &mut s.draft_calendar,
                 cx,
-            ));
-        }
-    }
+            ))
+        })
+}
 
-    // ── Dictation ───────────────────────────────────────────────
-    page = page.child(section_header(
+/// After how many days without an answer Ferris reminds.
+fn followup_days(
+    view: &SettingsView,
+    p: &'static Palette,
+    cx: &mut Context<SettingsView>,
+) -> SettingRow {
+    let s = &view.state;
+    let lang = s.language;
+    let mut waits = WAIT_DAYS.to_vec();
+    if !waits.contains(&s.followup_days) {
+        waits.insert(0, s.followup_days);
+    }
+    let label = |days: &u32| fmt(lang, StringKey::FollowupDays, &[("n", &days.to_string())]).into();
+    let choice = view.select(
+        "followup-days",
         p,
-        lang,
-        t(lang, StringKey::SetDictationHead),
-        false,
-    ));
-    page = page.child(dictation_row(view, p, cx));
+        waits.iter().map(label).collect(),
+        waits.iter().position(|days| *days == s.followup_days),
+        cx,
+        move |v, i, _| v.state.followup_days = waits[i],
+    );
+    setting(s, "followupDays", t(lang, StringKey::SetRemindAfter)).control(choice)
+}
 
-    // ── Expert: Providers ───────────────────────────────────────
-    if expert {
-        cx.defer_in(window, |view, _, cx| view.load_missing_models(cx));
-        page = page.child(section_header(
-            p,
-            lang,
-            t(lang, StringKey::SetProvidersHead),
-            true,
-        ));
-        // Org-managed profiles lock their URL/style/name.
-        let managed = !ferripost_core::ORG_CONFIG.ai_profiles.is_empty();
-        let lock_badge = if managed {
-            Some(org_locked_badge(p, lang).into_any_element())
-        } else {
-            None
-        };
-        page = page.child(block_row(
-            p,
-            "providers",
-            s.focused_setting == "providers",
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .children(lock_badge)
-                .child(super::providers::render_providers_card(view, p, cx))
-                .into_any_element(),
-        ));
+fn providers(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsView>) -> Group {
+    let s = &view.state;
+    // Org-managed profiles lock their URL/style/name.
+    let managed = !ferripost_core::ORG_CONFIG.ai_profiles.is_empty();
+    let cards = div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .when(managed, |el| el.child(org_locked_badge(p, s.language)))
+        .child(super::providers::render_providers_card(view, p, cx));
+    expert_section(s, StringKey::SetProvidersHead).child(block(s, "providers", cards))
+}
 
-        // ── Expert: per-task models ─────────────────────────────
-        if view.ferris_on() {
-            page = page.child(section_header(
-                p,
-                lang,
-                t(lang, StringKey::SetModelsHead),
-                true,
-            ));
-            for task in [ModelTask::Sort, ModelTask::Write, ModelTask::Decide] {
-                page = page.child(task_model_row(view, task, p, cx));
-            }
-        }
+fn models(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsView>) -> Group {
+    let tasks = [ModelTask::Sort, ModelTask::Write, ModelTask::Decide];
+    expert_section(&view.state, StringKey::SetModelsHead)
+        .children(tasks.map(|task| task_model_row(view, task, p, cx)))
+}
 
-        // ── Expert: dictation model ─────────────────────────────
-        page = page.child(section_header(
-            p,
-            lang,
-            t(lang, StringKey::SetModelDictationHead),
-            true,
-        ));
-        page = page.child(task_model_row(view, ModelTask::Dictate, p, cx));
-
-        // ── Expert: fine-tuning ─────────────────────────────────
-        page = page.child(section_header(
-            p,
-            lang,
-            t(lang, StringKey::SetFineTuningHead),
-            true,
-        ));
-        page = page.child(toggle_row(
-            s,
-            p,
-            "zdr",
-            t(lang, StringKey::SetZdr),
-            Some(t(lang, StringKey::SetZdrDesc)),
-            true,
-            s.zdr_only,
-            |view| view.state.zdr_only = !view.state.zdr_only,
-            cx,
-        ));
-        page = page.child(toggle_row(
-            s,
-            p,
-            "localThinking",
-            t(lang, StringKey::SetLocalThinking),
-            Some(t(lang, StringKey::SetLocalThinkingDesc)),
-            true,
-            s.local_thinking,
-            |view| view.state.local_thinking = !view.state.local_thinking,
-            cx,
-        ));
-        page = page.child(block_row(
-            p,
-            "searchModel",
-            s.focused_setting == "searchModel",
-            search_model_block(view, p, lang, cx),
-        ));
-    }
-
-    page.into_any_element()
+fn fine_tuning(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsView>) -> Group {
+    let s = &view.state;
+    expert_section(s, StringKey::SetFineTuningHead)
+        .child(
+            toggle(
+                s,
+                "zdr",
+                (StringKey::SetZdr, StringKey::SetZdrDesc),
+                s.zdr_only,
+                |s| &mut s.zdr_only,
+                cx,
+            )
+            .expert(),
+        )
+        .child(
+            toggle(
+                s,
+                "localThinking",
+                (StringKey::SetLocalThinking, StringKey::SetLocalThinkingDesc),
+                s.local_thinking,
+                |s| &mut s.local_thinking,
+                cx,
+            )
+            .expert(),
+        )
+        .child(block(s, "searchModel", search_model_block(view, p, cx)))
 }
 
 /// The search model: whether it is there, how far the index is, and the
@@ -685,9 +554,9 @@ pub fn render(
 fn search_model_block(
     view: &SettingsView,
     p: &'static Palette,
-    lang: Language,
     cx: &mut Context<SettingsView>,
-) -> AnyElement {
+) -> Div {
+    let lang = view.state.language;
     let local_only = view.state.local_only;
     let model = view.search_model;
     let line = match model.state {
@@ -773,5 +642,4 @@ fn search_model_block(
                 .child(div().fs_xs().text_color(rgb(p.text2)).child(line))
                 .when(missing, |el| el.child(button)),
         )
-        .into_any_element()
 }

@@ -1,270 +1,174 @@
 //! Settings › Privacy & security and Settings › Help.
 
-use gpui::{AnyElement, Context, IntoElement, SharedString, Window, div, prelude::*};
+use gpui::{Context, Div, SharedString, Window, prelude::*};
 
 use ferripost_core::i18n::{StringKey, fmt, t};
 use ferripost_core::{AiPolicy, KeyLookup};
 
 use crate::theme::Palette;
 
+use super::app_lock::render_app_lock_rows;
+use super::diagnostics_panel;
 use super::events::SettingsAction;
-use super::rows::{
-    NoteTone, block_row, link_text, note_line, org_locked_badge, page_head, section_header,
-    segment, segmented_track, setting_row, sub_row, switch_track,
+use super::network_connections::render_network_connections_table;
+use super::page::{
+    Group, SettingRow, block, choice, expert_section, page, section, setting, toggle,
 };
+use super::rows::{link_button, sub_row};
 use super::{SettingsState, SettingsView};
-
-/// The app-lock idle timeout choices in minutes (`APP_LOCK_MINUTES`).
-pub const APP_LOCK_MINUTES: [u32; 5] = [0, 1, 5, 15, 60];
-
-/// A setting with a few named choices, or the badge of the organization that
-/// decides it.
-#[allow(clippy::too_many_arguments)]
-fn choice_row<T: Copy + PartialEq + 'static>(
-    s: &SettingsState,
-    p: &'static Palette,
-    (id, expert): (&'static str, bool),
-    (label, note): (StringKey, StringKey),
-    choices: &[(T, StringKey)],
-    current: T,
-    set: fn(&mut SettingsState, T),
-    cx: &mut Context<SettingsView>,
-) -> AnyElement {
-    let lang = s.language;
-    let control = if s.is_locked(id) {
-        org_locked_badge(p, lang).into_any_element()
-    } else {
-        let choices = choices
-            .iter()
-            .enumerate()
-            .map(|(i, &(value, label))| {
-                let name = SharedString::from(format!("{id}-{i}"));
-                div()
-                    .id(name.clone())
-                    .debug_selector(move || name.to_string())
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        set(&mut view.state, value);
-                        cx.notify();
-                    }))
-                    .child(segment(p, s.theme, t(lang, label), value == current, false))
-                    .into_any_element()
-            })
-            .collect();
-        segmented_track(p, s.theme, choices).into_any_element()
-    };
-    setting_row(
-        p,
-        lang,
-        id,
-        t(lang, label),
-        Some(t(lang, note)),
-        expert,
-        s.focused_setting == id,
-        Some(control),
-        None,
-    )
-    .into_any_element()
-}
-
-/// A toggle row: label left, switch right.
-#[allow(clippy::too_many_arguments)]
-fn toggle_row(
-    s: &SettingsState,
-    p: &'static Palette,
-    id: &str,
-    label: &str,
-    desc: Option<&str>,
-    expert: bool,
-    checked: bool,
-    disabled: bool,
-    locked: bool,
-    on_toggle: impl Fn(&mut SettingsView) + 'static + Clone,
-    cx: &mut Context<SettingsView>,
-) -> AnyElement {
-    let lang = s.language;
-    let control: AnyElement = if locked {
-        org_locked_badge(p, lang).into_any_element()
-    } else {
-        div()
-            .id(SharedString::from(format!("toggle-{id}")))
-            .cursor_pointer()
-            .when(!disabled, |el| {
-                el.on_click(cx.listener(move |view, _, _, cx| {
-                    on_toggle(view);
-                    cx.notify();
-                }))
-            })
-            .child(switch_track(p, checked, disabled))
-            .into_any_element()
-    };
-    setting_row(
-        p,
-        lang,
-        id,
-        label,
-        desc,
-        expert,
-        s.focused_setting == id,
-        Some(control),
-        None,
-    )
-    .into_any_element()
-}
 
 /// Render the Privacy page.
 pub fn render_privacy(
     view: &SettingsView,
     p: &'static Palette,
-    _window: &mut Window,
+    window: &Window,
     cx: &mut Context<SettingsView>,
-) -> AnyElement {
+) -> Div {
     let s = &view.state;
-    let lang = s.language;
-    let expert = s.expert;
-    let mut page = div().flex().flex_col().w_full().child(page_head(
-        p,
-        t(lang, StringKey::SetPrivacy),
-        t(lang, StringKey::SetPrivacyPageSub),
-    ));
+    page(s, StringKey::SetPrivacy, StringKey::SetPrivacyPageSub)
+        .children(local_only(s, cx))
+        .children(emails(s, cx))
+        .children(encryption(view, p, cx))
+        .children(
+            section(s, StringKey::SetLockHead).children(render_app_lock_rows(view, p, window, cx)),
+        )
+        .when(s.expert, |el| {
+            el.children(
+                expert_section(s, StringKey::SetConnectionsHead).child(block(
+                    s,
+                    "connections",
+                    render_network_connections_table(view, p),
+                )),
+            )
+        })
+}
 
-    // ── Local only kill-switch ──────────────────────────────────
-    page = page.child(section_header(
-        p,
-        lang,
-        t(lang, StringKey::SetLocalOnlyHead),
-        false,
-    ));
-    page = page.child(toggle_row(
+fn local_only(s: &SettingsState, cx: &mut Context<SettingsView>) -> Group {
+    section(s, StringKey::SetLocalOnlyHead).child(toggle(
         s,
-        p,
         "localOnly",
-        t(lang, StringKey::SetLocalOnly),
-        Some(t(lang, StringKey::SetLocalOnlyDesc)),
-        false,
+        (StringKey::SetLocalOnly, StringKey::SetLocalOnlyDesc),
         s.local_only,
-        false,
-        false,
-        |view| view.state.local_only = !view.state.local_only,
+        |s| &mut s.local_only,
         cx,
-    ));
+    ))
+}
 
-    // ── Email privacy ───────────────────────────────────────────
-    page = page.child(section_header(
-        p,
-        lang,
-        t(lang, StringKey::SetEmailsHead),
-        false,
-    ));
-    page = page.child(toggle_row(
-        s,
-        p,
-        "remoteImages",
-        t(lang, StringKey::SetBlockImages),
-        Some(t(lang, StringKey::SetBlockImagesDesc)),
-        false,
-        s.block_images,
-        false,
-        false,
-        |view| view.state.block_images = !view.state.block_images,
-        cx,
-    ));
-    if s.block_images {
-        page = page.child(sub_row(toggle_row(
+/// What a sender can learn from a mail that is opened.
+fn emails(s: &SettingsState, cx: &mut Context<SettingsView>) -> Group {
+    section(s, StringKey::SetEmailsHead)
+        .child(toggle(
             s,
-            p,
-            "verifiedOnly",
-            t(lang, StringKey::SetVerifiedOnly),
-            Some(t(lang, StringKey::SetVerifiedOnlyDesc)),
-            false,
-            s.verified_only,
-            false,
-            false,
-            |view| view.state.verified_only = !view.state.verified_only,
+            "remoteImages",
+            (StringKey::SetBlockImages, StringKey::SetBlockImagesDesc),
+            s.block_images,
+            |s| &mut s.block_images,
             cx,
-        )));
-    }
-    page = page.child(toggle_row(
-        s,
-        p,
-        "linkTracking",
-        t(lang, StringKey::SetLinkTracking),
-        Some(t(lang, StringKey::SetLinkTrackingDesc)),
-        false,
-        s.strip_tracking,
-        false,
-        false,
-        |view| view.state.strip_tracking = !view.state.strip_tracking,
-        cx,
-    ));
-    page = page.child(toggle_row(
-        s,
-        p,
-        "hideNotify",
-        t(lang, StringKey::SetHideNotify),
-        Some(t(lang, StringKey::SetHideNotifyDesc)),
-        false,
-        s.hide_notify,
-        false,
-        false,
-        |view| view.state.hide_notify = !view.state.hide_notify,
-        cx,
-    ));
-
-    // ── Encryption ──────────────────────────────────────────────
-    page = page.child(section_header(
-        p,
-        lang,
-        t(lang, StringKey::SetEncryption),
-        false,
-    ));
-    page = page.child(block_row(
-        p,
-        "pgpKeys",
-        s.focused_setting == "pgpKeys",
-        view.pgp_keys(p, cx).into_any_element(),
-    ));
-    page = page.child(choice_row(
-        s,
-        p,
-        ("pgp.encryptDefault", false),
-        (StringKey::PgpEncryptHead, StringKey::PgpEncryptNote),
-        &[
-            (true, StringKey::PgpEncryptAuto),
-            (false, StringKey::PgpEncryptAsk),
-        ],
-        s.pgp_encrypt_default,
-        |s, value| s.pgp_encrypt_default = value,
-        cx,
-    ));
-    const ON_OFF: [(bool, StringKey); 2] = [(true, StringKey::PgpOn), (false, StringKey::PgpOff)];
-    if expert && !view.own_pgp_keys.is_empty() {
-        page = page.child(choice_row(
+        ))
+        .when(s.block_images, |el| {
+            el.child(sub_row(toggle(
+                s,
+                "verifiedOnly",
+                (StringKey::SetVerifiedOnly, StringKey::SetVerifiedOnlyDesc),
+                s.verified_only,
+                |s| &mut s.verified_only,
+                cx,
+            )))
+        })
+        .child(toggle(
             s,
-            p,
-            ("pgp.autocrypt", true),
+            "linkTracking",
+            (StringKey::SetLinkTracking, StringKey::SetLinkTrackingDesc),
+            s.strip_tracking,
+            |s| &mut s.strip_tracking,
+            cx,
+        ))
+        .child(toggle(
+            s,
+            "hideNotify",
+            (StringKey::SetHideNotify, StringKey::SetHideNotifyDesc),
+            s.hide_notify,
+            |s| &mut s.hide_notify,
+            cx,
+        ))
+}
+
+/// A setting of the encryption with a few named choices.
+fn key_choice<T: Copy + PartialEq + 'static>(
+    s: &SettingsState,
+    id: &'static str,
+    (label, note): (StringKey, StringKey),
+    choices: &[(T, StringKey)],
+    current: T,
+    pick: fn(&mut SettingsView, T, &mut Context<SettingsView>),
+    cx: &mut Context<SettingsView>,
+) -> SettingRow {
+    setting(s, id, t(s.language, label))
+        .desc(t(s.language, note))
+        .control(choice(s, id, choices, current, pick, cx))
+}
+
+const ON_OFF: [(bool, StringKey); 2] = [(true, StringKey::PgpOn), (false, StringKey::PgpOff)];
+
+fn encryption(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsView>) -> Group {
+    let s = &view.state;
+    section(s, StringKey::SetEncryption)
+        .child(block(s, "pgpKeys", view.pgp_keys(p, cx)))
+        .child(key_choice(
+            s,
+            "pgp.encryptDefault",
+            (StringKey::PgpEncryptHead, StringKey::PgpEncryptNote),
+            &[
+                (true, StringKey::PgpEncryptAuto),
+                (false, StringKey::PgpEncryptAsk),
+            ],
+            s.pgp_encrypt_default,
+            |view, on, _| view.state.pgp_encrypt_default = on,
+            cx,
+        ))
+        .when(s.expert && !view.own_pgp_keys.is_empty(), |el| {
+            el.children(own_key_choices(s, cx))
+        })
+        .when(s.expert, |el| {
+            el.children(expert_key_choices(s, cx)).child(block(
+                s,
+                "smime",
+                view.smime_certificates(p, cx),
+            ))
+        })
+}
+
+/// What only matters to someone with an OpenPGP key.
+fn own_key_choices(s: &SettingsState, cx: &mut Context<SettingsView>) -> [SettingRow; 2] {
+    [
+        key_choice(
+            s,
+            "pgp.autocrypt",
             (StringKey::PgpAutocryptHead, StringKey::PgpAutocryptNote),
             &ON_OFF,
             s.pgp_autocrypt,
-            |s, value| s.pgp_autocrypt = value,
+            |view, on, _| view.state.pgp_autocrypt = on,
             cx,
-        ));
-        page = page.child(choice_row(
+        )
+        .expert(),
+        key_choice(
             s,
-            p,
-            ("pgp.postQuantum", true),
+            "pgp.postQuantum",
             (StringKey::PgpPqHead, StringKey::PgpPqNote),
             &ON_OFF,
             s.pgp_post_quantum,
-            |s, value| s.pgp_post_quantum = value,
+            |view, on, _| view.state.pgp_post_quantum = on,
             cx,
-        ));
-    }
-    if expert {
-        page = page.child(choice_row(
+        )
+        .expert(),
+    ]
+}
+
+fn expert_key_choices(s: &SettingsState, cx: &mut Context<SettingsView>) -> [SettingRow; 3] {
+    [
+        key_choice(
             s,
-            p,
-            ("pgp.keyLookup", true),
+            "pgp.keyLookup",
             (StringKey::PgpLookupHead, StringKey::PgpLookupNote),
             &[
                 (KeyLookup::WkdAndKeyserver, StringKey::PgpLookupAll),
@@ -272,13 +176,13 @@ pub fn render_privacy(
                 (KeyLookup::Off, StringKey::PgpLookupOff),
             ],
             s.pgp_key_lookup,
-            |s, value| s.pgp_key_lookup = value,
+            |view, lookup, _| view.state.pgp_key_lookup = lookup,
             cx,
-        ));
-        page = page.child(choice_row(
+        )
+        .expert(),
+        key_choice(
             s,
-            p,
-            ("pgp.aiPolicy", true),
+            "pgp.aiPolicy",
             (StringKey::PgpAiHead, StringKey::PgpAiNote),
             &[
                 (AiPolicy::Local, StringKey::PgpAiLocal),
@@ -286,60 +190,21 @@ pub fn render_privacy(
                 (AiPolicy::All, StringKey::PgpAiAll),
             ],
             s.pgp_ai_policy,
-            |s, value| s.pgp_ai_policy = value,
+            |view, policy, _| view.state.pgp_ai_policy = policy,
             cx,
-        ));
-        page = page.child(choice_row(
+        )
+        .expert(),
+        key_choice(
             s,
-            p,
-            ("smime.sign", true),
+            "smime.sign",
             (StringKey::SmimeSignHead, StringKey::SmimeSignNote),
             &ON_OFF,
             s.smime_sign,
-            |s, value| s.smime_sign = value,
+            |view, on, _| view.state.smime_sign = on,
             cx,
-        ));
-        page = page.child(block_row(
-            p,
-            "smime",
-            s.focused_setting == "smime",
-            view.smime_certificates(p, cx).into_any_element(),
-        ));
-    }
-
-    // ── App lock ────────────────────────────────────────────────
-    page = page.child(section_header(
-        p,
-        lang,
-        t(lang, StringKey::SetLockHead),
-        false,
-    ));
-    for r in super::app_lock::render_app_lock_rows(view, p, _window, cx) {
-        page = page.child(r.into_any_element());
-    }
-
-    // ── Expert: network connections ─────────────────────────────
-    if expert {
-        page = page.child(section_header(
-            p,
-            lang,
-            t(lang, StringKey::SetConnectionsHead),
-            true,
-        ));
-        page = page.child(
-            block_row(
-                p,
-                "connections",
-                s.focused_setting == "connections",
-                super::network_connections::render_network_connections_table(view, p)
-                    .into_any_element(),
-            )
-            .into_any_element(),
-        );
-    }
-
-    let _ = APP_LOCK_MINUTES;
-    page.into_any_element()
+        )
+        .expert(),
+    ]
 }
 
 /// Render the Help page.
@@ -347,100 +212,42 @@ pub fn render_help(
     view: &SettingsView,
     p: &'static Palette,
     cx: &mut Context<SettingsView>,
-) -> AnyElement {
+) -> Div {
     let s = &view.state;
-    let lang = s.language;
-    let expert = s.expert;
-    let mut page = div().flex().flex_col().w_full().child(page_head(
-        p,
-        t(lang, StringKey::SetHelp),
-        t(lang, StringKey::SetHelpSub),
-    ));
-
-    // ── Help ────────────────────────────────────────────────────
-    page = page.child(section_header(
-        p,
-        lang,
-        t(lang, StringKey::SetHelpHead),
-        false,
-    ));
-    // Keyboard shortcuts.
-    page = page.child(
-        setting_row(
-            p,
-            lang,
-            "shortcuts",
-            t(lang, StringKey::SetShortcuts),
-            Some(t(lang, StringKey::SetShortcutsDesc)),
-            false,
-            s.focused_setting == "shortcuts",
-            Some(
-                div()
-                    .id("show-shortcuts")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(SettingsAction::ShowHelp);
-                    }))
-                    .child(link_text(p, t(lang, StringKey::SetShow), false, false))
-                    .into_any_element(),
-            ),
-            None,
-        )
-        .into_any_element(),
-    );
-    // Report a problem (with scrubbed error count).
-    let report_desc = if s.error_count > 0 {
-        format!(
-            "{} {}",
-            t(lang, StringKey::ReportSettingsText),
-            fmt(
-                lang,
-                StringKey::ReportSettingsCount,
-                &[("n", &s.error_count.to_string())],
-            )
-        )
-    } else {
-        t(lang, StringKey::ReportSettingsText).to_owned()
-    };
-    page = page.child(
-        setting_row(
-            p,
-            lang,
-            "report",
-            t(lang, StringKey::ReportTitle),
-            Some(&report_desc),
-            false,
-            s.focused_setting == "report",
-            Some(
-                div()
-                    .id("report-problem")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(SettingsAction::ReportProblem);
-                    }))
-                    .child(link_text(p, t(lang, StringKey::SetReport), false, false))
-                    .into_any_element(),
-            ),
-            None,
-        )
-        .into_any_element(),
-    );
-
-    // ── Expert: diagnostics ─────────────────────────────────────
-    if expert {
-        page = page.child(section_header(p, lang, t(lang, StringKey::DiagTitle), true));
-        page = page.child(
-            block_row(
-                p,
+    page(s, StringKey::SetHelp, StringKey::SetHelpSub)
+        .children(help(s, p, cx))
+        .when(s.expert, |el| {
+            el.children(expert_section(s, StringKey::DiagTitle).child(block(
+                s,
                 "diagnostics",
-                s.focused_setting == "diagnostics",
-                super::diagnostics_panel::render(view, p, cx).into_any_element(),
-            )
-            .into_any_element(),
-        );
-    }
+                diagnostics_panel::render(view, p, cx),
+            )))
+        })
+}
 
-    let _ = note_line;
-    let _ = NoteTone::Plain;
-    page.into_any_element()
+fn help(s: &SettingsState, p: &'static Palette, cx: &mut Context<SettingsView>) -> Group {
+    let lang = s.language;
+    let shortcuts = link_button(p, "show-shortcuts", t(lang, StringKey::SetShow))
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsAction::ShowHelp)));
+    let report = link_button(p, "report-problem", t(lang, StringKey::SetReport))
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsAction::ReportProblem)));
+    let report_text = t(lang, StringKey::ReportSettingsText);
+    let report_desc: SharedString = if s.error_count > 0 {
+        let count = [("n", &*s.error_count.to_string())];
+        let errors = fmt(lang, StringKey::ReportSettingsCount, &count);
+        format!("{report_text} {errors}").into()
+    } else {
+        report_text.into()
+    };
+    section(s, StringKey::SetHelpHead)
+        .child(
+            setting(s, "shortcuts", t(lang, StringKey::SetShortcuts))
+                .desc(t(lang, StringKey::SetShortcutsDesc))
+                .control(shortcuts),
+        )
+        .child(
+            setting(s, "report", t(lang, StringKey::ReportTitle))
+                .desc(report_desc)
+                .control(report),
+        )
 }
