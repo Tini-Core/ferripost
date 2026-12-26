@@ -65,3 +65,16 @@ cp "$HOME/Library/Logs/DiagnosticReports/"*erripost* "$EVIDENCE/" 2>/dev/null ||
 [[ -s "$DATABASE" ]] || fail "The app created no storage within a minute."
 pgrep -x Ferripost >/dev/null || fail "The app closed again."
 echo "Ferripost runs on macOS $(sw_vers -productVersion)."
+
+echo "== TEMPORARY: what an update sees"
+pkill -x Ferripost; sleep 3
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion 0.1.1" "$APP/Contents/Info.plist"
+python3 scripts/sign-app.py "$APP" --identity -
+open "$APP"; sleep 20
+screencapture -x "$EVIDENCE/updated.png" || true
+pkill -x Ferripost || true; sleep 2
+echo "== TEMPORARY: what a downloaded app sees"
+xattr -w com.apple.quarantine "0081;$(printf %x "$(date +%s)");Safari;" "$APP"
+spctl --assess --type execute --verbose=4 "$APP" || true
+(open "$APP" || true) & sleep 20
+screencapture -x "$EVIDENCE/quarantined.png" || true
