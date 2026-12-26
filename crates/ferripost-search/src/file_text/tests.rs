@@ -9,6 +9,11 @@ macro_rules! fixture {
     };
 }
 
+/// Only the text.
+fn file_text(kind: FileKind, content: &[u8]) -> Option<String> {
+    super::file_text(kind, content).map(|file| file.text)
+}
+
 fn archive(parts: &[(&str, &str)]) -> Vec<u8> {
     let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, content) in parts {
@@ -47,6 +52,25 @@ fn a_pdf_that_only_forbids_changes_is_read_and_one_with_a_password_is_not() {
     let restricted = file_text(FileKind::Pdf, fixture!("restricted.pdf")).expect("text");
     assert!(restricted.contains("Wintergarten Verglasung"));
     assert_eq!(file_text(FileKind::Pdf, fixture!("password.pdf")), None);
+}
+
+#[test]
+fn scanned_pages_are_noticed_and_their_text_gets_its_place() {
+    let invoice = super::file_text(FileKind::Pdf, fixture!("invoice.pdf")).expect("text");
+    assert!(!invoice.may_be_scanned);
+
+    // A short line, a scan, an empty page and another scan.
+    let scan = fixture!("scan.pdf");
+    let first_look = super::file_text(FileKind::Pdf, scan).expect("text");
+    assert_eq!(first_look.text, "Anschreiben zum Angebot der Terrasse");
+    assert!(first_look.may_be_scanned);
+
+    let text = scan_text(scan, |page| (page != 2).then(|| format!("Seite {page}")));
+    assert_eq!(
+        text.as_deref(),
+        Some("Anschreiben zum Angebot der Terrasse\nSeite 0\nSeite 1\nSeite 3")
+    );
+    assert_eq!(scan_text(fixture!("password.pdf"), |_| None), None);
 }
 
 #[test]
