@@ -69,6 +69,8 @@ pub enum EchoState {
     Sending,
     /// Waits for the time the user chose.
     Planned(i64),
+    /// Waits until the mail server can be reached.
+    Offline,
     Failed,
     Unknown,
 }
@@ -89,6 +91,8 @@ pub struct SentEcho {
     pub account_color: u32,
     pub to_name: String,
     pub subject: String,
+    /// The mail server it goes out through.
+    pub server: String,
     pub state: EchoState,
 }
 
@@ -113,12 +117,13 @@ impl InboxList {
         let status = match echo.state {
             EchoState::Sending => t(self.lang, StringKey::EchoSending).to_owned(),
             EchoState::Planned(at) => day_and_time(self.lang, at),
+            EchoState::Offline => t(self.lang, StringKey::EchoOffline).to_owned(),
             EchoState::Failed => t(self.lang, StringKey::EchoSendFailed).to_owned(),
             EchoState::Unknown => t(self.lang, StringKey::EchoSendUnknown).to_owned(),
         };
-        let planned = matches!(echo.state, EchoState::Planned(_));
+        let waits = matches!(echo.state, EchoState::Planned(_) | EchoState::Offline);
         let status_color = match echo.state {
-            EchoState::Sending | EchoState::Planned(_) => palette.text2,
+            EchoState::Sending | EchoState::Planned(_) | EchoState::Offline => palette.text2,
             EchoState::Failed | EchoState::Unknown => palette.accent,
         };
         let initial: String = echo.account_label.chars().take(1).collect();
@@ -150,7 +155,7 @@ impl InboxList {
                                 &[("name", &echo.to_name)],
                             ))),
                     )
-                    .when(planned, |el| {
+                    .when(waits, |el| {
                         el.child(icon_with_stroke(
                             IconKind::Clock,
                             13.,
@@ -173,6 +178,13 @@ impl InboxList {
                         .text_color(rgb(palette.accent))
                         .child(t(self.lang, StringKey::EchoSendUnknownHint)),
                 )
+            })
+            .when(echo.state == EchoState::Offline, |el| {
+                el.child(div().fs_sm().text_color(rgb(palette.text2)).child(fmt(
+                    self.lang,
+                    StringKey::EchoOfflineHint,
+                    &[("server", &echo.server)],
+                )))
             })
             .when(!echo.subject.trim().is_empty(), |el| {
                 el.child(
@@ -204,25 +216,30 @@ impl InboxList {
                         .child(button("echo-draft", StringKey::ToastOpenDraft, false)),
                 )
             })
-            .when(planned, |el| {
-                el.child(self.planned_actions(echo.outbox_id, look, entity))
+            .when(waits, |el| {
+                el.child(self.waiting_actions(echo, look, entity))
             })
             .into_any_element()
     }
 
-    fn planned_actions(&self, outbox_id: i64, look: Look, entity: &Entity<Self>) -> AnyElement {
-        let buttons = [
+    fn waiting_actions(&self, echo: &SentEcho, look: Look, entity: &Entity<Self>) -> AnyElement {
+        let outbox_id = echo.outbox_id;
+        let mut buttons = vec![
             ("edit", StringKey::PlannedEdit, PlannedAction::Edit),
             ("time", StringKey::PlannedChange, PlannedAction::ChangeTime),
             ("now", StringKey::ToastSendNow, PlannedAction::SendNow),
         ];
+        if echo.state == EchoState::Offline {
+            // No other time helps, and it goes out as soon as it can.
+            buttons.truncate(1);
+        }
         div()
             .flex()
             .flex_wrap()
             .gap(px(6.))
             // The labels line up with the text above.
             .ml(px(-7.))
-            .children(buttons.map(|(name, label, action)| {
+            .children(buttons.into_iter().map(|(name, label, action)| {
                 let entity = entity.clone();
                 let id = format!("planned-{name}-{outbox_id}");
                 Button::new(look, ButtonKind::Quiet, id, t(self.lang, label)).on_click(

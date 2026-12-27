@@ -35,6 +35,8 @@ pub enum OutboxEvent {
     Claim,
     /// Not delivered for certain, and there are attempts left.
     TryAgain,
+    /// The mail never left this computer, because the server is out of reach.
+    WaitForConnection,
     Delivered,
     Failed,
     /// The connection or the app broke off while the server had the mail.
@@ -75,7 +77,7 @@ impl OutboxState {
             (Self::Pending, Event::TakeBack) => Some(Self::Canceled),
             (Self::Pending, Event::Reschedule) => Some(Self::Pending),
             (Self::Pending, Event::Claim) => Some(Self::Sending),
-            (Self::Sending, Event::TryAgain) => Some(Self::Pending),
+            (Self::Sending, Event::TryAgain | Event::WaitForConnection) => Some(Self::Pending),
             (Self::Sending, Event::Failed) => Some(Self::Error),
             (Self::Sending, Event::LostTrack) => Some(Self::Unknown),
             // Also a mail of unknown fate whose copy turns up in Sent.
@@ -121,6 +123,9 @@ pub fn retry_delay_ms(attempts: i64) -> i64 {
     RETRY_BASE_MS << attempts.saturating_sub(1).clamp(0, 20)
 }
 
+/// How long a mail waits before the server is looked for again.
+pub const CONNECTION_RETRY_MS: i64 = 30_000;
+
 /// The delivery phase when a failure occurred.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
@@ -133,7 +138,10 @@ pub enum DeliveryPhase {
 
 /// SMTP error classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub enum SendErrorKind {
+    /// No connection to the server came about, so it has nothing of the mail.
+    NoConnection,
     /// Not delivered, worth another try.
     Transient,
     /// Possibly delivered, so never sent again on its own.
@@ -150,6 +158,34 @@ pub fn classify_send_error(response_code: Option<u16>, phase: DeliveryPhase) -> 
         (_, DeliveryPhase::PostData) => SendErrorKind::Unknown,
         (None, DeliveryPhase::PreData) => SendErrorKind::Transient,
         (Some(_), DeliveryPhase::PreData) => SendErrorKind::Permanent,
+    }
+}
+
+/// What happens to a mail after an attempt that failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterFailure {
+    /// It goes out once the server can be reached, however long that takes.
+    WaitForConnection,
+    TryAgain {
+        delay_ms: i64,
+    },
+    /// It becomes a draft again.
+    GiveUp,
+    /// Only the user decides what happens next.
+    LostTrack,
+}
+
+/// `attempts` includes the one that failed.
+pub fn after_failure(kind: SendErrorKind, phase: DeliveryPhase, attempts: i64) -> AfterFailure {
+    match (kind, phase) {
+        (SendErrorKind::NoConnection, DeliveryPhase::PreData) => AfterFailure::WaitForConnection,
+        (SendErrorKind::NoConnection, DeliveryPhase::PostData) | (SendErrorKind::Unknown, _) => {
+            AfterFailure::LostTrack
+        }
+        (SendErrorKind::Transient, _) if attempts < MAX_SEND_ATTEMPTS => AfterFailure::TryAgain {
+            delay_ms: retry_delay_ms(attempts),
+        },
+        (SendErrorKind::Transient | SendErrorKind::Permanent, _) => AfterFailure::GiveUp,
     }
 }
 
@@ -179,6 +215,42 @@ mod tests {
     fn retries_wait_longer_each_time() {
         let delays: Vec<i64> = (1..MAX_SEND_ATTEMPTS).map(retry_delay_ms).collect();
         assert_eq!(delays, [30_000, 60_000, 120_000, 240_000]);
+    }
+
+    #[test]
+    fn only_a_missing_connection_is_waited_out() {
+        use DeliveryPhase::{PostData, PreData};
+        let last = MAX_SEND_ATTEMPTS;
+        for (kind, phase, attempts, then) in [
+            (
+                SendErrorKind::NoConnection,
+                PreData,
+                last,
+                AfterFailure::WaitForConnection,
+            ),
+            (
+                SendErrorKind::NoConnection,
+                PostData,
+                1,
+                AfterFailure::LostTrack,
+            ),
+            (
+                SendErrorKind::Transient,
+                PreData,
+                last - 1,
+                AfterFailure::TryAgain { delay_ms: 240_000 },
+            ),
+            (
+                SendErrorKind::Transient,
+                PreData,
+                last,
+                AfterFailure::GiveUp,
+            ),
+            (SendErrorKind::Permanent, PreData, 1, AfterFailure::GiveUp),
+            (SendErrorKind::Unknown, PostData, 1, AfterFailure::LostTrack),
+        ] {
+            assert_eq!(after_failure(kind, phase, attempts), then, "{kind:?}");
+        }
     }
 
     #[test]
@@ -272,6 +344,34 @@ mod proofs {
         let phase: DeliveryPhase = kani::any();
         if classify_send_error(code, phase) == SendErrorKind::Transient {
             assert!(phase == DeliveryPhase::PreData || matches!(code, Some(400..=499)));
+        }
+    }
+
+    /// Only a mail that the server has nothing of waits for the connection,
+    /// and an answer of the server never counts as a missing connection.
+    #[kani::proof]
+    fn only_a_mail_that_never_left_waits_for_the_connection() {
+        let kind: SendErrorKind = kani::any();
+        let phase: DeliveryPhase = kani::any();
+        if after_failure(kind, phase, kani::any()) == AfterFailure::WaitForConnection {
+            assert!(kind == SendErrorKind::NoConnection && phase == DeliveryPhase::PreData);
+        }
+        assert!(classify_send_error(kani::any(), phase) != SendErrorKind::NoConnection);
+    }
+
+    /// A mail of unclear fate is never sent again, and all other tries end.
+    #[kani::proof]
+    fn tries_end_and_an_unclear_fate_stays_with_the_user() {
+        let kind: SendErrorKind = kani::any();
+        let phase: DeliveryPhase = kani::any();
+        let attempts: i64 = kani::any();
+        let then = after_failure(kind, phase, attempts);
+        if kind == SendErrorKind::Unknown {
+            assert!(then == AfterFailure::LostTrack);
+        }
+        if let AfterFailure::TryAgain { delay_ms } = then {
+            assert!(kind == SendErrorKind::Transient && attempts < MAX_SEND_ATTEMPTS);
+            assert!(delay_ms >= RETRY_BASE_MS);
         }
     }
 }

@@ -89,6 +89,13 @@ pub enum AppEvent {
         /// Recipients that the server refused although the mail went out.
         refused: Vec<String>,
     },
+    /// The mail server of an account is out of reach. These mails go out once
+    /// it is back. Told again after each look, `news` when a mail is new to it.
+    MailWaitsForConnection {
+        account_id: i64,
+        outbox_ids: Vec<i64>,
+        news: bool,
+    },
     /// Mails wait that missed their time. They go out only once the user has
     /// seen them.
     MailOverdue,

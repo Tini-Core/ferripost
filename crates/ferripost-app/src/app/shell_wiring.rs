@@ -108,6 +108,11 @@ impl Shell {
                         shell.mail_finished(outbox_id, outcome, invitation, cx);
                         shell.report_refused(&refused, cx);
                     }
+                    AppEvent::MailWaitsForConnection {
+                        account_id,
+                        outbox_ids,
+                        news,
+                    } => shell.mails_wait_for_connection(account_id, &outbox_ids, news, cx),
                     AppEvent::MailOverdue => shell.resume_overdue_mails(cx),
                     AppEvent::SyncRequestFailed(accounts) => {
                         shell.report_failed_sync(&accounts, cx);

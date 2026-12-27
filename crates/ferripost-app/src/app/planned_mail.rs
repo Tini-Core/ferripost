@@ -19,8 +19,8 @@ use crate::composer::Composer;
 use crate::lists::PlannedAction;
 use crate::shell::Shell;
 
-/// How long the note about a planned mail offers to undo it.
-const PLANNED_TOAST_MS: i64 = 10_000;
+/// How long the note about a mail that waits offers to undo it.
+pub(super) const PLANNED_TOAST_MS: i64 = 10_000;
 
 /// Makes drafts of the mails of an account that wait to go out, before the
 /// account and its outbox are deleted.

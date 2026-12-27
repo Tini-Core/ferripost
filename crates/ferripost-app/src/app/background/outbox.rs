@@ -2,6 +2,8 @@
 //! and books what came of it.
 
 use ferripost_core::now_ms;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use ferripost_core::{AppError, AppEvent, MailOutcome};
@@ -12,7 +14,7 @@ use ferripost_mail::mime_builder::{OutgoingMessageInput, build_rfc5322_message};
 use ferripost_mail::outbox::{Courier, OutboxPayload, SendFuture, SendOutcome, file_sent_copy};
 use ferripost_mail::smtp::{
     DeliveryPhase, OutgoingEnvelope, SendFailure, SendFailureKind, SmtpConfig, SmtpTransport,
-    WireSmtpTransport,
+    WireSmtpTransport, can_reach,
 };
 use ferripost_security::mail_security::OutgoingRecipients;
 use rusqlite::Connection;
@@ -157,6 +159,23 @@ async fn prepare_delivery_async(
     })
 }
 
+/// Whether there is a way to the mail server of an account. `true` when the
+/// account can't be read, so that sending finds out what is wrong.
+async fn server_in_reach(
+    services: Arc<LiveAppServices>,
+    account_id: i64,
+    cancel: CancellationToken,
+) -> bool {
+    let Ok(accounts) = services.account_records() else {
+        return true;
+    };
+    let account = accounts.into_iter().find(|record| record.id == account_id);
+    match account.map(|account| (u16::try_from(account.smtp_port), account.smtp_host)) {
+        Some((Ok(port), host)) => can_reach(&host, port, &cancel).await,
+        _ => true,
+    }
+}
+
 /// Delivers the mail of all accounts.
 pub(crate) struct AccountCourier {
     services: Arc<LiveAppServices>,
@@ -182,14 +201,23 @@ impl Courier for AccountCourier {
         let (row, payload) = (row.clone(), payload.clone());
         Box::pin(async move {
             let _span = ferripost_core::span("mail.send");
-            let delivery = prepare_delivery_async(
-                services,
+            let prepared = prepare_delivery_async(
+                Arc::clone(&services),
                 row.account_id,
                 &payload,
                 row.message_id.as_deref(),
                 cancel.clone(),
             )
-            .await?;
+            .await;
+            let delivery = match prepared {
+                Ok(delivery) => delivery,
+                // Signing in and looking up keys need the network, too. Nothing
+                // of the mail has left yet.
+                Err(_) if !server_in_reach(services, row.account_id, cancel.clone()).await => {
+                    return Err(SendFailure::no_connection("no connection to prepare"));
+                }
+                Err(failure) => return Err(failure),
+            };
             transport
                 .send_mail(
                     &delivery.config,
@@ -209,6 +237,21 @@ impl Courier for AccountCourier {
         outcome: &SendOutcome,
     ) -> Result<(), DbError> {
         book_outcome(tx, row, payload, outcome, now_ms())
+    }
+
+    fn can_reach(&self, account_id: i64) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+        let services = Arc::clone(&self.services);
+        Box::pin(server_in_reach(services, account_id, self.cancel.clone()))
+    }
+
+    fn waits(&self, account_id: i64, outbox_ids: Vec<i64>, news: bool) {
+        self.services
+            .events()
+            .publish(AppEvent::MailWaitsForConnection {
+                account_id,
+                outbox_ids,
+                news,
+            });
     }
 
     fn overdue(&self) {

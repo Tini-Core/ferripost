@@ -39,6 +39,8 @@ pub(crate) struct OutgoingMail {
     pub(super) undo_until_ms: i64,
     /// The user chose the time it goes out.
     pub(super) planned: bool,
+    /// Its server is out of reach. It goes out once that is back.
+    pub(super) offline: bool,
     outcome: Option<MailOutcome>,
     pub(super) toast_id: u64,
     archives: Option<ThreadsToArchive>,
@@ -467,6 +469,7 @@ impl Shell {
             let archives = mail.archives.iter().flat_map(|threads| &threads.keys);
             mail.outcome.is_none()
                 && !mail.planned
+                && !mail.offline
                 && archives.into_iter().any(|key| key == thread_key)
         })
     }
@@ -483,13 +486,14 @@ impl Shell {
                     ToastCommand::UndoSend(id) => Some(id),
                     _ => None,
                 });
-        // A planned mail can wait for days. The key takes it back only while the
-        // toast offers that.
+        // A planned mail or one without a connection can wait for days. The key
+        // takes it back only while the toast offers that.
         let mut waiting = self
             .outgoing
             .iter()
-            .filter(|mail| mail.outcome.is_none() && now < mail.undo_until_ms)
-            .filter(|mail| !mail.planned || Some(mail.outbox_id) == shown)
+            .filter(|mail| mail.outcome.is_none())
+            .filter(|mail| mail.offline || now < mail.undo_until_ms)
+            .filter(|mail| !(mail.planned || mail.offline) || Some(mail.outbox_id) == shown)
             .map(|mail| mail.outbox_id);
         let latest = waiting.clone().next();
         // The one whose countdown is on the screen comes first.
@@ -645,6 +649,7 @@ impl Shell {
             queued_at_ms: chrono::Local::now().timestamp_millis(),
             undo_until_ms,
             planned: row.planned,
+            offline: false,
             outcome: None,
             toast_id,
             archives,
@@ -781,11 +786,14 @@ impl Shell {
         let lang = self.state.read(cx).language;
         let mut archives = None;
         let mut sent_as = None;
-        let mut planned = false;
+        let mut waited = false;
         if let Some(mail) = self.outgoing.iter_mut().find(|m| m.outbox_id == outbox_id) {
             mail.outcome = Some(outcome);
-            archives = mail.archives.take().filter(|_| !mail.planned);
-            planned = mail.planned;
+            archives = mail
+                .archives
+                .take()
+                .filter(|_| !mail.planned && !mail.offline);
+            waited = mail.planned || mail.offline;
             sent_as = Some(mail.from_addr.clone());
             let id = mail.toast_id;
             self.toasts.dismiss(id, now);
@@ -797,7 +805,7 @@ impl Shell {
                 .detach();
             }
         }
-        if planned && outcome == MailOutcome::Sent {
+        if waited && outcome == MailOutcome::Sent {
             archives = self.threads_answered_by(outbox_id, cx);
         }
         let problem = match (outcome, invitation) {
@@ -919,9 +927,11 @@ impl Shell {
             ),
             to_name: mail.to.clone().unwrap_or_else(|| "—".to_owned()),
             subject: mail.subject.clone(),
+            server: account.map(|a| a.smtp_host.clone()).unwrap_or_default(),
             state: match mail.outcome {
                 Some(MailOutcome::Failed) => EchoState::Failed,
                 Some(MailOutcome::Unknown) => EchoState::Unknown,
+                None if mail.offline => EchoState::Offline,
                 None if mail.planned => EchoState::Planned(mail.undo_until_ms),
                 None | Some(MailOutcome::Sent) => EchoState::Sending,
             },

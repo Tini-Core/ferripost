@@ -156,6 +156,7 @@ fn every_change_of_a_queued_mail_follows_the_rules() {
         Event::Reschedule,
         Event::Claim,
         Event::TryAgain,
+        Event::WaitForConnection,
         Event::Delivered,
         Event::Failed,
         Event::LostTrack,
@@ -175,6 +176,7 @@ fn every_change_of_a_queued_mail_follows_the_rules() {
                 Event::Reschedule => reschedule_outbox(&db, id, t, false).expect("send now"),
                 Event::Claim => !claim_due_outbox(&db, t, 1).expect("claim").is_empty(),
                 Event::TryAgain => retry_outbox(&db, id, t, 1, "x").expect("retry"),
+                Event::WaitForConnection => wait_for_connection(&db, id, t, 1, "x").expect("wait"),
                 Event::Delivered => mark_outbox_sent(&db, id).expect("sent"),
                 Event::Failed => fail_outbox(&db, id, "x").expect("fail"),
                 Event::LostTrack => mark_outbox_unknown(&db, id, "x").expect("unknown"),
@@ -259,6 +261,41 @@ fn a_chosen_time_stays_until_it_has_passed() {
     assert!(retry_outbox(&db, next, t, 5, "offline").expect("retry"));
     assert!(!get(next).planned);
     assert!(!reschedule_outbox(&db, next, t, true).expect("already tried"));
+}
+
+/// Waiting for the connection costs no attempt and moves only mails that
+/// are due, of this account and still with the user.
+#[test]
+fn mails_of_an_account_wait_for_its_connection_together() {
+    let db = open_in_memory().expect("open db");
+    let acc = make_account(&db, "alice@example.com", "Personal");
+    let other = make_account(&db, "bob@example.com", "Work");
+    let t = now();
+    let queue = |account, at| enqueue_outbox(&db, account, "{}", at, "<m@example.com>").expect("q");
+    let get = |id| get_outbox(&db, id).expect("get").expect("row");
+    let tried = queue(acc, t - 5);
+    let due = queue(acc, t);
+    let elsewhere = queue(other, t);
+    let counting = queue(acc, t + 10_000);
+    let missed = queue(acc, t - ferripost_core::LATEST_START_MS);
+    let taken_back = queue(acc, t);
+    cancel_outbox_atomic(&db, taken_back).expect("cancel");
+
+    assert_eq!(next_due_account(&db, t).expect("next"), Some(acc));
+    assert_eq!(claim_due_outbox(&db, t, 1).expect("claim")[0].id, tried);
+    assert!(wait_for_connection(&db, tried, t, 30_000, "offline").expect("wait"));
+    let row = get(tried);
+    assert_eq!((row.attempts, row.send_at), (0, t + 30_000));
+
+    assert_eq!(postpone_due(&db, acc, t, 30_000).expect("rest"), [due]);
+    assert_eq!(get(due).send_at, t + 30_000);
+    assert_eq!(get(due).attempts, 0);
+    assert_eq!(get(counting).send_at, t + 10_000);
+    assert_eq!(get(missed).send_at, t - ferripost_core::LATEST_START_MS);
+    assert_eq!(get(taken_back).state, OutboxState::Canceled);
+    assert_eq!(next_due_account(&db, t).expect("next"), Some(other));
+    assert_eq!(get(elsewhere).send_at, t);
+    assert!(cancel_outbox_atomic(&db, due).expect("take back").is_some());
 }
 
 #[test]
