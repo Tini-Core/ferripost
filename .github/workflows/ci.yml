@@ -45,7 +45,7 @@ jobs:
       - name: check the Swift helper
         run: |
           if [ "$(xcrun --show-sdk-version | cut -d. -f1)" -ge 26 ]; then
-            swiftc -parse-as-library -typecheck native/fm-helper/*.swift
+            swiftc -parse-as-library -target arm64-apple-macos14.0 -typecheck native/fm-helper/*.swift
           fi
 
       - name: build

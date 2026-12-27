@@ -1,0 +1,100 @@
+name: Download
+
+# Builds Ferripost.dmg and starts it on every macOS the runners offer. A tag such
+# as v0.1.0 also publishes it, see "Release a version" in docs/INSTALL.md.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - build/**
+      - native/**
+      - scripts/**
+      - Cargo.lock
+
+permissions:
+  contents: read
+
+concurrency:
+  group: download-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@1.101.0
+
+      # A release is built from scratch.
+      - uses: Swatinem/rust-cache@v2
+        if: github.event_name == 'pull_request'
+        with:
+          workspaces: ". -> crates/target"
+          cache-on-failure: true
+
+      - name: check that the tag names the version
+        if: github.ref_type == 'tag'
+        run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+
+      - name: install cargo-about
+        run: cargo install --locked cargo-about --version 0.9.3 --features cli
+
+      - name: build the app
+        run: scripts/build-rust-mac.sh
+
+      - name: pack the disk image
+        run: scripts/package-dmg.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Ferripost
+          path: target/bundle/Ferripost.dmg
+          if-no-files-found: error
+
+  start:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: Ferripost
+
+      - name: install and start the app
+        run: scripts/check-download.sh Ferripost.dmg evidence
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: started-on-${{ matrix.os }}
+          path: evidence
+
+  publish:
+    needs: start
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: Ferripost
+
+      - name: publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" Ferripost.dmg --verify-tag \
+            --title "Ferripost ${GITHUB_REF_NAME#v}" --notes-file build/release-notes.md
