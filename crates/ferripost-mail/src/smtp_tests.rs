@@ -201,3 +201,35 @@ async fn answers_of_the_server_are_read_strictly() {
     }
     assert_eq!(read("250\u{e9} ok\r\n250 ok\r\n").await, Ok((250, 2)));
 }
+
+/// A server that can't be found is waited for. One that refuses was reached,
+/// so the usual tries apply.
+#[tokio::test]
+async fn a_missing_connection_is_told_from_a_server_that_refuses() {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let cancel = CancellationToken::new();
+    assert!(can_reach("127.0.0.1", port, &cancel).await);
+    drop(listener);
+    let failure = |host: &'static str| {
+        let cancel = cancel.clone();
+        async move { connect(host, port, &cancel).await.expect_err("fails") }
+    };
+    let refused = failure("127.0.0.1").await;
+    assert_eq!(refused.kind, SendFailureKind::Retry);
+    assert!(can_reach("127.0.0.1", port, &cancel).await);
+
+    let nowhere = failure("mail.example.invalid").await;
+    assert_eq!(nowhere.kind, SendFailureKind::NoConnection);
+    assert_eq!(nowhere.phase, DeliveryPhase::PreData);
+    assert!(!can_reach("mail.example.invalid", port, &cancel).await);
+
+    use std::io::{Error, ErrorKind};
+    assert!(is_out_of_reach(&Error::from(ErrorKind::NetworkUnreachable)));
+    assert!(!is_out_of_reach(&Error::from(ErrorKind::ConnectionReset)));
+
+    cancel.cancel();
+    assert_eq!(failure("127.0.0.1").await.kind, SendFailureKind::Retry);
+}

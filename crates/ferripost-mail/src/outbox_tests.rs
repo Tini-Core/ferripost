@@ -1,6 +1,7 @@
 //! Tests for `outbox.rs` (extracted to keep `outbox.rs` under 900 lines).
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use ferripost_core::AccountId;
@@ -87,6 +88,7 @@ struct TestCourier {
     sent: std::sync::Mutex<Vec<i64>>,
     told: std::sync::Mutex<Vec<String>>,
     booking_fails: bool,
+    in_reach: std::sync::atomic::AtomicBool,
 }
 
 impl TestCourier {
@@ -96,6 +98,7 @@ impl TestCourier {
             sent: std::sync::Mutex::default(),
             told: std::sync::Mutex::default(),
             booking_fails: false,
+            in_reach: true.into(),
         })
     }
 }
@@ -103,10 +106,13 @@ impl TestCourier {
 impl Courier for TestCourier {
     fn send(&self, row: &OutboxRecord, _payload: &OutboxPayload) -> SendFuture {
         self.sent.lock().expect("sent").push(row.id);
-        let result = self
-            .result
-            .clone()
-            .map_err(|kind| SendFailure::new(kind, DeliveryPhase::PreData, "synthetic".to_owned()));
+        let result = if self.in_reach.load(Ordering::SeqCst) {
+            self.result.clone().map_err(|kind| {
+                SendFailure::new(kind, DeliveryPhase::PreData, "synthetic".to_owned())
+            })
+        } else {
+            Err(SendFailure::no_connection("synthetic"))
+        };
         Box::pin(async move { result })
     }
 
@@ -130,6 +136,17 @@ impl Courier for TestCourier {
             return Err(DbError::InvalidInput("synthetic"));
         }
         Ok(())
+    }
+
+    fn can_reach(&self, account_id: i64) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+        let mut told = self.told.lock().expect("told");
+        told.push(format!("look for {account_id}"));
+        Box::pin(std::future::ready(self.in_reach.load(Ordering::SeqCst)))
+    }
+
+    fn waits(&self, _account_id: i64, outbox_ids: Vec<i64>, news: bool) {
+        let mut told = self.told.lock().expect("told");
+        told.push(format!("{outbox_ids:?} wait, news: {news}"));
     }
 
     fn overdue(&self) {
@@ -315,6 +332,105 @@ async fn a_passing_error_is_tried_again_and_reported_only_at_the_end() {
         *courier.told.lock().expect("told"),
         [format!("{id} failed")]
     );
+}
+
+fn all_due(db: &DbHandle) {
+    db.write(|tx| Ok(tx.execute("UPDATE outbox SET send_at = ?1", [now_ms()])?))
+        .expect("time passes");
+}
+
+#[tokio::test]
+async fn without_a_connection_mails_wait_and_then_go_out_once() {
+    let (db, account) = seed_db(465);
+    let worker = EventDrivenOutboxWorker::new();
+    let ids = [
+        enqueue(&db, &worker, account, 0),
+        enqueue(&db, &worker, account, 0),
+    ];
+    let mine = TestCourier::new(Ok(()));
+    let courier: Arc<dyn Courier> = mine.clone();
+    let told = || std::mem::take(&mut *mine.told.lock().expect("told"));
+    mine.in_reach.store(false, Ordering::SeqCst);
+
+    // One try is enough to know it for both.
+    worker.send_due(&db, &courier).await.expect("send");
+    assert_eq!(*mine.sent.lock().expect("sent"), [ids[0]]);
+    assert_eq!(told(), [format!("{ids:?} wait, news: true")]);
+
+    // Far more looks than there are attempts, and no mail is touched.
+    for _ in 0..3 * MAX_SEND_ATTEMPTS {
+        all_due(&db);
+        worker.send_due(&db, &courier).await.expect("send");
+        assert_eq!(
+            told(),
+            [
+                format!("look for {account}"),
+                format!("{ids:?} wait, news: false")
+            ]
+        );
+        for id in ids {
+            let row = row(&db, id);
+            assert_eq!(row.state, outbox_repo::OutboxState::Pending);
+            assert_eq!(row.attempts, 0);
+            assert!(row.send_at > now_ms() + 20_000);
+        }
+    }
+    assert_eq!(mine.sent.lock().expect("sent").len(), 1);
+    assert_eq!(booked(&db), 0, "no draft beside it");
+
+    // One is taken back, then the connection is there.
+    db.write_err(|tx| worker.cancel(tx, ids[1]))
+        .expect("cancel")
+        .expect("still waits");
+    mine.in_reach.store(true, Ordering::SeqCst);
+    all_due(&db);
+    worker.send_due(&db, &courier).await.expect("send");
+    worker.send_due(&db, &courier).await.expect("nothing left");
+    assert_eq!(*mine.sent.lock().expect("sent"), [ids[0], ids[0]]);
+    assert_eq!(
+        told(),
+        [format!("look for {account}"), format!("{} sent", ids[0])]
+    );
+    assert_eq!(row(&db, ids[1]).state, outbox_repo::OutboxState::Canceled);
+}
+
+/// The tries that a server problem allows are the same with a gap between.
+#[tokio::test]
+async fn a_server_problem_still_ends_after_five_tries() {
+    let (db, account) = seed_db(465);
+    let worker = EventDrivenOutboxWorker::new();
+    let id = enqueue(&db, &worker, account, 0);
+    let mine = TestCourier::new(Err(SendFailureKind::Retry));
+    let courier: Arc<dyn Courier> = mine.clone();
+    for attempt in 1..=MAX_SEND_ATTEMPTS {
+        assert_eq!(row(&db, id).state, outbox_repo::OutboxState::Pending);
+        for in_reach in [false, true] {
+            mine.in_reach.store(in_reach, Ordering::SeqCst);
+            all_due(&db);
+            worker.send_due(&db, &courier).await.expect("send");
+        }
+        assert_eq!(row(&db, id).attempts, attempt);
+    }
+    assert_eq!(row(&db, id).state, outbox_repo::OutboxState::Error);
+}
+
+#[tokio::test]
+async fn after_a_restart_a_mail_that_waited_is_shown_before_it_goes_out() {
+    let (db, account) = seed_db(465);
+    let id = enqueue(&db, &EventDrivenOutboxWorker::new(), account, 0);
+    let courier = TestCourier::new(Ok(()));
+    courier.in_reach.store(false, Ordering::SeqCst);
+    drain(&db, &courier).await;
+
+    courier.in_reach.store(true, Ordering::SeqCst);
+    db.write_err(|tx| outbox_repo::hold_waiting_outbox(tx, now_ms()))
+        .expect("as after a start");
+    drain(&db, &courier).await;
+    assert_eq!(courier.sent.lock().expect("sent").len(), 1, "not yet");
+    db.write_err(|tx| outbox_repo::resume_overdue(tx, id, now_ms(), now_ms()))
+        .expect("the user saw it");
+    drain(&db, &courier).await;
+    assert_eq!(row(&db, id).state, outbox_repo::OutboxState::Sent);
 }
 
 #[tokio::test]

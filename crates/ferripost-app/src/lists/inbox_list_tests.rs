@@ -130,6 +130,7 @@ fn sent_echoes_render_above_the_rows(cx: &mut TestAppContext) {
                 account_color: 0xc3b8e0,
                 to_name: "Ada".to_owned(),
                 subject: "Hello".to_owned(),
+                server: String::new(),
                 state: EchoState::Sending,
             },
             SentEcho {
@@ -138,6 +139,7 @@ fn sent_echoes_render_above_the_rows(cx: &mut TestAppContext) {
                 account_color: 0xc3b8e0,
                 to_name: "Bob".to_owned(),
                 subject: String::new(),
+                server: String::new(),
                 state: EchoState::Unknown,
             },
         ]);

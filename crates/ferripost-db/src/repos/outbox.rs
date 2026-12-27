@@ -229,6 +229,59 @@ pub fn retry_outbox(
     Ok(changed > 0)
 }
 
+/// Puts a mail back that never left this computer, because its server is out
+/// of reach. That attempt does not count.
+pub fn wait_for_connection(
+    db: &Connection,
+    id: i64,
+    now: i64,
+    delay_ms: i64,
+    error: &str,
+) -> Result<bool> {
+    let changed = db.execute(
+        "UPDATE outbox SET state = 'pending', send_at = ?1, planned = 0, last_error = ?2,
+                attempts = max(attempts - 1, 0)
+         WHERE id = ?3 AND state = 'sending'",
+        params![now + delay_ms, error, id],
+    )?;
+    Ok(changed > 0)
+}
+
+/// The account whose mail is the next to be claimed.
+pub fn next_due_account(db: &Connection, now: i64) -> Result<Option<i64>> {
+    Ok(db
+        .query_row(
+            "SELECT account_id FROM outbox
+             WHERE state = 'pending' AND send_at <= ?1 AND send_at > ?2
+             ORDER BY send_at ASC, id ASC LIMIT 1",
+            [now, now.saturating_sub(LATEST_START_MS)],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// Moves the due mails of an account whose server is out of reach. They wait
+/// all the time, so the user can take them back. Returns their ids.
+pub fn postpone_due(db: &Connection, account_id: i64, now: i64, delay_ms: i64) -> Result<Vec<i64>> {
+    let ids = db
+        .prepare(
+            "UPDATE outbox SET send_at = ?1, planned = 0
+             WHERE account_id = ?2 AND state = 'pending' AND send_at <= ?3 AND send_at > ?4
+             RETURNING id",
+        )?
+        .query_map(
+            [
+                now + delay_ms,
+                account_id,
+                now,
+                now.saturating_sub(LATEST_START_MS),
+            ],
+            |row| row.get(0),
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(ids)
+}
+
 /// Mark an outbox row as permanently failed.
 pub fn fail_outbox(db: &Connection, id: i64, error: &str) -> Result<bool> {
     let changed = db.execute(

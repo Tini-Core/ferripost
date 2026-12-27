@@ -359,6 +359,17 @@ fn main() {
                     Some("no-connection") => {
                         view.update(cx, |v, cx| v.report_failed_sync(&[1], cx));
                     }
+                    Some("offline-mail") => {
+                        let lost = "{\"to\":[\"ada@example.invalid\"],\"subject\":\"Plan\"}";
+                        let mail = ferripost_mail::outbox::OutboxPayload::read(lost)
+                            .unwrap_or_else(|rescued| *rescued);
+                        view.update(cx, |v, cx| {
+                            let queued = v.queue_mail(1, mail, None, |_| Ok(()), cx);
+                            debug_assert!(queued.is_ok());
+                            v.show_mailbox(crate::lists::Mbox::Sent, cx);
+                            v.mails_wait_for_connection(1, &[1], true, cx);
+                        });
+                    }
                     Some("compose") => {
                         view.update(cx, |v, cx| v.new_compose(cx));
                     }

@@ -51,6 +51,8 @@ pub const SMTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// How an outbox send failure is classified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendFailureKind {
+    /// No connection to the server came about — wait for it.
+    NoConnection,
     /// Transient, pre-DATA — retry with backoff.
     Retry,
     /// Socket drop during/after DATA — outcome uncertain, never auto-resend.
@@ -59,9 +61,21 @@ pub enum SendFailureKind {
     Permanent,
 }
 
+impl From<SendFailureKind> for SendErrorKind {
+    fn from(kind: SendFailureKind) -> Self {
+        match kind {
+            SendFailureKind::NoConnection => Self::NoConnection,
+            SendFailureKind::Retry => Self::Transient,
+            SendFailureKind::Unknown => Self::Unknown,
+            SendFailureKind::Permanent => Self::Permanent,
+        }
+    }
+}
+
 impl From<SendErrorKind> for SendFailureKind {
     fn from(kind: SendErrorKind) -> Self {
         match kind {
+            SendErrorKind::NoConnection => Self::NoConnection,
             SendErrorKind::Transient => Self::Retry,
             SendErrorKind::Unknown => Self::Unknown,
             SendErrorKind::Permanent => Self::Permanent,
@@ -96,6 +110,15 @@ impl SendFailure {
         }
     }
 
+    /// The server is out of reach, so it has nothing of the mail.
+    pub fn no_connection(message: &str) -> Self {
+        Self::new(
+            SendFailureKind::NoConnection,
+            DeliveryPhase::PreData,
+            message.to_owned(),
+        )
+    }
+
     pub fn cancelled(phase: DeliveryPhase) -> Self {
         Self {
             kind: match phase {
@@ -120,7 +143,9 @@ impl From<SendFailure> for AppError {
     fn from(failure: SendFailure) -> Self {
         match failure.kind {
             SendFailureKind::Permanent => AppError::PolicyDenied,
-            SendFailureKind::Retry | SendFailureKind::Unknown => AppError::Unavailable,
+            SendFailureKind::NoConnection | SendFailureKind::Retry | SendFailureKind::Unknown => {
+                AppError::Unavailable
+            }
         }
     }
 }
@@ -297,6 +322,61 @@ where
             Err(_) => Err(SendFailure::from_response(None, phase, &format!("{op_name} timed out"))),
         },
     }
+}
+
+/// Whether connecting failed because there is no way to the server. A server
+/// that refuses was reached: it is down, or the port is wrong.
+fn is_out_of_reach(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        error.kind(),
+        ErrorKind::NetworkUnreachable
+            | ErrorKind::NetworkDown
+            | ErrorKind::HostUnreachable
+            | ErrorKind::AddrNotAvailable
+            | ErrorKind::TimedOut
+    )
+}
+
+/// Finds the server and opens the connection. Nothing of a mail is sent here.
+async fn connect(
+    host: &str,
+    port: u16,
+    cancel: &CancellationToken,
+) -> Result<TcpStream, SendFailure> {
+    let failed = |message: &str| SendFailure::from_response(None, DeliveryPhase::PreData, message);
+    let connecting = async {
+        // Without a network no name is found, so an unknown name counts as that.
+        let addrs: Vec<_> = tokio::net::lookup_host(format!("{host}:{port}"))
+            .await
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::InvalidInput => failed("SMTP server name is invalid"),
+                _ => SendFailure::no_connection("SMTP server name not found"),
+            })?
+            .collect();
+        TcpStream::connect(addrs.as_slice()).await.map_err(|error| {
+            if is_out_of_reach(&error) {
+                SendFailure::no_connection("SMTP server is out of reach")
+            } else {
+                failed("SMTP connect failed")
+            }
+        })
+    };
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(SendFailure::cancelled(DeliveryPhase::PreData)),
+        connected = tokio::time::timeout(SMTP_CONNECT_TIMEOUT, connecting) => connected
+            .unwrap_or_else(|_| Err(SendFailure::no_connection("SMTP connect timed out"))),
+    }
+}
+
+/// Whether there is a way to the mail server. `true` in case of doubt, so that
+/// a real attempt decides.
+pub async fn can_reach(host: &str, port: u16, cancel: &CancellationToken) -> bool {
+    !matches!(
+        connect(host, port, cancel).await,
+        Err(failure) if failure.kind == SendFailureKind::NoConnection
+    )
 }
 
 async fn write_bounded<W>(
@@ -753,15 +833,7 @@ impl SmtpTransport for WireSmtpTransport {
             }
 
             let connector = build_tls_connector(&config)?;
-            let addr = format!("{}:{}", config.host, config.port);
-            let tcp = run_bounded(
-                SMTP_CONNECT_TIMEOUT,
-                &cancel,
-                DeliveryPhase::PreData,
-                "SMTP connect",
-                TcpStream::connect(&addr),
-            )
-            .await?;
+            let tcp = connect(&config.host, config.port, &cancel).await?;
 
             if config.loopback_verifier.is_some() {
                 let peer = tcp.peer_addr().map_err(|_| {

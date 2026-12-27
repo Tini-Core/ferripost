@@ -40,6 +40,7 @@ mod mail_sync_state;
 pub(crate) mod mailbox;
 pub mod menus;
 mod oauth;
+pub(crate) mod offline_mail;
 pub(crate) mod open_thread;
 mod palette_wire;
 pub mod performance;

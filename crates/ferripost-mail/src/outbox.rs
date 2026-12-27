@@ -5,13 +5,14 @@
 //! is delivered and what follows from the result is up to a [`Courier`].
 
 use ferripost_core::now_ms;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use base64::Engine;
-use ferripost_core::{AppError, LATEST_START_MS};
+use ferripost_core::{AfterFailure, AppError, CONNECTION_RETRY_MS, LATEST_START_MS, after_failure};
 pub use ferripost_core::{MAX_SEND_ATTEMPTS, retry_delay_ms};
 use ferripost_db::repos::outbox::{self as outbox_repo, OutboxRecord};
 use ferripost_db::{DbError, DbHandle};
@@ -220,6 +221,14 @@ pub trait Courier: Send + Sync {
     ) -> Result<(), DbError> {
         Ok(())
     }
+    /// Whether there is a way to the account's mail server. Asked before the
+    /// mails that wait for the connection are touched again.
+    fn can_reach(&self, _account_id: i64) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+        Box::pin(std::future::ready(true))
+    }
+    /// Told after each try to reach the server, with the mails that wait for
+    /// it. `news` when one of them was not told before.
+    fn waits(&self, _account_id: i64, _outbox_ids: Vec<i64>, _news: bool) {}
     /// Told when mails wait that missed their time. They go out only after
     /// [`outbox_repo::resume_overdue`].
     fn overdue(&self) {}
@@ -231,6 +240,8 @@ pub trait Courier: Send + Sync {
 pub struct EventDrivenOutboxWorker {
     notify: Arc<Notify>,
     cancel: CancellationToken,
+    /// Accounts whose server is out of reach, with the mails told to wait.
+    offline: Mutex<HashMap<i64, HashSet<i64>>>,
 }
 
 impl Default for EventDrivenOutboxWorker {
@@ -244,6 +255,7 @@ impl EventDrivenOutboxWorker {
         Self {
             notify: Arc::new(Notify::new()),
             cancel: CancellationToken::new(),
+            offline: Mutex::default(),
         }
     }
 
@@ -344,6 +356,22 @@ impl EventDrivenOutboxWorker {
         courier: &Arc<dyn Courier>,
     ) -> Result<(), AppError> {
         while !self.cancel.is_cancelled() {
+            let next = db
+                .read_with(|conn| outbox_repo::next_due_account(conn, now_ms()))
+                .await
+                .map_err(|_: DbError| AppError::Unavailable)?;
+            let Some(account_id) = next else {
+                return Ok(());
+            };
+            // Meanwhile the mails still wait, so they can be taken back.
+            if self.offline().contains_key(&account_id) {
+                if !courier.can_reach(account_id).await {
+                    self.wait_for_connection(db, courier, account_id, None)
+                        .await?;
+                    continue;
+                }
+                self.offline().remove(&account_id);
+            }
             let claimed = db
                 .write_with(|tx| {
                     outbox_repo::claim_due_outbox(tx, now_ms(), 1)
@@ -355,6 +383,53 @@ impl EventDrivenOutboxWorker {
                 return Ok(());
             };
             self.deliver(db, courier, row).await?;
+        }
+        Ok(())
+    }
+
+    fn offline(&self) -> MutexGuard<'_, HashMap<i64, HashSet<i64>>> {
+        self.offline.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lets the due mails of an account wait for its server, together with the
+    /// one that just failed to reach it. One look at the server is enough for
+    /// all of them, so they don't hold up the mail of other accounts.
+    async fn wait_for_connection(
+        &self,
+        db: &Arc<DbHandle>,
+        courier: &Arc<dyn Courier>,
+        account_id: i64,
+        failed: Option<(i64, String)>,
+    ) -> Result<(), AppError> {
+        let waiting = db
+            .write_with(move |tx| {
+                let now = now_ms();
+                let mut waiting = Vec::new();
+                if let Some((id, error)) = failed
+                    && outbox_repo::wait_for_connection(tx, id, now, CONNECTION_RETRY_MS, &error)?
+                {
+                    waiting.push(id);
+                }
+                waiting.extend(outbox_repo::postpone_due(
+                    tx,
+                    account_id,
+                    now,
+                    CONNECTION_RETRY_MS,
+                )?);
+                Ok(waiting)
+            })
+            .await
+            .map_err(|_: DbError| AppError::Unavailable)?;
+        let mut news = false;
+        {
+            let mut offline = self.offline();
+            let told = offline.entry(account_id).or_default();
+            for id in &waiting {
+                news |= told.insert(*id);
+            }
+        }
+        if !waiting.is_empty() {
+            courier.waits(account_id, waiting, news);
         }
         Ok(())
     }
@@ -377,19 +452,24 @@ impl EventDrivenOutboxWorker {
             Ok(result) => SendOutcome::Sent(result),
             Err(failure) => {
                 let message: String = failure.message.chars().take(400).collect();
-                match failure.kind {
-                    SendFailureKind::Retry if row.attempts < MAX_SEND_ATTEMPTS => {
-                        let delay = retry_delay_ms(row.attempts);
+                match after_failure(failure.kind.into(), failure.phase, row.attempts) {
+                    AfterFailure::WaitForConnection => {
+                        let failed = Some((id, message));
+                        return self
+                            .wait_for_connection(db, courier, row.account_id, failed)
+                            .await;
+                    }
+                    AfterFailure::TryAgain { delay_ms } => {
                         return db
                             .write_with(move |tx| {
-                                outbox_repo::retry_outbox(tx, id, now_ms(), delay, &message)
+                                outbox_repo::retry_outbox(tx, id, now_ms(), delay_ms, &message)
                                     .map(|_| ())
                                     .map_err(|_| AppError::Unavailable)
                             })
                             .await;
                     }
-                    SendFailureKind::Unknown => SendOutcome::Unknown(message),
-                    _ => SendOutcome::Failed(message),
+                    AfterFailure::LostTrack => SendOutcome::Unknown(message),
+                    AfterFailure::GiveUp => SendOutcome::Failed(message),
                 }
             }
         };
