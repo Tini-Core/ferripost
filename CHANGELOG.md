@@ -6,6 +6,10 @@
 
 - An email sent without a connection waits under Sent until the mail server can be reached, and then goes out on its own. Until then it can be edited. Before, it came back as a draft after about seven minutes.
 
+### Fixed
+
+- Building the app from source works with the Command Line Tools alone and includes sorting with Apple's on-device model. The right Rust version is chosen by itself, so an older one no longer stops the build on macOS 27.
+
 ## 0.1.0 (2026-12-27)
 
 ### Added

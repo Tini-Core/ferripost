@@ -19,7 +19,7 @@ Ferripost is under development. Start with a test account.
 
 The preview uses a temporary profile, an in-memory vault and fictional accounts. You can try it before connecting a mailbox.
 
-This needs the source code. On an Apple Silicon Mac, install the Xcode Command Line Tools and Rust 1.101.0. The app bundle targets macOS 14 or later. Building the optional speech and Foundation Models helper requires the macOS 26 SDK.
+This needs the source code. On an Apple Silicon Mac, install the Xcode Command Line Tools and [rustup](https://rustup.rs). rustup installs the right Rust version by itself, it is set in [rust-toolchain.toml](rust-toolchain.toml). The app bundle targets macOS 14 or later. The helper for speech and Apple's on-device model needs the macOS 26 SDK or newer, which comes with the Command Line Tools. Xcode isn't needed.
 
 ```sh
 git clone https://github.com/Tini-Core/ferripost.git
@@ -48,10 +48,9 @@ The [workspace guide](crates/ARCHITECTURE.md) maps the ten crates and describes 
 ```sh
 brew install openssl
 export PATH="$(brew --prefix openssl)/bin:$PATH"
-rustup toolchain install 1.101.0 --component rustfmt --component clippy
-cargo +1.101.0 fmt --all --check
-cargo +1.101.0 clippy --locked --workspace --all-targets -- -D warnings
-cargo +1.101.0 test --locked --workspace
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
 ```
 
 Run `scripts/build-rust-mac.sh` to create `target/bundle/Ferripost.app`. Debug and release builds use separate profiles under `~/Library/Application Support/`, named `ferripost` and `ferripost-prod` respectively.
