@@ -11,6 +11,7 @@
 //! - [`lock_monitor`]: macOS sleep & screen-lock notifications.
 //! - [`notifications`]: native notification sink (`UNUserNotificationCenter`).
 //! - [`file_picker`]: bounded attachment picker (`NSOpenPanel`).
+//! - [`page_reader`]: recognises text on scanned pages (`Vision`).
 //! - [`power`]: battery, heat and the time since the last input.
 //! - [`process`]: processor time and memory of the app.
 //! - [`sandbox`]: shuts a process off before it opens untrusted files.
@@ -28,6 +29,7 @@ pub mod biometrics;
 pub mod file_picker;
 pub mod lock_monitor;
 pub mod notifications;
+pub mod page_reader;
 pub mod power;
 pub mod process;
 pub mod sandbox;

@@ -25,9 +25,19 @@ objc2 = "=0.6.5"
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = [
   "std",
   "CFCGTypes",
+  "CFData",
 ] }
 objc2-core-graphics = { version = "=0.3.2", default-features = false, features = [
   "std",
+  "CGAffineTransform",
+  "CGBitmapContext",
+  "CGColorSpace",
+  "CGContext",
+  "CGDataProvider",
+  "CGGeometry",
+  "CGImage",
+  "CGPDFDocument",
+  "CGPDFPage",
   "CGPath",
 ] }
 objc2-quartz-core = { version = "=0.3.2", default-features = false, features = [
@@ -44,6 +54,7 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = [
   "NSBundle",
   "NSData",
   "NSDate",
+  "NSDictionary",
   "NSDistributedNotificationCenter",
   "NSError",
   "NSNotification",
@@ -92,6 +103,16 @@ objc2-user-notifications = { version = "=0.3.2", default-features = false, featu
   "UNNotificationSound",
   "UNNotificationTrigger",
   "UNUserNotificationCenter",
+] }
+objc2-vision = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "objc2-core-foundation",
+  "objc2-core-graphics",
+  "VNObservation",
+  "VNRecognizeTextRequest",
+  "VNRequest",
+  "VNRequestHandler",
+  "VNTypes",
 ] }
 objc2-web-kit = { version = "=0.3.2", default-features = false, features = [
   "std",

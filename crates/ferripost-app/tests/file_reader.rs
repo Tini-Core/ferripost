@@ -6,9 +6,16 @@ use std::time::{Duration, Instant};
 
 const INVOICE: &[u8] = include_bytes!("../../ferripost-search/tests/fixtures/files/invoice.pdf");
 
+/// A short line, a scan, an empty page and a scan that lies on its side.
+const SCAN: &[u8] = include_bytes!("../../ferripost-search/tests/fixtures/files/scan.pdf");
+
 fn read(kind: &str, content: &[u8]) -> Output {
+    start(&["--read-file", kind], content)
+}
+
+fn start(arguments: &[&str], content: &[u8]) -> Output {
     let mut process = Command::new(env!("CARGO_BIN_EXE_ferripost-app"))
-        .args(["--read-file", kind])
+        .args(arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -28,6 +35,51 @@ fn it_answers_with_the_text_and_opens_no_window() {
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).expect("text");
     assert!(text.contains("2026-00417"), "{text}");
+}
+
+#[test]
+fn it_reports_scanned_pages_with_the_text_of_the_others() {
+    let output = read("pdf", SCAN);
+    assert_eq!(output.status.code(), Some(3));
+    let text = String::from_utf8(output.stdout).expect("text");
+    assert_eq!(text, "Anschreiben zum Angebot der Terrasse");
+}
+
+/// Also shows that the text recognition works in the sandbox.
+#[cfg(target_os = "macos")]
+#[test]
+fn scanned_pages_are_recognised() {
+    let output = start(&["--read-scan"], SCAN);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).expect("text");
+    assert!(
+        text.starts_with("Anschreiben zum Angebot der Terrasse\nKostenvoranschlag"),
+        "messages of the system do not get into the text: {text}"
+    );
+    for part in [
+        "KV-83021",
+        "M\u{fc}hlenstra\u{df}e 14, 26121 Oldenburg",
+        "Pflasterarbeiten",
+        "3.780,00",
+        "Certificate of Warranty",
+        "HX-77204-B",
+    ] {
+        assert!(text.contains(part), "{part} is missing: {text}");
+    }
+}
+
+/// There is no text recognition anywhere else, and broken files have no pages.
+#[test]
+fn a_scan_that_cannot_be_read_gives_no_answer() {
+    let mut contents = vec![&b"broken"[..], b""];
+    if cfg!(not(target_os = "macos")) {
+        contents.push(SCAN);
+    }
+    for content in contents {
+        let output = start(&["--read-scan"], content);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+    }
 }
 
 #[test]
