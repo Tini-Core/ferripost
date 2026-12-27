@@ -4,7 +4,7 @@ use crate::chrome::command_bar::ThreadState;
 use crate::lists::{InboxList, MailRowData, MailboxCounts, Mbox, inbox_list::InboxEvent};
 use crate::shell::Shell;
 use ferripost_core::i18n::{StringKey, due_label, fmt, t};
-use ferripost_core::{AppError, Pool, span};
+use ferripost_core::{Pool, span};
 use ferripost_db::repos;
 use gpui::Context;
 use std::collections::HashSet;
@@ -220,6 +220,7 @@ impl Shell {
                         }
                     })
                     .collect();
+                let after_crash = shell.reading.after_crash;
                 let (selected, mbox_now, thread_state, has_thread) =
                     shell.inbox_list.update(cx, |list, cx| {
                         list.account_filter.accounts = shell
@@ -251,7 +252,9 @@ impl Shell {
                             .iter()
                             .any(|r| Some(&r.thread_key) == list.selected_key.as_ref())
                         {
-                            list.selected_key = list.rows.first().map(|r| r.thread_key.clone());
+                            // The mail on top may be what the app crashed on.
+                            let first = list.rows.first().filter(|_| !after_crash);
+                            list.selected_key = first.map(|row| row.thread_key.clone());
                         }
                         let sel_row = list
                             .rows
@@ -284,6 +287,7 @@ impl Shell {
                 shell.show_echoes(cx);
                 shell.refresh_sidebar_folders(cx);
                 if let Some(key) = selected {
+                    shell.reading.after_crash = false;
                     shell.open_thread(key, cx);
                 } else {
                     shell.reading.load = None;
@@ -291,44 +295,6 @@ impl Shell {
                 }
             });
         }));
-    }
-
-    #[track_caller]
-    pub(crate) fn read_failed(&mut self, cx: &mut Context<Self>) {
-        self.failed(StringKey::ToastNotLoaded, cx);
-    }
-
-    /// Something the user changed could not be stored.
-    #[track_caller]
-    pub(crate) fn save_failed(&mut self, cx: &mut Context<Self>) {
-        self.failed(StringKey::ToastNotSaved, cx);
-    }
-
-    #[track_caller]
-    fn failed(&mut self, notice: StringKey, cx: &mut Context<Self>) {
-        let place = std::panic::Location::caller();
-        self.services
-            .record_error(ferripost_core::ErrorRecordInput {
-                source: ferripost_core::ErrorSource::Main,
-                r#where: &format!("{}:{}", place.file(), place.line()),
-                name: "Error",
-                message: "An operation failed",
-                stack: None,
-                component_stack: None,
-            });
-        self.toast_key(notice, cx);
-    }
-
-    /// The reason the user can act on, otherwise the general notice.
-    #[track_caller]
-    pub(crate) fn show_error(&mut self, error: &AppError, cx: &mut Context<Self>) {
-        match error {
-            AppError::User(reason) => {
-                let text = reason.localized(self.state.read(cx).language).to_owned();
-                self.push_info_toast(text, chrono::Local::now().timestamp_millis(), cx);
-            }
-            _ => self.read_failed(cx),
-        }
     }
 
     /// The same with the reason why something did not work, for texts with

@@ -27,6 +27,7 @@ pub(crate) mod draft_store;
 pub(crate) mod drafts;
 pub(crate) mod dropped_changes;
 mod encryption;
+mod failures;
 mod ferris_wire;
 pub(crate) mod ferris_writes;
 pub mod file_reader;

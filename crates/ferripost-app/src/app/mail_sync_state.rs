@@ -1,6 +1,7 @@
 //! How the last sync of each mail account went, for the settings page.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use ferripost_core::i18n::{StringKey, fmt, t};
@@ -20,9 +21,22 @@ enum Status {
 }
 
 #[derive(Default)]
-pub(crate) struct MailSyncStates(Mutex<HashMap<i64, Status>>);
+pub(crate) struct MailSyncStates {
+    accounts: Mutex<HashMap<i64, Status>>,
+    /// The user waits for the next full pass.
+    asked: AtomicBool,
+}
 
 impl MailSyncStates {
+    pub(crate) fn ask(&self) {
+        self.asked.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the user asked for the pass that just ended.
+    pub(crate) fn take_asked(&self) -> bool {
+        self.asked.swap(false, Ordering::Relaxed)
+    }
+
     /// Asking a server again with a password that it refused can lock the
     /// account, so only the user can end this.
     pub(crate) fn sign_in_needed(&self, account: i64) -> bool {
@@ -90,7 +104,7 @@ impl MailSyncStates {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<i64, Status>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.accounts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

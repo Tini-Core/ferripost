@@ -681,6 +681,11 @@ impl Shell {
         if instance.read_only {
             return;
         }
+        // Otherwise the guests would not hear of it.
+        let Ok(guests) = self.guests_to_tell(instance.object_id) else {
+            self.read_failed(cx);
+            return;
+        };
         self.calendar
             .view
             .set_delete_target(Some(cal::DeleteTarget {
@@ -688,7 +693,7 @@ impl Shell {
                 recurrence_id: instance.recurrence_id.clone(),
                 recurring: instance.recurring,
                 summary: instance.summary.clone(),
-                guests: self.guests_to_tell(instance.object_id),
+                guests,
                 notify: true,
             }));
         self.sync_calendar_state(cx);

@@ -102,7 +102,9 @@ impl ErrorLog {
         };
         // Without a file the entries still stay until the app ends.
         if let Ok(bytes) = serde_json::to_vec(&self.entries) {
-            let _ = std::fs::write(file, bytes);
+            // A crash while it writes must not cost the log of the crash.
+            let part = file.with_extension("json.new");
+            let _ = std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, file));
         }
     }
 

@@ -239,7 +239,7 @@ impl Shell {
             let counts = read.await;
             let _ = shell.update(cx, |shell, cx| match counts {
                 Ok(counts) => shell.show_sidebar_counts(counts, cx),
-                Err(error) => eprintln!("sidebar counts unavailable: {error}"),
+                Err(error) => shell.services.report("sidebar counts", &error),
             });
         }));
     }
@@ -679,9 +679,10 @@ impl Shell {
             };
             Ok(Some((task, source)))
         });
-        let Ok(Some((task, source))) = loaded else {
-            self.display_task_item(None, cx);
-            return;
+        let (task, source) = match loaded {
+            Ok(Some(found)) => found,
+            Ok(None) => return self.display_task_item(None, cx),
+            Err(_) => return self.read_failed(cx),
         };
         let (thread_key, message) = match source {
             Some((id, tk, from_name, from_addr, date, body_text, body_html)) => (

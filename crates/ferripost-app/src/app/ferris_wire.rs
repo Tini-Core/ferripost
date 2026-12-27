@@ -23,7 +23,7 @@ use ferripost_ai::providers::{LlmMessage, Role};
 use ferripost_ai::tasks::{AiTask, BlockReason, ResolvedTask, resolve_task};
 use ferripost_core::i18n::t;
 use ferripost_core::{AccountId, Lane, ProtectedMailClass};
-use ferripost_db::DbHandle;
+use ferripost_db::{DbError, DbHandle};
 use gpui::Context;
 
 use crate::settings_ui::rows::SettingsPageId;
@@ -184,8 +184,8 @@ fn answer_gist(content: &str) -> Option<String> {
 }
 
 /// All conversations, newest first — gist from Ferris's first answer.
-fn list_conversations(db: &DbHandle) -> Vec<FerrisConversationRow> {
-    db.read(|conn| {
+fn list_conversations(db: &DbHandle) -> Result<Vec<FerrisConversationRow>, DbError> {
+    let rows = db.read(|conn| {
         let mut stmt =
             conn.prepare("SELECT id, title, messages_json, updated_at FROM ferris_conversations ORDER BY updated_at DESC")?;
         let rows = stmt.query_map([], |row| {
@@ -197,28 +197,28 @@ fn list_conversations(db: &DbHandle) -> Vec<FerrisConversationRow> {
             ))
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
-    })
-    .unwrap_or_default()
-    .into_iter()
-    .map(|(id, title, messages_json, updated_at_ms)| {
-        let gist = messages_from_json(&messages_json)
-            .iter()
-            .find(|message| message.role == FerrisRole::Assistant)
-            .and_then(|message| answer_gist(&message.content));
-        FerrisConversationRow {
-            id,
-            title,
-            answer_gist: gist,
-            updated_at_ms,
-        }
-    })
-    .collect()
+    })?;
+    let rows = rows
+        .into_iter()
+        .map(|(id, title, messages_json, updated_at_ms)| {
+            let gist = messages_from_json(&messages_json)
+                .iter()
+                .find(|message| message.role == FerrisRole::Assistant)
+                .and_then(|message| answer_gist(&message.content));
+            FerrisConversationRow {
+                id,
+                title,
+                answer_gist: gist,
+                updated_at_ms,
+            }
+        });
+    Ok(rows.collect())
 }
 
 /// A conversation's history; `None` if it no longer exists.
-fn load_conversation(db: &DbHandle, id: i64) -> Option<Vec<FerrisMessage>> {
+fn load_conversation(db: &DbHandle, id: i64) -> Result<Option<Vec<FerrisMessage>>, DbError> {
     use rusqlite::OptionalExtension;
-    db.read(|conn| {
+    let json = db.read(|conn| {
         Ok(conn
             .query_row(
                 "SELECT messages_json FROM ferris_conversations WHERE id = ?1",
@@ -226,10 +226,8 @@ fn load_conversation(db: &DbHandle, id: i64) -> Option<Vec<FerrisMessage>> {
                 |row| row.get::<_, String>(0),
             )
             .optional()?)
-    })
-    .ok()
-    .flatten()
-    .map(|json| messages_from_json(&json))
+    })?;
+    Ok(json.map(|json| messages_from_json(&json)))
 }
 
 /// Upsert: without id (or with an orphaned id) a new row is created.
@@ -266,10 +264,10 @@ fn save_conversation(
     .ok()
 }
 
-fn delete_conversation(db: &DbHandle, id: i64) -> bool {
-    db.write(|tx| Ok(tx.execute("DELETE FROM ferris_conversations WHERE id = ?1", [id])?))
-        .map(|changed| changed > 0)
-        .unwrap_or(false)
+fn delete_conversation(db: &DbHandle, id: i64) -> Result<bool, DbError> {
+    let changed =
+        db.write(|tx| Ok(tx.execute("DELETE FROM ferris_conversations WHERE id = ?1", [id])?))?;
+    Ok(changed > 0)
 }
 
 // ----- shell wiring ----------------------------------------------------------
@@ -330,16 +328,20 @@ impl Shell {
 
     /// Pushes the persisted conversation list into the pane.
     pub(crate) fn reload_ferris_conversations(&mut self, cx: &mut Context<Self>) {
-        let rows = list_conversations(self.services.db());
+        let Ok(rows) = list_conversations(self.services.db()) else {
+            self.read_failed(cx);
+            return;
+        };
         self.ferris_conversations
             .update(cx, |pane, cx| pane.set_rows(rows, cx));
     }
 
     /// Opens a persisted conversation in the sheet.
     fn open_ferris_conversation(&mut self, id: i64, cx: &mut Context<Self>) {
-        let Some(messages) = load_conversation(self.services.db(), id) else {
-            self.reload_ferris_conversations(cx);
-            return;
+        let messages = match load_conversation(self.services.db(), id) {
+            Ok(Some(messages)) => messages,
+            Ok(None) => return self.reload_ferris_conversations(cx),
+            Err(_) => return self.read_failed(cx),
         };
         self.ferris_view
             .update(cx, |view, cx| view.open_conversation(id, messages, cx));
@@ -358,7 +360,10 @@ impl Shell {
     /// Deletes a conversation; when it was open, the sheet returns to the
     /// empty question state.
     fn delete_ferris_conversation(&mut self, id: i64, cx: &mut Context<Self>) {
-        delete_conversation(self.services.db(), id);
+        if delete_conversation(self.services.db(), id).is_err() {
+            self.save_failed(cx);
+            return;
+        }
         let was_open = self.ferris_view.read(cx).store().sel_conversation_id() == Some(id);
         self.reload_ferris_conversations(cx);
         if was_open {
@@ -557,7 +562,7 @@ impl Shell {
         });
         let db = self.services.db().clone();
         let pane = self.ferris_conversations.clone();
-        self.assistant.answer = Some(cx.spawn(async move |_, cx| {
+        self.assistant.answer = Some(cx.spawn(async move |shell, cx| {
             let _guard = guard;
             let mut streamed = false;
             while let Some(message) = rx.recv().await {
@@ -619,12 +624,16 @@ impl Shell {
                 return;
             };
             let Some(id) = save_conversation(&db, open_id, &title, &messages) else {
+                // The answer stays on screen.
+                let _ = shell.update(cx, |shell, cx| shell.save_failed(cx));
                 return;
             };
             let _ = view.update(cx, |v, cx| v.set_saved(id, cx));
             let _ = pane.update(cx, |pane, cx| {
                 pane.set_open_id(Some(id), cx);
-                pane.set_rows(list_conversations(&db), cx);
+                if let Ok(rows) = list_conversations(&db) {
+                    pane.set_rows(rows, cx);
+                }
             });
         }));
     }
@@ -694,14 +703,14 @@ mod tests {
 
         // Save without id creates a row; the list shows title + gist.
         let id = save_conversation(&db, None, "Any invoices?", &messages).expect("save");
-        let rows = list_conversations(&db);
+        let rows = list_conversations(&db).expect("list");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, id);
         assert_eq!(rows[0].title, "Any invoices?");
         assert_eq!(rows[0].answer_gist.as_deref(), Some("See [1]."));
 
         // Load roundtrips roles, content and sources.
-        let loaded = load_conversation(&db, id).expect("load");
+        let loaded = load_conversation(&db, id).expect("load").expect("there");
         assert_eq!(loaded.len(), 2);
         assert_eq!(loaded[0].role, FerrisRole::User);
         assert_eq!(loaded[0].content, "Any invoices?");
@@ -714,16 +723,16 @@ mod tests {
         let updated =
             save_conversation(&db, Some(id), "Any invoices?", &messages[..1]).expect("update");
         assert_eq!(updated, id);
-        assert_eq!(list_conversations(&db).len(), 1);
+        assert_eq!(list_conversations(&db).expect("list").len(), 1);
         let recreated = save_conversation(&db, Some(999), "Orphan", &messages).expect("recreate");
         assert_ne!(recreated, 999);
-        assert_eq!(list_conversations(&db).len(), 2);
+        assert_eq!(list_conversations(&db).expect("list").len(), 2);
 
         // Delete removes the row.
-        assert!(delete_conversation(&db, id));
-        assert!(!delete_conversation(&db, id));
-        assert_eq!(list_conversations(&db).len(), 1);
-        assert!(load_conversation(&db, id).is_none());
+        assert!(delete_conversation(&db, id).expect("delete"));
+        assert!(!delete_conversation(&db, id).expect("delete"));
+        assert_eq!(list_conversations(&db).expect("list").len(), 1);
+        assert!(load_conversation(&db, id).expect("load").is_none());
     }
 
     #[test]
@@ -736,9 +745,12 @@ mod tests {
             )?)
         })
         .expect("seed");
-        let rows = list_conversations(&db);
+        let rows = list_conversations(&db).expect("list");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].answer_gist, None);
-        assert_eq!(load_conversation(&db, rows[0].id), Some(Vec::new()));
+        assert_eq!(
+            load_conversation(&db, rows[0].id).expect("load"),
+            Some(Vec::new())
+        );
     }
 }

@@ -131,6 +131,8 @@ pub struct Shell {
     pub(crate) dictation: crate::app::dictation::Dictation,
     pub(crate) rail: crate::app::rail_wire::Rail,
     pub(crate) toasts: ToastQueue,
+    /// The accounts whose rejected sign-in the user was told about.
+    pub(crate) sign_ins_told: Vec<i64>,
     /// Keyboard focus for pane resizing and collapse.
     pub(crate) list_handle_focus: FocusHandle,
     pub(crate) rail_handle_focus: FocusHandle,

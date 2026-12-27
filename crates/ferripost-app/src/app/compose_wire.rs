@@ -404,28 +404,30 @@ impl Shell {
             body_html: last.body_html.clone(),
             ..Default::default()
         };
-        let attachments = self
-            .services
-            .db()
-            .read(|conn| {
-                let mut stmt = conn.prepare(
-                    "SELECT id, filename, mime_type, size FROM attachments
+        let attachments = self.services.db().read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, filename, mime_type, size FROM attachments
                      WHERE message_id = ?1 AND (content_id IS NULL OR content_id = '')
                      ORDER BY id",
-                )?;
-                let rows = stmt
-                    .query_map([last.id], |r| {
-                        Ok((
-                            r.get::<_, i64>(0)?,
-                            r.get::<_, Option<String>>(1)?,
-                            r.get::<_, Option<String>>(2)?,
-                            r.get::<_, Option<i64>>(3)?,
-                        ))
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                Ok(rows)
-            })
-            .unwrap_or_default()
+            )?;
+            let rows = stmt
+                .query_map([last.id], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<i64>>(3)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        });
+        // Without this the mail would go out without its files.
+        let Ok(attachments) = attachments else {
+            self.read_failed(cx);
+            return;
+        };
+        let attachments = attachments
             .into_iter()
             .map(|(id, filename, mime_type, size)| {
                 crate::composer::OutgoingAttachment::forward(

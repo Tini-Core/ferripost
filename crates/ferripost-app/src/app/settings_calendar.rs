@@ -122,7 +122,7 @@ impl Shell {
                         .db()
                         .write_err(|tx| repos::sweep_pending_vault_deletes(tx, vault.as_ref()));
                     if let Err(error) = swept {
-                        eprintln!("ferripost: an old password is still in the Keychain: {error}");
+                        self.services.report("old password in the Keychain", &error);
                     }
                 }
                 self.reload_calendars(cx);

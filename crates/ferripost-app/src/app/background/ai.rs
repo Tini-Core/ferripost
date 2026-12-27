@@ -110,7 +110,7 @@ pub(crate) async fn run_ai_loop(services: Arc<LiveAppServices>, cancel: Cancella
     let mut backoff = SUPERVISE_MIN_BACKOFF;
     let mut next_scan = Instant::now() + FIRST_FOLLOWUP_SCAN;
     if let Err(error) = services.ai_queue().recover() {
-        eprintln!("ferripost ai: queue recovery failed: {error}");
+        services.report("AI queue", &error);
     }
     // A scan that the last run of the app did not finish goes on.
     let scanning = services.db().read_err(task_scan::progress);
@@ -138,7 +138,7 @@ pub(crate) async fn run_ai_loop(services: Arc<LiveAppServices>, cancel: Cancella
                     Err(error) => Err(error),
                 };
             }
-            if !supervise(&cancel, &mut backoff, "ai", result).await {
+            if !supervise(&services, &cancel, &mut backoff, "ai", result).await {
                 return;
             }
         }

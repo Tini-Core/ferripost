@@ -2,7 +2,8 @@
 //!
 //! The files come from strangers, and the libraries that open them can panic,
 //! overflow the stack or use up the memory on a broken one. So only the process
-//! that is made for it may call [`file_text`], never the app itself.
+//! that is made for it may call [`file_text`] and [`scan_text`], never the app
+//! itself.
 
 mod office;
 mod pdf;
@@ -14,12 +15,24 @@ use unicode_normalization::UnicodeNormalization as _;
 /// Only so much of a file can be found: about 100 full pages.
 pub const MAX_TEXT_CHARS: usize = 300_000;
 
-/// The readable text of a file. `None` when it is broken, needs a password or
-/// holds no text, such as a scanned page.
-pub fn file_text(kind: FileKind, content: &[u8]) -> Option<String> {
+/// What a file says.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct FileText {
+    /// Empty when the file holds no text.
+    pub text: String,
+    /// Some pages have hardly any text and may be scanned, see [`scan_text`].
+    pub may_be_scanned: bool,
+}
+
+/// The readable text of a file. `None` when it is broken or needs a password.
+pub fn file_text(kind: FileKind, content: &[u8]) -> Option<FileText> {
+    let mut may_be_scanned = false;
     let mut text = Text::default();
     match kind {
-        FileKind::Pdf => pdf::read(content, &mut text)?,
+        FileKind::Pdf => pdf::read(content, &mut text, |_| {
+            may_be_scanned = true;
+            None
+        })?,
         FileKind::Word | FileKind::Sheet | FileKind::Slides | FileKind::OpenDocument => {
             office::read(kind, content, &mut text)?;
         }
@@ -34,7 +47,18 @@ pub fn file_text(kind: FileKind, content: &[u8]) -> Option<String> {
         FileKind::Html => text.push(&html_to_text(&decode(content))),
         FileKind::Text => text.push(&decode(content)),
     }
-    Some(text.finish()).filter(|text| !text.is_empty())
+    Some(FileText {
+        text: text.finish(),
+        may_be_scanned,
+    })
+}
+
+/// The text of a PDF file with scanned pages. `recognise` reads the picture of
+/// one page, counted from 0.
+pub fn scan_text(content: &[u8], recognise: impl FnMut(usize) -> Option<String>) -> Option<String> {
+    let mut text = Text::default();
+    pdf::read(content, &mut text, recognise)?;
+    Some(text.finish())
 }
 
 /// UTF-8 or UTF-16 by its mark, or else the encoding of old Windows programs.

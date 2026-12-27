@@ -285,7 +285,7 @@ pub(crate) async fn run_attachment_loop(services: Arc<LiveAppServices>, cancel: 
     loop {
         let result = read_waiting(&services, &cancel).await;
         if let Err(error) = &result {
-            eprintln!("ferripost attachment texts: {error:?}");
+            services.report("attachment texts", error);
         }
         pause = match result {
             Ok(false) => FIRST_PAUSE,

@@ -100,7 +100,7 @@ impl Shell {
                 let (scan, found) = match read {
                     Ok(read) => read,
                     Err(error) => {
-                        eprintln!("task suggestions unavailable: {error}");
+                        shell.services.report("task suggestions", &error);
                         return;
                     }
                 };

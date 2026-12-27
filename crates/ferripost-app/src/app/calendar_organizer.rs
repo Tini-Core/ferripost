@@ -17,7 +17,7 @@ use ferripost_dav::calendar::{self as dav, EditScope, PatchAttendee};
 use ferripost_dav::itip::{
     self, ItipMail, ItipOutbox, SchedulingError, SchedulingOptions, load_scheduling_info,
 };
-use ferripost_db::repos;
+use ferripost_db::{DbError, repos};
 use ferripost_mail::outbox::{CalendarMessage, EventDrivenOutboxWorker, OutboxPayload};
 use gpui::Context;
 use rusqlite::Connection;
@@ -68,9 +68,11 @@ impl Shell {
         let info = self
             .services
             .db()
-            .read(|conn| Ok(load_scheduling_info(conn, calendar_id, object_id)?))
-            .ok()
-            .flatten();
+            .read(|conn| Ok(load_scheduling_info(conn, calendar_id, object_id)?));
+        let info = info.unwrap_or_else(|_| {
+            self.read_failed(cx);
+            None
+        });
 
         let Some(editor) = self.calendar_sheet.read(cx).editor().cloned() else {
             return;
@@ -176,8 +178,8 @@ impl Shell {
     }
 
     /// How many guests hear of a deletion from Ferripost.
-    pub(super) fn guests_to_tell(&self, object_id: i64) -> Option<usize> {
-        let found = self.services.db().read(|conn| {
+    pub(super) fn guests_to_tell(&self, object_id: i64) -> Result<Option<usize>, DbError> {
+        self.services.db().read(|conn| {
             let Some(object) = dav::repo::get_object(conn, object_id)? else {
                 return Ok(None);
             };
@@ -187,8 +189,7 @@ impl Shell {
                 .filter(|info| info.organizer_is_me && !info.server_sends)
                 .map(|_| guests.len())
                 .filter(|count| *count > 0))
-        });
-        found.ok().flatten()
+        })
     }
 
     fn delete_event(

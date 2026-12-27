@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use ferripost_ai::rules::RulesEngine;
-use ferripost_core::{AppError, AppEvent, MessageId};
+use ferripost_core::{AppError, AppEvent, MessageId, contained};
 use ferripost_db::repos::{self, MessageHeaderDetails, Recipient};
 use ferripost_mail::imap::{ImapSession, ImapTlsMode, WireImapSession, probe_loopback_tls_mode};
 use ferripost_mail::mime::{
@@ -227,12 +227,17 @@ fn header_details(
     }
 }
 
-/// Stores a fetched message and applies the rules that need no AI.
+/// Stores a fetched message and applies the rules that need no AI. A mail
+/// that crashes the reading of it fails like any other.
 pub(crate) fn store_raw_mail(
     services: &LiveAppServices,
     message_id: i64,
     raw: &[u8],
 ) -> Result<(), AppError> {
+    contained(|| read_and_store(services, message_id, raw)).unwrap_or(Err(AppError::Unavailable))
+}
+
+fn read_and_store(services: &LiveAppServices, message_id: i64, raw: &[u8]) -> Result<(), AppError> {
     let now = chrono::Utc::now().timestamp_millis();
     let outer = RichMimeParser::new().parse_rich(raw);
     let headers = header_details(raw, &outer, message_id, now);
@@ -405,7 +410,7 @@ pub(crate) async fn load_missing_bodies(services: &LiveAppServices, ids: &[i64])
         };
         match stored {
             Ok(()) => loaded = true,
-            Err(error) => eprintln!("ferripost could not load message {id}: {error:?}"),
+            Err(error) => services.report("mail text", &error),
         }
     }
     if loaded {

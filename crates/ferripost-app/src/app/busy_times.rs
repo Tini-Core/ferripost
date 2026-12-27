@@ -83,7 +83,7 @@ async fn ask_server(
     match itip::ask_free_busy(&client, &outbox, &request).await {
         Ok(busy) => Some(busy),
         Err(error) => {
-            eprintln!("ferripost: the calendar server gives no free times: {error}");
+            services.report("free times", &error);
             None
         }
     }
