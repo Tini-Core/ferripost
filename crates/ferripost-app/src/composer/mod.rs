@@ -65,10 +65,7 @@ pub use rich_document::{FontSizeStep, Format, RichDocument, TextRun};
 pub use rich_editor::RichEditorView;
 pub use rich_html::safe_href;
 pub use send_state::{ComposerPhase, RestoredDraft, mentions_attachment};
-pub use signature_view::{
-    SignatureBlock, SignatureConfig, SignatureContent, SignatureImage, SignatureImagePos,
-    SignatureImageShape, append_signature_text, render_signature_text,
-};
+pub use signature_view::{Signature, SignatureColors, SignatureView, append_signature_text};
 pub use spell::{SpellChecker, SpellMark, SpellSession, strip_german_clitic, tokenize_words};
 
 use crate::theme::{Mode, Palette, Theme};

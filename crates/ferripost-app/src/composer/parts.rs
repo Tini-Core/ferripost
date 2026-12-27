@@ -13,7 +13,7 @@ use gpui::{
 };
 use std::rc::Rc;
 
-use super::{ComposerEnv, OfferedFiles, OutgoingAttachment, SignatureConfig, SignatureContent};
+use super::{ComposerEnv, OfferedFiles, OutgoingAttachment, SignatureView};
 use ferripost_core::Language;
 use ferripost_core::i18n::StringKey;
 
@@ -372,7 +372,7 @@ pub fn attachment_list(
 }
 
 /// The signature under the text, as it goes out.
-pub fn signature_block(env: ComposerEnv, signature: &SignatureConfig) -> Div {
+pub fn signature_block(env: ComposerEnv, signature: &SignatureView) -> Div {
     let p = env.palette();
     div()
         .flex_none()
@@ -383,7 +383,7 @@ pub fn signature_block(env: ComposerEnv, signature: &SignatureConfig) -> Div {
         .pb(px(12.))
         .fs_sm()
         .text_color(rgb(p.text2))
-        .child(SignatureContent::new(env, signature.clone()).render_content())
+        .child(signature.in_composer(env))
 }
 
 /// A status, result or error row: at least 40 px high under a hairline.

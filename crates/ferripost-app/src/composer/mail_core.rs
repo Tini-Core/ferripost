@@ -24,7 +24,7 @@ use super::rich_document::RichDocument;
 use super::rich_editor::RichEditorView;
 use super::send_guard::{MailCheck, SendGuard};
 use super::send_state::{ComposerPhase, RestoredDraft};
-use super::signature_view::SignatureConfig;
+use super::signature_view::{Signature, SignatureView};
 use super::{ComposerEnv, parts};
 use crate::ui_kit::ListenerAction as _;
 
@@ -74,7 +74,7 @@ pub struct MailCore {
     encryption: Entity<EncryptionToggle>,
     attachments: Vec<OutgoingAttachment>,
     attachment_rejection: Option<AddRejection>,
-    signature: Option<SignatureConfig>,
+    signature: Option<SignatureView>,
     guard: SendGuard,
     last_send_blocked: Option<SendBlocker>,
     /// The open question belongs to a mail that is to go out later.
@@ -228,7 +228,11 @@ impl MailCore {
             return Err(blocker);
         }
         let typed_html = document.to_safe_html();
-        let (text_body, html) = build_bodies(&typed_text, &typed_html, self.signature.as_ref());
+        let (text_body, html) = build_bodies(
+            &typed_text,
+            &typed_html,
+            self.signature.as_ref().map(SignatureView::signature),
+        );
         // Without a clean HTML version the mail does not go out.
         let html_body = sanitize_outgoing_html(&html).map_err(|_| SendBlocker::SendFailed)?;
         let encryption = self.encryption.read(cx);
@@ -306,8 +310,11 @@ pub trait Composer: EventEmitter<ComposerEvent> + Sized + 'static {
         self.core().encryption.clone()
     }
 
-    fn set_signature(&mut self, signature: Option<SignatureConfig>, cx: &mut Context<Self>) {
-        self.core_mut().signature = signature;
+    fn set_signature(&mut self, signature: Option<Signature>, cx: &mut Context<Self>) {
+        let env = self.core().env;
+        self.core_mut().signature = signature
+            .filter(|signature| !signature.is_empty())
+            .map(|signature| SignatureView::new(env, signature, cx));
         cx.notify();
     }
 

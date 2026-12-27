@@ -10,6 +10,24 @@ pub fn parse_hex_color(color: &str) -> Option<u32> {
     u32::from_str_radix(hex, 16).ok()
 }
 
+/// The contrast of two colors after WCAG, from 1 to 21.
+pub fn contrast(a: u32, b: u32) -> f64 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn luminance(color: u32) -> f64 {
+    let linear = |shift: u32| {
+        let channel = f64::from((color >> shift) & 255) / 255.;
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Theme {
     Ferripost,
@@ -446,26 +464,13 @@ mod tests {
 #[cfg(test)]
 mod contrast_tests {
     use super::*;
-    fn luminance(color: u32) -> f64 {
-        let linear = |shift: u32| {
-            let channel = f64::from((color >> shift) & 255) / 255.;
-            if channel <= 0.04045 {
-                channel / 12.92
-            } else {
-                ((channel + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
-    }
     #[test]
     fn text_and_focus_meet_wcag_contrast_on_workspace_surfaces() {
         for theme in Theme::ALL {
             for mode in [Mode::Light, Mode::Dark] {
                 let p = theme.palette(mode);
                 let check = |fg, bg, minimum| {
-                    let a = luminance(fg);
-                    let b = luminance(bg);
-                    let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                    let ratio = contrast(fg, bg);
                     assert!(
                         ratio >= minimum,
                         "{theme:?} {mode:?} #{fg:06x} on #{bg:06x} has contrast {ratio}"

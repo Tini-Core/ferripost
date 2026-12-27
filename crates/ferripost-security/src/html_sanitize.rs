@@ -33,6 +33,9 @@ use markup5ever::{Attribute, QualName, ns};
 use markup5ever_rcdom::{Handle, Node, NodeData, RcDom, SerializableHandle};
 
 mod css;
+mod portable;
+
+pub use portable::PortableHtml;
 
 /// Maximum DOM traversal depth during sanitization; deeper subtrees are
 /// dropped (fail-closed) instead of risking stack overflow. WebKit has the
@@ -599,6 +602,32 @@ fn escape(value: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// Parses a mail and leaves what is safe. The tree lives as long as the
+/// document, which comes back with its `<body>`.
+fn clean_body(html: &str, opts: &SanitizeOptions) -> Result<(RcDom, Handle, Counters), AppError> {
+    if html.len() > MAX_OUTPUT_BYTES {
+        return Err(AppError::InvalidInput);
+    }
+    let dom = html5ever::parse_document(RcDom::default(), Default::default()).one(html);
+    let mut counters = Counters::default();
+    sanitize_node(&dom.document, opts, &mut counters, 0);
+    let body = find_body(&dom.document).ok_or(AppError::InvalidInput)?;
+    Ok((dom, body, counters))
+}
+
+/// What stands inside of an element. The default options of the serializer
+/// leave the element itself out.
+fn inner_html(node: &Handle) -> Result<String, AppError> {
+    let mut bytes: Vec<u8> = Vec::new();
+    html5ever::serialize(
+        &mut bytes,
+        &SerializableHandle::from(node.clone()),
+        Default::default(),
+    )
+    .map_err(|_| AppError::InvalidInput)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// Fail-closed HTML sanitizer for mail bodies.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MailHtmlSanitizer;
@@ -617,29 +646,15 @@ impl MailHtmlSanitizer {
         html: &str,
         opts: &SanitizeOptions,
     ) -> Result<SanitizedMailHtml, AppError> {
-        if html.len() > MAX_OUTPUT_BYTES {
-            return Err(AppError::InvalidInput);
-        }
-        let dom = html5ever::parse_document(RcDom::default(), Default::default()).one(html);
-        let mut counters = Counters::default();
-        sanitize_node(&dom.document, opts, &mut counters, 0);
-        let body = find_body(&dom.document).ok_or(AppError::InvalidInput)?;
-        // Default SerializeOpts uses TraversalScope::ChildrenOnly, so serializing
-        // the <body> handle emits exactly its (sanitized) inner HTML.
-        let mut bytes: Vec<u8> = Vec::new();
-        html5ever::serialize(
-            &mut bytes,
-            &SerializableHandle::from(body.clone()),
-            Default::default(),
-        )
-        .map_err(|_| AppError::InvalidInput)?;
+        let (dom, body, counters) = clean_body(html, opts)?;
+        let content = inner_html(&body)?;
         let (body_attributes, body_style) = body_attributes(&body);
-        let size = bytes.len() + counters.style_sheet.len() + body_attributes.len();
+        let size = content.len() + counters.style_sheet.len() + body_attributes.len();
         if size > MAX_OUTPUT_BYTES + counters.cid_output_bytes {
             return Err(AppError::InvalidInput);
         }
         Ok(SanitizedMailHtml {
-            html: String::from_utf8_lossy(&bytes).into_owned(),
+            html: content,
             style_sheet: counters.style_sheet,
             body_attributes,
             body_style,

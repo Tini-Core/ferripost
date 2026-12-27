@@ -37,15 +37,15 @@ pub fn file_text(kind: FileKind, content: &[u8]) -> Option<FileText> {
             office::read(kind, content, &mut text)?;
         }
         FileKind::Xml => {
-            let source = decode(content);
+            let source = decode_text(content);
             let document = roxmltree::Document::parse(&source).ok()?;
             for node in document.descendants().filter(roxmltree::Node::is_text) {
                 text.push(node.text().unwrap_or_default());
                 text.push("\n");
             }
         }
-        FileKind::Html => text.push(&html_to_text(&decode(content))),
-        FileKind::Text => text.push(&decode(content)),
+        FileKind::Html => text.push(&html_to_text(&decode_text(content))),
+        FileKind::Text => text.push(&decode_text(content)),
     }
     Some(FileText {
         text: text.finish(),
@@ -62,7 +62,7 @@ pub fn scan_text(content: &[u8], recognise: impl FnMut(usize) -> Option<String>)
 }
 
 /// UTF-8 or UTF-16 by its mark, or else the encoding of old Windows programs.
-fn decode(content: &[u8]) -> String {
+pub fn decode_text(content: &[u8]) -> String {
     if let Some((encoding, _)) = encoding_rs::Encoding::for_bom(content) {
         return encoding.decode(content).0.into_owned();
     }

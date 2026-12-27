@@ -2,9 +2,19 @@
 
 ## Unreleased
 
+### Added
+
+- A signature of your own: paste it from another mail program with its look, load an HTML file, or type text or HTML. Images are made small enough, and scripts and tracking pixels are taken out. The builder keeps what it has, and one click turns its result into HTML to continue with.
+- The signature builder has four designs, a color of your choice, two fonts, mobile number, email address and lines in your own words. Email address and website are links.
+
 ### Changed
 
+- The preview of a signature is the first thing in the builder and white in every theme, as recipients see it.
 - An email sent without a connection waits under Sent until the mail server can be reached, and then goes out on its own. Until then it can be edited. Before, it came back as a draft after about seven minutes.
+
+### Fixed
+
+- A built signature without an image went out as plain lines, although the preview showed it with its look.
 
 ## 0.1.0 (2026-12-27)
 

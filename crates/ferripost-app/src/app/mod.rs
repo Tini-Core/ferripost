@@ -62,6 +62,8 @@ mod settings_wire;
 pub(crate) mod shell_panes;
 pub(crate) mod shell_wiring;
 mod signature_image;
+mod signature_import;
+pub(crate) use signature_import::ImportedSignature;
 mod single_keys;
 pub(crate) mod snooze;
 pub mod startup;

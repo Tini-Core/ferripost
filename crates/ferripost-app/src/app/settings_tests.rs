@@ -323,3 +323,54 @@ fn signing_in_again_with_another_address_changes_nothing(cx: &mut TestAppContext
         assert!(has_token());
     });
 }
+
+#[gpui::test]
+fn a_copied_signature_is_kept_and_goes_into_the_next_mail(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("dir");
+    let (services, _lock, db) = test_services(&dir).expect("services");
+    let (account_id, ..) = seed_mail(&db).expect("seed");
+    let (shell, cx) = test_shell(cx, services);
+    cx.run_until_parked();
+    let paste = |cx: &mut gpui::VisualTestContext, text: &str| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()));
+        emit(
+            &shell,
+            cx,
+            SettingsAction::Account(AccountAction::PasteSignature { account_id }),
+        );
+        cx.run_until_parked();
+    };
+    let stored = || setting(&db, &format!("sig.{account_id}"));
+    let before = stored();
+    paste(cx, " ");
+    assert_eq!(
+        stored(),
+        before,
+        "nothing replaces a signature with nothing"
+    );
+
+    paste(
+        cx,
+        "<p onclick=\"x()\"><b>Lena</b><br>Editor</p><img src=\"logo.png\">",
+    );
+    let config = ferripost_core::parse_signature_config(&stored().expect("stored"));
+    assert_eq!(config.expect("config").own, "<p><b>Lena</b><br>Editor</p>");
+    let missing = notice(&shell, cx).expect("notice");
+    assert!(missing.contains('1'), "{missing}");
+
+    let signature = shell.read_with(cx, |shell, _| shell.load_signature_for_account(account_id));
+    let signature = signature.expect("signature");
+    assert_eq!(signature.text(), "Lena\nEditor");
+    assert!(signature.html().contains("<b>Lena</b>"));
+
+    // A file works the same way.
+    let file = dir.path().join("signature.html");
+    std::fs::write(&file, "<i>Zo\u{eb}</i>").expect("file");
+    let drop = AccountAction::DropSignatureFile {
+        account_id,
+        path: file,
+    };
+    emit(&shell, cx, SettingsAction::Account(drop));
+    cx.run_until_parked();
+    assert!(stored().expect("stored").contains("<i>Zo\u{eb}</i>"));
+}

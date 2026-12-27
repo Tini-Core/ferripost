@@ -29,7 +29,48 @@ pub(super) fn clean_style_sheet(css: &str, pictures: &mut PictureFilter<'_>) -> 
 
 /// Cleans the value of a `style` attribute.
 pub(super) fn clean_declarations(css: &str, pictures: &mut PictureFilter<'_>) -> String {
-    read_declarations(&mut Parser::new(css), pictures)
+    join(&read_declarations(&mut Parser::new(css), pictures))
+}
+
+/// The selectors and declarations of a cleaned style sheet that always hold.
+/// Rules inside of `@media` and the like are left out.
+pub(super) fn plain_rules(clean: &str) -> Vec<(String, String)> {
+    StyleSheetParser::new(&mut Parser::new(clean), &mut PlainRules)
+        .flatten()
+        .collect()
+}
+
+struct PlainRules;
+
+impl<'i> QualifiedRuleParser<'i> for PlainRules {
+    type Prelude = String;
+    type QualifiedRule = (String, String);
+    type Error = ();
+
+    fn parse_prelude(&mut self, input: &mut Parser<'i>) -> Result<String, Rejected> {
+        copy_without_files(input)
+    }
+
+    fn parse_block(
+        &mut self,
+        selectors: String,
+        _: &ParserState,
+        input: &mut Parser<'i>,
+    ) -> Result<(String, String), Rejected> {
+        // The addresses of pictures were checked before.
+        let declarations = read_declarations(input, &mut |url| Some(url.to_owned()));
+        Ok((selectors, join(&declarations)))
+    }
+}
+
+impl<'i> AtRuleParser<'i> for PlainRules {
+    type Prelude = ();
+    type AtRule = (String, String);
+    type Error = ();
+}
+
+fn join(declarations: &[(String, String)]) -> String {
+    declarations
         .iter()
         .map(|(name, value)| format!("{name}:{value}"))
         .collect::<Vec<_>>()
