@@ -17,5 +17,5 @@ updates:
       interval: monthly
     ignore:
       # Its versions are Rust versions and include ones that aren't released yet.
-      # Rust is updated by hand, together with README.md and ARCHITECTURE.md.
+      # Rust is updated by hand, together with rust-toolchain.toml and ARCHITECTURE.md.
       - dependency-name: dtolnay/rust-toolchain

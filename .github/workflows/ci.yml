@@ -41,8 +41,11 @@ jobs:
       - name: test
         run: cargo test --locked --workspace
 
-      # A helper that does not compile is left out of the bundle silently.
+      # A helper that does not compile is left out of the bundle. The Command Line
+      # Tools lack plugins that Xcode has, and they are all the README asks for.
       - name: check the Swift helper
+        env:
+          DEVELOPER_DIR: /Library/Developer/CommandLineTools
         run: |
           if [ "$(xcrun --show-sdk-version | cut -d. -f1)" -ge 26 ]; then
             swiftc -parse-as-library -target arm64-apple-macos14.0 -typecheck native/fm-helper/*.swift

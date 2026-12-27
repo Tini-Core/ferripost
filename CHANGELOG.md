@@ -21,6 +21,10 @@
 - Answers of AI, sign-in and SMTP servers are read up to a limit. A forged calendar server or event can no longer lead Ferripost to another host, add lines to a calendar entry or crash the calendar.
 - The error log also hides addresses, names and servers with international letters.
 
+### Fixed
+
+- Building the app from source works with the Command Line Tools alone and includes sorting with Apple's on-device model. The right Rust version is chosen by itself, so an older one no longer stops the build on macOS 27.
+
 ## 0.1.0 (2026-12-27)
 
 ### Added
