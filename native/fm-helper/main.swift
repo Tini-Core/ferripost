@@ -1,5 +1,4 @@
 import Foundation
-#if !SPEECH_ONLY
 import FoundationModels
 
 // Ferripost helper for Apple Foundation Models (macOS 26+, Apple Silicon).
@@ -12,50 +11,125 @@ import FoundationModels
 // Guided generation guarantees the structure; the value ranges (category
 // enum, priority clamp) are validated by the TypeScript caller.
 
+// The types spell out what the macros @Generable and @Guide would write. The plugin
+// for those macros comes only with Xcode, not with the Command Line Tools.
+
 @available(macOS 26.0, *)
-@Generable
-struct FMActionItem {
-  @Guide(description: "Concrete task for the recipient, short, in the language the instructions ask for")
-  var title: String
-  @Guide(description: "Deadline as YYYY-MM-DD, otherwise an empty string")
-  var due: String
+struct FMActionItem: Generable {
+  let title: String
+  let due: String
+
+  static var generationSchema: GenerationSchema {
+    GenerationSchema(
+      type: Self.self,
+      properties: [
+        .init(
+          name: "title",
+          description: "Concrete task for the recipient, short, in the language the instructions ask for",
+          type: String.self),
+        .init(name: "due", description: "Deadline as YYYY-MM-DD, otherwise an empty string", type: String.self)
+      ])
+  }
+
+  init(_ content: GeneratedContent) throws {
+    title = try content.value(forProperty: "title")
+    due = try content.value(forProperty: "due")
+  }
+
+  var generatedContent: GeneratedContent {
+    GeneratedContent(properties: ["title": title, "due": due])
+  }
 }
 
 @available(macOS 26.0, *)
-@Generable
-struct FMGate {
-  @Guide(
-    description:
-      "true ONLY if a human asks the account owner PERSONALLY to do something, there is a real deadline for THEM, or the sender is clearly waiting for a personal reply. false for newsletters, advertising, notifications, mass mailings, security notices"
-  )
-  var isPersonalRequest: Bool
-  @Guide(description: "Reason in one short sentence")
-  var reason: String
+struct FMGate: Generable {
+  let isPersonalRequest: Bool
+  let reason: String
+
+  static var generationSchema: GenerationSchema {
+    GenerationSchema(
+      type: Self.self,
+      properties: [
+        .init(
+          name: "isPersonalRequest",
+          description:
+            "true ONLY if a human asks the account owner PERSONALLY to do something, there is a real deadline for THEM, or the sender is clearly waiting for a personal reply. false for newsletters, advertising, notifications, mass mailings, security notices",
+          type: Bool.self),
+        .init(name: "reason", description: "Reason in one short sentence", type: String.self)
+      ])
+  }
+
+  init(_ content: GeneratedContent) throws {
+    isPersonalRequest = try content.value(forProperty: "isPersonalRequest")
+    reason = try content.value(forProperty: "reason")
+  }
+
+  var generatedContent: GeneratedContent {
+    GeneratedContent(properties: ["isPersonalRequest": isPersonalRequest, "reason": reason])
+  }
 }
 
 @available(macOS 26.0, *)
-@Generable
-struct FMTriage {
-  @Guide(
-    description:
-      "Exactly one of: personal, work, newsletter, promotions, notifications, transactional, other"
-  )
-  var category: String
-  @Guide(description: "Priority as an integer from 1 (ignorable) to 5 (urgent)")
-  var priority: Int
-  @Guide(description: "One factual sentence in the language the instructions ask for, at most 140 characters")
-  var summary: String
-  @Guide(description: "Tasks ONLY for a personal request to the account owner, otherwise empty")
-  var actionItems: [FMActionItem]
-  @Guide(description: "true only for real people who expect a reply")
-  var needsReply: Bool
-  @Guide(description: "true only if the account owner is meant personally")
-  var addressedToMe: Bool
-  @Guide(description: "Confidence from 0.0 to 1.0")
-  var confidence: Double
-}
+struct FMTriage: Generable {
+  let category: String
+  let priority: Int
+  let summary: String
+  let actionItems: [FMActionItem]
+  let needsReply: Bool
+  let addressedToMe: Bool
+  let confidence: Double
 
-#endif
+  static var generationSchema: GenerationSchema {
+    GenerationSchema(
+      type: Self.self,
+      properties: [
+        .init(
+          name: "category",
+          description:
+            "Exactly one of: personal, work, newsletter, promotions, notifications, transactional, other",
+          type: String.self),
+        .init(
+          name: "priority", description: "Priority as an integer from 1 (ignorable) to 5 (urgent)",
+          type: Int.self),
+        .init(
+          name: "summary",
+          description: "One factual sentence in the language the instructions ask for, at most 140 characters",
+          type: String.self),
+        .init(
+          name: "actionItems",
+          description: "Tasks ONLY for a personal request to the account owner, otherwise empty",
+          type: [FMActionItem].self),
+        .init(
+          name: "needsReply", description: "true only for real people who expect a reply", type: Bool.self),
+        .init(
+          name: "addressedToMe", description: "true only if the account owner is meant personally",
+          type: Bool.self),
+        .init(name: "confidence", description: "Confidence from 0.0 to 1.0", type: Double.self)
+      ])
+  }
+
+  init(_ content: GeneratedContent) throws {
+    category = try content.value(forProperty: "category")
+    priority = try content.value(forProperty: "priority")
+    summary = try content.value(forProperty: "summary")
+    actionItems = try content.value(forProperty: "actionItems")
+    needsReply = try content.value(forProperty: "needsReply")
+    addressedToMe = try content.value(forProperty: "addressedToMe")
+    confidence = try content.value(forProperty: "confidence")
+  }
+
+  var generatedContent: GeneratedContent {
+    GeneratedContent(properties: [
+      "category": category,
+      "priority": priority,
+      "summary": summary,
+      "actionItems": actionItems,
+      "needsReply": needsReply,
+      "addressedToMe": addressedToMe,
+      "confidence": confidence
+    ])
+  }
+}
 
 func jsonLine(_ object: [String: Any]) {
   guard let data = try? JSONSerialization.data(withJSONObject: object),
@@ -67,7 +141,6 @@ func jsonLine(_ object: [String: Any]) {
   FileHandle.standardOutput.write((line + "\n").data(using: .utf8)!)
 }
 
-#if !SPEECH_ONLY
 @available(macOS 26.0, *)
 func availabilityPayload() -> [String: Any] {
   switch SystemLanguageModel.default.availability {
@@ -97,8 +170,6 @@ func triagePayload(_ result: FMTriage) -> [String: Any] {
     "confidence": result.confidence
   ]
 }
-
-#endif
 
 /// Dispatcher for the stt modes; errors are reported structured (exit 0,
 /// so the caller evaluates the JSON line instead of the exit code).
@@ -138,10 +209,6 @@ struct Helper {
       return
     }
 
-    #if SPEECH_ONLY
-    jsonLine(["ok": true, "state": "unavailable", "reason": "modelNotReady"])
-    if mode != "check" { exit(3) }
-    #else
     guard #available(macOS 26.0, *) else {
       jsonLine(["ok": true, "state": "unavailable", "reason": "deviceNotEligible"])
       if mode != "check" { exit(3) }
@@ -196,6 +263,5 @@ struct Helper {
         jsonLine(["id": id, "ok": false, "error": String(describing: error)])
       }
     }
-    #endif
   }
 }
