@@ -52,6 +52,8 @@ fn warning(lang: Language, shown: &str, actual: &str, risks: &[LinkRisk]) -> Str
         StringKey::LinkRiskCredentials
     } else if risks.contains(&LinkRisk::Punycode) {
         StringKey::LinkRiskPunycode
+    } else if risks.contains(&LinkRisk::UnknownText) {
+        StringKey::LinkRiskUnknownText
     } else {
         StringKey::LinkRiskIp
     };

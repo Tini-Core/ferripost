@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::catalog::parse_model_list;
 use super::local_detect::always_thinks;
-use super::stream::{BoundedSseDecoder, StreamProtocol, http_error_safe};
+use super::stream::{BoundedSseDecoder, StreamProtocol, http_error_safe, read_json_body};
 use super::{
     AiPolicy, AiPolicyGate, AiProfile, ApiKey, CATALOG_TIMEOUT, COMPLETION_TIMEOUT,
     DispatchContext, LOCAL_STREAM_TIMEOUT, LlmRequest, LlmResult, LlmUsage, LocalOnlyGate,
@@ -339,10 +339,7 @@ impl ChatCompletionsProvider {
         if !(200..300).contains(&status) {
             return Err(http_error_safe(status, response, cancel).await);
         }
-        let parsed: Value = response
-            .json()
-            .await
-            .map_err(|e| map_reqwest_error(e, cancel))?;
+        let parsed = read_json_body(response, cancel).await?;
         let result = if self.openrouter() {
             parse_completion(&parsed, true)
         } else {
@@ -385,12 +382,7 @@ impl ChatCompletionsProvider {
             // Bounded, redacted error body.
             return Err(http_error_safe(status, response, cancel).await);
         }
-        let text = response
-            .text()
-            .await
-            .map_err(|e| map_reqwest_error(e, cancel))?;
-        let parsed: Value = serde_json::from_str(&text)
-            .map_err(|e| ProviderError::InvalidResponse(format!("bad JSON: {e}")))?;
+        let parsed = read_json_body(response, cancel).await?;
         let saw_usage = parsed.get("usage").is_some();
         Ok((parse_completion(&parsed, self.openrouter()), saw_usage))
     }
@@ -536,12 +528,7 @@ impl ChatCompletionsProvider {
         if !(200..300).contains(&status) {
             return Err(http_error_safe(status, response, cancel).await);
         }
-        let text = response
-            .text()
-            .await
-            .map_err(|e| map_reqwest_error(e, cancel))?;
-        let parsed: Value = serde_json::from_str(&text)
-            .map_err(|e| ProviderError::InvalidResponse(format!("bad JSON: {e}")))?;
+        let parsed = read_json_body(response, cancel).await?;
         Ok(parse_model_list(&parsed))
     }
 }

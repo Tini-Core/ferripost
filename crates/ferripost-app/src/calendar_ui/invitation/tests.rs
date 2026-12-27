@@ -236,22 +236,39 @@ fn another_time_is_proposed_from_the_form(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_cancelled_event_can_be_removed(cx: &mut TestAppContext) {
+    let cancelled = InvitationView {
+        method: InvitationMethod::Cancel,
+        local_event: Some(LocalEventRef {
+            object_id: 42,
+            calendar_id: 7,
+            ..Default::default()
+        }),
+        ..invitation()
+    };
+    let (_, events, cx) = show(cancelled.clone(), cx);
+    click("inv-remove", cx);
+    assert!(matches!(
+        events.borrow().as_slice(),
+        [InvitationEvent::RemoveCancelled {
+            invitation: 1,
+            accept_unverified: false,
+        }]
+    ));
+
     let (_, events, cx) = show(
         InvitationView {
-            method: InvitationMethod::Cancel,
-            local_event: Some(LocalEventRef {
-                object_id: 42,
-                calendar_id: 7,
-                ..Default::default()
-            }),
-            ..invitation()
+            sender_unverified: true,
+            ..cancelled
         },
         cx,
     );
     click("inv-remove", cx);
     assert!(matches!(
         events.borrow().as_slice(),
-        [InvitationEvent::RemoveCancelled(1)]
+        [InvitationEvent::RemoveCancelled {
+            accept_unverified: true,
+            ..
+        }]
     ));
 }
 
@@ -318,10 +335,13 @@ fn keeping_the_time_takes_a_message(cx: &mut TestAppContext) {
 fn an_untrusted_proposal_has_no_buttons(cx: &mut TestAppContext) {
     let mut inv = counter();
     assert!(shown("proposal-accept", inv.clone(), cx));
-    if let Some(counter) = &mut inv.counter {
-        counter.status = CounterStatus::Untrusted;
+    for status in [CounterStatus::Untrusted, CounterStatus::Unverified] {
+        if let Some(counter) = &mut inv.counter {
+            counter.status = status;
+        }
+        assert!(!shown("proposal-accept", inv.clone(), cx));
+        assert!(!shown("proposal-keep", inv.clone(), cx));
     }
-    assert!(!shown("proposal-accept", inv, cx));
 }
 
 #[gpui::test]

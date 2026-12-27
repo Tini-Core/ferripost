@@ -4,6 +4,7 @@
 //! and properties on round-trip write. Line folding follows RFC 5545
 //! (74-octet lines + CRLF + space continuation).
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use super::tz::{DAY_MS, Wall, parse_ics_datetime, parse_ics_duration};
@@ -60,20 +61,27 @@ impl Property {
             } else {
                 v
             };
-            // A line break in a name would start a new property.
-            let v: std::borrow::Cow<'_, str> = if v.contains(char::is_control) {
-                v.replace(char::is_control, " ").into()
+            let v = one_line(v).replace('"', "'");
+            if v.contains([':', ';', ',']) {
+                let _ = write!(out, "=\"{v}\"");
             } else {
-                v.into()
-            };
-            if v.contains([':', ';', ',']) && !v.starts_with('"') {
-                let _ = write!(out, "=\"{}\"", v.replace('"', "'"));
-            } else {
-                let _ = write!(out, "={}", v);
+                let _ = write!(out, "={v}");
             }
         }
-        let _ = write!(out, ":{}", self.value);
+        let _ = write!(out, ":{}", one_line(&self.value));
         out
+    }
+}
+
+/// A line break in a raw value would start a new property.
+fn one_line(value: &str) -> Cow<'_, str> {
+    if value.contains(|c: char| c.is_control() && c != '\t') {
+        value
+            .replace("\r\n", " ")
+            .replace(|c: char| c.is_control() && c != '\t', " ")
+            .into()
+    } else {
+        value.into()
     }
 }
 
@@ -736,4 +744,38 @@ pub fn read_attendees(comp: &Component) -> Vec<CalendarAttendee> {
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_values_and_parameters_stay_on_their_line() {
+        let mut event = Component::new("VEVENT");
+        for value in [
+            "a\r\nATTENDEE:mailto:x@evil.example",
+            "a\nEND:VEVENT\nBEGIN:VALARM",
+            "a\rX-EVIL:1",
+        ] {
+            event.add_prop(Property::new("LOCATION", value));
+        }
+        let mut organizer = Property::new("ORGANIZER", "mailto:me@example.org");
+        for name in ["CN", "X-A", "X-B"] {
+            organizer.set_param(name, "\"a\":mailto:x@evil.example\r\nX-EVIL:1");
+        }
+        organizer.set_param("X-C", "one\"");
+        event.add_prop(organizer);
+        let mut root = Component::new("VCALENDAR");
+        root.children.push(event);
+
+        let read = parse_calendar(&serialize_calendar(&root)).expect("still a calendar");
+        let event = read.children_named("VEVENT").next().expect("event");
+        assert_eq!(event.props.len(), 4, "{event:?}");
+        assert!(event.children.is_empty());
+        assert_eq!(event.prop_value("ORGANIZER"), Some("mailto:me@example.org"));
+        // A tab may stand in a text.
+        let tab = Property::new("SUMMARY", "a\tb").to_content_line();
+        assert_eq!(tab, "SUMMARY:a\tb");
+    }
 }

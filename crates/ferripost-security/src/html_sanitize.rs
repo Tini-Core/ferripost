@@ -11,9 +11,10 @@
 //! image took.
 //!
 //! Hardening:
-//! * CSS is parsed and written again ([`css`]), so escapes, comments and
-//!   `!important` hide nothing, and CSS `width:1px` overrides a benign HTML
-//!   `width="100"` for tracking-pixel detection.
+//! * CSS is parsed and written again ([`css`]), so escapes and comments hide
+//!   nothing.
+//! * Tracking pixels are found by the size that the page would give them
+//!   ([`visibility`]), from style sheets, attributes and hidden parents.
 //! * Only the magic bytes (PNG/JPEG/GIF/WebP/AVIF) of an inline `cid:` image
 //!   decide its type. Senders often declare a wrong one, and disguised
 //!   HTML/SVG/XML payloads are rejected whatever they claim to be.
@@ -33,9 +34,15 @@ use markup5ever::{Attribute, QualName, ns};
 use markup5ever_rcdom::{Handle, Node, NodeData, RcDom, SerializableHandle};
 
 mod css;
+mod length;
+mod links;
 mod portable;
+mod sheet;
+mod visibility;
 
+pub use links::link_texts;
 pub use portable::PortableHtml;
+use visibility::Looks;
 
 /// Maximum DOM traversal depth during sanitization; deeper subtrees are
 /// dropped (fail-closed) instead of risking stack overflow. WebKit has the
@@ -96,6 +103,7 @@ struct Counters {
     /// Length of the `data:` addresses made from cid: images.
     cid_output_bytes: usize,
     style_sheet: String,
+    looks: Looks,
     /// Set when the depth bound dropped a subtree (fail-closed truncation).
     depth_truncated: bool,
 }
@@ -139,54 +147,15 @@ pub fn sanitize_inline_style(style: &str) -> String {
     css::clean_declarations(style, &mut |_| None)
 }
 
-/// Parses a CSS length like "1", "2px" or "1.5" as a pixel number; returns
-/// `None` for non-pixel values ("100%", "auto").
-fn pixels(value: Option<&str>) -> Option<f64> {
-    let v = value?.trim();
-    let lower = v.to_lowercase();
-    let num = match lower.strip_suffix("px") {
-        Some(s) => s.trim(),
-        None => lower.as_str(),
-    };
-    if num.is_empty() || !num.chars().all(|c| c.is_ascii_digit() || c == '.') {
-        return None;
-    }
-    num.parse::<f64>().ok()
-}
-
-/// What the size of an image says about it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What the size of an image, or of another element, says about it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum ImageSize {
+    #[default]
     Normal,
     /// A line or a gap in the layout. It could report as well as a pixel.
     Spacer,
     /// Tiny or hidden (1x1, <=2px, display:none).
     Pixel,
-}
-
-/// Tells tracking pixels and spacers from images to look at.
-///
-/// CSS wins over HTML attributes: an inline `style` `width`/`height` overrides
-/// the presentational `width`/`height` attributes (matching browser cascade),
-/// so `width="100"` with `style="width:1px"` is still flagged.
-fn image_size(width: Option<&str>, height: Option<&str>, style: Option<&str>) -> ImageSize {
-    let style_prop = |name| css::property(style.unwrap_or(""), name);
-    if style_prop("display").as_deref() == Some("none")
-        || style_prop("visibility").as_deref() == Some("hidden")
-    {
-        return ImageSize::Pixel;
-    }
-    // Effective dimension: CSS declaration first (it overrides the HTML
-    // attribute in the browser cascade), then the HTML attribute.
-    let w = pixels(style_prop("width").as_deref()).or_else(|| pixels(width));
-    let h = pixels(style_prop("height").as_deref()).or_else(|| pixels(height));
-    let tiny = |v: Option<f64>| v.is_some_and(|v| v <= 2.0);
-    match (tiny(w), tiny(h)) {
-        (false, false) => ImageSize::Normal,
-        (true, false) if h.is_some_and(|h| h > 0.0) && w != Some(0.0) => ImageSize::Spacer,
-        (false, true) if w.is_some_and(|w| w > 0.0) && h != Some(0.0) => ImageSize::Spacer,
-        _ => ImageSize::Pixel,
-    }
 }
 
 /// True when the URI's scheme is in `allowed`, or it is a relative reference
@@ -342,10 +311,11 @@ fn sanitize_node(
                 collect_style(node, attrs, opts, counters);
                 return false;
             }
+            let size = counters.looks.size(node);
             let keep = if tag.eq_ignore_ascii_case("img") {
-                sanitize_img(attrs, opts, counters)
+                sanitize_img(attrs, size, opts, counters)
             } else {
-                sanitize_attributes(attrs, opts, counters);
+                sanitize_attributes(attrs, size, opts, counters);
                 true
             };
             if !keep {
@@ -357,6 +327,20 @@ fn sanitize_node(
     }
 }
 
+/// The rules inside of a `<style>` element.
+fn style_rules(node: &Handle, attrs: &RefCell<Vec<Attribute>>) -> String {
+    let mut rules = String::new();
+    for child in node.children.borrow().iter() {
+        if let NodeData::Text { contents } = &child.data {
+            rules.push_str(&contents.borrow());
+        }
+    }
+    match attr_value(attrs, "media").filter(|media| !media.trim().is_empty()) {
+        Some(media) => format!("@media {media} {{{rules}\n}}"),
+        None => rules,
+    }
+}
+
 /// Moves the rules of a `<style>` element to the others of the mail.
 fn collect_style(
     node: &Handle,
@@ -364,28 +348,30 @@ fn collect_style(
     opts: &SanitizeOptions,
     counters: &mut Counters,
 ) {
-    let mut rules = String::new();
-    for child in node.children.borrow().iter() {
-        if let NodeData::Text { contents } = &child.data {
-            rules.push_str(&contents.borrow());
-        }
-    }
-    if let Some(media) = attr_value(attrs, "media").filter(|media| !media.trim().is_empty()) {
-        rules = format!("@media {media} {{{rules}\n}}");
-    }
+    let rules = style_rules(node, attrs);
     let clean = css::clean_style_sheet(&rules, &mut |url| resolve_image(url, opts, counters).url());
     counters.style_sheet.push_str(&clean);
     counters.style_sheet.push('\n');
 }
 
 /// Drops event handlers and forbidden attributes, sanitizes `style` and
-/// background images, and validates the schemes of links.
+/// background images, and validates the schemes of links. Behind an element
+/// that nobody can see, no picture loads.
 fn sanitize_attributes(
     attrs: &RefCell<Vec<Attribute>>,
+    size: ImageSize,
     opts: &SanitizeOptions,
     counters: &mut Counters,
 ) {
     let mut kept: Vec<Attribute> = Vec::new();
+    let seen = size == ImageSize::Normal;
+    let mut picture = |url: &str| {
+        if !seen && is_remote(url) {
+            counters.tracking += 1;
+            return None;
+        }
+        resolve_image(url, opts, counters).url()
+    };
     for attr in attrs.borrow().iter() {
         let lower = attr.name.local.to_lowercase();
         if lower.starts_with("on") || is_forbidden_attr(&lower) {
@@ -393,14 +379,8 @@ fn sanitize_attributes(
         }
         let value = attr.value.as_ref();
         let replaced = match lower.as_str() {
-            "style" => Some(css::clean_declarations(value, &mut |url| {
-                resolve_image(url, opts, counters).url()
-            })),
-            "background" => Some(
-                resolve_image(value, opts, counters)
-                    .url()
-                    .unwrap_or_default(),
-            ),
+            "style" => Some(css::clean_declarations(value, &mut picture)),
+            "background" => Some(picture(value).unwrap_or_default()),
             "href" if !has_allowed_scheme(value, &["https", "http", "mailto", "cid"]) => continue,
             _ => None,
         };
@@ -410,6 +390,20 @@ fn sanitize_attributes(
             Some(value) => kept.push(Attribute {
                 name: attr.name.clone(),
                 value: value.into(),
+            }),
+        }
+    }
+    if !seen && counters.looks.sheet_has_pictures() {
+        // The rules of the mail may put a picture behind it as well.
+        let style = kept
+            .iter_mut()
+            .find(|attr| attr.name.local.eq_str_ignore_ascii_case("style"));
+        const NO_PICTURE: &str = "background-image:none!important";
+        match style {
+            Some(style) => style.value = format!("{}; {NO_PICTURE}", style.value).into(),
+            None => kept.push(Attribute {
+                name: QualName::new(None, ns!(), "style".into()),
+                value: NO_PICTURE.into(),
             }),
         }
     }
@@ -516,6 +510,7 @@ fn is_remote(src: &str) -> bool {
 /// (tracking pixel).
 fn sanitize_img(
     attrs: &RefCell<Vec<Attribute>>,
+    size: ImageSize,
     opts: &SanitizeOptions,
     counters: &mut Counters,
 ) -> bool {
@@ -524,13 +519,8 @@ fn sanitize_img(
         let name = attr.name.local.to_lowercase();
         name != "data-blocked"
     });
-    sanitize_attributes(attrs, opts, counters);
+    sanitize_attributes(attrs, size, opts, counters);
 
-    let size = image_size(
-        attr_value(attrs, "width").as_deref(),
-        attr_value(attrs, "height").as_deref(),
-        attr_value(attrs, "style").as_deref(),
-    );
     // Tracking pixels never load, even when remote images are allowed, and
     // never count as blocked.
     let decision = match size {
@@ -609,7 +599,10 @@ fn clean_body(html: &str, opts: &SanitizeOptions) -> Result<(RcDom, Handle, Coun
         return Err(AppError::InvalidInput);
     }
     let dom = html5ever::parse_document(RcDom::default(), Default::default()).one(html);
-    let mut counters = Counters::default();
+    let mut counters = Counters {
+        looks: Looks::of(&dom.document),
+        ..Default::default()
+    };
     sanitize_node(&dom.document, opts, &mut counters, 0);
     let body = find_body(&dom.document).ok_or(AppError::InvalidInput)?;
     Ok((dom, body, counters))

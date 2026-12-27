@@ -3,7 +3,7 @@
 //! event moves and every guest gets the update) or keep the time
 //! (DECLINECOUNTER to that guest only).
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 use super::answer_as::{chosen_answer_as, reply_sender};
 use super::events::{update_event, writable_calendar};
@@ -12,8 +12,8 @@ use super::proposals::{can_propose, event_time_of, record_sent_proposal};
 use super::respond::{my_name, organizes, receiving_account, refuse_no_organizer, refuse_outdated};
 use super::{
     Answer, AnswerMail, AnswerMailKind, CounterOptions, ItipMail, ItipMethod, ItipOutbox,
-    MailEvent, MailPerson, MyProposal, RsvpPath, SchedulingOptions, Span, StoredInvitation,
-    build_counter_ics, build_declinecounter_ics, counter_scope_ok, counter_trusted,
+    MailEvent, MailPerson, MailSender, MyProposal, RsvpPath, SchedulingOptions, Span,
+    StoredInvitation, build_counter_ics, build_declinecounter_ics, counter_fits, counter_scope_ok,
     find_event_by_uid, get_invitation, is_outdated, mail_account_for_address, mail_when,
     my_addresses, organizer_of, organizer_person, pick_component, render_answer_mail,
     respond_to_invitation, revision_of, rsvp_path, send_itip_mail,
@@ -179,19 +179,13 @@ pub(super) fn open_counter(
     if proposal.method != Some(ItipMethod::Counter) {
         return refuse("Das ist kein Vorschlag", "This is not a proposal");
     }
-    let sender: Option<String> = db
-        .query_row(
-            "SELECT from_addr FROM messages WHERE id = ?1",
-            [proposal.message_id],
-            |row| row.get(0),
-        )
-        .optional()?
-        .flatten();
+    let sender = MailSender::of(db, proposal.message_id)?;
     let mine = my_addresses(db)?;
     let event = find_event_by_uid(db, &proposal.uid)?.filter(|event| {
-        proposal.attendees.first().is_some_and(|proposer| {
-            counter_trusted(&proposer.email, event, sender.as_deref(), &mine)
-        })
+        proposal
+            .attendees
+            .first()
+            .is_some_and(|proposer| counter_fits(&proposer.email, event, &sender, &mine))
     });
     let Some(event) = event else {
         return refuse(
@@ -199,6 +193,12 @@ pub(super) fn open_counter(
             "This proposal cannot be trusted",
         );
     };
+    if !sender.verified {
+        return refuse(
+            "Der Absender dieses Vorschlags ließ sich nicht bestätigen",
+            "The sender of this proposal could not be verified",
+        );
+    }
     if matches!(proposal.state.as_str(), "counter-accepted" | "counter-kept") {
         return refuse(
             "Über diesen Vorschlag ist entschieden",

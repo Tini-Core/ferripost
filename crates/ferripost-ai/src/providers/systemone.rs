@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
-use super::stream::read_error_body;
+use super::stream::{read_error_body, read_json_body};
 use super::{
     AiPolicy, AiPolicyGate, ApiKey, COMPLETION_TIMEOUT, DispatchContext, LocalOnlyGate,
     ProviderError, ai_http_client, bearer_header, map_reqwest_error, normalize_base_url,
@@ -443,12 +443,7 @@ impl SystemOneClient {
             let detail = read_error_body(response, cancel).await?;
             return Err(map_systemone_http_error(status, &detail));
         }
-        let text = response
-            .text()
-            .await
-            .map_err(|e| map_reqwest_error(e, cancel))?;
-        let parsed: Value = serde_json::from_str(&text)
-            .map_err(|e| ProviderError::InvalidResponse(format!("bad JSON: {e}")))?;
+        let parsed = read_json_body(response, cancel).await?;
         parse_response(&parsed, questions, truncated)
     }
 

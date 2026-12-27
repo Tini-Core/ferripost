@@ -59,6 +59,9 @@ pub use respond::*;
 pub use scheduling::*;
 pub use stored_copy::*;
 
+use ferripost_db::repos::is_message_sender_verified;
+use rusqlite::{Connection, OptionalExtension};
+
 use crate::calendar::ics::{
     Component, Property, mailto_address, parse_calendar, read_attendees, read_time,
     recurrence_id_of, split_components,
@@ -145,6 +148,43 @@ pub fn authorize_sender(
 ) -> Result<MutationProof, MutationAuth> {
     let is_expected = sender.eq_ignore_ascii_case(expected);
     authorize_mutation(sender_domain_verified && is_expected, false)
+}
+
+/// Who sent a stored mail. The address alone proves nothing: anyone can write
+/// any address into `From`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MailSender {
+    pub address: Option<String>,
+    /// The receiving server authenticated the domain of the address.
+    pub verified: bool,
+}
+
+impl MailSender {
+    pub fn of(db: &Connection, message_id: i64) -> ferripost_db::Result<Self> {
+        let address: Option<Option<String>> = db
+            .query_row(
+                "SELECT lower(trim(from_addr)) FROM messages WHERE id = ?1",
+                [message_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(Self {
+            address: address.flatten(),
+            verified: is_message_sender_verified(db, message_id)?,
+        })
+    }
+
+    /// Whether the mail names `address` as its sender. It may be forged.
+    pub fn claims(&self, address: &str) -> bool {
+        self.address
+            .as_deref()
+            .is_some_and(|sender| sender.eq_ignore_ascii_case(address.trim()))
+    }
+
+    /// Whether the mail really comes from `address`.
+    pub fn is(&self, address: &str) -> bool {
+        self.verified && self.claims(address)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

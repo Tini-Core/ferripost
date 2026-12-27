@@ -1,6 +1,6 @@
 # Dictation
 
-Use a bundled build on macOS 26 or later. Run `scripts/build-rust-mac.sh` with the macOS 26 SDK installed and check that the build reports a speech helper. Launch `target/bundle/Ferripost.app`. The unbundled development executable lacks the resource path that live recording uses.
+Use a bundled build on macOS 26 or later. Run `scripts/build-rust-mac.sh` with the macOS 26 SDK or newer and check that the build reports the `ferripost-fm` sidecar. Launch `target/bundle/Ferripost.app`. The unbundled development executable lacks the resource path that live recording uses.
 
 By default the speech recognition of macOS writes down what is said, in the language of the app. The helper demands recognition on the Mac, so the voice never goes to Apple's servers. If macOS can't recognize the language on the Mac, dictation says so instead: add the language in System Settings → Keyboard → Dictation. Settings → Ferris offers a speech model on the Mac and any provider instead.
 
@@ -28,4 +28,4 @@ Settings → Ferris can hand dictation to a provider. The helper then gives the 
 
 ## Problems
 
-If recording fails, check both privacy permissions in System Settings, the availability of the selected language and the presence of `Contents/Resources/ferripost-fm` inside the bundle. Speech-only builds can support dictation even when Foundation Models is unavailable.
+If recording fails, check both privacy permissions in System Settings, the availability of the selected language and the presence of `Contents/Resources/ferripost-fm` inside the bundle. Dictation works even when Foundation Models is unavailable.

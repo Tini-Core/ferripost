@@ -233,7 +233,6 @@ struct StagedRow {
     kind: String,
     message_id_header: Option<String>,
     gm_msgid: Option<String>,
-    content_hash: Option<String>,
     task_id: Option<i64>,
     row_json: String,
 }
@@ -260,9 +259,9 @@ fn stage_folder_metadata(tx: &Transaction<'_>, folder_id: i64) -> Result<usize> 
     // ai_annotations (full row — the table cascades on message delete).
     staged += tx.execute(
         "INSERT INTO uidvalidity_relink_staging
-           (account_id, folder_id, message_id_header, gm_msgid, content_hash,
+           (account_id, folder_id, message_id_header, gm_msgid,
             kind, task_id, row_json, created_at)
-         SELECT m.account_id, m.folder_id, m.message_id, m.gm_msgid, es.content_hash,
+         SELECT m.account_id, m.folder_id, m.message_id, m.gm_msgid,
                 'ai_annotation', NULL,
                 json_object(
                   'category', a.category, 'priority', a.priority, 'summary', a.summary,
@@ -272,12 +271,12 @@ fn stage_folder_metadata(tx: &Transaction<'_>, folder_id: i64) -> Result<usize> 
                   'model', a.model, 'prompt_version', a.prompt_version,
                   'input_tokens', a.input_tokens, 'output_tokens', a.output_tokens,
                   'cost_usd', a.cost_usd, 'created_at', a.created_at,
-                  'addressed_to_me', a.addressed_to_me
+                  'addressed_to_me', a.addressed_to_me,
+                  'envelope', json_array(m.from_addr, m.date, m.internal_date)
                 ),
                 ?2
          FROM ai_annotations a
          JOIN messages m ON m.id = a.message_id
-         LEFT JOIN message_embedding_state es ON es.message_id = m.id
          WHERE m.folder_id = ?1",
         params![folder_id, now],
     )?;
@@ -285,52 +284,35 @@ fn stage_folder_metadata(tx: &Transaction<'_>, folder_id: i64) -> Result<usize> 
     // followups (full row — cascades on message delete).
     staged += tx.execute(
         "INSERT INTO uidvalidity_relink_staging
-           (account_id, folder_id, message_id_header, gm_msgid, content_hash,
+           (account_id, folder_id, message_id_header, gm_msgid,
             kind, task_id, row_json, created_at)
-         SELECT m.account_id, m.folder_id, m.message_id, m.gm_msgid, es.content_hash,
+         SELECT m.account_id, m.folder_id, m.message_id, m.gm_msgid,
                 'followup', NULL,
                 json_object(
                   'thread_key', f.thread_key, 'state', f.state,
                   'expects_reply', f.expects_reply, 'checked_at', f.checked_at,
                   'resolved_at', f.resolved_at, 'nudge_draft', f.nudge_draft,
-                  'nudged_at', f.nudged_at
+                  'nudged_at', f.nudged_at,
+                  'envelope', json_array(m.from_addr, m.date, m.internal_date)
                 ),
                 ?2
          FROM followups f
          JOIN messages m ON m.id = f.message_id
-         LEFT JOIN message_embedding_state es ON es.message_id = m.id
          WHERE m.folder_id = ?1",
         params![folder_id, now],
     )?;
 
-    // message_security (full row + the content hash that later gates
-    // re-attachment of verified security status).
-    staged += tx.execute(
-        "INSERT INTO uidvalidity_relink_staging
-           (account_id, folder_id, message_id_header, gm_msgid, content_hash,
-            kind, task_id, row_json, created_at)
-         SELECT m.account_id, m.folder_id, m.message_id, m.gm_msgid, es.content_hash,
-                'message_security', NULL,
-                json_object(
-                  'format', sec.format, 'encrypted', sec.encrypted,
-                  'decryption', sec.decryption, 'signature', sec.signature,
-                  'signer_fingerprint', sec.signer_fingerprint,
-                  'signer_address', sec.signer_address, 'checked_at', sec.checked_at
-                ),
-                ?2
-         FROM message_security sec
-         JOIN messages m ON m.id = sec.message_id
-         LEFT JOIN message_embedding_state es ON es.message_id = m.id
-         WHERE m.folder_id = ?1",
-        params![folder_id, now],
-    )?;
+    // message_security is left out: it is decided again when the text of the
+    // message is fetched, and copying it could give one message the verdict
+    // about another.
 
     // snoozed_messages (the row cascades on message delete).
     staged += tx.execute(
         "INSERT INTO uidvalidity_relink_staging
            (account_id, folder_id, message_id_header, gm_msgid, kind, row_json, created_at)
          SELECT m.account_id, m.folder_id, m.message_id, m.gm_msgid, 'snooze',
-                json_object('wake_at', s.wake_at, 'announced', s.announced), ?2
+                json_object('wake_at', s.wake_at, 'announced', s.announced,
+                  'envelope', json_array(m.from_addr, m.date, m.internal_date)), ?2
          FROM snoozed_messages s JOIN messages m ON m.id = s.message_id
          WHERE m.folder_id = ?1",
         params![folder_id, now],
@@ -341,13 +323,13 @@ fn stage_folder_metadata(tx: &Transaction<'_>, folder_id: i64) -> Result<usize> 
     // the relink re-attaches it in place.
     staged += tx.execute(
         "INSERT INTO uidvalidity_relink_staging
-           (account_id, folder_id, message_id_header, gm_msgid, content_hash,
+           (account_id, folder_id, message_id_header, gm_msgid,
             kind, task_id, row_json, created_at)
-         SELECT m.account_id, m.folder_id, m.message_id, m.gm_msgid, es.content_hash,
-                'task', t.id, '{}', ?2
+         SELECT m.account_id, m.folder_id, m.message_id, m.gm_msgid,
+                'task', t.id,
+                json_object('envelope', json_array(m.from_addr, m.date, m.internal_date)), ?2
          FROM tasks t
          JOIN messages m ON t.source_kind = 'mail' AND m.id = t.source_id
-         LEFT JOIN message_embedding_state es ON es.message_id = m.id
          WHERE m.folder_id = ?1",
         params![folder_id, now],
     )?;
@@ -371,7 +353,7 @@ pub struct UidValidityReset {
 /// Reset a folder after a UIDVALIDITY change — atomically in one transaction.
 ///
 /// 1. Ensure the durable staging table exists, then stage local user
-///    metadata (`ai_annotations`, `followups`, `message_security`, `tasks`
+///    metadata (`ai_annotations`, `followups`, `snoozed_messages`, `tasks`
 ///    with original `task_id`) keyed by `(account_id, message_id_header,
 ///    gm_msgid)`.
 /// 2. Detach surviving tasks' `source_id` BEFORE message rows are deleted
@@ -460,7 +442,8 @@ pub fn reset_folder_uidvalidity(
 /// Re-link staged metadata to the account's newly synced messages.
 ///
 /// Matching is strict within the SAME `account_id`, by RFC `Message-ID`
-/// and/or `gm_msgid`. Ambiguous matches (several current rows share the
+/// and/or `gm_msgid`. The sender chooses the `Message-ID`, so sender and date
+/// must be the same as well. Ambiguous matches (several current rows share the
 /// identity) and unmatched rows are NOT consumed — they stay durably staged
 /// across restarts until a later call matches them or they are explicitly
 /// pruned. Returns the number of staging rows consumed.
@@ -472,10 +455,6 @@ pub fn reset_folder_uidvalidity(
 /// * `tasks`: re-attached IN PLACE via `UPDATE tasks SET source_id = ...`
 ///   with the original `task_id` — never `INSERT OR IGNORE`, which could
 ///   duplicate tasks or count ignored writes as linked.
-/// * `message_security`: restored only when the staged content hash matches
-///   the re-synced message's current hash; without a hash, only
-///   non-cryptographic metadata (never a `valid` signature status) is
-///   restored.
 pub fn relink_staged_metadata(tx: &Transaction<'_>, account_id: i64) -> Result<usize> {
     // Identity index of the account's CURRENT messages.
     let mut by_message_id: HashMap<String, Vec<i64>> = HashMap::new();
@@ -511,7 +490,7 @@ pub fn relink_staged_metadata(tx: &Transaction<'_>, account_id: i64) -> Result<u
     // Staged rows for this account, oldest first.
     let staged: Vec<StagedRow> = {
         let mut stmt = tx.prepare(
-            "SELECT id, kind, message_id_header, gm_msgid, content_hash, task_id, row_json
+            "SELECT id, kind, message_id_header, gm_msgid, task_id, row_json
              FROM uidvalidity_relink_staging WHERE account_id = ?1 ORDER BY id",
         )?;
         stmt.query_map(params![account_id], |r| {
@@ -520,9 +499,8 @@ pub fn relink_staged_metadata(tx: &Transaction<'_>, account_id: i64) -> Result<u
                 kind: r.get(1)?,
                 message_id_header: r.get(2)?,
                 gm_msgid: r.get(3)?,
-                content_hash: r.get(4)?,
-                task_id: r.get(5)?,
-                row_json: r.get(6)?,
+                task_id: r.get(4)?,
+                row_json: r.get(5)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?
@@ -544,19 +522,19 @@ pub fn relink_staged_metadata(tx: &Transaction<'_>, account_id: i64) -> Result<u
         }
         candidates.sort_unstable();
         candidates.dedup();
+        let staged: serde_json::Value = serde_json::from_str(&row.row_json)?;
+        let same_mail = same_mail(tx, candidates, &staged["envelope"])?;
         // Unmatched (0) or ambiguous (>1) matches stay durably staged.
-        if candidates.len() != 1 {
+        let [new_id] = same_mail[..] else {
             continue;
-        }
-        let new_id = candidates[0];
+        };
 
         // Ok(None) = keep staged; Ok(Some(counts_as_linked)) = consume row.
         let outcome = match row.kind.as_str() {
             "ai_annotation" => relink_ai_annotation(tx, new_id, &row.row_json)?,
             "followup" => relink_followup(tx, new_id, &row.row_json)?,
-            "message_security" => {
-                relink_message_security(tx, new_id, row.content_hash.as_deref(), &row.row_json)?
-            }
+            // Staged by an earlier version. Never carried over.
+            "message_security" => Some(false),
             "snooze" => relink_snooze(tx, new_id, &row.row_json)?,
             "task" => relink_task(tx, new_id, row.task_id)?,
             _ => None,
@@ -572,6 +550,41 @@ pub fn relink_staged_metadata(tx: &Transaction<'_>, account_id: i64) -> Result<u
         }
     }
     Ok(linked)
+}
+
+/// Those of the messages with the staged sender and date. Anyone can send a
+/// mail with the `Message-ID` of another. When several fit, the time of arrival
+/// decides, which only the server knows. Rows that an earlier version staged
+/// have no envelope to compare.
+fn same_mail(
+    tx: &Transaction<'_>,
+    candidates: Vec<i64>,
+    envelope: &serde_json::Value,
+) -> Result<Vec<i64>> {
+    if envelope.is_null() {
+        return Ok(candidates);
+    }
+    let mut same = Vec::new();
+    let mut arrived_then = Vec::new();
+    for id in candidates {
+        let current: String = tx.query_row(
+            "SELECT json_array(from_addr, date, internal_date) FROM messages WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        let current: serde_json::Value = serde_json::from_str(&current)?;
+        if current[0] == envelope[0] && current[1] == envelope[1] {
+            same.push(id);
+            if current[2] == envelope[2] {
+                arrived_then.push(id);
+            }
+        }
+    }
+    Ok(if arrived_then.len() == 1 {
+        arrived_then
+    } else {
+        same
+    })
 }
 
 /// Restore a staged AI annotation onto the re-synced message. On conflict
@@ -644,58 +657,6 @@ fn relink_snooze(tx: &Transaction<'_>, new_id: i64, row_json: &str) -> Result<Op
         params![new_id, wake_at, v["announced"].as_i64().unwrap_or(0)],
     )?;
     Ok(Some(linked > 0))
-}
-
-/// Restore staged message security state onto the re-synced message.
-/// Verified security status is re-attached only when the staged content
-/// hash matches the message's current hash; without a staged hash, only
-/// non-cryptographic metadata (never a `valid` signature) is restored.
-/// Returns `Ok(None)` when the row must stay staged.
-fn relink_message_security(
-    tx: &Transaction<'_>,
-    new_id: i64,
-    staged_hash: Option<&str>,
-    row_json: &str,
-) -> Result<Option<bool>> {
-    let v: serde_json::Value = serde_json::from_str(row_json)?;
-    let signature = v["signature"].as_str().unwrap_or("none");
-    match staged_hash {
-        Some(hash) => {
-            let current_hash: Option<String> = tx
-                .query_row(
-                    "SELECT content_hash FROM message_embedding_state WHERE message_id = ?1",
-                    params![new_id],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .flatten();
-            if current_hash.as_deref() != Some(hash) {
-                return Ok(None);
-            }
-        }
-        None => {
-            if signature == "valid" {
-                return Ok(None);
-            }
-        }
-    }
-    tx.execute(
-        "INSERT OR REPLACE INTO message_security
-           (message_id, format, encrypted, decryption, signature,
-            signer_fingerprint, signer_address, checked_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-        params![
-            new_id,
-            v["format"].as_str().unwrap_or("none"),
-            v["encrypted"].as_i64().unwrap_or(0),
-            v["decryption"].as_str().unwrap_or("none"),
-            signature,
-            v["signer_fingerprint"].as_str(),
-            v["signer_address"].as_str(),
-            v["checked_at"].as_i64().unwrap_or(0),
-        ],
-    )?;
-    Ok(Some(true))
 }
 
 /// Re-attach a surviving task to the re-synced message IN PLACE (original

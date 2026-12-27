@@ -35,3 +35,12 @@ undocumented_unsafe_blocks = "deny"
 
 [profile.dev]
 debug = 0
+
+# macOS 27 refuses to load the macro libraries that Rust before 1.98 strips, and
+# the build stops with "can't find crate" (rust-lang/rust#157750). rustup picks a
+# newer Rust from rust-toolchain.toml, this covers a Rust installed without it.
+[profile.dev.build-override]
+strip = "none"
+
+[profile.release.build-override]
+strip = "none"

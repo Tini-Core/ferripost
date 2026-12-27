@@ -1,6 +1,6 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import Foundation
-import Speech
+@preconcurrency import Speech
 
 // Speech recognition for Ferripost — fully on-device, never server recognition.
 // Usage (one-shot processes, no serve mode: dictations are rare and long,

@@ -5,9 +5,9 @@
 #
 # Steps:
 #   1. cargo build --locked --release -p ferripost-app (the GPUI app, workspace root).
-#   2. The Apple Foundation Models sidecar (native/fm-helper -> ferripost-fm),
-#      best effort and only with a macOS 26 SDK. Without it the app reports the
-#      missing helper cleanly in the settings.
+#   2. The helper for speech and Apple Foundation Models (native/fm-helper ->
+#      ferripost-fm), best effort and only with a macOS 26 SDK or newer.
+#      Without it the app reports the missing helper cleanly in the settings.
 #   3. Package target/bundle/Ferripost.app with an Info.plist (speech and
 #      microphone usage descriptions, LSFileQuarantineEnabled), the app icon and
 #      the licenses of the libraries (needs cargo-about, left out without it).
@@ -52,19 +52,13 @@ if [ -f native/fm-helper/main.swift ] && [ "$SDK_MAJOR" -ge 26 ] 2>/dev/null; th
   mkdir -p native/fm-helper/bin
   # The Info.plist is embedded into the binary: TCC reads the speech usage
   # text from it even when the helper runs as a child process of the app.
-  build_helper() {
-    swiftc -parse-as-library -O -target "arm64-apple-macos$MACOSX_DEPLOYMENT_TARGET" "$@" \
+  if swiftc -parse-as-library -O -target "arm64-apple-macos$MACOSX_DEPLOYMENT_TARGET" \
     native/fm-helper/main.swift native/fm-helper/speech.swift \
     -Xlinker -sectcreate -Xlinker __TEXT \
     -Xlinker __info_plist -Xlinker native/fm-helper/Info.plist \
-    -o native/fm-helper/bin/ferripost-fm
-  }
-  if build_helper; then
+    -o native/fm-helper/bin/ferripost-fm; then
     BUILT_HELPER=true
     echo "[build-rust-mac] ferripost-fm sidecar built"
-  elif build_helper -D SPEECH_ONLY; then
-    BUILT_HELPER=true
-    echo "[build-rust-mac] built speech helper without Foundation Models"
   else
     echo "[build-rust-mac] ferripost-fm sidecar skipped (swiftc failed)"
   fi

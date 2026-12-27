@@ -292,6 +292,16 @@ mod tests {
     }
 
     #[test]
+    fn a_tracking_pixel_sized_by_the_style_sheet_is_left_out() {
+        let out = portable(
+            "<style>.t{width:1px;height:1px}</style><p>a</p>\
+             <img class=t src=\"https://t.example/p.gif\">",
+        );
+        assert!(!out.html.contains("t.example"), "{}", out.html);
+        assert_eq!(out.remote_images, 0);
+    }
+
+    #[test]
     fn images_are_kept_counted_or_left_out() {
         let out = portable(
             "<img src=\"cid:logo\"><img src=\"http://a.example/b.png\">\

@@ -97,7 +97,10 @@ impl InvitationCard {
             .map(|time| proposed_when(time.start_utc, time.end_utc, env.lang));
         let has_times = matches!(
             counter.status,
-            CounterStatus::Open | CounterStatus::Accepted | CounterStatus::Kept
+            CounterStatus::Open
+                | CounterStatus::Unverified
+                | CounterStatus::Accepted
+                | CounterStatus::Kept
         );
         let times = (has_times && !self.keeping).then(|| {
             let value = match (counter.status, &current) {
@@ -145,6 +148,10 @@ impl InvitationCard {
         let card = match counter.status {
             CounterStatus::Untrusted => {
                 card.child(note(env, true, env.t(StringKey::OtPropUntrusted), None))
+            }
+            CounterStatus::Unverified => {
+                let text = env.fmt(StringKey::OtPropUnverified, &named);
+                card.child(note(env, true, text, self.open_event_link(cx)))
             }
             CounterStatus::Series => {
                 let text = env.fmt(StringKey::OtPropSeries, &named);

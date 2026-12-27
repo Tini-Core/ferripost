@@ -247,6 +247,8 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::IcAnd, "and", "und"),
     (StringKey::IcCanceledStill, "It is still in {calendar}. Nobody is told when you remove it.", "Er steht noch in {calendar}. Beim Entfernen wird niemand benachrichtigt."),
     (StringKey::IcCanceledRemove, "Remove from calendar", "Aus dem Kalender entfernen"),
+    (StringKey::IcCanceledRemoveAnyway, "Remove anyway", "Trotzdem entfernen"),
+    (StringKey::IcCanceledUnverified, "Nothing proves that {organizer} sent this cancellation. It could be fake. Ask {organizer} before you remove the event.", "Nichts belegt, dass diese Absage von {organizer} kommt. Sie könnte gefälscht sein. Frag bei {organizer} nach, bevor du den Termin entfernst."),
     (StringKey::IcCanceledRemoved, "Removed from your calendar", "Aus deinem Kalender entfernt"),
     (StringKey::IcCanceledNotThere, "It is not in your calendar.", "Er steht nicht in deinem Kalender."),
     (StringKey::IcMismatch, "This email was not sent by the organizer, {organizer}. Forwarded invitations look like this, and so do fake ones. Your answer goes to {organizer}, not to the sender.", "Diese E-Mail wurde nicht vom Organisator {organizer} gesendet. So sehen weitergeleitete Einladungen aus, aber auch gefälschte. Deine Antwort geht an {organizer}, nicht an den Absender."),

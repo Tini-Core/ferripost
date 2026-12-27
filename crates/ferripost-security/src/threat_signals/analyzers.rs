@@ -55,29 +55,15 @@ fn decode_attribute(raw: &str) -> String {
 pub fn extract_links(html: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     each_link(html, |text, href| {
-        out.push((link_text(text, " "), href));
+        out.push((link_text(text), href));
         out.len() < MAX_LINKS
     });
     out
 }
 
-/// The texts of all links whose target `leads_there`, however many links the
-/// mail has.
-pub fn link_texts(html: &str, leads_there: impl Fn(&str) -> bool) -> Vec<String> {
-    let mut out = Vec::new();
-    each_link(html, |text, href| {
-        if leads_there(&href) {
-            // As a browser joins it: tags leave no gap to hide behind.
-            out.push(link_text(text, ""));
-        }
-        true
-    });
-    out
-}
-
-/// The words inside of a link, with `gap` in place of each tag.
-fn link_text(inner: &str, gap: &str) -> String {
-    let text = TAG.replace_all(inner, gap).replace("&nbsp;", " ");
+/// The words inside of a link, with a space in place of each tag.
+fn link_text(inner: &str) -> String {
+    let text = TAG.replace_all(inner, " ").replace("&nbsp;", " ");
     decode_attribute(&text)
         .split_whitespace()
         .collect::<Vec<_>>()

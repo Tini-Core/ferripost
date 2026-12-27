@@ -376,9 +376,9 @@ pub fn recurrence_summary(rrule: Option<&str>, lang: Language) -> Option<String>
         let names: Vec<&str> = byday
             .split(',')
             .filter_map(|d| {
-                // Take the last two characters (handles ordinal prefixes like "1MO").
-                let abbr = if d.len() >= 2 { &d[d.len() - 2..] } else { d };
-                weekday_long_by_abbr(abbr, lang)
+                // The last two characters, after an ordinal as in "1MO". The
+                // rule comes from a mail, so they can be anything.
+                weekday_long_by_abbr(d.get(d.len().checked_sub(2)?..)?, lang)
             })
             .collect();
         if !names.is_empty() {
@@ -664,5 +664,18 @@ mod tests {
         assert_eq!(meeting_day("2026-10-13", Language::En), "Tue 13 Oct");
         assert_eq!(meeting_day("20261013T120000Z", Language::En), "Tue 13 Oct");
         assert_eq!(meeting_day("not-a-date", Language::En), "not-a-date");
+    }
+
+    #[test]
+    fn a_broken_weekday_in_a_rule_is_left_out() {
+        let text = |days: &str| {
+            let rule = format!("FREQ=WEEKLY;BYDAY={days}");
+            recurrence_summary(Some(&rule), Language::En)
+        };
+        assert_eq!(
+            text("€,1€,\u{fffd},M,,1MO").as_deref(),
+            Some("Every week on Monday")
+        );
+        assert_eq!(text("€").as_deref(), Some("Every week"));
     }
 }

@@ -9,7 +9,13 @@ use pgp::{
 
 /// Pick one bound encryption subkey per recipient. An additional classical
 /// packet would expose the session key when a hybrid key is available.
+///
+/// A key that its owner revoked has none, whatever its subkeys say. A
+/// revocation that can't be checked, such as one by another key, counts too.
 pub(super) fn select(key: &SignedPublicKey, now: SystemTime) -> Option<&SignedPublicSubKey> {
+    if !key.details.revocation_signatures.is_empty() {
+        return None;
+    }
     key.public_subkeys
         .iter()
         .filter(|subkey| usable(key, subkey, now))

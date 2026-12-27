@@ -10,7 +10,7 @@ use url::Url;
 
 use super::client::{DavClientOptions, DavError, DavHttpClient};
 use super::discovery::{collection_url, looks_like_bare_domain, looks_like_email};
-use super::url::{is_related_host, parse_server_input};
+use super::url::{ApprovedOrigin, is_related_host, parse_server_input};
 use super::xml::{DavResponse, ns};
 
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
@@ -285,16 +285,27 @@ fn announced_url(
     port: u16,
     path: Option<&str>,
 ) -> Option<String> {
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    // Compared as the parsed address has them, because a DNS name can contain
+    // signs that end the host in an address.
+    let server = Url::parse(&format!("https://{}:{port}", host.trim_end_matches('.'))).ok()?;
+    let domain = Url::parse(&format!("https://{domain}")).ok()?;
+    let (host, domain) = (server.host_str()?, domain.host_str()?);
     if host != domain && !host.ends_with(&format!(".{domain}")) {
         return None;
     }
-    let default = format!("/.well-known/{}", service.name());
-    let path = path
+    let origin = ApprovedOrigin::of(&server)?;
+    // A path such as `//evil.example` names another host.
+    let announced = path
         .filter(|path| path.starts_with('/'))
-        .unwrap_or(&default);
-    let url = Url::parse(&format!("https://{host}:{port}")).ok()?;
-    url.join(path).ok().map(String::from)
+        .and_then(|path| server.join(path).ok())
+        .filter(|url| origin.matches(url) && url.username().is_empty() && url.password().is_none());
+    announced
+        .or_else(|| {
+            server
+                .join(&format!("/.well-known/{}", service.name()))
+                .ok()
+        })
+        .map(String::from)
 }
 
 #[cfg(test)]
@@ -334,5 +345,39 @@ mod tests {
         );
         assert_eq!(url("dav.badexample.com.", 443, None), None);
         assert_eq!(url("evil.example.net.", 443, None), None);
+        // A host that ends early when it is read as an address.
+        for host in [
+            "evil.example.net/.example.com.",
+            "evil.example.net#.example.com.",
+            "evil.example.net?.example.com.",
+            "evil.example.net\\.example.com.",
+        ] {
+            assert_eq!(url(host, 443, None), None, "{host}");
+        }
+    }
+
+    #[test]
+    fn an_announced_path_cannot_name_another_host() {
+        for path in [
+            "//evil.example.net/dav/",
+            "/\\evil.example.net/dav/",
+            "/\t/evil.example.net/dav/",
+            "//dav.example.com:8443/dav/",
+            "//user:pw@dav.example.com/dav/",
+            "https://evil.example.net/",
+        ] {
+            assert_eq!(
+                announced_url(
+                    DavService::Calendars,
+                    "example.com",
+                    "dav.example.com.",
+                    443,
+                    Some(path)
+                )
+                .as_deref(),
+                Some("https://dav.example.com/.well-known/caldav"),
+                "{path}"
+            );
+        }
     }
 }

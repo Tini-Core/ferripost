@@ -54,12 +54,12 @@ pub fn redact_error_detail(detail: &str) -> String {
     out.chars().take(MAX_ERROR_DETAIL_CHARS).collect()
 }
 
-/// Reads an error response body under a hard cap and returns a SAFE,
-/// redacted error detail. The body is never echoed verbatim.
-pub async fn read_error_body(
+/// Reads up to `limit` bytes of a body. The flag says whether there was more.
+async fn read_up_to(
     response: reqwest::Response,
+    limit: usize,
     cancel: &CancellationToken,
-) -> Result<String, ProviderError> {
+) -> Result<(Vec<u8>, bool), ProviderError> {
     let mut stream = response.bytes_stream();
     let mut body = Vec::new();
     loop {
@@ -68,15 +68,41 @@ pub async fn read_error_body(
             _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
         };
         let Some(chunk) = chunk else {
-            break;
+            return Ok((body, false));
         };
         let bytes = chunk.map_err(|e| super::map_reqwest_error(e, cancel))?;
-        body.extend_from_slice(&bytes);
-        if body.len() >= MAX_ERROR_BODY_BYTES {
-            body.truncate(MAX_ERROR_BODY_BYTES);
-            break;
+        let room = limit - body.len();
+        if bytes.len() > room {
+            body.extend_from_slice(&bytes[..room]);
+            return Ok((body, true));
         }
+        body.extend_from_slice(&bytes);
     }
+}
+
+/// Reads a successful JSON answer. One larger than [`MAX_RESPONSE_BYTES`] is
+/// an error, so that a broken server cannot fill the memory.
+pub async fn read_json_body(
+    response: reqwest::Response,
+    cancel: &CancellationToken,
+) -> Result<serde_json::Value, ProviderError> {
+    let (body, cut_off) = read_up_to(response, MAX_RESPONSE_BYTES, cancel).await?;
+    if cut_off {
+        return Err(ProviderError::InvalidResponse(
+            "response exceeds the byte cap".to_owned(),
+        ));
+    }
+    serde_json::from_slice(&body)
+        .map_err(|e| ProviderError::InvalidResponse(format!("bad JSON: {e}")))
+}
+
+/// Reads an error response body under a hard cap and returns a SAFE,
+/// redacted error detail. The body is never echoed verbatim.
+pub async fn read_error_body(
+    response: reqwest::Response,
+    cancel: &CancellationToken,
+) -> Result<String, ProviderError> {
+    let (body, _) = read_up_to(response, MAX_ERROR_BODY_BYTES, cancel).await?;
     let text = String::from_utf8_lossy(&body);
     Ok(redact_error_detail(text.trim()))
 }
@@ -172,10 +198,13 @@ impl BoundedSseDecoder {
                 // response.completed / response.incomplete / response.failed
                 // all terminate the stream (failed surfaces as an error
                 // during event processing, but still counts as terminal).
-                if payload.contains("\"response.completed\"")
-                    || payload.contains("\"response.incomplete\"")
-                    || payload.contains("\"response.failed\"")
-                {
+                // The type of the event counts: the answer itself may contain
+                // the same words.
+                let event: Option<serde_json::Value> = serde_json::from_str(payload).ok();
+                if matches!(
+                    event.as_ref().and_then(|event| event["type"].as_str()),
+                    Some("response.completed" | "response.incomplete" | "response.failed")
+                ) {
                     self.saw_terminal = true;
                 }
             }
@@ -260,6 +289,67 @@ mod tests {
             .expect("push");
         assert!(decoder.saw_terminal());
         assert!(decoder.finish().is_ok());
+    }
+
+    #[test]
+    fn text_that_names_the_last_event_does_not_end_the_stream() {
+        let mut decoder = BoundedSseDecoder::new(StreamProtocol::Responses);
+        for payload in [
+            r#"{"type":"response.output_text.delta","delta":"\"response.completed\""}"#,
+            r#"{"type":"response.output_text.delta","delta":"x","note":"response.completed"}"#,
+            r#"{"type":"response.created","response":{"type":"response.completed"}}"#,
+            r#"not json "response.completed""#,
+        ] {
+            decoder
+                .push(format!("data: {payload}\n\n").as_bytes())
+                .expect("push");
+            assert!(!decoder.saw_terminal(), "{payload}");
+        }
+        for kind in ["completed", "incomplete", "failed"] {
+            let mut decoder = BoundedSseDecoder::new(StreamProtocol::Responses);
+            decoder
+                .push(format!("data: {{\"type\": \"response.{kind}\"}}\n\n").as_bytes())
+                .expect("push");
+            assert!(decoder.saw_terminal(), "{kind}");
+        }
+    }
+
+    /// A server that answers with `size` bytes of valid JSON.
+    async fn answer_of(size: usize) -> reqwest::Response {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        ferripost_core::ensure_hybrid_tls_provider().expect("tls");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listen");
+        let url = format!("http://{}/", listener.local_addr().expect("address"));
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("connection");
+            let _ = stream.read(&mut [0; 4096]).await;
+            // No length, so only counting can stop the reader.
+            let head = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n";
+            let body = format!("\"{}\"", "x".repeat(size - 2));
+            let _ = stream.write_all(head.as_bytes()).await;
+            let _ = stream.write_all(body.as_bytes()).await;
+        });
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("client")
+            .get(url)
+            .send()
+            .await
+            .expect("answer")
+    }
+
+    #[tokio::test]
+    async fn a_json_answer_is_read_up_to_the_cap() {
+        let cancel = CancellationToken::new();
+        let full = read_json_body(answer_of(MAX_RESPONSE_BYTES).await, &cancel).await;
+        assert!(full.is_ok());
+        let more = read_json_body(answer_of(MAX_RESPONSE_BYTES + 1).await, &cancel).await;
+        assert!(matches!(more, Err(ProviderError::InvalidResponse(_))));
+        let error = read_error_body(answer_of(MAX_RESPONSE_BYTES).await, &cancel).await;
+        assert_eq!(error.expect("detail").len(), MAX_ERROR_DETAIL_CHARS);
     }
 
     #[test]

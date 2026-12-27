@@ -56,6 +56,39 @@ impl TestDb {
         tx.commit()?;
         Ok(id)
     }
+
+    /// Mail of several days and senders that the account's own server checked,
+    /// so that its results count.
+    pub fn seed_checked_mail(&self, account: AccountId) -> ferripost_db::Result<()> {
+        for day in 1..=5_i64 {
+            let id = self.conn.query_row(
+                "INSERT INTO messages(account_id,folder_id,uid,thread_key,from_addr,internal_date)
+                 SELECT account_id,id,100000+?2,'checked-'||?2,'a@sender'||?2||'.example',?2*86400000
+                 FROM folders WHERE account_id=?1 LIMIT 1 RETURNING id",
+                params![account.0, day],
+                |row| row.get(0),
+            )?;
+            self.mark_sender_checked(id)?;
+        }
+        Ok(())
+    }
+
+    /// The account's own server confirms the sender of a message.
+    pub fn mark_sender_checked(&self, message_id: i64) -> ferripost_db::Result<()> {
+        let domain: String = self.conn.query_row(
+            "SELECT substr(from_addr, instr(from_addr, '@') + 1) FROM messages WHERE id = ?1",
+            [message_id],
+            |row| row.get(0),
+        )?;
+        let headers = ferripost_db::repos::MessageHeaderDetails {
+            message_id,
+            raw_headers: format!(
+                "Authentication-Results: mx.provider.example; dmarc=pass header.from={domain}\r\n"
+            ),
+            ..Default::default()
+        };
+        ferripost_db::repos::store_message_header_details(&self.conn, message_id, &headers)
+    }
 }
 
 /// Future fixtures must bind only to loopback, use ephemeral ports, and stop on drop.

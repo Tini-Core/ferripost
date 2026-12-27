@@ -4,10 +4,13 @@
 //! The header comes from the sender, so nothing here runs on its own: the
 //! user confirms first and sees the host or address that gets the message.
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use ferripost_core::{AppError, EmailAddress, LinkRisk, link_risks};
 use percent_encoding::percent_decode_str;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use url::Url;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -116,11 +119,75 @@ fn mail_of(url: &Url) -> Option<UnsubscribeMail> {
 }
 
 /// Sends the request of RFC 8058. It carries nothing but the address from the
-/// mail, no cookies, and is never repeated or sent on to another address.
+/// mail, no cookies, and is never repeated or sent on to another address. A
+/// name that leads into the user's own network is refused.
 /// Must be called on the Tokio runtime.
 pub async fn unsubscribe_with_one_click(url: &Url) -> Result<(), AppError> {
+    if !is_public_site(url) {
+        return Err(AppError::PolicyDenied);
+    }
     ferripost_core::ensure_hybrid_tls_provider()?;
-    post(url, reqwest::Client::builder().https_only(true)).await
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        // A proxy would look up the name itself, out of reach of the check.
+        .no_proxy()
+        .dns_resolver(Arc::new(PublicOnly));
+    post(url, client).await
+}
+
+/// Looks up names, but gives out only addresses on the internet. The
+/// connection uses exactly these, so a second answer can't slip in another.
+struct PublicOnly;
+
+impl Resolve for PublicOnly {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            let found: Vec<_> = found.collect();
+            if found.is_empty() || !found.iter().all(|address| is_public(address.ip())) {
+                return Err("the name leads into a private network".into());
+            }
+            Ok(Box::new(found.into_iter()) as Addrs)
+        })
+    }
+}
+
+/// Whether an address belongs to the internet, not to this device, the home or
+/// company network, or a range with another purpose (IANA registries).
+fn is_public(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => is_public_v4(address),
+        IpAddr::V6(address) => is_public_v6(address),
+    }
+}
+
+fn is_public_v4(address: Ipv4Addr) -> bool {
+    !matches!(
+        address.octets(),
+        [0 | 10 | 127 | 224.., ..]
+            | [100, 64..=127, ..]
+            | [169, 254, ..]
+            | [172, 16..=31, ..]
+            | [192, 0, 0 | 2, _]
+            | [192, 88, 99, _]
+            | [192, 168, ..]
+            | [198, 18 | 19, ..]
+            | [198, 51, 100, _]
+            | [203, 0, 113, _]
+    )
+}
+
+fn is_public_v6(address: Ipv6Addr) -> bool {
+    match address.segments() {
+        // NAT64: networks without IPv4 reach it through these.
+        [0x64, 0xff9b, 0, 0, 0, 0, high, low] => {
+            is_public_v4(Ipv4Addr::from(u32::from(high) << 16 | u32::from(low)))
+        }
+        // Tunnels that carry an IPv4 address, protocols, documentation.
+        [0x2002, ..] | [0x2001, 0..=0x1ff | 0xdb8, ..] | [0x3fff, 0..=0xfff, ..] => false,
+        // Everything else on the internet starts with these three bits.
+        [first, ..] => first & 0xe000 == 0x2000,
+    }
 }
 
 async fn post(url: &Url, client: reqwest::ClientBuilder) -> Result<(), AppError> {
@@ -289,6 +356,60 @@ mod tests {
         assert!(request.contains("content-type: application/x-www-form-urlencoded\r\n"));
         assert!(request.ends_with("\r\n\r\nlist-unsubscribe=one-click"));
         assert!(!request.contains("cookie") && !request.contains("referer"));
+    }
+
+    #[test]
+    fn only_addresses_on_the_internet_are_public() {
+        for address in [
+            "1.1.1.1",
+            "172.32.0.1",
+            "100.128.0.1",
+            "2606:4700::1111",
+            "64:ff9b::101:101",
+        ] {
+            assert!(is_public(address.parse().expect("address")), "{address}");
+        }
+        for address in [
+            "0.0.0.0",
+            "10.0.0.1",
+            "100.64.0.1",
+            "127.0.0.1",
+            "169.254.169.254",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "198.18.0.1",
+            "224.0.0.251",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "::ffff:192.168.1.1",
+            "::ffff:1.1.1.1",
+            "64:ff9b::a00:1",
+            "2002:a00:1::",
+            "2001:db8::1",
+            "fc00::1",
+            "fd12:3456::1",
+            "fe80::1",
+            "ff02::1",
+        ] {
+            assert!(!is_public(address.parse().expect("address")), "{address}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_name_that_leads_to_this_device_is_refused() {
+        ferripost_core::ensure_hybrid_tls_provider().expect("tls");
+        let (address, request) = serve("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await;
+        let port = address.port().expect("port");
+        // Every system knows this name without asking a server.
+        let named = url(&format!("http://localhost:{port}/u"));
+        let client = || reqwest::Client::builder().no_proxy();
+        let sent = post(&named, client().dns_resolver(Arc::new(PublicOnly))).await;
+        assert!(sent.is_err());
+        assert!(!request.is_finished());
+        // Without the check it would have arrived.
+        post(&named, client()).await.expect("accepted");
     }
 
     #[tokio::test]

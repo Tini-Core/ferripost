@@ -36,7 +36,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ferripost_core::{AppError, contained};
-use ferripost_core::{LinkRisk, link_host_mismatch, link_risks, strip_tracking_params};
+use ferripost_core::{
+    LinkRisk, link_risks, link_target, link_text_mismatch, strip_tracking_params,
+};
 use ferripost_security::{
     InlineImage, MailHtmlSanitizer, SanitizeOptions, build_mail_srcdoc, link_texts,
 };
@@ -52,9 +54,10 @@ pub enum LinkClickDecision {
     /// Phishing indicators — show a confirmation first.
     ConfirmSuspicious {
         href: String,
-        /// Host shown in the link text ("" when the text is not URL-like).
+        /// Host or mail address shown in the link text ("" when the text is
+        /// neither).
         display_host: String,
-        /// Host the href actually leads to ("" when unparsable).
+        /// Host or mail address the href actually leads to.
         target_host: String,
         /// Click-time risks of the target (empty when only the text mismatches).
         risks: Vec<LinkRisk>,
@@ -92,7 +95,7 @@ pub fn evaluate_link_click(
     if !scheme_ok {
         return LinkClickDecision::Refuse;
     }
-    if let Some((shown, actual)) = link_host_mismatch(anchor_text, href) {
+    if let Some((shown, actual)) = link_text_mismatch(anchor_text, href) {
         return LinkClickDecision::ConfirmSuspicious {
             href: href.to_owned(),
             display_host: shown,
@@ -102,14 +105,10 @@ pub fn evaluate_link_click(
     }
     let risks = link_risks(href);
     if !risks.is_empty() {
-        let target_host = Url::parse(href)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_owned))
-            .unwrap_or_default();
         return LinkClickDecision::ConfirmSuspicious {
             href: href.to_owned(),
             display_host: String::new(),
-            target_host,
+            target_host: link_target(href),
             risks,
         };
     }
@@ -122,15 +121,33 @@ pub fn evaluate_link_click(
 }
 
 /// Classifies a click on `url` in a mail. If several links lead there, the
-/// most deceptive text counts.
+/// most deceptive text counts. A link that is not found in the mail is never
+/// opened without a question, because its text may have been a lie.
 fn evaluate_native_click(srcdoc: &str, url: &str, strip_tracking: bool) -> LinkClickDecision {
     let target = Url::parse(url).ok();
-    let text = link_texts(srcdoc, |href| {
-        target.is_some() && Url::parse(href).ok() == target
+    // The mail was parsed before without a crash, but a click must never cost
+    // the app.
+    let texts = contained(|| {
+        link_texts(srcdoc, |href| {
+            target.is_some() && Url::parse(href).ok() == target
+        })
     })
-    .into_iter()
-    .find(|text| link_host_mismatch(text, url).is_some());
-    evaluate_link_click(text.as_deref().unwrap_or(url), url, strip_tracking)
+    .unwrap_or_default();
+    let deceptive = texts
+        .iter()
+        .find(|text| link_text_mismatch(text, url).is_some());
+    let decision = evaluate_link_click(deceptive.map_or("", String::as_str), url, strip_tracking);
+    match decision {
+        LinkClickDecision::OpenExternal(_) if texts.is_empty() => {
+            LinkClickDecision::ConfirmSuspicious {
+                href: url.trim().to_owned(),
+                display_host: String::new(),
+                target_host: link_target(url),
+                risks: vec![LinkRisk::UnknownText],
+            }
+        }
+        decision => decision,
+    }
 }
 
 /// The policy a native host answers a navigation request with.
@@ -745,6 +762,52 @@ mod tests {
                 LinkClickDecision::OpenExternal(harmless.to_owned())
             );
         }
+    }
+
+    #[test]
+    fn a_native_click_is_not_fooled_by_the_markup() {
+        let is_warned = |mail: &str, url: &str| {
+            matches!(
+                evaluate_native_click(mail, url, true),
+                LinkClickDecision::ConfirmSuspicious { display_host, .. }
+                    if display_host == "bank.example" || display_host == "help@bank.example"
+            )
+        };
+        let evil = "https://evil.example/a";
+        for mail in [
+            r#"<a title=">" href="https://evil.example/a">bank.example</a>"#,
+            r#"<a href="https&#58;//evil.example/a">bank.example</a>"#,
+            r#"<a href="https://evil.example/a">bank&period;example</a>"#,
+            r#"<a href="https://evil.example/a"><i style="display:none">x </i>bank.example</a>"#,
+            r#"<a href="https://evil.example/a"><img alt="bank.example"></a>"#,
+            r#"<a href="https://evil.example/a">More</a>
+               <a href="https://evil.example/a">bank.example</a>"#,
+            r#"<map><area href="https://evil.example/a" alt="bank.example"></map>"#,
+        ] {
+            assert!(is_warned(mail, evil), "{mail}");
+        }
+        assert!(is_warned(
+            r#"<a href="mailto:x@evil.example">help@bank.example</a>"#,
+            "mailto:x@evil.example"
+        ));
+    }
+
+    #[test]
+    fn a_link_that_the_mail_does_not_have_is_questioned() {
+        let mail = r#"<a href="https://evil.example/a">bank.example</a>"#;
+        assert_eq!(
+            evaluate_native_click(mail, "https://evil.example/b?utm_source=x", true),
+            LinkClickDecision::ConfirmSuspicious {
+                href: "https://evil.example/b?utm_source=x".to_owned(),
+                display_host: String::new(),
+                target_host: "evil.example".to_owned(),
+                risks: vec![LinkRisk::UnknownText],
+            }
+        );
+        assert_eq!(
+            evaluate_native_click(mail, "javascript:alert(1)", true),
+            LinkClickDecision::Refuse
+        );
     }
 
     #[test]
