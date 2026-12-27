@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0 (2026-12-27)
+
 ### Added
 
 - A ready-made download for Macs with an Apple chip, see the [installation guide](docs/INSTALL.md).

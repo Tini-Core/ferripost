@@ -35,7 +35,7 @@ Move Ferripost to the Trash. Your data is in `~/Library/Application Support/ferr
 
 For maintainers:
 
-1. Set `version` in the workspace `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and give the "Unreleased" part of `CHANGELOG.md` the version number.
+1. Set `version` in the workspace `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and put a heading with the version and the date under "Unreleased" in `CHANGELOG.md`.
 2. Merge that, then tag the commit on `main`, for example `git tag v0.2.0 && git push origin v0.2.0`.
 
 The [Download workflow](../.github/workflows/release.yml) builds the disk image, starts it on macOS 15 and 26, and publishes the release only if that worked. Pull requests that touch the packaging run the same without publishing. `scripts/check-download.sh` is the test, for throwaway machines only.
