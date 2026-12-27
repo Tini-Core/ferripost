@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- macOS asked for the password of the Mac once for every password and key that Ferripost keeps in the Keychain, after every update and in between if "Always Allow" wasn't chosen. They are now in one entry that is read once per start, so macOS asks once after an update. Existing entries move over the first time they are read, and macOS asks for each of them one last time.
+
+## 0.1.1 (2026-12-27)
+
 ### Added
 
 - A signature of your own: paste it from another mail program with its look, load an HTML file, or type text or HTML. Images are made small enough, and scripts and tracking pixels are taken out. The builder keeps what it has, and one click turns its result into HTML to continue with.
@@ -28,7 +34,6 @@
 ### Fixed
 
 - Building the app from source works with the Command Line Tools alone and includes sorting with Apple's on-device model. The right Rust version is chosen by itself, so an older one no longer stops the build on macOS 27.
-- macOS asked for the password of the Mac once for every password and key that Ferripost keeps in the Keychain, after every update and in between if "Always Allow" wasn't chosen. They are now in one entry that is read once per start, so macOS asks once after an update. Existing entries move over the first time they are read, and macOS asks for each of them one last time.
 - A built signature without an image went out as plain lines, although the preview showed it with its look.
 
 ## 0.1.0 (2026-12-27)

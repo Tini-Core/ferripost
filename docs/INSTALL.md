@@ -24,7 +24,7 @@ Ferripost can look for new versions (**Settings > General**, off by default) and
 Quit Ferripost and replace it in the Applications folder. Your mail, settings and drafts stay. Without a certificate, macOS takes every version for a new app:
 
 - The warning appears once more, see steps 3 and 4.
-- macOS asks whether Ferripost may use its entry in the Keychain. It holds the key of your mail storage and your passwords. The update from version 0.1.0 asks once more for each entry, because that version kept them apart. Enter the password of your Mac and click **Always Allow**. If you decline, Ferripost can't open your mail storage and says so. Nothing is lost, and you can start it again.
+- macOS asks whether Ferripost may use its entry in the Keychain. It holds the key of your mail storage and your passwords. The first update from version 0.1.0 or 0.1.1 asks for several entries one last time, because those versions kept them apart. Enter the password of your Mac and click **Always Allow**. If you decline, Ferripost can't open your mail storage and says so. Nothing is lost, and you can start it again.
 - Dictation and notifications may ask for permission again.
 
 ## Remove
