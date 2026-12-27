@@ -54,6 +54,17 @@ pub enum AccountAction {
         account_id: i64,
         path: std::path::PathBuf,
     },
+    /// Takes an own signature from the clipboard.
+    PasteSignature {
+        account_id: i64,
+    },
+    PickSignatureFile {
+        account_id: i64,
+    },
+    DropSignatureFile {
+        account_id: i64,
+        path: std::path::PathBuf,
+    },
     Reauth {
         account_id: i64,
     },

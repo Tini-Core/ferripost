@@ -1,20 +1,17 @@
 //! The signature builder of an account (Settings › Accounts): blocks to switch
 //! on, their arrangement, and what the mail will look like.
 
-use crate::app::compose_wire::signature_config_to_composer;
 use crate::chrome::sidebar::tooltip_for;
-use crate::composer::{
-    ComposerEnv, SignatureContent, SignatureImage, SignatureImagePos as ViewPos,
-    SignatureImageShape as ViewShape,
-};
+use crate::composer::{ComposerEnv, signature_view::SHEET};
 use crate::corners::Corners as _;
 use crate::text_edit::TextField;
-use crate::theme::Palette;
+use crate::theme::{Palette, parse_hex_color};
 use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::{StringKey, fmt, t};
 use ferripost_core::{
-    ALL_SIGNATURE_BLOCKS, Language, SIGNATURE_BG_SWATCHES, SignatureConfig, SignatureImagePos,
-    SignatureImageShape,
+    ALL_SIGNATURE_BLOCKS, Language, SIGNATURE_ACCENTS, SIGNATURE_BG_SWATCHES, SIGNATURE_MUTED,
+    SIGNATURE_STRONG, SignatureConfig, SignatureDesign, SignatureFont, SignatureImagePos,
+    SignatureImageShape, SignatureMode, is_hex_color, is_text_block,
 };
 use gpui::{
     Context, Div, ExternalPaths, FontWeight, SharedString, Stateful, div, prelude::*, px, relative,
@@ -23,6 +20,7 @@ use gpui::{
 
 use super::SettingsView;
 use super::events::{AccountAction, SettingsAction};
+use super::rows::{segment, segmented_track};
 
 const PADDING_STEP: u32 = 4;
 const MAX_PADDING: u32 = 16;
@@ -32,11 +30,14 @@ fn block_label(lang: Language, kind: &str) -> &'static str {
         "title" => StringKey::SigBlockTitle,
         "studio" => StringKey::SigBlockStudio,
         "phone" => StringKey::SigBlockPhone,
+        "mobile" => StringKey::SigBlockMobile,
+        "email" => StringKey::SigBlockEmail,
         "website" => StringKey::SigBlockWebsite,
         "address" => StringKey::SigBlockAddress,
         "claim" => StringKey::SigBlockClaim,
         "rule" => StringKey::SigBlockRule,
         "img" => StringKey::SigBlockImg,
+        _ if is_text_block(kind) => StringKey::SigBlockText,
         _ => StringKey::SigBlockName,
     };
     t(lang, key)
@@ -61,12 +62,12 @@ fn swatch_label(lang: Language, hex: Option<&str>) -> String {
 }
 
 /// Everything the parts of the editor need to know.
-struct Editor<'a> {
-    view: &'a SettingsView,
-    account_id: u64,
-    config: SignatureConfig,
-    lang: Language,
-    p: &'static Palette,
+pub(super) struct Editor<'a> {
+    pub(super) view: &'a SettingsView,
+    pub(super) account_id: u64,
+    pub(super) config: SignatureConfig,
+    pub(super) lang: Language,
+    pub(super) p: &'static Palette,
 }
 
 pub fn render_signature_editor(
@@ -95,9 +96,16 @@ pub fn render_signature_editor(
         .flex_col()
         .gap(px(12.))
         .mt(px(10.))
-        .child(editor.blocks(cx))
-        .when(anything, |el| el.child(editor.arrangement(cx)))
-        .child(editor.preview(address, cx))
+        .child(editor.modes(cx))
+        .map(|el| match editor.config.mode {
+            SignatureMode::Own => el.child(editor.own(cx)).child(editor.preview(address, cx)),
+            // The parts below are long, so the result stands in front of them.
+            SignatureMode::Builder => el
+                .child(editor.preview(address, cx))
+                .child(editor.design(cx))
+                .child(editor.blocks(cx))
+                .when(anything, |el| el.child(editor.arrangement(cx))),
+        })
         .child(
             div()
                 .fs_sm()
@@ -108,12 +116,30 @@ pub fn render_signature_editor(
         )
 }
 
+impl SettingsView {
+    fn set_sig_accent(&mut self, account_id: u64, hex: Option<&str>, cx: &mut Context<Self>) {
+        self.sig_editor.typed_accent = None;
+        let accent = hex.map(str::to_owned);
+        self.mutate_sig(account_id, |config| config.accent = accent, cx);
+    }
+
+    /// Takes a color over once it is complete.
+    fn type_sig_accent(&mut self, account_id: u64, text: &str, cx: &mut Context<Self>) {
+        let text = text.trim();
+        let hex = format!("#{}", text.trim_start_matches('#'));
+        self.sig_editor.typed_accent = Some((account_id, text.to_owned()));
+        if is_hex_color(&hex) {
+            self.mutate_sig(account_id, |config| config.accent = Some(hex), cx);
+        }
+    }
+}
+
 impl Editor<'_> {
-    fn id(&self, part: &str) -> SharedString {
+    pub(super) fn id(&self, part: &str) -> SharedString {
         format!("sig-{part}-{}", self.account_id).into()
     }
 
-    fn card(&self) -> Div {
+    pub(super) fn card(&self) -> Div {
         div()
             .p(px(14.))
             .corner(6.)
@@ -122,7 +148,7 @@ impl Editor<'_> {
             .bg(rgb(self.p.raised))
     }
 
-    fn head(&self, title: StringKey, hint: &str) -> Div {
+    pub(super) fn head(&self, title: StringKey, hint: &str) -> Div {
         div()
             .flex()
             .flex_wrap()
@@ -144,7 +170,7 @@ impl Editor<'_> {
     }
 
     /// A choice that is on or off.
-    fn chip(&self, id: &str, label: String, on: bool) -> Stateful<Div> {
+    pub(super) fn chip(&self, id: &str, label: String, on: bool) -> Stateful<Div> {
         let (p, id) = (self.p, self.id(id));
         div()
             .id(id.clone())
@@ -204,6 +230,138 @@ impl Editor<'_> {
             .child(sign)
     }
 
+    /// The switch between the builder and an own signature. Each keeps what it
+    /// has while the other one is used.
+    fn modes(&self, cx: &mut Context<SettingsView>) -> Div {
+        let (p, account_id, theme) = (self.p, self.account_id, self.view.state.theme);
+        let modes = [
+            (SignatureMode::Builder, StringKey::SigModeBuilder),
+            (SignatureMode::Own, StringKey::SigModeOwn),
+        ];
+        let segments = modes.map(|(mode, label)| {
+            let id = self.id(&format!("mode-{mode:?}"));
+            div()
+                .id(id.clone())
+                .debug_selector(move || id.to_string())
+                .cursor_pointer()
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.mutate_sig(account_id, |config| config.mode = mode, cx);
+                }))
+                .child(segment(
+                    p,
+                    theme,
+                    t(self.lang, label),
+                    self.config.mode == mode,
+                    false,
+                ))
+                .into_any_element()
+        });
+        div()
+            .flex()
+            .child(segmented_track(p, theme, segments.into()))
+    }
+
+    /// One setting of the design: its name and the choices.
+    fn choices(&self, label: StringKey) -> Div {
+        div()
+            .mt(px(10.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .w(px(64.))
+                    .flex_none()
+                    .fs_sm()
+                    .text_color(rgb(self.p.text2))
+                    .child(t(self.lang, label)),
+            )
+    }
+
+    fn design(&self, cx: &mut Context<SettingsView>) -> Div {
+        let (lang, account_id) = (self.lang, self.account_id);
+        let designs = [
+            (SignatureDesign::Classic, StringKey::SigDesignClassic),
+            (SignatureDesign::Accent, StringKey::SigDesignAccent),
+            (SignatureDesign::Compact, StringKey::SigDesignCompact),
+            (SignatureDesign::Columns, StringKey::SigDesignColumns),
+        ];
+        let designs = designs.map(|(design, label)| {
+            let on = self.config.design == design;
+            self.chip(&format!("design-{design:?}"), t(lang, label).to_owned(), on)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.mutate_sig(account_id, |config| config.design = design, cx);
+                }))
+        });
+        let fonts = [
+            (SignatureFont::Sans, StringKey::SigFontSans),
+            (SignatureFont::Serif, StringKey::SigFontSerif),
+        ];
+        let fonts = fonts.map(|(font, label)| {
+            let on = self.config.font == font;
+            self.chip(&format!("font-{font:?}"), t(lang, label).to_owned(), on)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.mutate_sig(account_id, |config| config.font = font, cx);
+                }))
+        });
+        let chosen = self.config.accent.as_deref();
+        let accents: Vec<_> = SIGNATURE_ACCENTS
+            .iter()
+            .enumerate()
+            .map(|(index, hex)| {
+                let on = match (hex, chosen) {
+                    (Some(hex), Some(chosen)) => hex.eq_ignore_ascii_case(chosen),
+                    (None, None) => true,
+                    _ => false,
+                };
+                let label = hex.unwrap_or(t(lang, StringKey::SigAccentBlack)).to_owned();
+                let fill = parse_hex_color(hex.unwrap_or(SIGNATURE_STRONG));
+                self.swatch(&format!("accent-{index}"), fill, on, label)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.set_sig_accent(account_id, *hex, cx);
+                    }))
+            })
+            .collect();
+        self.card()
+            .child(self.head(StringKey::SigDesign, t(lang, StringKey::SigDesignHint)))
+            .child(
+                div()
+                    .mt(px(10.))
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(designs),
+            )
+            .child(
+                self.choices(StringKey::SigAccent)
+                    .children(accents)
+                    .child(self.own_accent(cx)),
+            )
+            .child(self.choices(StringKey::SigFont).children(fonts))
+    }
+
+    /// Any other color, such as the one of a company.
+    fn own_accent(&self, cx: &mut Context<SettingsView>) -> Div {
+        let account_id = self.account_id;
+        let chosen = self.config.accent.as_deref().unwrap_or(SIGNATURE_STRONG);
+        let typed = self.view.sig_editor.typed_accent.as_ref();
+        let typed = typed.filter(|(account, _)| *account == account_id);
+        let value = typed.map_or(chosen, |(_, typed)| typed.as_str());
+        let focus = self.view.field(self.id("accent-field"), cx);
+        let id = self.id("accent-field");
+        div()
+            .w(px(92.))
+            .debug_selector(move || id.to_string())
+            .child(
+                TextField::bound(&focus, value, self.p, cx, move |view, text, cx| {
+                    view.type_sig_accent(account_id, text, cx);
+                })
+                .max_chars(7)
+                .compact(),
+            )
+    }
+
     fn blocks(&self, cx: &mut Context<SettingsView>) -> Div {
         let (lang, account_id) = (self.lang, self.account_id);
         let marked = |on: bool, kind: &str| {
@@ -223,6 +381,12 @@ impl Editor<'_> {
             .on_click(cx.listener(move |view, _, _, cx| {
                 view.mutate_sig(account_id, |config| config.img = !config.img, cx);
             }));
+        let label = format!("+ {}", t(lang, StringKey::SigBlockText));
+        let own_line =
+            self.chip("block-text", label, false)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.mutate_sig(account_id, SignatureConfig::add_text_block, cx);
+                }));
         self.card()
             .child(self.head(StringKey::SigBlocks, t(lang, StringKey::SigBlocksHint)))
             .child(
@@ -232,6 +396,7 @@ impl Editor<'_> {
                     .flex_wrap()
                     .gap(px(6.))
                     .children(chips)
+                    .child(own_line)
                     .child(image),
             )
             .when(self.config.img, |el| el.child(self.shapes(cx)))
@@ -507,46 +672,25 @@ impl Editor<'_> {
                 choices
                     .into_iter()
                     .enumerate()
-                    .map(|(index, hex)| self.swatch(index, hex, cx)),
+                    .map(|(index, hex)| self.background(index, hex, cx)),
             )
     }
 
-    fn swatch(
+    fn background(
         &self,
         index: usize,
         hex: Option<String>,
         cx: &mut Context<SettingsView>,
     ) -> Stateful<Div> {
-        let (p, account_id) = (self.p, self.account_id);
+        let account_id = self.account_id;
         let on = match (&hex, &self.config.img_background) {
             (Some(hex), Some(chosen)) => hex.eq_ignore_ascii_case(chosen),
             (None, None) => true,
             _ => false,
         };
-        let id = self.id(&format!("background-{index}"));
-        let fill = hex.as_deref().and_then(crate::theme::parse_hex_color);
-        div()
-            .id(id.clone())
-            .debug_selector(move || id.to_string())
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(18.))
-            .corner(4.)
-            .map(|el| if on { el.border_2() } else { el.border_1() })
-            .border_color(rgb(if on { p.accent } else { p.border }))
-            .bg(rgb(fill.unwrap_or(p.content)))
-            // Nothing behind the image: crossed out.
-            .when(fill.is_none(), |el| {
-                el.fs_xs().text_color(rgb(p.text3)).child("╱")
-            })
-            .cursor_pointer()
-            .tooltip(tooltip_for(
-                swatch_label(self.lang, hex.as_deref()),
-                None,
-                self.lang,
-            ))
+        let fill = hex.as_deref().and_then(parse_hex_color);
+        let label = swatch_label(self.lang, hex.as_deref());
+        self.swatch(&format!("background-{index}"), fill, on, label)
             .on_click(cx.listener(move |view, _, _, cx| {
                 view.mutate_sig(
                     account_id,
@@ -556,6 +700,38 @@ impl Editor<'_> {
             }))
     }
 
+    /// A color to choose. Without one it is crossed out.
+    fn swatch(&self, id: &str, fill: Option<u32>, on: bool, label: String) -> Stateful<Div> {
+        let (p, id) = (self.p, self.id(id));
+        div()
+            .id(id.clone())
+            .debug_selector(move || id.to_string())
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(22.))
+            .corner(6.)
+            .border_2()
+            .border_color(rgb(if on { p.accent } else { p.raised }))
+            .cursor_pointer()
+            .tooltip(tooltip_for(label, None, self.lang))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(16.))
+                    .corner(4.)
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .bg(rgb(fill.unwrap_or(p.content)))
+                    .when(fill.is_none(), |el| {
+                        el.fs_xs().text_color(rgb(p.text3)).child("╱")
+                    }),
+            )
+    }
+
     fn preview(&self, address: &str, cx: &mut Context<SettingsView>) -> Div {
         let (p, lang, account_id) = (self.p, self.lang, self.account_id);
         let state = &self.view.state;
@@ -563,37 +739,23 @@ impl Editor<'_> {
         let closing = style
             .and_then(|style| style.closing.as_deref())
             .unwrap_or(t(lang, StringKey::SigGreetingFallback));
-        let mut signature = signature_config_to_composer(&self.config);
-        // The place for an image that was not chosen yet.
-        if self.config.img && signature.image.is_none() {
-            signature.image = Some(SignatureImage {
-                shape: ViewShape::Circle,
-                pos: match self.config.img_pos {
-                    SignatureImagePos::Left => ViewPos::Left,
-                    SignatureImagePos::Top => ViewPos::Top,
-                    SignatureImagePos::Bottom => ViewPos::Bottom,
-                },
-                width: 64,
-                height: 64,
-                padding: 0,
-                border: true,
-                background: None,
-                mime_type: String::new(),
-                bytes: Vec::new(),
-            });
-        }
+        let env = ComposerEnv::new(state.theme, state.resolved_mode(), lang);
+        let shown = self.view.shown_signature(account_id, env, &self.config, cx);
         let settings = cx.weak_entity();
-        let content = SignatureContent::new(
-            ComposerEnv::new(state.theme, state.resolved_mode(), lang),
-            signature,
-        )
-        .on_image_click(move |_, cx| {
+        let content = shown.as_sent(env, move |_, cx| {
             let _ = settings.update(cx, |_, cx| {
                 cx.emit(SettingsAction::Account(AccountAction::PickSignatureImage {
                     account_id: account_id as i64,
                 }));
             });
         });
+        let remote = shown
+            .signature()
+            .own_html()
+            .map_or(0, |own| own.remote_images);
+        let builds_image = self.config.mode == SignatureMode::Builder && self.config.img;
+        // The sheet is white for everyone, whatever theme the app has.
+        let paper = |hex| rgb(parse_hex_color(hex).unwrap_or_default());
         let mail = self.id("preview-mail");
         self.card()
             .debug_selector(move || format!("sig-preview-{account_id}"))
@@ -614,33 +776,54 @@ impl Editor<'_> {
                     .corner(6.)
                     .border_1()
                     .border_color(rgb(p.border))
-                    .bg(rgb(p.raised))
+                    .bg(rgb(SHEET))
                     .fs_md()
                     .child(
                         div()
-                            .text_color(rgb(p.text3))
+                            .text_color(paper(SIGNATURE_MUTED))
                             .child(t(lang, StringKey::SigPreviewBody)),
                     )
-                    .child(div().text_color(rgb(p.text)).child(format!("{closing},")))
-                    .child(content.render_content())
-                    .when(self.config.img, |el| {
-                        el.child(
-                            div()
-                                .fs_sm()
-                                .text_color(rgb(p.text3))
-                                .child(t(lang, StringKey::SigImgHint)),
-                        )
-                    })
-                    .drag_over::<ExternalPaths>(|el, _, _, _| el.border_color(rgb(p.accent)))
-                    .on_drop(cx.listener(move |_, files: &ExternalPaths, _, cx| {
-                        if let Some(path) = files.paths().first() {
-                            cx.emit(SettingsAction::Account(AccountAction::DropSignatureImage {
-                                account_id: account_id as i64,
-                                path: path.clone(),
-                            }));
-                        }
-                    })),
+                    .child(
+                        div()
+                            .text_color(paper(SIGNATURE_STRONG))
+                            .child(format!("{closing},")),
+                    )
+                    // In a block of its own, or its columns get too narrow.
+                    .child(div().child(content))
+                    .when(self.config.mode == SignatureMode::Builder, |el| {
+                        el.drag_over::<ExternalPaths>(|el, _, _, _| el.border_color(rgb(p.accent)))
+                            .on_drop(cx.listener(move |_, files: &ExternalPaths, _, cx| {
+                                if let Some(path) = files.paths().first() {
+                                    cx.emit(SettingsAction::Account(
+                                        AccountAction::DropSignatureImage {
+                                            account_id: account_id as i64,
+                                            path: path.clone(),
+                                        },
+                                    ));
+                                }
+                            }))
+                    }),
             )
+            .when(builds_image, |el| {
+                el.child(
+                    div()
+                        .mt(px(9.))
+                        .fs_sm()
+                        .text_color(rgb(p.text2))
+                        .child(t(lang, StringKey::SigImgHint)),
+                )
+            })
+            .when(remote > 0, |el| {
+                let n = remote.to_string();
+                el.child(
+                    div()
+                        .debug_selector(|| "sig-remote-images".into())
+                        .mt(px(9.))
+                        .fs_sm()
+                        .text_color(rgb(p.warning))
+                        .child(fmt(lang, StringKey::SigOwnRemoteImages, &[("n", &n)])),
+                )
+            })
             .child(
                 div()
                     .mt(px(9.))

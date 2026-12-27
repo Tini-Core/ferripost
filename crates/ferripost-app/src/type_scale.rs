@@ -30,6 +30,12 @@ pub const LETTER_FONT: &str = "Arial";
 #[cfg(not(target_os = "macos"))]
 pub const LETTER_FONT: &str = "Liberation Sans";
 
+/// The same for a signature with serifs.
+#[cfg(target_os = "macos")]
+pub const LETTER_SERIF_FONT: &str = "Georgia";
+#[cfg(not(target_os = "macos"))]
+pub const LETTER_SERIF_FONT: &str = SERIF_FONT;
+
 const SERIF_FONT: &str = "Newsreader";
 const TYPEWRITER_FONT: &str = "IBM Plex Mono";
 

@@ -87,9 +87,9 @@ const BOOL: ValueRule = ValueRule::Bool;
 
 /// Bound for free-text model IDs (ai.*Model), in UTF-16 code units.
 const MAX_MODEL_ID_UNITS: usize = 512;
-/// Bound for per-account signatures (sig.<id>) in UTF-16 code units. Allows
-/// image signatures (data URIs up to ~85,000 chars).
-const MAX_SIGNATURE_UNITS: usize = 100_000;
+/// Bound for per-account signatures (sig.<id>) in UTF-16 code units. Allows a
+/// built signature with an image beside an own one with images.
+pub(crate) const MAX_SIGNATURE_UNITS: usize = 400_000;
 /// Bound for per-account AI style instructions in UTF-16 code units.
 const MAX_STYLE_INSTRUCTIONS_UNITS: usize = 20_000;
 
@@ -535,7 +535,7 @@ mod tests {
         // Pattern values.
         assert!(validate_value("ai.style.learn.4", "1").is_ok());
         assert!(validate_value("ai.style.learn.4", "yes").is_err());
-        assert!(validate_value("sig.4", &"x".repeat(100_001)).is_err());
+        assert!(validate_value("sig.4", &"x".repeat(400_001)).is_err());
         assert!(validate_value("sig.4", "Best regards").is_ok());
         // Unknown keys are rejected.
         assert!(validate_value("unknown.key", "1").is_err());
@@ -549,11 +549,11 @@ mod tests {
             validate_value("sig.1", &image_sig).is_ok(),
             "85k-char image signature rejected"
         );
-        // A signature over 100,000 UTF-16 units is rejected.
-        let too_long_sig = "x".repeat(100_001);
+        // A signature over 400,000 UTF-16 units is rejected.
+        let too_long_sig = "x".repeat(400_001);
         assert!(validate_value("sig.1", &too_long_sig).is_err());
-        // Exactly 100,000 UTF-16 units is accepted.
-        let exact_sig = "x".repeat(100_000);
+        // Exactly 400,000 UTF-16 units is accepted.
+        let exact_sig = "x".repeat(400_000);
         assert!(validate_value("sig.1", &exact_sig).is_ok());
 
         // AI style instructions: 20,000 UTF-16 units max.

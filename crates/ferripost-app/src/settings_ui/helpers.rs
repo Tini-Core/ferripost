@@ -1,7 +1,7 @@
 //! Interactive mutation helpers for `SettingsView` (rename, signature editor,
 //! writing style, AI profile editor, task models, rules, invitations, reauth).
 
-use ferripost_core::{MeetingRoom, SignatureConfig, https_address, render_signature_text};
+use ferripost_core::{MeetingRoom, SignatureConfig, https_address};
 use gpui::{App, Context, FocusHandle, SharedString, Window};
 use zeroize::Zeroizing;
 
@@ -10,6 +10,7 @@ use super::events::{
 };
 use super::task_models::ModelTask;
 use super::{AccountNameEdit, SettingsView};
+use crate::composer::Signature;
 use crate::select::Select;
 use crate::theme::Palette;
 use crate::ui_kit::Look;
@@ -221,9 +222,14 @@ impl SettingsView {
         kind: &'static str,
         cx: &mut Context<Self>,
     ) {
+        let account = self.state.accounts.iter().find(|a| a.id == account_id);
+        let address = account.map(|a| a.email.clone()).unwrap_or_default();
         self.mutate_sig(
             account_id,
             |cfg| {
+                if kind == "email" && cfg.value(kind).is_empty() {
+                    cfg.values.insert(kind.to_owned(), address);
+                }
                 if cfg.blocks.iter().any(|block| block == kind) {
                     cfg.blocks.retain(|block| block != kind);
                 } else {
@@ -236,7 +242,7 @@ impl SettingsView {
 
     fn emit_signature_save(&mut self, account_id: u64, cx: &mut Context<Self>) {
         if let Some(cfg) = self.signature_configs.get(&account_id) {
-            let plaintext = render_signature_text(cfg);
+            let plaintext = Signature::new(cfg.clone()).text();
             if let Some(a) = self.state.accounts.iter_mut().find(|a| a.id == account_id) {
                 a.signature = plaintext.clone();
             }

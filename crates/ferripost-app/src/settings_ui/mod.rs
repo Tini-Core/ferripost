@@ -44,6 +44,9 @@ pub mod rows;
 mod rules;
 pub mod search;
 mod signature_editor;
+mod signature_own;
+#[cfg(test)]
+mod signature_tests;
 pub mod state;
 mod task_models;
 pub mod text_field;
@@ -119,6 +122,7 @@ pub struct SettingsView {
     pub(crate) account_name: Option<AccountNameEdit>,
     pub(crate) sig_editing_block: Option<(u64, String)>,
     pub(crate) sig_field_focus: FocusHandle,
+    pub(crate) sig_editor: signature_own::SignatureEditorState,
     /// The account whose writing rules were just saved.
     pub(crate) rules_saved: Option<u64>,
     /// What happens after a pause, such as saving a text field.
@@ -235,6 +239,7 @@ impl SettingsView {
             account_name: None,
             sig_editing_block: None,
             sig_field_focus: cx.focus_handle(),
+            sig_editor: Default::default(),
             rules_saved: None,
             timers: Default::default(),
             fields: Default::default(),
