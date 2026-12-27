@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- macOS asked for the password of the Mac once for every password and key that Ferripost keeps in the Keychain, after every update and in between if "Always Allow" wasn't chosen. They are now in one entry that is read once per start, so macOS asks once after an update. Existing entries move over the first time they are read, and macOS asks for each of them one last time.
+
 ## 0.1.1 (2026-12-27)
 
 ### Added

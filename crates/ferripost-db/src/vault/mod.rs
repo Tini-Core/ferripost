@@ -1,7 +1,12 @@
-//! Vault re-exports from [`ferripost_core::vault`] plus macOS [`KeychainVault`].
+//! Vault re-exports from [`ferripost_core::vault`] plus macOS [`KeychainVault`]
+//! and the [`OneEntryVault`] that the app puts in front of it.
+
+mod one_entry;
 
 pub use ferripost_core::vault::{MemoryVault, Secret, SecretVault, VaultError};
+pub use one_entry::OneEntryVault;
 
+/// One Keychain entry per label. macOS asks the user about each entry.
 #[cfg(target_os = "macos")]
 pub struct KeychainVault {
     pub service: String,

@@ -9,7 +9,7 @@ FERRIPOST
 You do this once for each version. The warning appears because Ferripost
 is not registered with Apple, which costs a yearly fee.
 
-After an update, macOS also asks whether Ferripost may use its own entries in
+After an update, macOS also asks whether Ferripost may use its own entry in
 the Keychain. Enter the password of your Mac and click "Always Allow".
 
 More: https://github.com/Tini-Core/ferripost/blob/main/docs/INSTALL.md
