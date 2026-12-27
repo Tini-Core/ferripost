@@ -384,3 +384,31 @@ fn migration_064_queues_mail_that_is_there_already() -> Result<()> {
     assert_eq!(queued, 5);
     Ok(())
 }
+
+#[test]
+fn migration_065_queues_only_pdf_files_that_had_no_text() -> Result<()> {
+    let mut db = open_in_memory()?;
+    db.execute_batch(
+        "INSERT INTO accounts(id,account_name,email,provider,credential_type,imap_host,imap_port,
+                              smtp_host,smtp_port,created_at)
+           VALUES(1,'a','a@example.invalid','imap','password','h',993,'h',465,0);
+         INSERT INTO folders(id,account_id,path) VALUES(1,1,'INBOX');
+         INSERT INTO messages(id,account_id,folder_id,uid,thread_key,body_state)
+           VALUES(5,1,1,1,'t','full'),(6,1,1,2,'u','full'),(7,1,1,3,'v','full'),(8,1,1,4,'w','full');
+         INSERT INTO attachments(id,message_id,part_id,filename,mime_type)
+           VALUES(1,5,'0.1','Scan.PDF',NULL),(2,6,'0.1','read.pdf',NULL),(3,7,'0.1','c.docx',NULL),
+                 (4,8,'0.1',NULL,'application/pdf');
+         INSERT INTO attachment_texts(attachment_id,text) VALUES(2,'text');
+         INSERT INTO attachment_queue(message_id,attempts) VALUES(8,2);
+         PRAGMA user_version=64;",
+    )?;
+    migrate::run(&mut db, None)?;
+    let queued: String = db.query_row(
+        "SELECT group_concat(message_id || ':' || attempts, ' ' ORDER BY message_id)
+         FROM attachment_queue",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(queued, "5:0 8:2");
+    Ok(())
+}

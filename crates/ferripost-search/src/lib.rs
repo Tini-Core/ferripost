@@ -21,7 +21,7 @@ pub use engine::{
     search_with_conn,
 };
 pub use ferripost_core::{HybridSearchQuery, SearchHit};
-pub use file_text::{MAX_TEXT_CHARS, file_text};
+pub use file_text::{FileText, MAX_TEXT_CHARS, file_text, scan_text};
 pub use found::{FoundMail, describe_hits};
 pub use query::{fold_for_search, query_terms, quote_fts5, short_terms};
 pub use vector::{EMBEDDING_DIMENSIONS, QueryEmbedder, encode_vector};
