@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use tokio_util::sync::CancellationToken;
 
+use super::stream::read_json_body;
 use super::{LOCAL_PROBE_TIMEOUT, ai_http_client};
 
 /// Kind of a detected local server.
@@ -98,7 +99,8 @@ async fn model_details(base_url: &str, model: &str, cancel: &CancellationToken) 
         let client = ai_http_client(base_url, LOCAL_PROBE_TIMEOUT).ok()?;
         let body = serde_json::json!({ "model": model });
         let response = client.post(url).json(&body).send().await.ok()?;
-        response.error_for_status().ok()?.json().await.ok()
+        let response = response.error_for_status().ok()?;
+        read_json_body(response, cancel).await.ok()
     };
     tokio::select! {
         details = ask => details,
@@ -246,11 +248,7 @@ async fn probe_one(
     if !response.status().is_success() {
         return None;
     }
-    let text = tokio::select! {
-        result = response.text() => result.ok()?,
-        _ = cancel.cancelled() => return None,
-    };
-    let body: Value = serde_json::from_str(&text).ok()?;
+    let body = read_json_body(response, cancel).await.ok()?;
     let rows = body
         .get("data")
         .or_else(|| body.get("models"))

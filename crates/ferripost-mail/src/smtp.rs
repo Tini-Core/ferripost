@@ -26,7 +26,7 @@ use std::time::Duration;
 use ferripost_core::AppError;
 pub use ferripost_core::{DeliveryPhase, SendErrorKind, classify_send_error};
 use rustls::pki_types::ServerName;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_util::sync::CancellationToken;
@@ -414,12 +414,14 @@ where
     let mut code: u16 = 0;
     loop {
         let mut line = String::new();
+        // A line without an end must not fill the memory.
+        let mut limited = (&mut *reader).take(MAX_LINE as u64 + 1);
         let n = run_bounded(
             timeout,
             cancel,
             phase,
             "SMTP read",
-            reader.read_line(&mut line),
+            limited.read_line(&mut line),
         )
         .await?;
         if n == 0 || line.len() > MAX_LINE {

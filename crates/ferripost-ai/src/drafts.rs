@@ -415,11 +415,15 @@ impl<'a> Writer<'a> {
                 )
             })
             .collect();
-        let sender = last_foreign.from_name.as_deref().or(contact).unwrap_or("?");
+        // The sender chooses the name, so it stays inside the wrapped thread.
+        let target = if self.is_own(contact) {
+            "the last message"
+        } else {
+            "the last message that the user did not write"
+        };
         let mut user = format!(
-            "Conversation (oldest first):\n\n{}\n\nWrite a reply to the last message from {}.",
+            "Conversation (oldest first):\n\n{}\n\nWrite a reply to {target}.",
             wrap_untrusted("THREAD", &conversation.join("\n\n")),
-            sanitize_untrusted_line(sender, 120)
         );
         if let Some(wish) = request_prompt(TextKind::Reply, &request.note, &request.draft) {
             user.push('\n');
@@ -550,10 +554,16 @@ impl<'a> Writer<'a> {
         let wish = request_prompt(TextKind::FollowUp, &request.note, &request.draft)
             .unwrap_or_else(|| "Write the follow-up.".to_owned());
         let user = format!(
-            "Email sent {days} days ago to {} (subject: {}):\n{}\n\nThere was no reply. {wish}",
-            sanitize_untrusted_line(recipient.unwrap_or("?"), 120),
-            sanitize_untrusted_line(subject.as_deref().unwrap_or("—"), 300),
-            wrap_untrusted("MAIL", sent),
+            "Email sent {days} days ago:\n{}\n\nThere was no reply. {wish}",
+            // Name and subject often come from the other side's mail.
+            wrap_untrusted(
+                "MAIL",
+                &format!(
+                    "To: {}\nSubject: {}\n\n{sent}",
+                    sanitize_untrusted_line(recipient.unwrap_or("?"), 120),
+                    sanitize_untrusted_line(subject.as_deref().unwrap_or("—"), 300),
+                )
+            ),
         );
         Ok(Some(Prompt {
             system,
@@ -619,13 +629,13 @@ impl<'a> Writer<'a> {
         } else {
             sanitize_untrusted_line(&to.join(", "), 1000)
         };
-        let mut user = format!("Recipients: {recipients}");
+        // Both can come from a mail that is answered or forwarded.
+        let mut envelope = format!("Recipients: {recipients}");
         if !wants_subject {
-            user.push_str("\nSubject (given): ");
-            user.push_str(&sanitize_untrusted_line(subject, 300));
+            envelope.push_str("\nSubject (given): ");
+            envelope.push_str(&sanitize_untrusted_line(subject, 300));
         }
-        user.push('\n');
-        user.push_str(&wish);
+        let user = format!("{}\n{wish}", wrap_untrusted("ENVELOPE", &envelope));
         Ok(Some(Prompt {
             system,
             user,

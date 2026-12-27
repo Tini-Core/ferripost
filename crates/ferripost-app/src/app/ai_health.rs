@@ -255,8 +255,7 @@ async fn probe_one_profile(
     match request.send().await {
         Ok(response) if response.status().is_success() => {
             let models = if profile.is_local {
-                response
-                    .json::<serde_json::Value>()
+                ferripost_ai::providers::stream::read_json_body(response, &Default::default())
                     .await
                     .ok()
                     .and_then(|v| {

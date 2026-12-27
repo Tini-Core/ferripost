@@ -8,17 +8,27 @@ pub const MAX_MESSAGE_CHARS: usize = 500;
 pub const MAX_STACK_LINES: usize = 24;
 pub const MAX_LINE_CHARS: usize = 240;
 
+// Letters, digits and marks of any script, as internationalised addresses and
+// names have them. A dot of another script separates labels as well.
+const LOCAL_PART: &str = r"[\p{L}\p{M}\p{N}._%+\-!#$&*^~]+(?:['’][\p{L}\p{M}\p{N}._%+\-!#$&*^~]+)*";
+const MAIL_HOST: &str = r"[\p{L}\p{M}\p{N}.\-\u{3002}\u{ff0e}\u{ff61}]+[.\u{3002}\u{ff0e}\u{ff61}](?:xn--[A-Za-z0-9\-]+|[\p{L}\p{M}]{2,})";
+
 static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}").expect("valid email regex")
+    Regex::new(&format!(r#"(?:"[^"\n]{{1,64}}"|{LOCAL_PART})@{MAIL_HOST}"#))
+        .expect("valid email regex")
 });
 // Display Name <email@host> — the display name can hold personal data, so the
 // whole construct is replaced before the bare EMAIL rule sees it. The display
-// name is one to four capitalised name words (Dr. Anna Schmidt, Jane Example)
-// immediately before the angle bracket; preceding sentence words are kept.
+// name is in quotes, or it is one to four capitalised name words (Dr. Anna
+// Schmidt, Jane Example) immediately before the angle bracket, also with small
+// ones in between (Jan van der Berg); preceding sentence words are kept. Many
+// scripts have no capital letters, so there every word counts.
 static DISPLAY_NAME_EMAIL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"[A-Z][A-Za-z.'-]{0,20}(?:\s+[A-Z][A-Za-z.'-]{0,20}){0,3}\s*<[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}>",
-    )
+    let word = r"[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}.'’\-]{0,40}";
+    let small = r"(?:\s+(?:al|bin|da|de|del|den|der|di|dos|du|el|la|le|van|von|zu|zum|zur))*";
+    Regex::new(&format!(
+        r#"(?:"[^"\n]{{1,120}}"|{word}(?:{small},?\s+{word}){{0,3}})\s*<(?:"[^"\n]{{1,64}}"|{LOCAL_PART})@{MAIL_HOST}>"#
+    ))
     .expect("valid display-name email regex")
 });
 static URL_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -55,6 +65,16 @@ static HOSTNAME: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i)\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|de|io|dev|app|eu|uk|ch|at|fr|nl|it|es|info|biz|me|co|cloud|email|mail|local|lan|internal|xyz)\b",
     )
     .expect("valid hostname regex")
+});
+// Internationalised names, in their own script or as `xn--` labels. Ordinary
+// text has no dot between two letters, so any ending counts here.
+static IDN_HOSTNAME: LazyLock<Regex> = LazyLock::new(|| {
+    let label = r"[\p{L}\p{M}\p{N}](?:[\p{L}\p{M}\p{N}\-]{0,62})";
+    let dot = r"[.\u{3002}\u{ff0e}\u{ff61}]";
+    Regex::new(&format!(
+        r"(?i)(?:{label}{dot})+(?:xn--[a-z0-9\-]+|[\p{{L}}\p{{M}}]{{2,}})"
+    ))
+    .expect("valid international hostname regex")
 });
 // Long opaque runs: hex ids, base64 tokens, JWTs.
 static TOKEN: LazyLock<Regex> =
@@ -137,6 +157,14 @@ pub fn scrub_text(input: &str) -> String {
     });
     let s = IPV4.replace_all(&s, "<ip>");
     let s = IPV6.replace_all(&s, "<ip>");
+    let s = IDN_HOSTNAME.replace_all(&s, |caps: &Captures| {
+        let name = &caps[0];
+        let is_international = !name.is_ascii()
+            || name
+                .split('.')
+                .any(|label| label.to_ascii_lowercase().starts_with("xn--"));
+        if is_international { "<host>" } else { name }.to_owned()
+    });
     let s = HOSTNAME.replace_all(&s, "<host>");
     let s = TOKEN.replace_all(&s, |caps: &Captures| {
         let token = &caps[0];
@@ -350,6 +378,60 @@ mod tests {
             scrub_text("Reply to Dr. Anna Schmidt <anna@example.org> please"),
             "Reply to <email> please"
         );
+    }
+
+    #[test]
+    fn scrub_text_removes_international_names() {
+        for (text, expected) in [
+            (
+                "mail to j\u{f6}rg@m\u{fc}ller.de bounced",
+                "mail to <email> bounced",
+            ),
+            (
+                "to \u{43f}\u{43e}\u{447}\u{442}\u{430}@\u{43f}\u{440}\u{438}\u{43c}\u{435}\u{440}.\u{440}\u{444}, retry",
+                "to <email>, retry",
+            ),
+            ("to jane@xn--mller-kva.xn--p1ai now", "to <email> now"),
+            ("to o'neil!x@example.com now", "to <email> now"),
+            (
+                "From: \u{d6}mer \u{c7}elik <omer@example.com>",
+                "From: <email>",
+            ),
+            (
+                "From: J\u{f6}rg M\u{fc}ller <joerg@m\u{fc}ller.de>",
+                "From: <email>",
+            ),
+            ("From: Jan van der Berg <jan@example.com>", "From: <email>"),
+            (
+                "From: \u{674e}\u{5c0f}\u{9f99} <li@example.com>",
+                "From: <email>",
+            ),
+            (
+                "From: \"Anna, B\u{fc}ro 3\" <anna@example.com>",
+                "From: <email>",
+            ),
+            (
+                "Reply to \u{c5}sa \u{d6}berg <asa@example.org> please",
+                "Reply to <email> please",
+            ),
+            ("host mail.m\u{fc}ller.de down", "host <host> down"),
+            ("host xn--mller-kva.example down", "host <host> down"),
+            ("host imap.xn--mller-kva.de. down", "host <host>. down"),
+            (
+                "host \u{4f8b}\u{3048}.\u{30c6}\u{30b9}\u{30c8} down",
+                "host <host> down",
+            ),
+        ] {
+            assert_eq!(scrub_text(text), expected);
+        }
+        // Ordinary words and code stay readable.
+        for text in [
+            "Verbindung fehlgeschlagen. \u{dc}ber 3 Versuche",
+            "foo.bar failed in list.items",
+            "Zeit\u{fc}berschreitung nach 2.5 s",
+        ] {
+            assert_eq!(scrub_text(text), text);
+        }
     }
 
     #[test]

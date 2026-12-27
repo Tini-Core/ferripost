@@ -467,21 +467,40 @@ pub fn received_checks(raw_headers: &str) -> ReceivedChecks {
     checks
 }
 
-/// How many recent messages [`own_authserv_ids`] looks at.
-const AUTHSERV_SAMPLE: i64 = 50;
-/// How many sender domains must share an id before it counts.
+/// How many messages [`own_authserv_ids`] judges.
+const AUTHSERV_SAMPLE: usize = 60;
+/// How many of them may have arrived on one day. Whoever sends a flood of mail
+/// fills a few days of the sample, not all of it.
+const AUTHSERV_PER_DAY: usize = 3;
+/// How many recent messages are looked through for the sample.
+const AUTHSERV_SCAN: i64 = 5000;
+/// How many sender domains must share a server name before it counts.
 const AUTHSERV_MIN_DOMAINS: usize = 3;
+/// On how many days mail with that server name must have arrived.
+const AUTHSERV_MIN_DAYS: usize = 3;
+
+/// Mail that one server says it has checked.
+#[derive(Default)]
+struct CheckedMail {
+    count: usize,
+    ids: HashSet<String>,
+    domains: HashSet<String>,
+    days: HashSet<i64>,
+}
 
 /// The names under which the account's own mail server signs its
 /// `Authentication-Results`.
 ///
-/// A provider stamps every message it delivers, so its id tops the headers of
-/// most mail from unrelated senders. A forged header only ever tops the mail
-/// of its own sender. Without enough mail to tell, the list is empty and no
+/// A provider stamps every message it delivers, so its name tops the headers
+/// of most mail, from unrelated senders and on many days. A server that stamps
+/// nothing leaves room for headers that senders forge, so a name on less than
+/// half of the mail never counts. Days are those of the mail server, not of
+/// the `Date` header. Without enough mail to tell, the list is empty and no
 /// sender counts as verified.
 pub fn own_authserv_ids(db: &Connection, account_id: i64) -> Result<Vec<String>> {
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
     let mut stmt = db.prepare_cached(
-        "SELECT m.from_addr, h.raw_headers
+        "SELECT coalesce(m.internal_date, 0) / ?3, m.from_addr, h.raw_headers
          FROM messages m
          JOIN folders f ON f.id = m.folder_id
          JOIN message_header_details h ON h.message_id = m.id
@@ -490,33 +509,72 @@ pub fn own_authserv_ids(db: &Connection, account_id: i64) -> Result<Vec<String>>
          ORDER BY m.id DESC LIMIT ?2",
     )?;
     let mut seen = 0usize;
-    let mut found: HashMap<String, (usize, HashSet<String>)> = HashMap::new();
-    let mut rows = stmt.query(params![account_id, AUTHSERV_SAMPLE])?;
-    while let Some(row) = rows.next()? {
+    let mut per_day: HashMap<i64, usize> = HashMap::new();
+    let mut servers: HashMap<String, CheckedMail> = HashMap::new();
+    let mut rows = stmt.query(params![account_id, AUTHSERV_SCAN, DAY_MS])?;
+    while seen < AUTHSERV_SAMPLE
+        && let Some(row) = rows.next()?
+    {
+        let day: i64 = row.get(0)?;
+        let on_this_day = per_day.entry(day).or_default();
+        if *on_this_day == AUTHSERV_PER_DAY {
+            continue;
+        }
+        *on_this_day += 1;
         seen += 1;
-        let Some(domain) = domain_from_address(&row.get::<_, String>(0)?) else {
+        let Some(domain) = domain_from_address(&row.get::<_, String>(1)?) else {
             continue;
         };
-        let fields = parse_header_fields(&row.get::<_, String>(1)?);
+        let fields = parse_header_fields(&row.get::<_, String>(2)?);
         let id = fields
             .iter()
             .find(|field| field.name.eq_ignore_ascii_case("authentication-results"))
             .and_then(|field| parse_auth_results(&tokenize_auth_results(&field.value).0).0);
         // Without an id the first token is already a result ("spf=pass").
         if let Some(id) = id.filter(|id| !id.contains('=')) {
-            let entry = found.entry(id.to_lowercase()).or_default();
-            entry.0 += 1;
-            entry.1.insert(domain);
+            let id = id.to_lowercase();
+            // Large providers spread one mailbox over several hosts.
+            let server = ferripost_core::registrable_domain(&id).unwrap_or_else(|| id.clone());
+            let checked = servers.entry(server).or_default();
+            checked.count += 1;
+            checked.ids.insert(id);
+            checked.domains.insert(domain);
+            checked.days.insert(day);
         }
     }
-    // Large providers spread one mailbox over several hosts.
-    Ok(found
-        .into_iter()
-        .filter(|(_, (count, domains))| {
-            domains.len() >= AUTHSERV_MIN_DOMAINS && count.saturating_mul(5) >= seen
+    Ok(servers
+        .into_values()
+        .filter(|checked| {
+            checked.domains.len() >= AUTHSERV_MIN_DOMAINS
+                && checked.days.len() >= AUTHSERV_MIN_DAYS
+                && checked.count * 2 > seen
         })
-        .map(|(id, _)| id)
+        .flat_map(|checked| checked.ids)
         .collect())
+}
+
+/// Whether the receiving server authenticated the sender of a stored message.
+pub fn is_message_sender_verified(db: &Connection, message_id: i64) -> Result<bool> {
+    let mail: Option<(i64, Option<String>)> = db
+        .query_row(
+            "SELECT account_id, from_addr FROM messages WHERE id = ?1",
+            [message_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((account_id, from)) = mail else {
+        return Ok(false);
+    };
+    let Some(headers) = get_message_header_details(db, message_id)? else {
+        return Ok(false);
+    };
+    let trusted = own_authserv_ids(db, account_id)?;
+    let trusted: Vec<&str> = trusted.iter().map(String::as_str).collect();
+    Ok(is_sender_domain_verified(
+        &headers,
+        from.as_deref(),
+        &trusted,
+    ))
 }
 
 /// Was the From domain of this message authenticated by the receiving

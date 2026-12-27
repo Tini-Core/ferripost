@@ -117,14 +117,22 @@ fn broken_and_deep_rules_do_no_harm() {
 }
 
 #[test]
-fn the_last_declaration_of_a_property_counts() {
+fn the_important_and_then_the_last_declaration_counts() {
     assert_eq!(
         property("display:block; DISPLAY : None !IMPORTANT ", "display").as_deref(),
         Some("none")
     );
     assert_eq!(
         property("display:none!important; display:block", "display").as_deref(),
-        Some("block")
+        Some("none")
+    );
+    assert_eq!(
+        property(
+            "width:9px!important; width:1px ! important; width:8px",
+            "width"
+        )
+        .as_deref(),
+        Some("1px")
     );
     assert_eq!(property("w\\69 dth:1px", "width").as_deref(), Some("1px"));
     assert_eq!(property("color:red", "width"), None);

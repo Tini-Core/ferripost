@@ -5,8 +5,8 @@ use ferripost_test_harness::TestDb;
 use super::super::proposal_actions::{TimeProposal, propose_time};
 use super::super::{
     CalendarPart, CounterStatus, InvitationChangeField, InvitationState, InvitationView, ItipMail,
-    invitations_of_message, list_declined, my_addresses, my_partstat_in, remove_cancelled_event,
-    store_invitations,
+    invitations_of_message, list_declined, my_addresses, my_partstat_in, open_proposals,
+    remove_cancelled_event, respond_to_invitation, store_invitations,
 };
 use super::*;
 
@@ -35,6 +35,7 @@ fn world() -> World {
     let db = TestDb::open_in_memory().expect("db");
     let account = db.seed_account("me").expect("account");
     db.seed_folder(account, "INBOX").expect("folder");
+    db.seed_checked_mail(account).expect("checked mail");
     let account = account.0.get();
     db.conn
         .execute_batch(&format!(
@@ -87,6 +88,9 @@ impl World {
                 |row| row.get(0),
             )
             .expect("mail");
+        if verified {
+            self.db.mark_sender_checked(id).expect("headers");
+        }
         let part = CalendarPart {
             method: None,
             content: ics,
@@ -357,12 +361,14 @@ fn a_proposal_answers_first_and_then_asks_for_the_new_time() {
     assert_eq!(sent.start_utc, proposal.start_utc);
     assert_eq!(world.my_answer(None).as_deref(), Some("TENTATIVE"));
 
+    // Anyone can write this address into a mail, so it closes nothing.
+    let decline = invite("DECLINECOUNTER", 0, 9, "");
+    let forged = world.receive("boss@example.org", &decline, false);
+    assert!(!world.card(forged).kept.expect("kept").trusted);
+    assert!(world.card(mail).my_proposal.is_some());
+
     // The organizer keeps the time: the proposal is no longer open.
-    let kept = world.receive(
-        "boss@example.org",
-        &invite("DECLINECOUNTER", 0, 9, ""),
-        false,
-    );
+    let kept = world.receive("boss@example.org", &decline, true);
     assert_eq!(
         world.card(kept).kept.and_then(|kept| kept.invitation_id),
         Some(id)
@@ -399,8 +405,39 @@ fn organizer_world() -> (World, i64) {
         .replace("VERSION:2.0", "VERSION:2.0\r\nMETHOD:COUNTER")
         .replace("T09", "T14")
         .replace("T10", "T15");
-    let mail = world.receive("guest@example.org", &counter, false);
+    let mail = world.receive("guest@example.org", &counter, true);
     (world, mail)
+}
+
+#[test]
+fn a_forged_proposal_can_neither_be_accepted_nor_hide_the_real_one() {
+    let (mut world, real) = organizer_world();
+    let event = find_event_by_uid(&world.db.conn, "meet@example.org")
+        .expect("query")
+        .expect("event");
+    let ics: String = world
+        .db
+        .conn
+        .query_row("SELECT ics FROM invitations", [], |row| row.get(0))
+        .expect("proposal");
+    let forged = ics.replace("T14", "T18").replace("T15", "T19");
+    let forged = world.receive("guest@example.org", &forged, false);
+    let mine = my_addresses(&world.db.conn).expect("mine");
+    let open = open_proposals(&world.db.conn, &event, &mine).expect("proposals");
+    let mails: Vec<i64> = open.iter().map(|proposal| proposal.message_id).collect();
+    assert_eq!(mails, [real]);
+
+    let card = world.card(forged);
+    assert_eq!(
+        card.counter.map(|counter| counter.status),
+        Some(CounterStatus::Unverified)
+    );
+    for answer in [accept(), decline()] {
+        let done = respond_to_invitation(&world.db.conn, &world.outbox, card.id, &answer, NOW);
+        assert!(done.is_err());
+    }
+    assert_eq!(world.stored_ics(), Some(event.ics));
+    assert!(world.sent().is_empty());
 }
 
 #[test]
@@ -437,11 +474,20 @@ fn a_cancellation_removes_the_event_only_for_its_organizer() {
     world.answer(mail, &accept());
     let forged = invite("CANCEL", 1, 9, "").replace("boss@", "mallory@");
     let forged = world.receive("mallory@example.org", &forged, true);
-    assert!(remove_cancelled_event(&world.db.conn, world.card(forged).id, NOW).is_err());
+    // Not even when the user accepts an unverified sender.
+    let id = world.card(forged).id;
+    assert!(remove_cancelled_event(&world.db.conn, id, true, NOW).is_err());
+    assert!(world.stored_ics().is_some());
+
+    let unproven = world.receive("boss@example.org", &invite("CANCEL", 2, 9, ""), false);
+    let card = world.card(unproven);
+    assert!(card.sender_unverified);
+    assert!(remove_cancelled_event(&world.db.conn, card.id, false, NOW).is_err());
     assert!(world.stored_ics().is_some());
 
     let real = world.receive("boss@example.org", &invite("CANCEL", 2, 9, ""), true);
-    remove_cancelled_event(&world.db.conn, world.card(real).id, NOW).expect("remove");
+    assert!(!world.card(real).sender_unverified);
+    remove_cancelled_event(&world.db.conn, world.card(real).id, false, NOW).expect("remove");
     assert!(world.stored_ics().is_none());
     assert_eq!(world.card(real).state, InvitationState::Removed);
 }

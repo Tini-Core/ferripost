@@ -151,7 +151,10 @@ pub enum CounterStatus {
     Outdated,
     Accepted,
     Kept,
+    /// Not from a guest of an event the user organizes.
     Untrusted,
+    /// Names a guest as its sender, but that may be forged.
+    Unverified,
     Series,
 }
 
@@ -180,6 +183,8 @@ pub struct InvitationView {
     pub organizer_name: Option<String>,
     /// Mail sender is not the organizer.
     pub sender_mismatch: bool,
+    /// CANCEL: nothing proves that the organizer sent this mail.
+    pub sender_unverified: bool,
     pub start_utc: Option<i64>,
     pub end_utc: Option<i64>,
     pub all_day: bool,

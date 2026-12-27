@@ -101,8 +101,13 @@ impl Shell {
                     .write_err(|tx| itip::respond_to_invitation(tx, &outbox, *id, &answer, now_ms));
                 self.invitation_changed(sent, cx);
             }
-            InvitationEvent::RemoveCancelled(id) => {
-                let removed = db.write_err(|tx| itip::remove_cancelled_event(tx, *id, now_ms));
+            InvitationEvent::RemoveCancelled {
+                invitation,
+                accept_unverified,
+            } => {
+                let removed = db.write_err(|tx| {
+                    itip::remove_cancelled_event(tx, *invitation, *accept_unverified, now_ms)
+                });
                 self.invitation_changed(removed, cx);
             }
             InvitationEvent::ApplyReply(id) => {

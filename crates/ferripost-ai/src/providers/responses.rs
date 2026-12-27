@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::catalog::parse_model_list;
-use super::stream::{BoundedSseDecoder, StreamProtocol, http_error_safe};
+use super::stream::{BoundedSseDecoder, StreamProtocol, http_error_safe, read_json_body};
 use super::{
     AiPolicy, AiPolicyGate, AiProfile, ApiKey, CATALOG_TIMEOUT, COMPLETION_TIMEOUT,
     DispatchContext, LlmMessage, LlmRequest, LlmResult, LlmUsage, LocalOnlyGate, ModelInfo,
@@ -246,12 +246,7 @@ impl ResponsesProvider {
         if !(200..300).contains(&status) {
             return Err(http_error_safe(status, response, cancel).await);
         }
-        let text = response
-            .text()
-            .await
-            .map_err(|e| map_reqwest_error(e, cancel))?;
-        let parsed: Value = serde_json::from_str(&text)
-            .map_err(|e| ProviderError::InvalidResponse(format!("bad JSON: {e}")))?;
+        let parsed = read_json_body(response, cancel).await?;
         Ok((parse_response(&parsed), parsed.get("usage").is_some()))
     }
 
@@ -391,12 +386,7 @@ impl ResponsesProvider {
         if !(200..300).contains(&status) {
             return Err(http_error_safe(status, response, cancel).await);
         }
-        let text = response
-            .text()
-            .await
-            .map_err(|e| map_reqwest_error(e, cancel))?;
-        let parsed: Value = serde_json::from_str(&text)
-            .map_err(|e| ProviderError::InvalidResponse(format!("bad JSON: {e}")))?;
+        let parsed = read_json_body(response, cancel).await?;
         Ok(parse_model_list(&parsed))
     }
 }

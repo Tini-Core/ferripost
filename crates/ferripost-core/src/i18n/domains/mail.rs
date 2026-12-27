@@ -70,6 +70,7 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::LinkRiskPunycode, "This link leads to {host}, a look-alike domain with special characters", "Dieser Link führt zu {host}, einer Domain mit Sonderzeichen, die eine andere imitieren kann"),
     (StringKey::LinkRiskIp, "This link leads to the bare address {host} instead of a domain", "Dieser Link führt zur nackten Adresse {host} statt zu einer Domain"),
     (StringKey::LinkRiskCredentials, "This link hides its real destination: it leads to {host}", "Dieser Link verschleiert sein Ziel: Er führt zu {host}"),
+    (StringKey::LinkRiskUnknownText, "This link leads to {host}. Its text could not be checked", "Dieser Link führt zu {host}. Sein Text ließ sich nicht prüfen"),
     (StringKey::KeyMove, "move", "navigieren"),
     (StringKey::KeyFile, "archive", "archivieren"),
     (StringKey::KeyDictate, "dictate", "diktieren"),

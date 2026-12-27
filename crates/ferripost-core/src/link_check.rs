@@ -10,47 +10,180 @@ use std::sync::LazyLock;
 use regex::Regex;
 use url::{Host, Url};
 
-static URL_LIKE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:https?://)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?$")
-        .expect("valid URL-like regex")
-});
+use crate::confusables::skeleton;
+use crate::mail_request::strip_invisible;
+use crate::util::registrable_domain;
 
 static HTTP_PREFIX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^https?://").expect("valid prefix regex"));
+    LazyLock::new(|| Regex::new(r"(?i)^https?:[/\\]*").expect("valid prefix regex"));
 
 static HTTP_SCHEME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^https?:").expect("valid scheme regex"));
 
-/// Host of an absolute URL, lowercased, with one leading `www.` removed and
-/// one trailing `.` stripped (fully-qualified DNS names).
-fn host_of(url: &str) -> Option<String> {
-    let host = Url::parse(url).ok()?.host_str()?.to_lowercase();
+/// A host as the URL parser writes it, without one leading `www.` and the
+/// trailing `.` of fully-qualified DNS names.
+fn plain_host(host: &str) -> String {
+    let host = host.to_lowercase();
     let host = host.strip_suffix('.').unwrap_or(&host);
-    Some(host.strip_prefix("www.").unwrap_or(host).to_owned())
+    host.strip_prefix("www.").unwrap_or(host).to_owned()
+}
+
+/// What the text of a link says about its target.
+struct Shown {
+    /// In the ASCII form, so that look-alike letters are not equal.
+    host: String,
+    /// The whole mail address, if the text is one.
+    address: Option<String>,
+}
+
+/// Reads the host or mail address that the text of a link shows, as a person
+/// sees it: characters without a shape and the marks around it don't count.
+fn shown_target(anchor_text: &str) -> Option<Shown> {
+    let text = strip_invisible(anchor_text);
+    let text = text
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .trim_end_matches(|c: char| !c.is_alphanumeric() && c != '/');
+    if text.is_empty() || text.contains(char::is_whitespace) {
+        return None;
+    }
+    let without_scheme = HTTP_PREFIX.replace(text, "");
+    let has_scheme = without_scheme.len() != text.len();
+    let authority = without_scheme
+        .split(['/', '\\', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let (user, host) = match authority.rsplit_once('@') {
+        Some((user, host)) => (Some(user), host),
+        None => (None, authority),
+    };
+    let host = match host.rsplit_once(':') {
+        Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) => host,
+        _ => host,
+    };
+    // The signs that count as a dot in internationalised names.
+    let host = host.replace(['\u{3002}', '\u{ff0e}', '\u{ff61}'], ".");
+    let host = host.trim_end_matches('.');
+    if !looks_like_host(host, has_scheme) {
+        return None;
+    }
+    let ascii = Url::parse(&format!("http://{host}/"))
+        .ok()
+        .and_then(|url| url.host_str().map(plain_host))
+        // Not a possible name, but the reader takes it for one.
+        .unwrap_or_else(|| plain_host(host));
+    let address = user
+        .filter(|user| !has_scheme && !user.is_empty())
+        .map(|user| format!("{}@{ascii}", user.to_lowercase()));
+    Some(Shown {
+        host: ascii,
+        address,
+    })
+}
+
+fn looks_like_host(host: &str, has_scheme: bool) -> bool {
+    let Some((name, last)) = host.rsplit_once('.') else {
+        return false;
+    };
+    let allowed = |c: char| c == '-' || c.is_alphanumeric() || (!c.is_ascii() && !c.is_control());
+    let labels = name
+        .split('.')
+        .all(|label| !label.is_empty() && label.chars().all(allowed));
+    let ending = last.starts_with("xn--") && last.chars().all(allowed)
+        || last.chars().count() >= 2 && last.chars().all(char::is_alphabetic);
+    if !labels || !ending {
+        return false;
+    }
+    // Words in other scripts with a dot between them are no address, unless
+    // they end like one, at least to the eye.
+    host.is_ascii() || has_scheme || is_known_ending(last) || is_known_ending(&skeleton(last))
+}
+
+/// A top-level domain that exists.
+fn is_known_ending(label: &str) -> bool {
+    let ascii = Url::parse(&format!("http://a.{label}/"))
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned));
+    ascii.is_some_and(|host| psl::suffix(host.as_bytes()).is_some_and(|suffix| suffix.is_known()))
+}
+
+/// Whether two hosts belong to the same owner. Subdomains do, but not two
+/// customers below a shared ending such as `github.io`, nor the ending itself.
+fn is_same_site(a: &str, b: &str) -> bool {
+    a == b || registrable_domain(a).is_some_and(|site| registrable_domain(b) == Some(site))
 }
 
 /// Returns the hosts if the host shown in the link text differs from the href
-/// host (subdomain relationships count as equal), otherwise `None`.
+/// host (hosts of the same registrable domain count as equal), otherwise
+/// `None`.
 pub fn link_host_mismatch(anchor_text: &str, href: &str) -> Option<(String, String)> {
-    let trimmed = anchor_text.trim();
     let href = href.trim();
-    if !URL_LIKE.is_match(trimmed) || !HTTP_SCHEME.is_match(href) {
+    if !HTTP_SCHEME.is_match(href) {
         return None;
     }
-    let shown_input = if HTTP_PREFIX.is_match(trimmed) {
-        trimmed.to_owned()
-    } else {
-        format!("http://{trimmed}")
+    let shown = shown_target(anchor_text)?.host;
+    let actual = plain_host(Url::parse(href).ok()?.host_str()?);
+    (!is_same_site(&shown, &actual)).then_some((shown, actual))
+}
+
+/// Like [`link_host_mismatch`], also for `mailto:` links: returns what the text
+/// shows and where the link leads if these differ. Every recipient of a
+/// `mailto:` link counts, hidden ones too.
+pub fn link_text_mismatch(anchor_text: &str, href: &str) -> Option<(String, String)> {
+    let recipients = mail_recipients(href.trim());
+    if recipients.is_empty() {
+        return link_host_mismatch(anchor_text, href);
+    }
+    let shown = shown_target(anchor_text)?;
+    let expected = |recipient: &String| match (&shown.address, recipient.rsplit_once('@')) {
+        (Some(address), _) => address == recipient,
+        (None, Some((_, host))) => is_same_site(&shown.host, host),
+        (None, None) => false,
     };
-    let shown = host_of(&shown_input)?;
-    let actual = host_of(href)?;
-    if shown == actual
-        || shown.ends_with(&format!(".{actual}"))
-        || actual.ends_with(&format!(".{shown}"))
-    {
-        return None;
-    }
-    Some((shown, actual))
+    let other = recipients.iter().find(|recipient| !expected(recipient))?;
+    Some((shown.address.unwrap_or(shown.host), other.clone()))
+}
+
+/// Everyone who gets a mail that a `mailto:` link starts.
+fn mail_recipients(href: &str) -> Vec<String> {
+    let Some(url) = Url::parse(href).ok().filter(|url| url.scheme() == "mailto") else {
+        return Vec::new();
+    };
+    let fields = url.query().unwrap_or_default().split('&');
+    let more = fields
+        .filter_map(|field| field.split_once('='))
+        .filter(|(name, _)| {
+            let name = percent_decode_str(name).to_lowercase();
+            matches!(name.as_str(), "to" | "cc" | "bcc")
+        })
+        .map(|(_, value)| value);
+    std::iter::once(url.path())
+        .chain(more)
+        .map(percent_decode_str)
+        .flat_map(|list| {
+            let one = |address: &str| {
+                let address = address.trim().to_lowercase();
+                // The same form as the address in the text.
+                match address.rsplit_once('@') {
+                    Some((user, host)) => match Url::parse(&format!("http://{host}/")) {
+                        Ok(url) => format!("{user}@{}", plain_host(url.host_str().unwrap_or(host))),
+                        Err(_) => address,
+                    },
+                    None => address,
+                }
+            };
+            list.split([',', ';']).map(one).collect::<Vec<_>>()
+        })
+        .filter(|address| !address.is_empty())
+        .collect()
+}
+
+/// Where a link leads, to show it to the user: its host, or the address that
+/// gets a mail. Empty if there is none.
+pub fn link_target(href: &str) -> String {
+    let host = Url::parse(href.trim())
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned));
+    host.unwrap_or_else(|| mail_recipients(href.trim()).join(", "))
 }
 
 /// Click-time risks of a link target, independent of the link text.
@@ -66,6 +199,9 @@ pub enum LinkRisk {
     /// octal/hex/decimal IPv4 forms (the URL parser normalises all of them to
     /// an IP host, which is what this check sees).
     IpAddress,
+    /// The mail has no such link, or none that can be read, so nobody knows
+    /// what its text says. [`link_risks`] never finds this one.
+    UnknownText,
 }
 
 /// Risks of the link target alone; empty for unparsable or non-http(s) input.
@@ -157,7 +293,8 @@ fn percent_decode_str(input: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = &input[i + 1..i + 3];
+            // `get`, because a character may end anywhere.
+            let hex = input.get(i + 1..i + 3).unwrap_or_default();
             if let Ok(byte) = u8::from_str_radix(hex, 16) {
                 out.push(byte);
                 i += 3;
@@ -345,5 +482,106 @@ mod tests {
             strip_tracking_params("https://example.com/p?utm_source=x&fbclid=y#frag"),
             "https://example.com/p#frag"
         );
+    }
+
+    fn differs(text: &str, href: &str) -> bool {
+        link_text_mismatch(text, href).is_some()
+    }
+
+    #[test]
+    fn customers_of_a_shared_ending_are_strangers() {
+        for (text, href) in [
+            ("bank.github.io", "https://evil.github.io/"),
+            ("bank.github.io", "https://github.io/"),
+            ("github.io", "https://evil.github.io/"),
+            ("shop.co.uk", "https://co.uk/"),
+            ("bank.example.co.uk", "https://evil.co.uk/"),
+        ] {
+            assert!(differs(text, href), "{text} {href}");
+        }
+        for (text, href) in [
+            ("me.github.io", "https://me.github.io/page"),
+            ("www.example.co.uk", "https://news.example.co.uk/"),
+            ("shop.example.com", "https://login.example.com/"),
+        ] {
+            assert!(!differs(text, href), "{text} {href}");
+        }
+    }
+
+    #[test]
+    fn names_that_only_look_right_are_caught() {
+        let evil = "https://evil.example/";
+        for text in [
+            "p\u{0430}ypal.com",
+            "https://p\u{0430}ypal.com/login",
+            "paypal.\u{0441}\u{043e}m",
+            "m\u{00fc}nchen.de",
+            "xn--mnchen-3ya.de",
+            "\u{043f}\u{0440}\u{0438}\u{043c}\u{0435}\u{0440}.\u{0440}\u{0444}",
+            "paypal.com.",
+            "https://paypal.com./x",
+            "pay\u{200b}pal.com",
+            "\u{202a}paypal.com\u{202c}",
+            "\u{ff50}aypal\u{ff0e}com",
+            "(paypal.com)",
+            "\u{2192} paypal.com!",
+            "HTTPS:\\\\paypal.com",
+            "https://user@paypal.com/",
+            "service@paypal.com",
+        ] {
+            assert!(differs(text, evil), "{text}");
+        }
+        // The same name in both spellings.
+        assert!(!differs("m\u{00fc}nchen.de", "https://xn--mnchen-3ya.de/"));
+        assert!(!differs("paypal.com.", "https://paypal.com/"));
+        assert_eq!(
+            link_text_mismatch("p\u{0430}ypal.com", "https://paypal.com/"),
+            Some(("xn--pypal-4ve.com".to_owned(), "paypal.com".to_owned()))
+        );
+        // Words, not addresses.
+        for text in [
+            "Gr\u{00fc}\u{00df}e.Dein Team",
+            "Gr\u{00fc}\u{00df}e.Dein",
+            "Weiter \u{2192}",
+            "...",
+            "",
+            "v1.2",
+        ] {
+            assert!(!differs(text, evil), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_mail_link_leads_to_whom_it_names() {
+        for (text, href) in [
+            ("help@bank.example", "mailto:evil@other.example"),
+            ("help@bank.example", "mailto:help2@bank.example"),
+            (
+                "help@bank.example",
+                "mailto:help@bank.example?bcc=evil%40other.example",
+            ),
+            (
+                "help@bank.example",
+                "mailto:help@bank.example,evil@other.example",
+            ),
+            ("help@bank.example", "mailto:?to=evil@other.example"),
+            ("https://bank.example", "mailto:evil@other.example"),
+            ("b\u{0430}nk.example.com", "mailto:info@example.org"),
+        ] {
+            assert!(differs(text, href), "{text} {href}");
+        }
+        for (text, href) in [
+            (
+                "Help@Bank.example",
+                "mailto:help@bank.example?subject=Hi%20there",
+            ),
+            ("help@m\u{00fc}nchen.de", "mailto:help@m%C3%BCnchen.de"),
+            ("www.bank.example", "mailto:info@bank.example"),
+            ("Write to us", "mailto:info@bank.example"),
+        ] {
+            assert!(!differs(text, href), "{text} {href}");
+        }
+        assert_eq!(link_target("mailto:info@bank.example"), "info@bank.example");
+        assert_eq!(link_target("https://bank.example/x"), "bank.example");
     }
 }

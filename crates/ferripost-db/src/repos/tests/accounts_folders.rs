@@ -383,8 +383,9 @@ fn uidvalidity_reset_stages_metadata_durably_and_detaches_tasks() {
     };
 
     assert_eq!(reset.deleted_messages, 1);
-    // annotation + followup + security + task staged durably
-    assert_eq!(reset.staged_rows, 4);
+    // annotation + followup + task staged durably; the security verdict is
+    // decided again with the text
+    assert_eq!(reset.staged_rows, 3);
     assert_eq!(reset.detached_tasks, 1);
     // malformed row + stale stamped setFlags dead-lettered; append exempt
     assert_eq!(reset.dead_lettered_ops, 2);
@@ -405,11 +406,10 @@ fn uidvalidity_reset_stages_metadata_durably_and_detaches_tasks() {
 
     // Staging rows are durable and keyed by RFC identity, not row ids.
     let staged = staged_metadata(&db, acc);
-    assert_eq!(staged.len(), 4);
+    assert_eq!(staged.len(), 3);
     let kinds: Vec<&str> = staged.iter().map(|s| s.kind.as_str()).collect();
     assert!(kinds.contains(&"ai_annotation"));
     assert!(kinds.contains(&"followup"));
-    assert!(kinds.contains(&"message_security"));
     assert!(kinds.contains(&"task"));
     let task_row = staged.iter().find(|s| s.kind == "task").expect("task row");
     assert_eq!(task_row.task_id, Some(task_id));
@@ -436,7 +436,8 @@ fn uidvalidity_relink_matches_within_account_by_message_id() {
     let other_folder = make_folder(&db, other, "INBOX", Some("\\Inbox"));
 
     // Original message with metadata.
-    let mut env = make_envelope(1, "thread-a", "Hello", now());
+    let date = now();
+    let mut env = make_envelope(1, "thread-a", "Hello", date);
     env.message_id = Some("<m1@example.com>".to_string());
     let old_mid = insert_envelope(&db, acc, folder, &env);
     save_ai_annotation(&db, &annotation_input(old_mid, "work")).expect("save annotation");
@@ -469,7 +470,7 @@ fn uidvalidity_relink_matches_within_account_by_message_id() {
     // mis-link trap).
     let filler = make_envelope(99, "thread-filler", "Filler", now());
     insert_envelope(&db, acc, folder, &filler);
-    let mut env_new = make_envelope(1, "thread-a", "Hello", now());
+    let mut env_new = make_envelope(1, "thread-a", "Hello", date);
     env_new.message_id = Some("<m1@example.com>".to_string());
     let new_mid = insert_envelope(&db, acc, folder, &env_new);
     assert_ne!(old_mid, new_mid, "test requires a different row id");
@@ -534,8 +535,9 @@ fn uidvalidity_relink_rejects_ambiguous_and_keeps_unmatched_staged() {
     let folder = make_folder(&db, acc, "INBOX", Some("\\Inbox"));
     let archive = make_folder(&db, acc, "Archive", Some("\\Archive"));
 
+    let date = now();
     // Two original messages sharing one Message-ID (ambiguous identity).
-    let mut env1 = make_envelope(1, "thread-a", "One", now());
+    let mut env1 = make_envelope(1, "thread-a", "Same", date);
     env1.message_id = Some("<dup@example.com>".to_string());
     let mid1 = insert_envelope(&db, acc, folder, &env1);
     save_ai_annotation(&db, &annotation_input(mid1, "work")).expect("save annotation");
@@ -555,7 +557,7 @@ fn uidvalidity_relink_rejects_ambiguous_and_keeps_unmatched_staged() {
     // Resync: TWO current rows share <dup@example.com> (ambiguous), and no
     // row carries <solo@example.com> (unmatched).
     for (uid, tk) in [(1u64, "thread-a"), (2, "thread-c")] {
-        let mut env = make_envelope(uid as i64, tk, "Resynced", now());
+        let mut env = make_envelope(uid as i64, tk, "Same", date);
         env.message_id = Some("<dup@example.com>".to_string());
         insert_envelope(&db, acc, folder, &env);
     }
@@ -579,106 +581,78 @@ fn uidvalidity_relink_rejects_ambiguous_and_keeps_unmatched_staged() {
 }
 
 #[test]
-fn uidvalidity_relink_message_security_requires_content_hash_match() {
+fn uidvalidity_relink_never_carries_a_security_verdict_over() {
     let mut db = open_in_memory().expect("open db");
     let acc = make_account(&db, "alice@example.com", "Personal");
     let folder = make_folder(&db, acc, "INBOX", Some("\\Inbox"));
-
-    // Original message with a body (content hash) and verified security.
     let mut env = make_envelope(1, "thread-a", "Hello", now());
     env.message_id = Some("<sec@example.com>".to_string());
+    let body = BodyInput {
+        text_plain: Some("same text".to_string()),
+        ..Default::default()
+    };
     let old_mid = insert_envelope(&db, acc, folder, &env);
-    store_body(
-        &db,
-        old_mid,
-        &BodyInput {
-            text_plain: Some("original body".to_string()),
-            ..Default::default()
-        },
-    )
-    .expect("store body");
+    store_body(&db, old_mid, &body).expect("store body");
     db.execute(
         "INSERT INTO message_security
            (message_id, format, encrypted, decryption, signature, checked_at)
-         VALUES (?1, 'inline', 0, 'none', 'valid', ?2)",
-        params![old_mid, now()],
+         VALUES (?1, 'inline', 0, 'none', 'valid', 1)",
+        params![old_mid],
     )
     .expect("insert security");
-
-    {
-        let tx = db.transaction().expect("tx");
-        reset_folder_uidvalidity(&tx, folder, 200).expect("reset");
-        tx.commit().expect("commit");
-    }
-
-    // Resync with DIFFERENT content (hash mismatch): verified status must
-    // not be re-attached, staging row stays.
-    let mut env_new = make_envelope(1, "thread-a", "Hello", now());
-    env_new.message_id = Some("<sec@example.com>".to_string());
-    let new_mid = insert_envelope(&db, acc, folder, &env_new);
-    store_body(
-        &db,
-        new_mid,
-        &BodyInput {
-            text_plain: Some("changed body".to_string()),
-            ..Default::default()
-        },
+    // Left behind by an earlier version.
+    db.execute(
+        "INSERT INTO uidvalidity_relink_staging
+           (account_id, folder_id, message_id_header, kind, row_json, created_at)
+         VALUES (?1, ?2, '<sec@example.com>', 'message_security',
+                 '{\"signature\":\"valid\",\"format\":\"inline\"}', 1)",
+        params![acc, folder],
     )
-    .expect("store new body");
+    .expect("old staging row");
 
-    let linked = {
-        let tx = db.transaction().expect("tx");
-        let n = relink_staged_metadata(&tx, acc).expect("relink");
-        tx.commit().expect("commit");
-        n
-    };
-    assert_eq!(linked, 0, "hash mismatch must block security relink");
-    let sec_count: i64 = db
-        .query_row(
-            "SELECT count(*) FROM message_security WHERE message_id = ?1",
-            params![new_mid],
-            |r| r.get(0),
-        )
-        .expect("sec count");
-    assert_eq!(sec_count, 0);
-    assert_eq!(staged_metadata(&db, acc).len(), 1);
-
-    // Resync with IDENTICAL content: hash match restores the row.
-    let mut env_same = make_envelope(2, "thread-a", "Hello", now());
-    env_same.message_id = Some("<sec@example.com>".to_string());
-    // Remove the mismatched message so the identity match is unambiguous.
-    {
-        let tx = db.transaction().expect("tx");
-        delete_messages_by_ids(&tx, &[new_mid]).expect("delete mismatched");
-        tx.commit().expect("commit");
-    }
-    let same_mid = insert_envelope(&db, acc, folder, &env_same);
-    store_body(
-        &db,
-        same_mid,
-        &BodyInput {
-            text_plain: Some("original body".to_string()),
-            ..Default::default()
-        },
-    )
-    .expect("store same body");
-
-    let linked2 = {
-        let tx = db.transaction().expect("tx");
-        let n = relink_staged_metadata(&tx, acc).expect("relink 2");
-        tx.commit().expect("commit");
-        n
-    };
-    assert_eq!(linked2, 1, "hash match restores security state");
-    let signature: String = db
-        .query_row(
-            "SELECT signature FROM message_security WHERE message_id = ?1",
-            params![same_mid],
-            |r| r.get(0),
-        )
-        .expect("signature");
-    assert_eq!(signature, "valid");
+    let tx = db.transaction().expect("tx");
+    reset_folder_uidvalidity(&tx, folder, 200).expect("reset");
+    let new_mid = insert_envelope(&tx, acc, folder, &env);
+    store_body_in_tx(&tx, new_mid, &body).expect("store body");
+    assert_eq!(relink_staged_metadata(&tx, acc).expect("relink"), 0);
+    tx.commit().expect("commit");
+    let verdicts: i64 = db
+        .query_row("SELECT count(*) FROM message_security", [], |r| r.get(0))
+        .expect("count");
+    assert_eq!(verdicts, 0);
     assert!(staged_metadata(&db, acc).is_empty());
+}
+
+#[test]
+fn uidvalidity_relink_ignores_mail_with_a_copied_message_id() {
+    let mut db = open_in_memory().expect("open db");
+    let acc = make_account(&db, "alice@example.com", "Personal");
+    let folder = make_folder(&db, acc, "INBOX", Some("\\Inbox"));
+    let mut real = make_envelope(1, "thread-a", "Hello", now());
+    real.message_id = Some("<m1@example.com>".to_string());
+    let old_mid = insert_envelope(&db, acc, folder, &real);
+    save_ai_annotation(&db, &annotation_input(old_mid, "work")).expect("save annotation");
+
+    let tx = db.transaction().expect("tx");
+    reset_folder_uidvalidity(&tx, folder, 200).expect("reset");
+    let mut forged = real.clone();
+    forged.uid = 2;
+    forged.from_addr = Some("mallory@evil.example".to_string());
+    insert_envelope(&tx, acc, folder, &forged);
+    // Even one that copies the sender and the date arrived at another time.
+    let mut copy = real.clone();
+    copy.uid = 3;
+    copy.internal_date = Some(1);
+    assert_eq!(relink_staged_metadata(&tx, acc).expect("relink"), 0);
+    // The real one is found although the copies have the same id.
+    insert_envelope(&tx, acc, folder, &copy);
+    let new_mid = insert_envelope(&tx, acc, folder, &real);
+    assert_eq!(relink_staged_metadata(&tx, acc).expect("relink"), 1);
+    tx.commit().expect("commit");
+    let annotated: i64 = db
+        .query_row("SELECT message_id FROM ai_annotations", [], |r| r.get(0))
+        .expect("annotation");
+    assert_eq!(annotated, new_mid);
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! Sender domain verification (SEC-9) and remote-image allowlist tests.
 
 use super::*;
+use crate::open_in_memory;
 
 #[test]
 fn sender_domain_verified_accepts_trusted_dmarc_pass() {
@@ -366,4 +367,72 @@ fn remote_images_allowlist_requires_verified_sender() {
         Some("alice@example.com"),
         &["mx.google.com"]
     ));
+}
+
+/// Stores mail with the given server name in its results, `None` without any.
+fn deliver(db: &rusqlite::Connection, folder: i64, day: i64, sender: &str, server: Option<&str>) {
+    let id: i64 = db
+        .query_row(
+            "INSERT INTO messages(account_id, folder_id, uid, thread_key, from_addr, internal_date)
+             SELECT account_id, id, (SELECT count(*) FROM messages), 't', ?2, ?3
+             FROM folders WHERE id = ?1 RETURNING id",
+            rusqlite::params![folder, sender, day * 86_400_000],
+            |row| row.get(0),
+        )
+        .expect("mail");
+    let headers = MessageHeaderDetails {
+        message_id: id,
+        raw_headers: server.map_or_else(
+            || "Subject: x\r\n".to_owned(),
+            |server| format!("Authentication-Results: {server}; dmarc=pass\r\n"),
+        ),
+        ..Default::default()
+    };
+    store_message_header_details(db, id, &headers).expect("headers");
+}
+
+fn inbox(db: &rusqlite::Connection) -> (i64, i64) {
+    let account = make_account(db, "alice@example.com", "Personal");
+    (account, make_folder(db, account, "INBOX", Some("\\Inbox")))
+}
+
+#[test]
+fn the_own_server_is_known_by_its_stamp_on_most_mail() {
+    let db = open_in_memory().expect("db");
+    let (account, folder) = inbox(&db);
+    for day in 0..6 {
+        // One mailbox is spread over several hosts.
+        let host = format!("mx{}.provider.example", day % 2);
+        deliver(&db, folder, day, &format!("a@s{day}.example"), Some(&host));
+    }
+    deliver(&db, folder, 6, "colleague@example.com", None);
+    let mut ids = own_authserv_ids(&db, account).expect("ids");
+    ids.sort();
+    assert_eq!(ids, ["mx0.provider.example", "mx1.provider.example"]);
+}
+
+#[test]
+fn a_flood_of_forged_stamps_does_not_make_a_server_trusted() {
+    let db = open_in_memory().expect("db");
+    let (account, folder) = inbox(&db);
+    // This provider stamps nothing.
+    for day in 0..20 {
+        deliver(&db, folder, day, &format!("a@s{day}.example"), None);
+    }
+    for n in 0..500 {
+        let sender = format!("x@evil{}.example", n % 7);
+        deliver(&db, folder, 20 + n % 3, &sender, Some("mx.evil.example"));
+    }
+    assert!(own_authserv_ids(&db, account).expect("ids").is_empty());
+}
+
+#[test]
+fn a_new_mailbox_cannot_be_taught_a_server_in_one_day() {
+    let db = open_in_memory().expect("db");
+    let (account, folder) = inbox(&db);
+    for n in 0..60 {
+        let sender = format!("x@evil{n}.example");
+        deliver(&db, folder, 1, &sender, Some("mx.evil.example"));
+    }
+    assert!(own_authserv_ids(&db, account).expect("ids").is_empty());
 }
