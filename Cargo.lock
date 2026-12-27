@@ -2807,7 +2807,7 @@ dependencies = [
 
 [[package]]
 name = "ferripost-ai"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -2838,7 +2838,7 @@ dependencies = [
 
 [[package]]
 name = "ferripost-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -2879,7 +2879,7 @@ dependencies = [
 
 [[package]]
 name = "ferripost-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "icu_normalizer",
@@ -2899,7 +2899,7 @@ dependencies = [
 
 [[package]]
 name = "ferripost-dav"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -2925,7 +2925,7 @@ dependencies = [
 
 [[package]]
 name = "ferripost-db"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ferripost-core",
  "libc",
@@ -2943,7 +2943,7 @@ dependencies = [
 
 [[package]]
 name = "ferripost-macos"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "block2",
  "dispatch2",
@@ -2969,7 +2969,7 @@ dependencies = [
 
 [[package]]
 name = "ferripost-mail"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -3005,7 +3005,7 @@ dependencies = [
 
 [[package]]
 name = "ferripost-search"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "encoding_rs",
@@ -3023,7 +3023,7 @@ dependencies = [
 
 [[package]]
 name = "ferripost-security"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm 0.11.1",
@@ -3083,7 +3083,7 @@ dependencies = [
 
 [[package]]
 name = "ferripost-test-harness"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ferripost-core",
  "ferripost-db",
