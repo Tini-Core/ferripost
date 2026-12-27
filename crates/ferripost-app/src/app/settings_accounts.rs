@@ -1,7 +1,7 @@
 //! Changes to mail accounts in the settings.
 
-use ferripost_core::SignatureConfig;
 use ferripost_core::i18n::{StringKey, t};
+use ferripost_core::{MAX_IMAGE_DATA_URI_CHARS, SignatureConfig};
 use ferripost_db::DbError;
 use ferripost_db::repos::{self, AccountUpdate};
 use gpui::Context;
@@ -131,12 +131,24 @@ impl Shell {
             AccountAction::PickSignatureImage { account_id } => {
                 let picked = self.services.file_picker().pick_attachments(0, 0);
                 if let Some(file) = picked.ok().and_then(|files| files.into_iter().next()) {
-                    self.set_signature_image(account_id, move || fit_picture(&file.bytes), cx);
+                    self.set_signature_image(
+                        account_id,
+                        move || fit_picture(&file.bytes, MAX_IMAGE_DATA_URI_CHARS),
+                        cx,
+                    );
                 }
             }
 
             AccountAction::DropSignatureImage { account_id, path } => {
                 self.set_signature_image(account_id, move || read_picture(&path), cx);
+            }
+
+            AccountAction::PasteSignature { account_id } => self.paste_signature(account_id, cx),
+            AccountAction::PickSignatureFile { account_id } => {
+                self.pick_signature_file(account_id, cx);
+            }
+            AccountAction::DropSignatureFile { account_id, path } => {
+                self.read_signature_file(account_id, path, cx);
             }
 
             AccountAction::Reauth { account_id } => {

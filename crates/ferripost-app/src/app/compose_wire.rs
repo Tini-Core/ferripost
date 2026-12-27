@@ -12,7 +12,7 @@ use super::sending::SendDesk;
 use crate::chrome::{Toast, ToastAction, ToastCommand, ToastKind};
 use crate::composer::{
     AddRejection, AttachProblem, Composer, ComposerEvent, ComposerPhase, NEW_MESSAGE_SLOT,
-    OfferedFiles, RecipientField, RestoredDraft, read_offered,
+    OfferedFiles, RecipientField, RestoredDraft, Signature, read_offered,
 };
 use crate::shell::{Shell, ShellView};
 
@@ -564,11 +564,8 @@ impl Shell {
     }
 
     /// Reads `settings["sig.<account_id>"]` (falling back to `accounts.signature`)
-    /// and converts it into a [`crate::composer::SignatureConfig`].
-    pub(crate) fn load_signature_for_account(
-        &self,
-        account_id: i64,
-    ) -> Option<crate::composer::SignatureConfig> {
+    /// and prepares it for sending.
+    pub(crate) fn load_signature_for_account(&self, account_id: i64) -> Option<Signature> {
         let key = format!("sig.{account_id}");
         let raw_json = self
             .services
@@ -589,60 +586,11 @@ impl Shell {
                     .as_deref()
                     .and_then(ferripost_core::parse_signature_config)
             })?;
-        Some(signature_config_to_composer(&cfg))
+        Some(Signature::new(cfg))
     }
 }
 
 /// Tells the files of one mail apart, also after a restart.
 fn next_attachment_key() -> String {
     format!("added-{}", uuid::Uuid::new_v4())
-}
-
-pub(crate) fn signature_config_to_composer(
-    cfg: &ferripost_core::SignatureConfig,
-) -> crate::composer::SignatureConfig {
-    use crate::composer::{
-        SignatureBlock, SignatureConfig, SignatureImage, SignatureImagePos, SignatureImageShape,
-    };
-    use crate::theme::parse_hex_color;
-    let blocks = cfg
-        .blocks
-        .iter()
-        .map(|k| SignatureBlock::from_key(k))
-        .collect();
-    let image = if cfg.img {
-        cfg.img_data
-            .as_deref()
-            .and_then(ferripost_core::decode_data_uri)
-            .map(|(mime, bytes)| SignatureImage {
-                shape: match cfg.img_shape {
-                    ferripost_core::SignatureImageShape::Circle => SignatureImageShape::Circle,
-                    ferripost_core::SignatureImageShape::Rect => SignatureImageShape::Rect,
-                    ferripost_core::SignatureImageShape::Rounded => SignatureImageShape::Rounded,
-                },
-                pos: match cfg.img_pos {
-                    ferripost_core::SignatureImagePos::Top => SignatureImagePos::Top,
-                    ferripost_core::SignatureImagePos::Bottom => SignatureImagePos::Bottom,
-                    ferripost_core::SignatureImagePos::Left => SignatureImagePos::Left,
-                },
-                width: if cfg.img_width > 0 { cfg.img_width } else { 64 },
-                height: if cfg.img_height > 0 {
-                    cfg.img_height
-                } else {
-                    64
-                },
-                padding: cfg.img_padding,
-                border: cfg.img_border,
-                background: cfg.img_background.as_deref().and_then(parse_hex_color),
-                mime_type: mime,
-                bytes,
-            })
-    } else {
-        None
-    };
-    SignatureConfig {
-        blocks,
-        values: cfg.values.clone(),
-        image,
-    }
 }

@@ -1,13 +1,21 @@
-//! Structured email signature configuration, JSON serialization, plaintext
-//! rendering, and HTML rendering.
+//! The signature of an account: built from blocks, or the user's own.
 
-use crate::escape_html;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-pub const MAX_SIGNATURE_JSON_BYTES: usize = 100_000;
+mod layout;
+pub use layout::*;
+
+/// The setting holds up to 400,000 UTF-16 units, each at most 3 bytes.
+pub const MAX_SIGNATURE_JSON_BYTES: usize = 3 * crate::settings::MAX_SIGNATURE_UNITS;
 pub const MAX_IMAGE_DATA_URI_CHARS: usize = 85_000;
+/// The most characters of an own signature, not counting its images.
+pub const MAX_OWN_SIGNATURE_CHARS: usize = 60_000;
+/// The most characters that the images of an own signature have together.
+pub const MAX_OWN_IMAGES_CHARS: usize = 150_000;
+/// The most own lines a built signature can have.
+const MAX_TEXT_BLOCKS: usize = 9;
 
 /// Curated background swatches for signature portraits/logos.
 pub const SIGNATURE_BG_SWATCHES: &[Option<&str>] = &[
@@ -19,9 +27,60 @@ pub const SIGNATURE_BG_SWATCHES: &[Option<&str>] = &[
     Some("#17150F"),
 ];
 
-pub const ALL_SIGNATURE_BLOCKS: &[&str] = &[
-    "name", "title", "studio", "phone", "website", "address", "claim", "rule",
+/// Colors for the name, the lines and the links. `None` is black.
+pub const SIGNATURE_ACCENTS: &[Option<&str>] = &[
+    None,
+    Some("#1f5f6b"),
+    Some("#2456a6"),
+    Some("#2f6b3c"),
+    Some("#a63d2f"),
+    Some("#6b3d8f"),
+    Some("#8a5a00"),
 ];
+
+/// The blocks a signature has at most once. Own lines are `text-1` to `text-9`.
+pub const ALL_SIGNATURE_BLOCKS: &[&str] = &[
+    "name", "title", "studio", "phone", "mobile", "email", "website", "address", "claim", "rule",
+];
+
+/// Whether a block is a line that the user worded.
+pub fn is_text_block(block: &str) -> bool {
+    block
+        .strip_prefix("text-")
+        .and_then(|number| number.parse().ok())
+        .is_some_and(|number| (1..=MAX_TEXT_BLOCKS).contains(&number))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SignatureMode {
+    #[default]
+    Builder,
+    /// Text or HTML from the user.
+    Own,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SignatureDesign {
+    /// One line below the other.
+    #[default]
+    Classic,
+    /// Beside a colored line.
+    Accent,
+    /// Who and how to reach them, in one line each.
+    Compact,
+    /// Who on the left, how to reach them on the right.
+    Columns,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SignatureFont {
+    #[default]
+    Sans,
+    Serif,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -45,6 +104,15 @@ pub enum SignatureImagePos {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SignatureConfig {
+    pub mode: SignatureMode,
+    /// The own signature, as text or HTML. It stays while the builder is used,
+    /// and the other way round.
+    pub own: String,
+    /// `data:` addresses of the images in `own`, which names them `cid:<key>`.
+    pub own_images: BTreeMap<String, String>,
+    pub design: SignatureDesign,
+    pub accent: Option<String>,
+    pub font: SignatureFont,
     pub blocks: Vec<String>,
     pub values: BTreeMap<String, String>,
     pub img: bool,
@@ -61,6 +129,12 @@ pub struct SignatureConfig {
 impl Default for SignatureConfig {
     fn default() -> Self {
         Self {
+            mode: SignatureMode::Builder,
+            own: String::new(),
+            own_images: BTreeMap::new(),
+            design: SignatureDesign::Classic,
+            accent: None,
+            font: SignatureFont::Sans,
             blocks: vec!["name".into()],
             values: BTreeMap::new(),
             img: false,
@@ -77,8 +151,13 @@ impl Default for SignatureConfig {
 }
 
 impl SignatureConfig {
+    /// What a new signature starts with.
     pub fn with_default_name(display_name: &str) -> Self {
-        let mut cfg = Self::default();
+        let mut cfg = Self {
+            design: SignatureDesign::Accent,
+            accent: SIGNATURE_ACCENTS[1].map(str::to_owned),
+            ..Self::default()
+        };
         if !display_name.trim().is_empty() {
             cfg.values
                 .insert("name".into(), display_name.trim().to_owned());
@@ -90,7 +169,21 @@ impl SignatureConfig {
         self.values.get(block).map_or("", String::as_str)
     }
 
+    /// Adds an empty line for own words, unless there are enough.
+    pub fn add_text_block(&mut self) {
+        let free = (1..=MAX_TEXT_BLOCKS)
+            .map(|number| format!("text-{number}"))
+            .find(|block| !self.blocks.contains(block));
+        if let Some(block) = free {
+            self.values.remove(&block);
+            self.blocks.push(block);
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
+        if self.mode == SignatureMode::Own {
+            return self.own.trim().is_empty();
+        }
         let any_text = self
             .blocks
             .iter()
@@ -108,13 +201,10 @@ pub fn parse_signature_config(raw: &str) -> Option<SignatureConfig> {
     }
     let mut cfg: SignatureConfig = serde_json::from_str(trimmed).ok()?;
     cfg.blocks
-        .retain(|b| ALL_SIGNATURE_BLOCKS.contains(&b.as_str()));
+        .retain(|b| ALL_SIGNATURE_BLOCKS.contains(&b.as_str()) || is_text_block(b));
     cfg.img_padding = cfg.img_padding.min(16);
-    if let Some(ref bg) = cfg.img_background
-        && !is_valid_hex_color(bg)
-    {
-        cfg.img_background = None;
-    }
+    cfg.img_background = cfg.img_background.filter(|hex| is_hex_color(hex));
+    cfg.accent = cfg.accent.filter(|hex| is_hex_color(hex));
     if let Some(ref data) = cfg.img_data
         && (data.len() > MAX_IMAGE_DATA_URI_CHARS || !data.starts_with("data:image/"))
     {
@@ -123,7 +213,7 @@ pub fn parse_signature_config(raw: &str) -> Option<SignatureConfig> {
     Some(cfg)
 }
 
-/// Renders a plaintext signature derived from `SignatureConfig` for
+/// Renders the built signature as plain text, derived from `SignatureConfig` for
 /// `accounts.signature` and `text/plain` email bodies.
 pub fn render_signature_text(cfg: &SignatureConfig) -> String {
     let mut lines: Vec<String> = Vec::new();
@@ -181,90 +271,23 @@ pub fn fit_signature_image(
     }
 }
 
-/// Renders a clean, email-client-compatible HTML snippet for `SignatureConfig`.
-/// When `cid_src` is `Some(cid)` (e.g. `"cid:ferripost-sig"`), uses that for the
-/// `<img>` src; otherwise embeds `img_data` directly when present.
-pub fn render_signature_html(cfg: &SignatureConfig, cid_src: Option<&str>) -> String {
-    if cfg.is_empty() {
-        return String::new();
-    }
-    let mut text_html = String::new();
-    for block in &cfg.blocks {
-        if block == "rule" {
-            text_html.push_str(
-                "<div style=\"width:220px;max-width:100%;border-top:1px solid #17150f;margin:7px 0\"></div>",
-            );
-            continue;
-        }
-        let val = cfg.value(block).trim();
-        if val.is_empty() {
-            continue;
-        }
-        let escaped = escape_html(val).replace('\n', "<br>");
-        let style = match block.as_str() {
-            "name" => "font-weight:600;font-size:14px;color:#17150f",
-            "title" | "claim" => "font-style:italic;font-size:12px;color:#57503f;margin-top:3px",
-            "studio" => "font-weight:600;font-size:11px;color:#17150f;margin-top:3px",
-            _ => "font-size:11px;color:#6e6759;margin-top:3px",
-        };
-        text_html.push_str(&format!("<div style=\"{style}\">{escaped}</div>"));
-    }
-
-    let img_src = if cfg.img {
-        cid_src.or(cfg.img_data.as_deref())
-    } else {
-        None
-    };
-
-    let Some(src) = img_src else {
-        return format!("<div style=\"margin-top:14px\">{text_html}</div>");
-    };
-
-    let layout = fit_signature_image(
-        cfg.img_width,
-        cfg.img_height,
-        cfg.img_shape,
-        cfg.img_padding,
-    );
-    let (w, h) = (layout.width, layout.height);
-    let radius = match cfg.img_shape {
-        SignatureImageShape::Circle => "50%",
-        SignatureImageShape::Rounded => "10px",
-        SignatureImageShape::Rect => "0",
-    };
-    let background = cfg.img_background.as_deref().unwrap_or("transparent");
-    let border = if cfg.img_border {
-        "1px solid #17150f"
-    } else {
-        "none"
-    };
-    let fit = if layout.cover { "cover" } else { "contain" };
-    let img_html = format!(
-        "<img src=\"{}\" width=\"{w}\" height=\"{h}\" alt=\"\" style=\"display:block;box-sizing:border-box;\
-         width:{w}px;height:{h}px;padding:{}px;border:{border};border-radius:{radius};\
-         object-fit:{fit};background:{background}\">",
-        escape_html(src),
-        layout.padding,
-    );
-
-    match cfg.img_pos {
-        SignatureImagePos::Left => format!(
-            "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"margin-top:14px\"><tr>\
-             <td width=\"{w}\" valign=\"top\" style=\"width:{w}px;padding-right:14px\">{img_html}</td>\
-             <td valign=\"top\">{text_html}</td>\
-             </tr></table>"
-        ),
-        SignatureImagePos::Top => {
-            format!(
-                "<div style=\"margin-top:14px\">{img_html}<div style=\"margin-top:10px\">{text_html}</div></div>"
-            )
-        }
-        SignatureImagePos::Bottom => {
-            format!(
-                "<div style=\"margin-top:14px\">{text_html}<div style=\"margin-top:10px\">{img_html}</div></div>"
-            )
-        }
-    }
+/// Whether an own signature is HTML and not plain text.
+pub fn is_signature_html(source: &str) -> bool {
+    const TAGS: &[&str] = &[
+        "a", "b", "body", "br", "center", "div", "em", "font", "h1", "h2", "h3", "h4", "h5", "h6",
+        "hr", "html", "i", "img", "li", "ol", "p", "small", "span", "strong", "style", "table",
+        "tbody", "td", "tr", "u", "ul",
+    ];
+    source.split('<').skip(1).any(|rest| {
+        let rest = rest.strip_prefix('/').unwrap_or(rest);
+        let end = rest.find(|c: char| !c.is_ascii_alphanumeric());
+        // An address such as <b@example.com> is no tag.
+        end.is_some_and(|end| {
+            let name = rest[..end].to_ascii_lowercase();
+            let ends = rest[end..].starts_with(|c: char| c == '>' || c == '/' || c.is_whitespace());
+            ends && TAGS.contains(&name.as_str())
+        })
+    })
 }
 
 /// Decodes a `data:image/...;base64,...` URI into `(mime_type, bytes)`.
@@ -287,7 +310,8 @@ pub fn encode_data_uri(mime: &str, bytes: &[u8]) -> String {
     format!("data:{mime};base64,{}", base64_encode(bytes))
 }
 
-fn is_valid_hex_color(s: &str) -> bool {
+/// Whether `s` is a color such as `#1f5f6b`.
+pub fn is_hex_color(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 7 && b[0] == b'#' && b[1..].iter().all(|c| c.is_ascii_hexdigit())
 }
@@ -372,6 +396,63 @@ mod tests {
         let html = render_signature_html(&parsed, Some("cid:ferripost-sig"));
         assert!(html.contains("cid:ferripost-sig"));
         assert!(html.contains("Ada Lovelace"));
+    }
+
+    #[test]
+    fn a_stored_signature_of_an_older_version_stays_as_it_was() {
+        let old = r#"{"blocks":["name","gone"],"values":{"name":"Ada"},"img":false}"#;
+        let config = parse_signature_config(old).expect("config");
+        assert_eq!(config.mode, SignatureMode::Builder);
+        assert_eq!(config.design, SignatureDesign::Classic);
+        assert_eq!(config.accent, None);
+        assert_eq!(config.blocks, ["name"]);
+    }
+
+    #[test]
+    fn own_lines_have_an_end() {
+        let mut config = SignatureConfig::default();
+        for _ in 0..20 {
+            config.add_text_block();
+        }
+        assert_eq!(config.blocks.len(), 1 + MAX_TEXT_BLOCKS);
+        config.values.insert("text-2".into(), "gone".into());
+        config.blocks.retain(|block| block != "text-2");
+        config.add_text_block();
+        assert_eq!(config.blocks.last().map(String::as_str), Some("text-2"));
+        assert_eq!(config.value("text-2"), "", "a new line starts empty");
+        assert!(!is_text_block("text-0") && !is_text_block("text-10") && !is_text_block("text-x"));
+    }
+
+    #[test]
+    fn html_is_told_from_text() {
+        for html in [
+            "<b>Ada</b>",
+            "Ada<br>",
+            "<TABLE width=1>",
+            "x</p >",
+            "<img src=\"a\">",
+        ] {
+            assert!(is_signature_html(html), "{html}");
+        }
+        for text in ["", "Ada", "Ada <b@example.com>", "1 < 2 > 0", "<3", "a <b"] {
+            assert!(!is_signature_html(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_largest_signature_fits_into_the_setting() {
+        let config = SignatureConfig {
+            own: "\"".repeat(MAX_OWN_SIGNATURE_CHARS),
+            own_images: [("image1".to_owned(), "A".repeat(MAX_OWN_IMAGES_CHARS))].into(),
+            img_data: Some(format!(
+                "data:image/{}",
+                "A".repeat(MAX_IMAGE_DATA_URI_CHARS - 11)
+            )),
+            ..SignatureConfig::default()
+        };
+        let json = serde_json::to_string(&config).expect("json");
+        assert!(crate::settings::validate_value("sig.1", &json).is_ok());
+        assert_eq!(parse_signature_config(&json), Some(config));
     }
 
     #[test]

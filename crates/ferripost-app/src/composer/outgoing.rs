@@ -8,13 +8,12 @@
 
 use ferripost_core::AppError;
 use ferripost_core::i18n::StringKey;
-use ferripost_security::MailHtmlSanitizer;
+use ferripost_security::{MailHtmlSanitizer, SanitizeOptions};
 
 use super::ComposerEnv;
 use super::attachments::OutgoingAttachment;
 use super::encryption_toggle::PlannedSecurity;
-use super::signature_view::{SignatureConfig, append_signature_text, render_signature_text};
-use ferripost_core::escape_html;
+use super::signature_view::{Signature, append_signature_text};
 
 /// Why a send was held back (the warning the composers show).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -92,104 +91,73 @@ pub fn warning_text(env: &ComposerEnv, blocker: SendBlocker) -> String {
 
 /// Appends the signature to the plain text and the safe HTML bodies exactly
 /// once (port of `appendSignatureText` + the composer's HTML alternative).
-pub fn build_bodies(
-    text: &str,
-    html: &str,
-    signature: Option<&SignatureConfig>,
-) -> (String, String) {
+pub fn build_bodies(text: &str, html: &str, signature: Option<&Signature>) -> (String, String) {
     let Some(signature) = signature else {
         return (text.to_owned(), html.to_owned());
     };
-    let signature_text = render_signature_text(signature);
-    let text_body = append_signature_text(text, &signature_text);
-    let mut html_body = html.to_owned();
-    if let Some(img) = signature.image.as_ref().filter(|i| !i.bytes.is_empty()) {
-        let core_cfg = ferripost_core::SignatureConfig {
-            blocks: signature
-                .blocks
-                .iter()
-                .map(|b| b.key().to_owned())
-                .collect(),
-            values: signature.values.clone(),
-            img: true,
-            img_data: Some(ferripost_core::encode_data_uri(&img.mime_type, &img.bytes)),
-            img_shape: match img.shape {
-                super::signature_view::SignatureImageShape::Circle => {
-                    ferripost_core::SignatureImageShape::Circle
-                }
-                super::signature_view::SignatureImageShape::Rounded => {
-                    ferripost_core::SignatureImageShape::Rounded
-                }
-                super::signature_view::SignatureImageShape::Rect => {
-                    ferripost_core::SignatureImageShape::Rect
-                }
-            },
-            img_pos: match img.pos {
-                super::signature_view::SignatureImagePos::Left => {
-                    ferripost_core::SignatureImagePos::Left
-                }
-                super::signature_view::SignatureImagePos::Top => {
-                    ferripost_core::SignatureImagePos::Top
-                }
-                super::signature_view::SignatureImagePos::Bottom => {
-                    ferripost_core::SignatureImagePos::Bottom
-                }
-            },
-            img_border: img.border,
-            img_padding: img.padding,
-            img_background: img.background.map(|rgb| format!("#{rgb:06x}")),
-            img_width: img.width,
-            img_height: img.height,
-        };
-        let rendered = ferripost_core::render_signature_html(&core_cfg, None);
-        if !rendered.is_empty() {
-            html_body.push_str(&rendered);
-        }
-    } else {
-        for line in signature_text.lines() {
-            html_body.push_str("<p>");
-            html_body.push_str(&escape_html(line));
-            html_body.push_str("</p>");
-        }
-    }
-    (text_body, html_body)
+    (
+        append_signature_text(text, &signature.text()),
+        format!("{html}{}", signature.html()),
+    )
 }
 
 /// Sanitizes the outgoing HTML alternative fail-closed. The input is the
 /// minimal safe subset from `RichDocument::to_safe_html`; the sanitizer is
-/// the last gate before the mail crate sees it.
+/// the last gate before the mail crate sees it. Only an own signature can hold
+/// images from a server, and the user put them there.
 pub fn sanitize_outgoing_html(html: &str) -> Result<String, AppError> {
-    MailHtmlSanitizer::new().sanitize(html)
+    let options = SanitizeOptions {
+        remote_images_allowed: true,
+        ..SanitizeOptions::default()
+    };
+    Ok(MailHtmlSanitizer::new()
+        .sanitize_with_options(html, &options)?
+        .html)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
-    use super::super::signature_view::SignatureBlock;
     use super::*;
     use crate::theme::{Mode, Theme};
     use ferripost_core::Language;
 
-    fn signature() -> SignatureConfig {
-        let mut values = BTreeMap::new();
-        values.insert("name".to_owned(), "Lena Ferripost".to_owned());
-        SignatureConfig {
-            blocks: vec![SignatureBlock::Name],
-            values,
-            image: None,
-        }
+    fn signature(config: &str) -> Signature {
+        Signature::new(ferripost_core::parse_signature_config(config).expect("config"))
     }
 
     #[test]
-    fn bodies_append_the_signature_once() {
-        let (text, html) = build_bodies("Hallo", "<p>Hallo</p>", Some(&signature()));
-        assert_eq!(text, "Hallo\n\nLena Ferripost");
-        assert_eq!(html, "<p>Hallo</p><p>Lena Ferripost</p>");
+    fn a_built_signature_keeps_its_look_without_an_image() {
+        let built = signature(
+            r##"{"blocks":["name"],"values":{"name":"Lena"},"design":"accent","accent":"#1f5f6b"}"##,
+        );
+        let (text, html) = build_bodies("Hallo", "<p>Hallo</p>", Some(&built));
+        assert_eq!(text, "Hallo\n\nLena");
+        let sent = sanitize_outgoing_html(&html).expect("safe");
+        for part in [
+            "<p>Hallo</p>",
+            "border-left:3px solid #1f5f6b",
+            "font-weight:600",
+        ] {
+            assert!(sent.contains(part), "{part} is missing in {sent}");
+        }
         // Without a signature the bodies pass through unchanged.
         let (text, html) = build_bodies("Hallo", "<p>Hallo</p>", None);
-        assert_eq!(text, "Hallo");
-        assert_eq!(html, "<p>Hallo</p>");
+        assert_eq!((text.as_str(), html.as_str()), ("Hallo", "<p>Hallo</p>"));
+    }
+
+    #[test]
+    fn an_own_signature_goes_out_with_its_images() {
+        let own = signature(
+            r#"{"mode":"own","own":"<b>Lena</b><img src=\"https://lena.example/logo.png\">"}"#,
+        );
+        let (text, html) = build_bodies("Hallo", "<p>Hallo</p>", Some(&own));
+        assert_eq!(text, "Hallo\n\nLena");
+        let sent = sanitize_outgoing_html(&html).expect("safe");
+        assert!(sent.contains("<b>Lena</b>"));
+        assert!(
+            sent.contains("src=\"https://lena.example/logo.png\""),
+            "{sent}"
+        );
     }
 
     #[test]
@@ -225,16 +193,14 @@ mod tests {
         let config = r##"{"blocks":["name"],"values":{"name":"Lena"},"img":true,
             "imgData":"data:image/png;base64,iVBORw0KGgo=","imgShape":"rect",
             "imgWidth":400,"imgHeight":100,"imgPadding":4,"imgBackground":"#F4F1EA"}"##;
-        let config = ferripost_core::parse_signature_config(config).expect("config");
-        let signature = crate::app::compose_wire::signature_config_to_composer(&config);
-        let (_, html) = build_bodies("Hallo", "<p>Hallo</p>", Some(&signature));
+        let (_, html) = build_bodies("Hallo", "<p>Hallo</p>", Some(&signature(config)));
         let sent = sanitize_outgoing_html(&html).expect("safe");
         for part in [
             "src=\"data:image/png;base64,iVBORw0KGgo=\"",
             "width=\"180\"",
             "height=\"51\"",
             "border-radius:0",
-            "background:#f4f1ea",
+            "background:#F4F1EA",
             "Lena",
         ] {
             assert!(sent.contains(part), "{part} is missing in {sent}");

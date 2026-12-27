@@ -11,6 +11,7 @@
 //! - [`lock_monitor`]: macOS sleep & screen-lock notifications.
 //! - [`notifications`]: native notification sink (`UNUserNotificationCenter`).
 //! - [`file_picker`]: bounded attachment picker (`NSOpenPanel`).
+//! - [`pasteboard`]: formatted text that was copied (`NSPasteboard`).
 //! - [`page_reader`]: recognises text on scanned pages (`Vision`).
 //! - [`power`]: battery, heat and the time since the last input.
 //! - [`process`]: processor time and memory of the app.
@@ -30,6 +31,7 @@ pub mod file_picker;
 pub mod lock_monitor;
 pub mod notifications;
 pub mod page_reader;
+pub mod pasteboard;
 pub mod power;
 pub mod process;
 pub mod sandbox;

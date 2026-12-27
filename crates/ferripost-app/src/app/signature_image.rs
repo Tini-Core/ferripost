@@ -3,15 +3,13 @@
 use std::io::{Cursor, Read};
 use std::path::Path;
 
-use ferripost_core::encode_data_uri;
+use ferripost_core::{MAX_IMAGE_DATA_URI_CHARS, encode_data_uri};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, imageops::FilterType};
 
 /// Longest side in pixels.
 const MAX_SIDE: u32 = 512;
 /// No matter how large the file is, the picture is not made smaller than this.
 const MIN_SIDE: u32 = 64;
-/// The settings keep up to this many characters.
-const MAX_CHARS: usize = 85_000;
 /// A file beyond this is no picture for a signature.
 const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 
@@ -21,18 +19,20 @@ pub(super) struct SignaturePicture {
     pub data_uri: String,
     pub width: u32,
     pub height: u32,
+    /// Before it was made smaller.
+    pub original_width: u32,
 }
 
 pub(super) fn read_picture(path: &Path) -> Option<SignaturePicture> {
     let mut bytes = Vec::new();
     let file = std::fs::File::open(path).ok()?;
     file.take(MAX_FILE_BYTES).read_to_end(&mut bytes).ok()?;
-    fit_picture(&bytes)
+    fit_picture(&bytes, MAX_IMAGE_DATA_URI_CHARS)
 }
 
 /// Scales the whole picture down. Nothing is cut off, and logos stay sharp.
-/// `None` when it can't be read.
-pub(super) fn fit_picture(bytes: &[u8]) -> Option<SignaturePicture> {
+/// `None` when it can't be read or has no room in `max_chars`.
+pub(super) fn fit_picture(bytes: &[u8], max_chars: usize) -> Option<SignaturePicture> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -57,17 +57,18 @@ pub(super) fn fit_picture(bytes: &[u8]) -> Option<SignaturePicture> {
             .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
             .ok()?;
         let data_uri = encode_data_uri("image/png", &png);
-        if data_uri.len() <= MAX_CHARS {
+        if data_uri.len() <= max_chars {
             return Some(SignaturePicture {
                 data_uri,
                 width,
                 height,
+                original_width: picture.width(),
             });
         }
         if width.max(height) <= MIN_SIDE {
             return None;
         }
-        let ratio = (MAX_CHARS as f64 / data_uri.len() as f64).sqrt();
+        let ratio = (max_chars as f64 / data_uri.len() as f64).sqrt();
         scale *= (ratio * 0.92).max(0.5);
     }
 }
@@ -75,6 +76,12 @@ pub(super) fn fit_picture(bytes: &[u8]) -> Option<SignaturePicture> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MAX_CHARS: usize = MAX_IMAGE_DATA_URI_CHARS;
+
+    fn fit_picture(bytes: &[u8]) -> Option<SignaturePicture> {
+        super::fit_picture(bytes, MAX_CHARS)
+    }
 
     fn png(width: u32, height: u32) -> Vec<u8> {
         // Noise does not compress, like a photo.
