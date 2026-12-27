@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.1 (2026-12-27)
+
 ### Changed
 
 - An email sent without a connection waits under Sent until the mail server can be reached, and then goes out on its own. Until then it can be edited. Before, it came back as a draft after about seven minutes.
