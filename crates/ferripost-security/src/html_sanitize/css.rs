@@ -36,18 +36,43 @@ pub(super) fn clean_declarations(css: &str, pictures: &mut PictureFilter<'_>) ->
         .join("; ")
 }
 
-/// The value of a property in a `style` attribute, in lower case and without
-/// `!important`. The last declaration counts.
-pub(super) fn property(style: &str, name: &str) -> Option<String> {
-    let (_, value) = read_declarations(&mut Parser::new(style), &mut |_| None)
+/// One declaration as the cascade sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Declaration {
+    pub(super) name: String,
+    /// In lower case and without `!important`.
+    pub(super) value: String,
+    pub(super) important: bool,
+}
+
+/// The declarations of a `style` attribute or of a block in a style sheet.
+pub(super) fn declarations(input: &mut Parser<'_>) -> Vec<Declaration> {
+    read_declarations(input, &mut |_| None)
         .into_iter()
-        .rfind(|(found, _)| found == name)?;
-    let value = value.to_ascii_lowercase();
-    let plain = value
-        .strip_suffix("important")
-        .and_then(|value| value.trim_end().strip_suffix('!'))
-        .unwrap_or(&value);
-    Some(plain.trim().to_owned())
+        .map(|(name, value)| {
+            let value = value.to_ascii_lowercase();
+            let plain = value
+                .strip_suffix("important")
+                .and_then(|value| value.trim_end().strip_suffix('!'));
+            Declaration {
+                name,
+                important: plain.is_some(),
+                value: plain.unwrap_or(&value).trim().to_owned(),
+            }
+        })
+        .collect()
+}
+
+/// The value of a property in a `style` attribute, in lower case and without
+/// `!important`. As in a browser, an important declaration counts more than
+/// any other, and then the last one.
+pub(super) fn property(style: &str, name: &str) -> Option<String> {
+    declarations(&mut Parser::new(style))
+        .into_iter()
+        .filter(|declaration| declaration.name == name)
+        // Of equal ones, this takes the last.
+        .max_by_key(|declaration| declaration.important)
+        .map(|declaration| declaration.value)
 }
 
 fn read_declarations(

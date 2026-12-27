@@ -2,16 +2,16 @@
 //! Nothing here changes anything: a proposal is only ever acted on by a
 //! click.
 //!
-//! A COUNTER counts only when the mail comes from the guest who proposes,
-//! that guest is invited to an event the user organizes, and it is about the
-//! event's current version (same SEQUENCE).
+//! A COUNTER counts only when the mail verifiably comes from the guest who
+//! proposes, that guest is invited to an event the user organizes, and it is
+//! about the event's current version (same SEQUENCE).
 
 use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
-    CounterProposal, CounterStatus, EventTime, ItipMethod, KeptInvitation, MyProposal,
+    CounterProposal, CounterStatus, EventTime, ItipMethod, KeptInvitation, MailSender, MyProposal,
     StoredInvitation, attendee_addresses, comment_of, component_recurrence_id, occurrence_of,
     organizer_of, pick_component,
 };
@@ -46,15 +46,15 @@ pub fn guests_of(event: &CalObjectRow) -> HashSet<String> {
     guests
 }
 
-/// Whether a COUNTER may be acted on: from the proposing guest, for an event
-/// the user organizes.
-pub fn counter_trusted(
+/// Whether a COUNTER says it comes from the proposing guest of an event the
+/// user organizes. It may only be acted on when the sender is verified too.
+pub fn counter_fits(
     proposer: &str,
     event: &CalObjectRow,
-    sender: Option<&str>,
+    sender: &MailSender,
     mine: &HashSet<String>,
 ) -> bool {
-    sender.is_some_and(|sender| sender.trim().eq_ignore_ascii_case(proposer))
+    sender.claims(proposer)
         && organizer_of(&event.ics).is_some_and(|organizer| mine.contains(&organizer))
         && guests_of(event).contains(&proposer.to_ascii_lowercase())
 }
@@ -90,22 +90,22 @@ pub fn counter_scope_ok(event: &CalObjectRow, recurrence_id: Option<&str>) -> bo
     }
 }
 
-/// Open proposals for an event the user organizes, newest per guest.
+/// Open proposals for an event the user organizes, newest per guest. Those
+/// from unverified senders are left out, or a forged one would hide the real.
 pub fn open_proposals(
     db: &Connection,
     event: &CalObjectRow,
     mine: &HashSet<String>,
-) -> rusqlite::Result<Vec<GuestProposal>> {
+) -> ferripost_db::Result<Vec<GuestProposal>> {
     struct Row {
         attendees: String,
         sequence: i64,
         recurrence_id: Option<String>,
-        sender: Option<String>,
         ics: String,
         proposal: GuestProposal,
     }
     let mut stmt = db.prepare(
-        "SELECT i.attendees_json, i.sequence, i.recurrence_id, m.from_addr, i.ics,
+        "SELECT i.attendees_json, i.sequence, i.recurrence_id, i.ics,
                 i.start_utc, i.end_utc, i.message_id, m.thread_key
          FROM invitations i JOIN messages m ON m.id = i.message_id
          WHERE i.uid = ?1 AND i.method = 'COUNTER'
@@ -118,15 +118,14 @@ pub fn open_proposals(
             attendees: row.get(0)?,
             sequence: row.get(1)?,
             recurrence_id: row.get(2)?,
-            sender: row.get(3)?,
-            ics: row.get(4)?,
+            ics: row.get(3)?,
             proposal: GuestProposal {
                 email: String::new(),
-                start_utc: row.get(5)?,
-                end_utc: row.get(6)?,
+                start_utc: row.get(4)?,
+                end_utc: row.get(5)?,
                 comment: None,
-                message_id: row.get(7)?,
-                thread_key: row.get(8)?,
+                message_id: row.get(6)?,
+                thread_key: row.get(7)?,
             },
         })
     })?;
@@ -136,9 +135,11 @@ pub fn open_proposals(
         let Some(proposer) = first_attendee(&row.attendees) else {
             continue;
         };
-        if row.sequence != revision_of(event, row.recurrence_id.as_deref())
-            || !counter_trusted(&proposer.email, event, row.sender.as_deref(), mine)
-        {
+        if row.sequence != revision_of(event, row.recurrence_id.as_deref()) {
+            continue;
+        }
+        let sender = MailSender::of(db, row.proposal.message_id)?;
+        if !sender.verified || !counter_fits(&proposer.email, event, &sender, mine) {
             continue;
         }
         let proposal = GuestProposal {
@@ -177,7 +178,7 @@ pub(super) fn event_time_of(
 pub(super) fn counter_of(
     proposal: &StoredInvitation,
     event: Option<&CalObjectRow>,
-    sender: Option<&str>,
+    sender: &MailSender,
     mine: &HashSet<String>,
 ) -> Option<CounterProposal> {
     if proposal.method != Some(ItipMethod::Counter) {
@@ -185,11 +186,12 @@ pub(super) fn counter_of(
     }
     let proposer = proposal.attendees.first()?;
     let rid = proposal.recurrence_id.as_deref();
-    let trusted = event.filter(|event| counter_trusted(&proposer.email, event, sender, mine));
-    let status = match (trusted, proposal.state.as_str()) {
+    let fitting = event.filter(|event| counter_fits(&proposer.email, event, sender, mine));
+    let status = match (fitting, proposal.state.as_str()) {
         (None, _) => CounterStatus::Untrusted,
         (_, "counter-accepted") => CounterStatus::Accepted,
         (_, "counter-kept") => CounterStatus::Kept,
+        _ if !sender.verified => CounterStatus::Unverified,
         (Some(event), _) if revision_of(event, rid) != proposal.sequence => CounterStatus::Outdated,
         (Some(event), _) if !counter_scope_ok(event, rid) => CounterStatus::Series,
         _ => CounterStatus::Open,
@@ -199,8 +201,8 @@ pub(super) fn counter_of(
         proposer_email: proposer.email.to_ascii_lowercase(),
         proposer_name: proposer.name.clone(),
         comment: comment_of(&proposal.ics),
-        current: trusted.and_then(|event| event_time_of(event, rid)),
-        guest_count: trusted.map_or(0, |event| guests_of(event).len()),
+        current: fitting.and_then(|event| event_time_of(event, rid)),
+        guest_count: fitting.map_or(0, |event| guests_of(event).len()),
         decided_at: proposal
             .responded_at
             .filter(|_| matches!(status, CounterStatus::Accepted | CounterStatus::Kept)),
@@ -253,7 +255,7 @@ pub(super) fn my_proposal(
     db: &Connection,
     invitation: &StoredInvitation,
     outdated: bool,
-) -> rusqlite::Result<Option<MyProposal>> {
+) -> ferripost_db::Result<Option<MyProposal>> {
     if invitation.method != Some(ItipMethod::Request) || outdated {
         return Ok(None);
     }
@@ -268,21 +270,29 @@ pub(super) fn my_proposal(
     let Some(sent) = sent_proposal(json.as_deref()) else {
         return Ok(None);
     };
-    let kept: bool = db.query_row(
-        "SELECT EXISTS (
-           SELECT 1 FROM invitations i JOIN messages m ON m.id = i.message_id
-           WHERE i.uid = ?1 AND i.recurrence_id IS ?2 AND i.method = 'DECLINECOUNTER'
-             AND i.sequence >= ?3 AND i.created_at >= ?4 AND lower(m.from_addr) = lower(?5))",
-        params![
-            invitation.uid,
-            invitation.recurrence_id,
-            invitation.sequence,
-            sent.at,
-            invitation.organizer
-        ],
-        |row| row.get::<_, Option<bool>>(0).map(Option::unwrap_or_default),
-    )?;
-    Ok((!kept).then_some(sent))
+    let answers: Vec<i64> = db
+        .prepare(
+            "SELECT message_id FROM invitations
+             WHERE uid = ?1 AND recurrence_id IS ?2 AND method = 'DECLINECOUNTER'
+               AND sequence >= ?3 AND created_at >= ?4",
+        )?
+        .query_map(
+            params![
+                invitation.uid,
+                invitation.recurrence_id,
+                invitation.sequence,
+                sent.at
+            ],
+            |row| row.get(0),
+        )?
+        .collect::<Result<_, _>>()?;
+    let organizer = invitation.organizer.as_deref().unwrap_or_default();
+    for answer in answers {
+        if MailSender::of(db, answer)?.is(organizer) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(sent))
 }
 
 /// Whether the user can propose another time: an event of hours, one event or
@@ -320,14 +330,14 @@ fn latest_request(
 }
 
 /// The DECLINECOUNTER card: the organizer keeps the time, and which
-/// invitation to answer. It counts only when it comes from the organizer of
+/// invitation to answer. It counts only when it verifiably comes from the organizer of
 /// the event in the calendar; without that event (declined until the
 /// organizer decides), of the invitation the user proposed a time for.
 pub(super) fn kept_of(
     db: &Connection,
     answer: &StoredInvitation,
     event: Option<&CalObjectRow>,
-    sender: Option<&str>,
+    sender: &MailSender,
 ) -> rusqlite::Result<Option<KeptInvitation>> {
     if answer.method != Some(ItipMethod::DeclineCounter) {
         return Ok(None);
@@ -350,13 +360,13 @@ pub(super) fn kept_of(
         }
         (None, None) => None,
     };
-    let same = |address: Option<&str>| {
-        organizer
-            .as_deref()
-            .zip(address)
-            .is_some_and(|(organizer, address)| organizer.eq_ignore_ascii_case(address))
-    };
-    let trusted = same(sender) && same(answer.organizer.as_deref());
+    let trusted = organizer.as_deref().is_some_and(|organizer| {
+        sender.is(organizer)
+            && answer
+                .organizer
+                .as_deref()
+                .is_some_and(|named| named.eq_ignore_ascii_case(organizer))
+    });
     Ok(Some(KeptInvitation {
         trusted,
         comment: comment_of(&answer.ics),

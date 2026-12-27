@@ -10,8 +10,9 @@ use super::proposals::first_attendee;
 use super::respond::leave_event;
 use super::scheduling::has_waiting_mail;
 use super::{
-    GuestDelivery, GuestProposal, ItipMethod, comment_of, find_event_by_uid, get_invitation,
-    is_outdated, list_delivery, my_addresses, open_proposals, organizer_of, own_address_of,
+    GuestDelivery, GuestProposal, ItipMethod, MailSender, comment_of, find_event_by_uid,
+    get_invitation, is_outdated, list_delivery, my_addresses, open_proposals, organizer_of,
+    own_address_of,
 };
 use crate::calendar::repo::{self, CalAccountRow, CalObjectRow, RepoError};
 
@@ -153,10 +154,14 @@ fn guest_answers(db: &Connection, event: &CalObjectRow) -> rusqlite::Result<Vec<
 
 /// "Remove from calendar" after a cancellation. Only when the organizer of
 /// the stored event is the one who cancels (otherwise anyone could cancel
-/// other people's events) and the cancellation is not outdated.
+/// other people's events) and the cancellation is not outdated. The text of a
+/// cancellation proves nothing about its sender: when the mail server did not
+/// confirm that the organizer sent it, the user must have been warned and
+/// `accept_unverified` says so.
 pub fn remove_cancelled_event(
     db: &Connection,
     invitation_id: i64,
+    accept_unverified: bool,
     now_ms: i64,
 ) -> Result<(), SchedulingError> {
     let cancellation = get_invitation(db, invitation_id)?;
@@ -164,13 +169,22 @@ pub fn remove_cancelled_event(
         return refuse("Keine Absage", "Not a cancellation");
     }
     if let Some(event) = find_event_by_uid(db, &cancellation.uid)? {
-        let by_organizer = organizer_of(&event.ics)
-            .zip(cancellation.organizer.as_deref())
-            .is_some_and(|(stored, sent)| stored.eq_ignore_ascii_case(sent));
-        if !by_organizer {
+        let organizer = organizer_of(&event.ics).filter(|stored| {
+            cancellation
+                .organizer
+                .as_deref()
+                .is_some_and(|sent| stored.eq_ignore_ascii_case(sent))
+        });
+        let Some(organizer) = organizer else {
             return refuse(
                 "Der Absender der Absage ist nicht der Organisator des Termins",
                 "The cancellation was not sent by the event organizer",
+            );
+        };
+        if !accept_unverified && !MailSender::of(db, cancellation.message_id)?.is(&organizer) {
+            return refuse(
+                "Der Absender der Absage ließ sich nicht bestätigen",
+                "The sender of the cancellation could not be verified",
             );
         }
         if is_outdated(db, &cancellation.revision(), Some(&event))? {

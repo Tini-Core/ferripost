@@ -221,7 +221,7 @@ fn scheduling_info_and_safe_cancel_removal() {
             |r| r.get(0),
         )
         .expect("bad cancel");
-    assert!(remove_cancelled_event(&db.conn, bad_inv, 2000).is_err());
+    assert!(remove_cancelled_event(&db.conn, bad_inv, true, 2000).is_err());
 
     // Matching organizer succeeds and marks CANCEL invitation removed.
     let good_inv: i64 = db
@@ -234,7 +234,9 @@ fn scheduling_info_and_safe_cancel_removal() {
             |r| r.get(0),
         )
         .expect("good cancel");
-    remove_cancelled_event(&db.conn, good_inv, 2000).expect("remove");
+    // The mail itself names no sender, so the user has to accept the risk.
+    assert!(remove_cancelled_event(&db.conn, good_inv, false, 2000).is_err());
+    remove_cancelled_event(&db.conn, good_inv, true, 2000).expect("remove");
     let state: String = db
         .conn
         .query_row(

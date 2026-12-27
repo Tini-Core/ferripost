@@ -185,10 +185,17 @@ fn a_snooze_survives_a_folder_that_the_server_numbered_anew() {
     let db = open_in_memory().expect("open");
     let inbox = seed(&db);
     snooze(&db, &[inbox.ids[0]], now() + HOUR);
+    // The same mails: only their numbers are new.
+    let sent = |id: usize| {
+        let sql = "SELECT date FROM messages WHERE id = ?1";
+        db.query_row(sql, [inbox.ids[id]], |row| row.get::<_, i64>(0))
+            .expect("date")
+    };
+    let sent = [(1, "old", sent(0)), (2, "new", sent(2))];
     let tx = db.unchecked_transaction().expect("begin");
     reset_folder_uidvalidity(&tx, inbox.folder, 99).expect("reset");
-    for (uid, key) in [(1, "old"), (2, "new")] {
-        let mut mail = make_envelope(uid, key, key, now() - 40 * HOUR);
+    for (uid, key, date) in sent {
+        let mut mail = make_envelope(uid, key, key, date);
         mail.message_id = Some(format!("<{key}@example.com>"));
         insert_envelope(&tx, inbox.account, inbox.folder, &mail);
     }

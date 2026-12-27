@@ -526,3 +526,39 @@ fn a_saved_backup_can_be_imported_like_a_key() {
         import_own_key(&store, &vault, None, &backup, Some(&typed), now()).expect("restore");
     assert_eq!(restored.fingerprint, info.fingerprint);
 }
+
+#[test]
+fn a_revoked_key_encrypts_nothing() {
+    use pgp::packet::{SignatureConfig, SignatureType};
+
+    let (own, vault) = (MemoryPgpKeyStore::new(), MemorySecretVault::new());
+    let address = "lena@example.org";
+    let info = generate_own_key(&own, &vault, None, None, address, now()).expect("generate");
+    let (secret, passphrase) = unlock_own_key(&own, &vault, &info.fingerprint).expect("unlock");
+    let mut public = secret.to_public_key();
+    let find = |key: &pgp::composed::SignedPublicKey| {
+        let peers = MemoryPgpKeyStore::new();
+        let armored = armor_public_key(key).expect("armor");
+        // Read again, as a key from a server or a mail is.
+        let key = parse_public_key(armored.as_bytes()).expect("parse");
+        let _ = upsert_peer_key(&peers, address, &key, PeerKeySource::Wkd, false, now());
+        encryption_key_for(&peers, address, now()).expect("store")
+    };
+    assert!(find(&public).is_some());
+
+    let revocation = SignatureConfig::from_key(
+        rand08::thread_rng(),
+        &secret.primary_key,
+        SignatureType::KeyRevocation,
+    )
+    .and_then(|config| {
+        config.sign_key(
+            &secret.primary_key,
+            &passphrase.as_str().into(),
+            &public.primary_key,
+        )
+    })
+    .expect("revocation");
+    public.details.revocation_signatures.push(revocation);
+    assert!(find(&public).is_none());
+}

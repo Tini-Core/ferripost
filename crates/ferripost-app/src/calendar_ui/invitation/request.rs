@@ -149,7 +149,14 @@ impl InvitationCard {
         if !inv.time_zone_known {
             notes.push(note(env, true, env.t(StringKey::IcZoneUnknown), None));
         }
-        if inv.sender_mismatch {
+        if inv.sender_unverified
+            && !inv.outdated
+            && inv.local_event.is_some()
+            && inv.state != InvitationState::Removed
+        {
+            let text = env.fmt(StringKey::IcCanceledUnverified, &organizer);
+            notes.push(note(env, true, text, None));
+        } else if inv.sender_mismatch {
             let text = env.fmt(StringKey::IcMismatch, &organizer);
             notes.push(note(env, true, text, None));
         }
@@ -323,11 +330,21 @@ impl InvitationCard {
             button(
                 env,
                 "inv-remove",
-                env.t(StringKey::IcCanceledRemove),
+                env.t(if inv.sender_unverified {
+                    StringKey::IcCanceledRemoveAnyway
+                } else {
+                    StringKey::IcCanceledRemove
+                }),
                 ButtonTone::Plain,
                 !self.busy,
             )
-            .on_click(self.ask(InvitationEvent::RemoveCancelled(inv.id), cx))
+            .on_click(self.ask(
+                InvitationEvent::RemoveCancelled {
+                    invitation: inv.id,
+                    accept_unverified: inv.sender_unverified,
+                },
+                cx,
+            ))
             .into_any_element()
         });
         state_line(env, IconKind::Info, text, remove.into_iter().collect())

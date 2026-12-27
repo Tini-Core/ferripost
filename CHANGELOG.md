@@ -5,6 +5,19 @@
 ### Changed
 
 - An email sent without a connection waits under Sent until the mail server can be reached, and then goes out on its own. Until then it can be edited. Before, it came back as a draft after about seven minutes.
+- An invitation is only cancelled with one click if the mail server confirmed the sender. Otherwise Ferripost warns and offers "Remove anyway".
+- Another time proposed by a guest can only be accepted if the mail server confirmed the sender. A proposal without that is shown with a note.
+
+### Security
+
+- Links: the warning also covers names with foreign or look-alike letters, addresses on shared hosts such as github.io, `mailto:` links that write to someone else, and links whose text can't be found.
+- Tracking pixels are found in every unit, through style sheets, inside hidden elements and behind the text.
+- "Local only" also stops the search for OpenPGP keys on the internet, and nothing is encrypted with a key that its owner has revoked.
+- A sender counts as confirmed only by the mail server that signed most of the recent mail of different senders and days, so a flood of forged mail can't take its place.
+- Names and subjects written by others can no longer give instructions to Ferris.
+- The one-click request to leave a newsletter never goes to an address in your own network.
+- Answers of AI, sign-in and SMTP servers are read up to a limit. A forged calendar server or event can no longer lead Ferripost to another host, add lines to a calendar entry or crash the calendar.
+- The error log also hides addresses, names and servers with international letters.
 
 ## 0.1.0 (2026-12-27)
 

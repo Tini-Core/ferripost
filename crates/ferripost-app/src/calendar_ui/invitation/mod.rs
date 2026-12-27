@@ -49,7 +49,11 @@ pub enum InvitationEvent {
     SendNow(i64),
     /// Send the reply again that did not get through.
     Retry(i64, RsvpPartstat),
-    RemoveCancelled(i64),
+    RemoveCancelled {
+        invitation: i64,
+        /// The user was told that the sender could not be verified.
+        accept_unverified: bool,
+    },
     /// Note an answer whose sender could not be verified.
     ApplyReply(i64),
     Propose {

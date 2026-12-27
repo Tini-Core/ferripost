@@ -14,10 +14,10 @@ use super::respond::{organizes, reply_failure};
 use super::{
     CalendarChoice, DayStripData, DayStripEvent, DeliveryState, InvitationChangeField,
     InvitationConference, InvitationPending, InvitationState, InvitationView, ItipMethod,
-    LocalEventRef, NewerInvite, PreviousValues, ReplyInfo, RsvpPartstat, StoredInvitation,
-    WeekStripData, WeekStripDay, WeekStripEvent, client_schedules, compare_revision,
-    find_event_by_uid, get_invitation, is_outdated, list_delivery, my_addresses, my_partstat_in,
-    suggest_calendar_id,
+    LocalEventRef, MailSender, NewerInvite, PreviousValues, ReplyInfo, RsvpPartstat,
+    StoredInvitation, WeekStripData, WeekStripDay, WeekStripEvent, client_schedules,
+    compare_revision, find_event_by_uid, get_invitation, is_outdated, list_delivery, my_addresses,
+    my_partstat_in, suggest_calendar_id,
 };
 use crate::calendar::ics::{parse_calendar, recurrence_id_to_utc_ms};
 use crate::calendar::repo;
@@ -39,11 +39,11 @@ pub fn invitations_of_message(
     message_id: i64,
     now_ms: i64,
 ) -> Result<Vec<InvitationView>, SchedulingError> {
-    let Some((mail_account_id, sender)) = db
+    let Some(mail_account_id) = db
         .query_row(
-            "SELECT account_id, lower(from_addr) FROM messages WHERE id = ?1",
+            "SELECT account_id FROM messages WHERE id = ?1",
             [message_id],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?)),
+            |row| row.get::<_, i64>(0),
         )
         .optional()?
     else {
@@ -57,9 +57,13 @@ pub fn invitations_of_message(
         )?
         .query_map([message_id], StoredInvitation::from_row)?
         .collect::<Result<_, _>>()?;
+    if stored.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sender = MailSender::of(db, message_id)?;
     stored
         .into_iter()
-        .map(|invitation| view_of(db, invitation, sender.as_deref(), mail_account_id, now_ms))
+        .map(|invitation| view_of(db, invitation, &sender, mail_account_id, now_ms))
         .collect()
 }
 
@@ -128,7 +132,7 @@ fn state_of(state: &str) -> InvitationState {
 fn view_of(
     db: &Connection,
     stored: StoredInvitation,
-    sender: Option<&str>,
+    sender: &MailSender,
     mail_account_id: i64,
     now_ms: i64,
 ) -> Result<InvitationView, SchedulingError> {
@@ -188,11 +192,16 @@ fn view_of(
         method,
         sequence: invitation.sequence,
         sender_mismatch: matches!(method, ItipMethod::Request | ItipMethod::Cancel)
+            && sender.address.is_some()
             && invitation
                 .organizer
                 .as_deref()
-                .zip(sender)
-                .is_some_and(|(organizer, sender)| !organizer.eq_ignore_ascii_case(sender)),
+                .is_some_and(|organizer| !sender.claims(organizer)),
+        sender_unverified: method == ItipMethod::Cancel
+            && !invitation
+                .organizer
+                .as_deref()
+                .is_some_and(|organizer| sender.is(organizer)),
         start_day: day(invitation.start_day.as_deref()),
         end_day: day(invitation.end_day.as_deref()),
         time_zone_known: time_zone_known(&invitation),

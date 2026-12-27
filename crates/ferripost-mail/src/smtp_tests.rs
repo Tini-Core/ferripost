@@ -233,3 +233,13 @@ async fn a_missing_connection_is_told_from_a_server_that_refuses() {
     cancel.cancel();
     assert_eq!(failure("127.0.0.1").await.kind, SendFailureKind::Retry);
 }
+
+#[tokio::test]
+async fn a_line_without_an_end_is_not_read_into_memory() {
+    // Never ends, so reading all of it would never return.
+    let mut reader = BufReader::new(tokio::io::repeat(b'2'));
+    let cancel = CancellationToken::new();
+    let phase = DeliveryPhase::PreData;
+    let answer = read_smtp_response(&mut reader, &cancel, phase, SMTP_IO_TIMEOUT).await;
+    assert!(answer.is_err());
+}

@@ -229,6 +229,13 @@ fn keys_are_only_looked_up_when_the_settings_allow_it() {
         )?)
     })
     .expect("setting");
+    let local_only = |value: &'static str| {
+        db.write(|tx| ferripost_db::repos::set_setting(tx, "privacy.localOnly", value))
+            .expect("setting");
+    };
+    local_only("1");
+    assert!(plan().is_empty(), "\"Local only\" lets nothing out");
+    local_only("0");
     let urls = plan();
     assert!(!urls.is_empty());
     assert!(urls.iter().all(|url| url.contains("example.invalid")));

@@ -96,6 +96,8 @@ pub struct PendingOpRow {
 pub enum RepoError {
     #[error(transparent)]
     Sql(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Database(#[from] ferripost_db::DbError),
     #[error("calendar not found")]
     CalendarNotFound,
     #[error("account not found")]
@@ -108,6 +110,7 @@ impl From<RepoError> for ferripost_db::DbError {
     fn from(error: RepoError) -> Self {
         match error {
             RepoError::Sql(error) => Self::Sql(error),
+            RepoError::Database(error) => error,
             RepoError::CalendarNotFound => Self::NotFound("calendar"),
             RepoError::AccountNotFound => Self::NotFound("calendar account"),
             RepoError::ObjectNotFound => Self::NotFound("event"),

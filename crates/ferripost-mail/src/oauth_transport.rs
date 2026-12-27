@@ -68,10 +68,25 @@ impl TokenExchange for ReqwestTokenExchange {
                 .send()
                 .await
                 .map_err(|_| AppError::Unavailable)?;
-            let body = response.text().await.map_err(|_| AppError::Unavailable)?;
-            parse_token_response(&body)
+            parse_token_response(&read_answer(response).await?)
         })
     }
+}
+
+/// Largest answer of a token endpoint that is read.
+const MAX_ANSWER_BYTES: usize = 256 * 1024;
+
+/// Reads the answer, which holds tokens, without keeping copies of it.
+async fn read_answer(mut response: reqwest::Response) -> Result<Zeroizing<String>, AppError> {
+    let mut body = Zeroizing::new(Vec::new());
+    while let Some(chunk) = response.chunk().await.map_err(|_| AppError::Unavailable)? {
+        if body.len() + chunk.len() > MAX_ANSWER_BYTES {
+            return Err(AppError::Unavailable);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let text = std::str::from_utf8(&body).map_err(|_| AppError::Unavailable)?;
+    Ok(Zeroizing::new(text.to_owned()))
 }
 
 /// Parse a token endpoint JSON response into a `TokenResponse`.

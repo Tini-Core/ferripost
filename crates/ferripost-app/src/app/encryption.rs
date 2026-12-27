@@ -131,6 +131,14 @@ impl LiveAppServices {
         if mode == KeyLookup::Off {
             return;
         }
+        // A setting that can't be read counts as "Local only".
+        let local_only = self
+            .db()
+            .read_err(|conn| repos::get_setting(conn, "privacy.localOnly"))
+            .map_or(true, |value| value.is_some_and(|value| value != "0"));
+        if local_only {
+            return;
+        }
         let Some(fetch) = self.key_discovery.fetch() else {
             return;
         };
@@ -139,7 +147,7 @@ impl LiveAppServices {
             self.pgp_key_store().as_ref(),
             fetch.as_ref(),
             mode,
-            false,
+            local_only,
             host,
         )
         .with_misses(self.key_discovery.misses.clone());
