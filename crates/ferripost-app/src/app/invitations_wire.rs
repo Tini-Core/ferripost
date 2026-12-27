@@ -471,7 +471,7 @@ impl Shell {
                 self.push_info_toast(text, now_ms, cx);
             }
             Err(error) => {
-                eprintln!("ferripost: suggested event not added: {error}");
+                self.services.report("suggested event", &error);
                 self.toast_key(StringKey::ToastEventAddFailed, cx);
             }
         }

@@ -9,6 +9,7 @@ use crate::type_scale::{TypeScale as _, reading_font};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use ferripost_core::contained;
 use ferripost_core::i18n::StringKey;
 use ferripost_security::{InlineImage, ThreatAssessment};
 use gpui::prelude::*;
@@ -168,7 +169,9 @@ impl MessageBox {
             .new(|cx| MailSecurityBanner::new(env.clone(), data.threat.clone(), data.in_inbox, cx));
         let (html_frame, text_body, quoted_body) = match &data.body_html {
             Some(html) => {
-                let (visible, quoted) = split_html_quote(html);
+                // The quote is a comfort. Without it the mail is shown whole.
+                let (visible, quoted) =
+                    contained(|| split_html_quote(html)).unwrap_or_else(|| (html.clone(), None));
                 let input = MailFrameInput {
                     html: visible,
                     quoted_html: quoted,
@@ -190,7 +193,8 @@ impl MessageBox {
             }
             None => {
                 let text = data.body_text.clone().unwrap_or_default();
-                let (visible, quoted) = split_text_quote(&text);
+                let (visible, quoted) =
+                    contained(|| split_text_quote(&text)).unwrap_or_else(|| (text.clone(), None));
                 let quoted_body = quoted.map(|quoted| {
                     cx.new(|cx| PlainTextBody::new(env.clone(), quoted, data.strip_tracking, cx))
                 });

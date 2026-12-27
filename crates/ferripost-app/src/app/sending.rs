@@ -24,6 +24,7 @@ use crate::composer::{
     OutgoingDraft, ReplyComposerCard, SendBlocker,
 };
 use crate::lists::{EchoState, Mbox, SentEcho};
+use crate::settings_ui::rows::SettingsPageId;
 use crate::shell::{Shell, ShellView};
 
 /// A mail that was sent in this session, until its copy shows up in Sent.
@@ -221,15 +222,28 @@ fn outbox_payload(draft: &OutgoingDraft, db: &ferripost_db::DbHandle) -> Option<
 }
 
 /// Names the answered mail in the headers, so that the thread stays together.
+/// The mail may be gone: moved on another device, or outside the period that
+/// the account keeps. The reply must go out nevertheless.
 fn thread_headers(tx: &Connection, payload: &mut OutboxPayload) -> rusqlite::Result<()> {
     let Some(parent) = payload.reply_to_message_id else {
         return Ok(());
     };
-    let (message_id, refs): (Option<String>, Option<String>) = tx.query_row(
-        "SELECT message_id, refs FROM messages WHERE id = ?1",
-        [parent],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
+    let thread = payload
+        .draft
+        .as_ref()
+        .and_then(|draft| draft.thread_key.as_deref());
+    type Ids = (Option<String>, Option<String>);
+    let found: Option<Ids> = tx
+        .query_row(
+            "SELECT message_id, refs FROM messages WHERE id = ?1 OR thread_key = ?2
+             ORDER BY id = ?1 DESC, date DESC LIMIT 1",
+            rusqlite::params![parent, thread],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((message_id, refs)) = found else {
+        return Ok(());
+    };
     payload.references = refs
         .unwrap_or_default()
         .split_ascii_whitespace()
@@ -379,8 +393,12 @@ impl Shell {
             also(tx)?;
             Ok((row, archives))
         });
-        let Ok((row, archives)) = queued else {
-            return Err(AppError::Unavailable);
+        let (row, archives) = match queued {
+            Ok(queued) => queued,
+            Err(error) => {
+                services.report("queueing a mail", &error);
+                return Err(AppError::Unavailable);
+            }
         };
         services.outbox.wake();
 
@@ -923,6 +941,10 @@ impl Shell {
                 self.bring_back_discarded(cx);
             }
             ToastCommand::OpenLink => self.open_suspicious_link(cx),
+            ToastCommand::ReportProblem => {
+                self.report_problem.update(cx, |dialog, cx| dialog.open(cx));
+            }
+            ToastCommand::OpenAccounts => self.open_settings_page(SettingsPageId::Accounts, cx),
         }
     }
 }

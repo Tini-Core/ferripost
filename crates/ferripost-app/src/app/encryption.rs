@@ -120,7 +120,7 @@ impl LiveAppServices {
         );
         if let Err(error) = made {
             // The mail still goes out, just without a key.
-            eprintln!("could not create an encryption key: {error}");
+            self.report("new encryption key", &error);
         }
     }
 

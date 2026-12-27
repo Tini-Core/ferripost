@@ -236,6 +236,7 @@ impl Shell {
             dictation: Default::default(),
             rail: Default::default(),
             toasts: ToastQueue::default(),
+            sign_ins_told: Vec::new(),
             list_handle_focus: cx.focus_handle(),
             rail_handle_focus: cx.focus_handle(),
             toast_task: None,
@@ -350,7 +351,9 @@ impl Shell {
         shell.connect_time_menu(cx);
         shell.connect_unsubscribe(cx);
         shell.pick_up_outbox(cx);
+        shell.show_crash_notice(cx);
         shell.show_storage_notice(cx);
+        shell.report_rejected_sign_ins(cx);
         shell
     }
 }

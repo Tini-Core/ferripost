@@ -477,6 +477,7 @@ impl Shell {
 
     /// Asks the network loop to look at every mailbox now.
     pub(crate) fn sync_now(&mut self, cx: &mut Context<Self>) {
+        self.services.mail_sync.ask();
         self.services.events().publish(AppEvent::SyncRequested);
         self.load_mailbox(cx);
     }

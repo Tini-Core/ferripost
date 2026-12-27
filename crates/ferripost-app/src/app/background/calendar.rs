@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use ferripost_core::AppError;
+use futures_util::FutureExt as _;
 use tokio_util::sync::CancellationToken;
 
 use super::super::services::LiveAppServices;
@@ -20,9 +21,12 @@ async fn sync_calendar_accounts(
         if cancel.is_cancelled() {
             return Err(AppError::Cancelled);
         }
-        if let Err(error) = super::super::caldav::sync_account_now(services, id).await {
+        // A crash over one account leaves the others in sync.
+        let sync = super::super::caldav::sync_account_now(services, id);
+        let sync = std::panic::AssertUnwindSafe(sync).catch_unwind().await;
+        if let Err(error) = sync.unwrap_or(Err(AppError::Unavailable)) {
             failed = true;
-            eprintln!("ferripost caldav sync failed for account {id}: {error:?}");
+            services.report("calendar sync", &error);
         }
     }
     if failed {
@@ -62,10 +66,10 @@ pub(crate) async fn run_reminder_loop(services: Arc<LiveAppServices>, cancel: Ca
     loop {
         let now = chrono::Local::now().timestamp_millis();
         if let Err(error) = notify::remind(&services, now) {
-            eprintln!("ferripost: reminders failed: {error}");
+            services.report("reminders", &error);
         }
         if let Err(error) = notify::return_snoozed(&services, now) {
-            eprintln!("ferripost: snoozed mail was not announced: {error}");
+            services.report("snoozed mail", &error);
         }
         tokio::select! {
             _ = cancel.cancelled() => return,

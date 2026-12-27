@@ -13,6 +13,7 @@ use ferripost_db::repos::{
 };
 use ferripost_db::{DbError, DbHandle};
 use ferripost_security::threat_assessment;
+use futures_util::FutureExt as _;
 use rusqlite::{OptionalExtension, Transaction, params};
 use tokio_util::sync::CancellationToken;
 
@@ -179,9 +180,17 @@ impl AiQueue {
         let Some(job) = job else {
             return Ok(None);
         };
-        let done = match job.kind {
-            AiJobKind::Events => self.run_events(&job, cancel).await,
-            _ => self.run_triage(&job, cancel).await,
+        let work = std::panic::AssertUnwindSafe(async {
+            match job.kind {
+                AiJobKind::Events => self.run_events(&job, cancel).await,
+                _ => self.run_triage(&job, cancel).await,
+            }
+        });
+        // A mail that crashes its job counts like an unusable answer. It would
+        // come up first again after each restart and hold up all other mail.
+        let done = match work.catch_unwind().await {
+            Ok(done) => done,
+            Err(_) => Err(AppError::InvalidInput),
         };
         let mut report = JobReport {
             message_id: job.message_id,

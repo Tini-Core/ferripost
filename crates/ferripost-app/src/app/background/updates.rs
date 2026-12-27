@@ -184,7 +184,7 @@ pub(crate) async fn run_updates_loop(services: Arc<LiveAppServices>, cancel: Can
             return;
         }
         let result = updates_pass(UPDATE_CHECK_URL, &services, &cancel).await;
-        if !supervise(&cancel, &mut backoff, "updates", result).await {
+        if !supervise(&services, &cancel, &mut backoff, "updates", result).await {
             return;
         }
         tokio::select! {

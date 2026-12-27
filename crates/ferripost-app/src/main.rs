@@ -41,6 +41,7 @@ pub mod views;
 
 use std::cell::Cell;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use ferripost_core::{AppError, AppEvent, Language, ORG_CONFIG, Pool, record_pool};
@@ -52,6 +53,7 @@ use gpui::{
 
 use app::menus::{LockNow, MinimizeWindow, ToggleFullScreen, ZoomWindow};
 use app::runtime::{AppDataDirs, AppRuntime, disk_vault};
+use app::services::LiveAppServices;
 use composer::ComposerEnv;
 use shell::{MIN_WIDTH, Shell};
 use theme::{Mode, Theme};
@@ -114,8 +116,11 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let crashed = runtime.services.begin_run(runtime.dirs.root());
+    runtime.services.crashed.store(crashed, Ordering::Relaxed);
     record_panics(&runtime.services);
     runtime.scheduler.arm();
+    let profile = runtime.dirs.root().to_path_buf();
     let measurements = runtime.dirs.diagnostics();
     let measuring = app::measures_performance(&runtime.services);
     let services = runtime.services.clone();
@@ -164,6 +169,7 @@ fn main() {
             });
             let quit_scheduler = scheduler.clone();
             cx.on_app_quit(move |_| {
+                LiveAppServices::end_run(&profile);
                 let scheduler = quit_scheduler.clone();
                 async move { scheduler.dispose() }
             })

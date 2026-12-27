@@ -197,7 +197,7 @@ fn reconcile_tasks(services: &LiveAppServices, account_id: i64, now_ms: i64) -> 
             result.queued
         }
         Err(error) => {
-            eprintln!("ferripost: the tasks did not sync: {error}");
+            services.report("task sync", &error);
             false
         }
     }
@@ -248,12 +248,12 @@ pub(super) async fn sync_account_now(
     match mailed {
         Ok(0) => {}
         Ok(_) => services.outbox.wake(),
-        Err(error) => eprintln!("ferripost: invitation mails are still waiting: {error}"),
+        Err(error) => services.report("invitation mails", &error),
     }
     let sign_in = password.sign_in(&account);
     let contacts = contacts_sync::sync_contacts(&conn, account_id, sign_in, now_ms).await;
     if let Err(error) = contacts {
-        eprintln!("ferripost: the address books did not sync: {error}");
+        services.report("address books", &error);
     }
     services.events().publish(AppEvent::CalendarsRefreshed);
     result.map(|_| ()).map_err(|_| AppError::Unavailable)
@@ -437,7 +437,7 @@ impl Shell {
         let (input, info) = match outcome {
             Some(Ok(found)) if !self.services.lock_manager().is_locked() => found,
             Some(Err(error)) => {
-                eprintln!("ferripost caldav discover failed: {error:?}");
+                self.services.report("calendar sign-in", &error);
                 return Err(describe_dav_error(lang, &error));
             }
             _ => return Err(failed()),
@@ -458,7 +458,7 @@ impl Shell {
             }));
         }
         let account_id = store(&self.services, &input, info).map_err(|error| {
-            eprintln!("ferripost caldav store failed: {error:?}");
+            self.services.report("calendar account", &error);
             failed()
         })?;
         self.services.events().publish(AppEvent::CalendarsRefreshed);
@@ -467,7 +467,7 @@ impl Shell {
         let services = self.services.clone();
         super::background::spawn_dedicated("ferripost-caldav-connect", move || async move {
             if let Err(error) = sync_account_now(&services, account_id).await {
-                eprintln!("ferripost caldav initial sync failed: {error:?}");
+                services.report("first calendar sync", &error);
             }
         });
         let text = fmt(lang, StringKey::CalConnected, &[("n", &count.to_string())]);

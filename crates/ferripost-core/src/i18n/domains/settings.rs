@@ -34,6 +34,8 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::ToastCredUpdated, "Password updated", "Passwort aktualisiert"),
     (StringKey::ToastReauthorized, "Signed in again", "Erneut angemeldet"),
     (StringKey::ReauthWrongAccount, "Signed in as {addr}, but {expected} was expected. Please sign in with the right account.", "Angemeldet als {addr}, erwartet war {expected}. Bitte melde dich mit dem richtigen Konto an."),
+    (StringKey::ToastSignInNeeded, "{name}: the server rejected the sign-in. No new emails arrive until you sign in again.", "{name}: Der Server hat die Anmeldung abgelehnt. Bis du dich erneut anmeldest, kommen keine neuen E-Mails an."),
+    (StringKey::ToastSyncFailed, "No connection to the mail server: {name}. Ferripost keeps trying and shows the emails saved so far.", "Keine Verbindung zum Mailserver: {name}. Ferripost versucht es weiter und zeigt die bisher gespeicherten E-Mails."),
     (StringKey::SyncUnreachable, "The mail server can’t be reached.", "Der Mailserver ist nicht erreichbar."),
     (StringKey::SinceTime, "since {time}", "seit {time}"),
     (StringKey::WaitingForBrowser, "waiting for the browser sign-in···", "wartet auf die Anmeldung im Browser···"),

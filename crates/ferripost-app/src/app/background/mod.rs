@@ -148,6 +148,7 @@ pub(crate) fn setting_flag(services: &LiveAppServices, key: &str) -> bool {
 /// [`SUPERVISE_MIN_BACKOFF`] to [`SUPERVISE_MAX_BACKOFF`] and re-enters,
 /// checking `cancel` between retries. Returns `false` when cancelled.
 pub(crate) async fn supervise(
+    services: &LiveAppServices,
     cancel: &tokio_util::sync::CancellationToken,
     backoff: &mut Duration,
     context: &str,
@@ -163,7 +164,7 @@ pub(crate) async fn supervise(
                 return false;
             }
             // Redacted: only the stage name and error kind, never content.
-            eprintln!("ferripost {context} stage error ({error:?}); backing off {backoff:?}");
+            services.report(context, &error);
             tokio::select! {
                 _ = cancel.cancelled() => return false,
                 _ = tokio::time::sleep(*backoff) => {}
@@ -195,7 +196,15 @@ pub(super) async fn supervise_stage<F, Fut>(
             _ = cancel.cancelled() => return,
             _ = stage.catch_unwind() => {}
         }
-        if !supervise(&cancel, &mut backoff, name, Err(AppError::Unavailable)).await {
+        if !supervise(
+            &services,
+            &cancel,
+            &mut backoff,
+            name,
+            Err(AppError::Unavailable),
+        )
+        .await
+        {
             return;
         }
     }
