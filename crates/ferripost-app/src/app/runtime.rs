@@ -16,9 +16,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ferripost_core::{AppError, EventBus, ORG_CONFIG, Pool, record_pool};
-#[cfg(target_os = "macos")]
-use ferripost_db::vault::KeychainVault;
 use ferripost_db::vault::SecretVault;
+#[cfg(target_os = "macos")]
+use ferripost_db::vault::{KeychainVault, OneEntryVault};
 use ferripost_security::{
     AppLockManager, EnrollmentAnchor, FileLockStateStore, LockState, LockStateStore,
     MemoryLockStateStore, SystemClock, UnavailableBiometricAuth,
@@ -165,8 +165,12 @@ fn slugify(name: &str) -> String {
     }
 }
 
-/// The production vault: the macOS Keychain, namespaced per profile so dev
-/// and release never share secrets. Fail-closed on other platforms.
+/// The production vault: one entry in the macOS Keychain, namespaced per profile
+/// so dev and release never share secrets. Fail-closed on other platforms.
+///
+/// The database key also keeps an entry of its own, so that the mail storage
+/// opens even if the shared entry is lost. So does the enrollment of the app
+/// lock: without it, a lost entry would look like a lock that was never set.
 #[cfg(target_os = "macos")]
 pub fn disk_vault(dev: bool) -> Result<Arc<dyn SecretVault>, AppError> {
     let service = if dev {
@@ -174,7 +178,10 @@ pub fn disk_vault(dev: bool) -> Result<Arc<dyn SecretVault>, AppError> {
     } else {
         packaged_app_name()
     };
-    Ok(Arc::new(KeychainVault { service }))
+    Ok(Arc::new(OneEntryVault::new(
+        Arc::new(KeychainVault { service }),
+        &[DB_KEY_LABEL, ENROLLMENT_LABEL],
+    )))
 }
 
 #[cfg(not(target_os = "macos"))]
