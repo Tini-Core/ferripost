@@ -264,7 +264,11 @@ impl<V: gpui::Render> AppLockGate<V> {
             // A fresh lock cycle: the automatic Touch ID prompt may ask once.
             self.lock.touch_id_attempted = false;
             cx.notify();
-            self.auto_touch_id(cx);
+            // Without a window the question would come out of nowhere. The next
+            // window asks it.
+            if !cx.windows().is_empty() {
+                self.auto_touch_id(cx);
+            }
         } else {
             self.lock = LockScreenState {
                 touch_id_available: self.lock.touch_id_available,

@@ -42,20 +42,18 @@ pub mod views;
 use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
 
-use ferripost_core::{AppError, AppEvent, Language, ORG_CONFIG, Pool, record_pool};
+use ferripost_core::{AppError, AppEvent, Language, ORG_CONFIG};
 use ferripost_security::AppLockManager;
-use gpui::{
-    App, AppContext, Application, Bounds, Global, TitlebarOptions, WindowBounds, WindowOptions,
-    actions, point, px, size,
-};
+use gpui::{App, AppContext, Application, Entity, Global, actions};
 
-use app::menus::{LockNow, MinimizeWindow, ToggleFullScreen, ZoomWindow};
+use app::main_window;
+use app::menus::LockNow;
 use app::runtime::{AppDataDirs, AppRuntime, disk_vault};
 use app::services::LiveAppServices;
+use app::startup::StartupBackgroundScheduler;
 use composer::ComposerEnv;
-use shell::{MIN_WIDTH, Shell};
+use shell::Shell;
 use theme::{Mode, Theme};
 use views::{AppLockEvent, AppLockGate, UnlockFailure};
 
@@ -68,6 +66,7 @@ actions!(ferripost, [Quit]);
 /// `FnOnce` returned, so sleep/screen-lock never reached the app.
 struct ProcessLifetime {
     _lock_monitor: Option<ferripost_macos::lock_monitor::SystemLockMonitor>,
+    _full_speed: ferripost_macos::power::FullSpeed,
     _tokio: Option<Arc<tokio::runtime::Runtime>>,
 }
 
@@ -127,193 +126,157 @@ fn main() {
     let scheduler = runtime.scheduler.clone();
     let tokio_runtime = runtime.tokio.clone();
 
-    Application::new()
-        .with_assets(chrome::turned_text::TurnedText)
-        .run(move |cx: &mut App| {
-            // Own the lock monitor AND the Tokio runtime for the
-            // entire process lifetime via a GPUI global. The monitor locks the
-            // manager the moment the OS reports sleep or a screen lock; the
-            // SensitiveResourceGuard registered at boot publishes
-            // AppEvent::LockChanged, and the window listener below unmounts the
-            // Shell. Fails closed off macOS.
-            let lock = services.lock_manager().clone();
-            let lock_monitor =
-                ferripost_macos::lock_monitor::SystemLockMonitor::start(Arc::new(move || {
-                    let _ = lock.lock_now();
-                }))
-                .map_err(|error| eprintln!("system lock monitor unavailable: {error}"))
-                .ok();
-            cx.set_global(ProcessLifetime {
-                _lock_monitor: lock_monitor,
-                _tokio: tokio_runtime.clone(),
-            });
-            app::performance::start(measurements, measuring, cx);
-            type_scale::load_fonts(cx);
-            cx.set_menus(app::menus::app_menus());
-            cx.bind_keys(app::menus::key_bindings());
-            cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.on_action(|_: &MinimizeWindow, cx| {
-                for window in cx.windows() {
-                    let _ = window.update(cx, |_, window, _| window.minimize_window());
-                }
-            });
-            cx.on_action(|_: &ZoomWindow, cx| {
-                for window in cx.windows() {
-                    let _ = window.update(cx, |_, window, _| window.zoom_window());
-                }
-            });
-            cx.on_action(|_: &ToggleFullScreen, cx| {
-                for window in cx.windows() {
-                    let _ = window.update(cx, |_, window, _| window.toggle_fullscreen());
-                }
-            });
-            let quit_scheduler = scheduler.clone();
-            cx.on_app_quit(move |_| {
-                LiveAppServices::end_run(&profile);
-                let scheduler = quit_scheduler.clone();
-                async move { scheduler.dispose() }
-            })
-            .detach();
-            cx.on_window_closed(|cx| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
+    let app = Application::new().with_assets(chrome::turned_text::TurnedText);
+    // A click on the icon in the Dock.
+    app.on_reopen(main_window::reopen);
+    app.run(move |cx: &mut App| {
+        // Own the lock monitor AND the Tokio runtime for the
+        // entire process lifetime via a GPUI global. The monitor locks the
+        // manager the moment the OS reports sleep or a screen lock; the
+        // SensitiveResourceGuard registered at boot publishes
+        // AppEvent::LockChanged, and the window listener below unmounts the
+        // Shell. Fails closed off macOS.
+        let lock = services.lock_manager().clone();
+        let lock_monitor =
+            ferripost_macos::lock_monitor::SystemLockMonitor::start(Arc::new(move || {
+                let _ = lock.lock_now();
+            }))
+            .map_err(|error| eprintln!("system lock monitor unavailable: {error}"))
+            .ok();
+        cx.set_global(ProcessLifetime {
+            _lock_monitor: lock_monitor,
+            // Mail, reminders and planned mails must be on time without a window.
+            _full_speed: ferripost_macos::power::FullSpeed::keep(),
+            _tokio: tokio_runtime.clone(),
+        });
+        app::performance::start(measurements, measuring, cx);
+        type_scale::load_fonts(cx);
+        cx.set_menus(app::menus::app_menus());
+        cx.bind_keys(app::menus::key_bindings());
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        let quit_scheduler = scheduler.clone();
+        cx.on_app_quit(move |_| {
+            LiveAppServices::end_run(&profile);
+            let scheduler = quit_scheduler.clone();
+            async move { scheduler.dispose() }
+        })
+        .detach();
+        let gate = app_gate(services, scheduler, cx);
+        if let Err(error) = main_window::start(gate, cx) {
+            eprintln!("Could not open Ferripost window: {error}");
+            cx.quit();
+            return;
+        }
+        cx.activate(true);
+    });
+}
 
-            let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(MIN_WIDTH), px(480.))),
-                titlebar: Some(TitlebarOptions {
-                    title: None,
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(16.), px(19.))),
-                }),
-                ..Default::default()
-            };
-            let opening = Instant::now();
-            let window_services = services.clone();
-            let window_scheduler = scheduler.clone();
-            if let Err(error) = cx.open_window(options, move |window, cx| {
-                window.on_next_frame(move |_, _| record_pool(Pool::Window, opening.elapsed()));
-                // The lock screen must match the user's configured theme &
-                // language while locked (port of the LockScreen
-                // `settings:getMany` effect): read ui.colorTheme / ui.colorMode /
-                // ui.language before the first view is built.
-                let (theme, mode, language) =
-                    boot_appearance(&window_services, window.appearance());
-                let env = ComposerEnv::new(theme, mode, language);
-                let locked = window_services.lock_manager().is_locked();
-                let gate = cx.new(|cx| {
-                    let factory_services = window_services.clone();
-                    let factory_scheduler = window_scheduler.clone();
-                    // Without a lock the inbox belongs to the start of the
-                    // app. After each unlocking it is loaded again.
-                    let launch = Cell::new((!locked).then(app::performance::process_start));
-                    let mut gate = AppLockGate::new(
-                        env,
-                        locked,
-                        move |app: &mut App| {
-                            let launched = launch
-                                .take()
-                                .unwrap_or_else(app::performance::begin_warm_launch);
-                            app.new(|cx| {
-                                let shell = Shell::with_services(
-                                    cx,
-                                    factory_services.clone(),
-                                    factory_scheduler.clone(),
-                                );
-                                shell.paint_watch.launched(launched);
-                                shell
-                            })
-                        },
+/// What the window shows: the workspace, or the lock screen in its place.
+fn app_gate(
+    services: Arc<LiveAppServices>,
+    scheduler: Arc<StartupBackgroundScheduler>,
+    cx: &mut App,
+) -> Entity<AppLockGate<Shell>> {
+    // The lock screen must match the user's configured theme &
+    // language while locked (port of the LockScreen
+    // `settings:getMany` effect): read ui.colorTheme / ui.colorMode /
+    // ui.language before the first view is built.
+    let (theme, mode, language) = boot_appearance(&services, cx.window_appearance());
+    let env = ComposerEnv::new(theme, mode, language);
+    let locked = services.lock_manager().is_locked();
+    let gate = cx.new(|cx| {
+        let factory_services = services.clone();
+        let factory_scheduler = scheduler.clone();
+        // Without a lock the inbox belongs to the start of the
+        // app. After each unlocking it is loaded again.
+        let launch = Cell::new((!locked).then(app::performance::process_start));
+        let mut gate = AppLockGate::new(
+            env,
+            locked,
+            move |app: &mut App| {
+                let launched = launch
+                    .take()
+                    .unwrap_or_else(app::performance::begin_warm_launch);
+                app.new(|cx| {
+                    let shell = Shell::with_services(
                         cx,
+                        factory_services.clone(),
+                        factory_scheduler.clone(),
                     );
-                    let manager = window_services.lock_manager();
-                    gate.bind_manager(manager.clone(), cx);
-                    if locked
-                        && (manager.enrollment_lost() || manager.lockout_remaining_ms().is_some())
-                    {
-                        gate.unlock_result(
-                            Err(UnlockFailure::from_password_result(
-                                &AppError::PolicyDenied,
-                                manager.lockout_remaining_ms(),
-                                manager.enrollment_lost(),
-                            )),
-                            cx,
-                        );
-                    }
-                    gate
-                });
-                // Drive the real AppLockManager from the gate's unlock events.
-                // Touch ID runs on the background executor — the OS prompt
-                // can wait up to 60 s and must NEVER block the GPUI main thread
-                // (or lock_now/configure from other threads).
-                // Subscribed BEFORE the lock-event reconcile below, so a
-                // boot-time lock transition cannot emit into the void.
-                let lock = window_services.lock_manager().clone();
-                cx.subscribe(&gate, move |gate, event, cx| {
-                    match event {
-                        AppLockEvent::UnlockPassword { password } => {
-                            let result = lock.unlock_with_password(password.clone());
-                            let failure = unlock_failure(&lock, result, event);
-                            gate.update(cx, |gate, cx| gate.unlock_result(failure, cx));
-                        }
-                        AppLockEvent::UnlockTouchId => {
-                            let lock = lock.clone();
-                            let gate = gate.clone();
-                            cx.spawn(async move |cx| {
-                                // Run the blocking OS prompt on the background
-                                // executor, then deliver the result to the gate
-                                // on the main thread.
-                                let prompt = lock.clone();
-                                let result = cx
-                                    .background_executor()
-                                    .spawn(async move { prompt.unlock_with_biometrics() })
-                                    .await;
-                                let _ = gate.update(cx, |gate, cx| {
-                                    let failure = match result {
-                                        Ok(()) if lock.is_locked() => Err(UnlockFailure::Failed),
-                                        Ok(()) => Ok(()),
-                                        Err(err) => Err(UnlockFailure::from_biometric_result(&err)),
-                                    };
-                                    gate.unlock_result(failure, cx);
-                                });
-                            })
-                            .detach();
-                        }
-                    }
+                    shell.paint_watch.launched(launched);
+                    shell
+                })
+            },
+            cx,
+        );
+        let manager = services.lock_manager();
+        gate.bind_manager(manager.clone(), cx);
+        if locked && (manager.enrollment_lost() || manager.lockout_remaining_ms().is_some()) {
+            gate.unlock_result(
+                Err(UnlockFailure::from_password_result(
+                    &AppError::PolicyDenied,
+                    manager.lockout_remaining_ms(),
+                    manager.enrollment_lost(),
+                )),
+                cx,
+            );
+        }
+        gate
+    });
+    // Drive the real AppLockManager from the gate's unlock events.
+    // Touch ID runs on the background executor — the OS prompt
+    // can wait up to 60 s and must NEVER block the GPUI main thread
+    // (or lock_now/configure from other threads).
+    // Subscribed BEFORE the lock-event reconcile below, so a
+    // boot-time lock transition cannot emit into the void.
+    let lock = services.lock_manager().clone();
+    cx.subscribe(&gate, move |gate, event, cx| {
+        match event {
+            AppLockEvent::UnlockPassword { password } => {
+                let result = lock.unlock_with_password(password.clone());
+                let failure = unlock_failure(&lock, result, event);
+                gate.update(cx, |gate, cx| gate.unlock_result(failure, cx));
+            }
+            AppLockEvent::UnlockTouchId => {
+                let lock = lock.clone();
+                let gate = gate.clone();
+                cx.spawn(async move |cx| {
+                    // Run the blocking OS prompt on the background
+                    // executor, then deliver the result to the gate
+                    // on the main thread.
+                    let prompt = lock.clone();
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { prompt.unlock_with_biometrics() })
+                        .await;
+                    let _ = gate.update(cx, |gate, cx| {
+                        let failure = match result {
+                            Ok(()) if lock.is_locked() => Err(UnlockFailure::Failed),
+                            Ok(()) => Ok(()),
+                            Err(err) => Err(UnlockFailure::from_biometric_result(&err)),
+                        };
+                        gate.unlock_result(failure, cx);
+                    });
                 })
                 .detach();
-                // Reconcile with the manager AFTER subscribing (a boot-time lock
-                // transition must not emit into the void), then ask Touch ID
-                // right away where it exists — exactly once per lock cycle.
-                connect_lock_events(&gate, &window_services, cx);
-                gate.update(cx, |gate, cx| gate.auto_touch_id(cx));
-                // The macOS menu's Lock Screen item locks through the manager and
-                // unmounts the shell via the gate.
-                let lock_now = window_services.lock_manager().clone();
-                let lock_gate = gate.clone();
-                cx.on_action(move |_: &LockNow, cx| {
-                    if lock_now.is_enabled() && lock_now.lock_now().is_ok() {
-                        lock_gate.update(cx, |gate, cx| gate.set_locked(true, cx));
-                    }
-                });
-                // Focus the workspace while unlocked; the lock screen keeps the
-                // gate's own focus handle.
-                match gate.read(cx).child() {
-                    Some(child) => window.focus(&child.read(cx).focus_handle()),
-                    None => window.focus(&gate.read(cx).password_focus_handle()),
-                }
-                gate
-            }) {
-                eprintln!("Could not open Ferripost window: {error}");
-                cx.quit();
-                return;
             }
-            cx.activate(true);
-        });
+        }
+    })
+    .detach();
+    // Reconcile with the manager AFTER subscribing (a boot-time lock
+    // transition must not emit into the void). The window then asks Touch ID
+    // where it exists — exactly once per lock cycle.
+    connect_lock_events(&gate, &services, cx);
+    // The macOS menu's Lock Screen item locks through the manager and
+    // unmounts the shell via the gate.
+    let lock_now = services.lock_manager().clone();
+    let lock_gate = gate.clone();
+    cx.on_action(move |_: &LockNow, cx| {
+        if lock_now.is_enabled() && lock_now.lock_now().is_ok() {
+            lock_gate.update(cx, |gate, cx| gate.set_locked(true, cx));
+        }
+    });
+    gate
 }
 
 /// Subscribe synchronously, then reconcile with the manager. Neither a missed
@@ -338,6 +301,10 @@ fn connect_lock_events(
                     {
                         return;
                     }
+                }
+                // Behind the lock nobody else follows a click on a notification.
+                Ok(AppEvent::OpenThread(_) | AppEvent::OpenEvent { .. }) if manager.is_locked() => {
+                    let _ = cx.update(main_window::show);
                 }
                 Ok(_) => {}
                 Err(RecvError::Closed) => return,

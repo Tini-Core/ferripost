@@ -137,7 +137,7 @@ pub struct RecipientInput {
     active: usize,
     open: bool,
     /// Keeps the blur-commit focus listener alive (created on first render).
-    blur_subscription: Option<gpui::Subscription>,
+    blur: crate::ui_kit::BlurWatch,
     /// Fired with the address whenever a chip is removed (for `↺` restore).
     on_chip_removed: Option<ChipRemovedHandler>,
 }
@@ -155,7 +155,7 @@ impl RecipientInput {
             suggestions: Vec::new(),
             active: 0,
             open: false,
-            blur_subscription: None,
+            blur: Default::default(),
             on_chip_removed: None,
         }
     }
@@ -399,13 +399,11 @@ impl gpui::Render for RecipientInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Blur-commit: when the field loses focus, confirm the raw text (or
         // just dismiss the popup when the user is picking a suggestion).
-        // Wired once; the subscription lives in the struct.
-        if self.blur_subscription.is_none() {
-            self.blur_subscription =
-                Some(cx.on_focus_out(&self.focus, window, |this, _, _, cx| {
-                    this.commit_on_blur(cx);
-                }));
-        }
+        self.blur.keep(window, |window| {
+            cx.on_focus_out(&self.focus, window, |this, _, _, cx| {
+                this.commit_on_blur(cx);
+            })
+        });
         if self.fixed {
             return self.render_fixed(cx).into_any_element();
         }

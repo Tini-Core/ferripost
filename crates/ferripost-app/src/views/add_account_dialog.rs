@@ -199,7 +199,7 @@ pub struct AddAccountDialog {
     smtp_port: String,
     lookup: ServerLookup,
     /// Looks for the servers when the address is typed.
-    address_left: Option<gpui::Subscription>,
+    address_left: crate::ui_kit::BlurWatch,
     sync_range: SyncRange,
     /// The list of ranges is open.
     sync_open: bool,
@@ -227,7 +227,7 @@ impl AddAccountDialog {
             smtp_host: String::new(),
             smtp_port: "465".to_owned(),
             lookup: ServerLookup::default(),
-            address_left: None,
+            address_left: Default::default(),
             sync_range: SyncRange::Default,
             sync_open: false,
             busy: false,
