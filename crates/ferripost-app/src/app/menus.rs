@@ -19,6 +19,7 @@ actions!(
     [
         AboutFerripost,
         LockNow,
+        CloseWindow,
         MinimizeWindow,
         ZoomWindow,
         ToggleFullScreen,
@@ -37,6 +38,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-f", OpenPalette, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-n", NewCompose, None),
+        KeyBinding::new("cmd-w", CloseWindow, None),
         KeyBinding::new("cmd-j", ToggleFerrisBar, None),
         KeyBinding::new("cmd-d", Dictate, None),
         KeyBinding::new("cmd-1", GoInbox, None),
@@ -81,6 +83,8 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::action("New Message", NewCompose),
                 MenuItem::separator(),
                 MenuItem::action("Report Problem…", OpenReportProblem),
+                MenuItem::separator(),
+                MenuItem::action("Close Window", CloseWindow),
             ],
         },
         Menu {

@@ -39,7 +39,7 @@ Run `cargo run --locked -p ferripost-app` to open the regular app. Start with a 
 - **Dictation** (`⌘D`) uses the speech recognition of macOS, on your Mac only. Settings also offers Parakeet Ultra, a speech model for 25 European languages that is downloaded once from Hugging Face (about 670 MB), or a provider.
 - **Storage** uses SQLCipher for the local database and macOS Keychain for secrets. The app also supports OpenPGP, S/MIME and an optional app lock.
 
-Press `?` for shortcuts, `⌘K` for search and commands, or `⌘B` to toggle the sidebar. The interface is available in English and German.
+Press `?` for shortcuts, `⌘K` for search and commands, or `⌘B` to toggle the sidebar. `⌘W` closes the window while mail keeps arriving, and `⌘Q` quits. The interface is available in English and German.
 
 ## Development
 

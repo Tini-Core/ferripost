@@ -1,5 +1,5 @@
 //! How busy the computer and its user are. Background work that can wait asks
-//! here first.
+//! here first. The app itself asks here not to be slowed down.
 
 use std::time::Duration;
 
@@ -67,4 +67,41 @@ pub fn since_last_input() -> Option<Duration> {
     }
     #[cfg(not(target_os = "macos"))]
     None
+}
+
+/// As long as this lives, macOS doesn't slow the app down while none of its
+/// windows can be seen (App Nap), nor end it on its own because it has none.
+/// The computer still goes to sleep as usual. Does nothing on other systems.
+pub struct FullSpeed {
+    #[cfg(target_os = "macos")]
+    _activity:
+        objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>,
+}
+
+impl FullSpeed {
+    pub fn keep() -> Self {
+        Self {
+            #[cfg(target_os = "macos")]
+            _activity: {
+                use objc2_foundation::{NSActivityOptions, NSProcessInfo, ns_string};
+
+                NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+                    NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+                    ns_string!("Receives mail and sends it on time"),
+                )
+            },
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for FullSpeed {
+    fn drop(&mut self) {
+        // SAFETY: the object comes from `beginActivityWithOptions:reason:` and
+        // is ended once.
+        #[allow(unsafe_code)]
+        unsafe {
+            objc2_foundation::NSProcessInfo::processInfo().endActivity(&self._activity);
+        }
+    }
 }

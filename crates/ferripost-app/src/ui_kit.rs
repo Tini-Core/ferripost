@@ -20,6 +20,25 @@ pub struct Look {
     pub theme: Theme,
 }
 
+/// Watches a text field for the moment it loses the keyboard. That belongs to a
+/// window, and a view can outlive its window and be shown in the next one.
+#[derive(Default)]
+pub struct BlurWatch(Option<(gpui::WindowId, gpui::Subscription)>);
+
+impl BlurWatch {
+    /// To be called in every `render`. Watches once per window.
+    pub fn keep(
+        &mut self,
+        window: &mut Window,
+        watch: impl FnOnce(&mut Window) -> gpui::Subscription,
+    ) {
+        let id = window.window_handle().window_id();
+        if self.0.as_ref().is_none_or(|(watched, _)| *watched != id) {
+            self.0 = Some((id, watch(window)));
+        }
+    }
+}
+
 impl Look {
     pub fn new(theme: Theme, palette: &'static Palette) -> Self {
         Self { palette, theme }

@@ -280,7 +280,7 @@ pub struct OnboardingWizard {
     pass: Zeroizing<String>,
     lookup: ServerLookup,
     /// Looks for the servers when the address is typed.
-    address_left: Option<gpui::Subscription>,
+    address_left: crate::ui_kit::BlurWatch,
     busy: Option<FormKind>,
     // Step 3 state.
     ai_choice: AiChoice,
@@ -330,7 +330,7 @@ impl OnboardingWizard {
             port: String::new(),
             pass: Zeroizing::default(),
             lookup: ServerLookup::default(),
-            address_left: None,
+            address_left: Default::default(),
             busy: None,
             ai_choice: AiChoice::Local,
             apple_available: false,
@@ -771,11 +771,10 @@ const ALL_FIELDS: [Field; FIELDS] = [
 
 impl gpui::Render for OnboardingWizard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.address_left.is_none() {
-            let address = self.field(Field::Address).clone();
-            let left = cx.on_blur(&address, window, |this, _, cx| this.look_up(cx));
-            self.address_left = Some(left);
-        }
+        let address = self.field(Field::Address).clone();
+        self.address_left.keep(window, |window| {
+            cx.on_blur(&address, window, |this, _, cx| this.look_up(cx))
+        });
         let p = self.env.palette();
         let (body, actions) = match self.step {
             ObStep::Welcome => self.render_welcome(cx),

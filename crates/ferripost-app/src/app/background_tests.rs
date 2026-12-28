@@ -678,6 +678,7 @@ fn system_lock_hooks_unmount_live_shell_even_when_lock_event_lags(cx: &mut TestA
     let hooks = monitor.hooks();
     cx.update(|cx| {
         cx.set_global(crate::ProcessLifetime {
+            _full_speed: ferripost_macos::power::FullSpeed::keep(),
             _lock_monitor: Some(monitor),
             _tokio: None,
         })

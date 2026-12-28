@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- Ferripost keeps running when its window is closed, with the red button or the new `⌘W`: mail still arrives, notifications and reminders come, and planned emails go out on time. A click on the icon in the Dock, on a notification or on a menu item such as "New Message" opens the window again as it was, with the email you were writing. `⌘Q` quits.
+
 ### Fixed
 
+- Minimize, Zoom and Enter Full Screen in the Window menu did nothing.
 - macOS asked for the password of the Mac once for every password and key that Ferripost keeps in the Keychain, after every update and in between if "Always Allow" wasn't chosen. They are now in one entry that is read once per start, so macOS asks once after an update. Existing entries move over the first time they are read, and macOS asks for each of them one last time.
 
 ## 0.1.1 (2026-12-27)

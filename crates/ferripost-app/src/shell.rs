@@ -217,6 +217,17 @@ impl Shell {
         self.show_onboarding
     }
 
+    /// The window was closed, and the app goes on without it. Everything stays
+    /// as it is for the next window, except what must not go on unseen.
+    pub(crate) fn window_closed(&mut self, cx: &mut Context<Self>) {
+        self.cancel_dictation(cx);
+        self.settings
+            .update(cx, |settings, _| settings.clear_sensitive_fields());
+        self.save_drafts(cx);
+        // The next window has to give the keyboard to the view again.
+        self.focused_once = false;
+    }
+
     pub(crate) fn change(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut AppState)) {
         self.state.update(cx, |state, cx| {
             f(state);
