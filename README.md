@@ -11,7 +11,7 @@ Ferripost puts your inbox, calendar and follow-ups in one window. Turn a request
 
 ## Install
 
-Download [Ferripost.dmg](https://github.com/Tini-Core/ferripost/releases/latest/download/Ferripost.dmg) for Macs with an Apple chip and macOS 14 or later. The [installation guide](docs/INSTALL.md) has the details.
+Download [Ferripost.dmg](https://github.com/Tini-Core/ferripost/releases/latest/download/Ferripost.dmg) for Macs with an Apple chip and macOS 14 or later. macOS warns before the first start because Ferripost isn't registered with Apple. The [installation guide](docs/INSTALL.md) shows how to open it anyway.
 
 Ferripost is under development. Start with a test account.
 

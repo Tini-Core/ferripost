@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-## 0.1.1 (2026-12-28)
+### Fixed
+
+- macOS asked for the password of the Mac once for every password and key that Ferripost keeps in the Keychain, after every update and in between if "Always Allow" wasn't chosen. They are now in one entry that is read once per start, so macOS asks once after an update. Existing entries move over the first time they are read, and macOS asks for each of them one last time.
+
+## 0.1.1 (2026-12-27)
 
 ### Added
 
@@ -11,7 +15,6 @@
 
 ### Changed
 
-- The download is signed with a Developer ID and checked by Apple, so macOS opens it without the detour through the System Settings.
 - The preview of a signature is the first thing in the builder and white in every theme, as recipients see it.
 - An email sent without a connection waits under Sent until the mail server can be reached, and then goes out on its own. Until then it can be edited. Before, it came back as a draft after about seven minutes.
 - An invitation is only cancelled with one click if the mail server confirmed the sender. Otherwise Ferripost warns and offers "Remove anyway".
@@ -30,7 +33,6 @@
 
 ### Fixed
 
-- macOS asked for the password of the Mac once for every password and key that Ferripost keeps in the Keychain, after every update and in between if "Always Allow" wasn't chosen. They are now in one entry that is read once per start, so macOS asks once after an update. Existing entries move over the first time they are read, and macOS asks for each of them one last time.
 - Building the app from source works with the Command Line Tools alone and includes sorting with Apple's on-device model. The right Rust version is chosen by itself, so an older one no longer stops the build on macOS 27.
 - A built signature without an image went out as plain lines, although the preview showed it with its look.
 
