@@ -11,7 +11,7 @@ Ferripost puts your inbox, calendar and follow-ups in one window. Turn a request
 
 ## Install
 
-Download [Ferripost.dmg](https://github.com/Tini-Core/ferripost/releases/latest/download/Ferripost.dmg) for Macs with an Apple chip and macOS 14 or later. macOS warns before the first start because Ferripost isn't registered with Apple. The [installation guide](docs/INSTALL.md) shows how to open it anyway.
+Download [Ferripost.dmg](https://github.com/Tini-Core/ferripost/releases/latest/download/Ferripost.dmg) for Macs with an Apple chip and macOS 14 or later. The [installation guide](docs/INSTALL.md) has the details.
 
 Ferripost is under development. Start with a test account.
 
@@ -57,7 +57,7 @@ Run `scripts/build-rust-mac.sh` to create `target/bundle/Ferripost.app`. Debug a
 
 ## Guides
 
-- [Installation, updates and releases](docs/INSTALL.md)
+- [Installation and updates](docs/INSTALL.md) and [releasing a version](docs/RELEASE.md)
 - [Organization configuration](docs/ORG-CONFIG.md) and [example settings](build/org-config.example.json)
 - [On-device dictation](docs/DICTATION.md) and [decision models](docs/DECISIONS.md)
 - [Diagnostics and bug reports](docs/DIAGNOSTICS.md) and [UI writing guide](docs/GLOSSARY.md)
