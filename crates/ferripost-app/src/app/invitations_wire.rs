@@ -398,7 +398,7 @@ impl Shell {
                 return;
             }
         }
-        cx.activate(true);
+        super::main_window::show(cx);
         self.focus_event(object_id, recurrence_id, cx);
     }
 

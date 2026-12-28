@@ -125,7 +125,7 @@ impl Shell {
                         join,
                     } => shell.open_reminded_event(object_id, recurrence_id.as_deref(), join, cx),
                     AppEvent::OpenThread(key) => {
-                        cx.activate(true);
+                        super::main_window::show(cx);
                         shell.jump_to_thread(&key, cx);
                     }
                     AppEvent::SettingsChanged(_) => shell.reload_settings(cx),

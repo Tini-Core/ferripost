@@ -13,7 +13,7 @@
 //! - [`file_picker`]: bounded attachment picker (`NSOpenPanel`).
 //! - [`pasteboard`]: formatted text that was copied (`NSPasteboard`).
 //! - [`page_reader`]: recognises text on scanned pages (`Vision`).
-//! - [`power`]: battery, heat and the time since the last input.
+//! - [`power`]: battery, heat, the time since the last input, and App Nap.
 //! - [`process`]: processor time and memory of the app.
 //! - [`sandbox`]: shuts a process off before it opens untrusted files.
 //! - [`webview`]: native `WKWebView` + `WKContentRuleListStore` bridge.

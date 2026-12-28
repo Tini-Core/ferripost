@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Sign a macOS .app bundle inside-out with a Developer ID certificate, or ad hoc.
+"""Sign a macOS .app bundle inside-out with a certificate from Apple, or ad hoc.
+
+A Developer ID certificate is for apps that others download. An Apple Development
+certificate, which Xcode creates, is enough on your own Mac: macOS knows the next
+build again, but Apple doesn't notarize the app.
 
 Without a certificate, `--identity -` signs ad hoc: macOS then checks that the app
 is complete, but can't name its developer and warns before the first start.
@@ -23,6 +27,7 @@ import concurrent.futures
 import os
 from pathlib import Path
 import plistlib
+import re
 import struct
 import subprocess
 import sys
@@ -30,6 +35,8 @@ import time
 
 
 AD_HOC = '-'
+# The name of a certificate from Apple, or the SHA-1 that `security find-identity` shows.
+IDENTITY = re.compile(r'(Developer ID Application|Apple Development): .+|[0-9A-Fa-f]{40}')
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ENTITLEMENTS = ROOT / 'build/entitlements.mac.plist'
 
@@ -170,7 +177,7 @@ def main():
     parser.add_argument(
         '--identity',
         default=os.environ.get('CODESIGN_IDENTITY'),
-        help='Developer ID Application identity, or - for ad hoc (default: $CODESIGN_IDENTITY)',
+        help='name or SHA-1 of a certificate from Apple, or - for ad hoc (default: $CODESIGN_IDENTITY)',
     )
     parser.add_argument('--keychain', help='keychain path containing the signing identity')
     parser.add_argument(
@@ -184,8 +191,11 @@ def main():
 
     if not args.identity:
         parser.error('--identity or CODESIGN_IDENTITY is required.')
-    if args.identity != AD_HOC and not args.identity.startswith('Developer ID Application:'):
-        parser.error("Notarization requires a 'Developer ID Application: ...' identity.")
+    if args.identity != AD_HOC and not IDENTITY.fullmatch(args.identity):
+        parser.error(
+            "The identity has to be a 'Developer ID Application: ...' or "
+            "'Apple Development: ...' certificate, its SHA-1, or - for ad hoc."
+        )
 
     app = args.app.resolve(strict=True)
     if app.suffix != '.app' or not (app / 'Contents/Info.plist').is_file():

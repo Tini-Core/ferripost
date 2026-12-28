@@ -16,12 +16,9 @@ use crate::ui_kit::{Button, ButtonKind, Look, drop_shadow};
 
 impl gpui::Render for AddAccountDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.address_left.is_none() {
-            let left = cx.on_blur(&self.inputs[1].clone(), window, |this, _, cx| {
-                this.look_up(cx);
-            });
-            self.address_left = Some(left);
-        }
+        self.address_left.keep(window, |window| {
+            cx.on_blur(&self.inputs[1], window, |this, _, cx| this.look_up(cx))
+        });
         let p = self.env.palette();
         let top = window.viewport_size().height * 0.14;
         div()

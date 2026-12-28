@@ -38,6 +38,7 @@ pub(crate) mod mail_actions;
 mod mail_links;
 mod mail_sync_state;
 pub(crate) mod mailbox;
+pub mod main_window;
 pub mod menus;
 mod oauth;
 pub(crate) mod offline_mail;
@@ -88,6 +89,8 @@ mod group_actions_tests;
 mod integration_tests;
 #[cfg(test)]
 mod invitations_tests;
+#[cfg(test)]
+mod main_window_tests;
 #[cfg(test)]
 mod recipients_tests;
 #[cfg(test)]
