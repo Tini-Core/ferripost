@@ -53,7 +53,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 ```
 
-Run `scripts/build-rust-mac.sh` to create `target/bundle/Ferripost.app`. It signs the app with a Developer ID certificate if your Keychain has one. Without it, macOS takes every build for a new app and asks for the password of your Mac before Ferripost can use its Keychain entry. Debug and release builds use separate profiles under `~/Library/Application Support/`, named `ferripost` and `ferripost-prod` respectively.
+Run `scripts/build-rust-mac.sh` to create `target/bundle/Ferripost.app`. It signs the app with a Developer ID or Apple Development certificate if your Keychain has one. Without it, macOS takes every build for a new app and asks for the password of your Mac before Ferripost can use its Keychain entry. Debug and release builds use separate profiles under `~/Library/Application Support/`, named `ferripost` and `ferripost-prod` respectively.
 
 ## Guides
 
