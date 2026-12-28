@@ -11,9 +11,9 @@
 #   3. Package target/bundle/Ferripost.app with an Info.plist (speech and
 #      microphone usage descriptions, LSFileQuarantineEnabled), the app icon and
 #      the licenses of the libraries (needs cargo-about, left out without it).
-#   4. Sign it: with the Developer ID certificate named in CODESIGN_IDENTITY,
-#      otherwise ad hoc. Notarization follows scripts/notarize-app.sh, the disk
-#      image scripts/package-dmg.sh.
+#   4. Sign it: with the Developer ID certificate named in CODESIGN_IDENTITY or
+#      else the first one in the Keychain, otherwise ad hoc. Notarization follows
+#      scripts/notarize-app.sh, the disk image scripts/package-dmg.sh.
 
 set -eu
 
@@ -123,4 +123,14 @@ echo "[build-rust-mac] bundled $APP"
 # --- 4. Code signing ---------------------------------------------------------
 # An app with no signature at all is called "damaged" once it was downloaded,
 # and macOS offers no way to open it.
+#
+# macOS knows a build with a certificate again. Every build without one is a new
+# app to it, and it asks for the password of the Mac before it opens the Keychain.
+if [ -z "${CODESIGN_IDENTITY:-}" ]; then
+  CODESIGN_IDENTITY=$(security find-identity -v -p codesigning |
+    sed -n 's/.*"\(Developer ID Application: .*\)".*/\1/p' | head -n 1)
+fi
+if [ -z "$CODESIGN_IDENTITY" ]; then
+  echo "[build-rust-mac] no Developer ID certificate: macOS will ask for the Keychain again after this build"
+fi
 python3 scripts/sign-app.py "$APP" --identity "${CODESIGN_IDENTITY:--}"
