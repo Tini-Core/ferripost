@@ -57,7 +57,7 @@ Run `scripts/build-rust-mac.sh` to create `target/bundle/Ferripost.app`. Debug a
 
 ## Guides
 
-- [Installation, updates and releases](docs/INSTALL.md)
+- [Installation and updates](docs/INSTALL.md) and [releasing a version](docs/RELEASE.md)
 - [Organization configuration](docs/ORG-CONFIG.md) and [example settings](build/org-config.example.json)
 - [On-device dictation](docs/DICTATION.md) and [decision models](docs/DECISIONS.md)
 - [Diagnostics and bug reports](docs/DIAGNOSTICS.md) and [UI writing guide](docs/GLOSSARY.md)

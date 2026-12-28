@@ -3,10 +3,15 @@
 # Notarize a Developer ID-signed .app or .dmg with Apple and staple the
 # notarization ticket so Gatekeeper accepts it without quarantine workarounds.
 #
+#   NOTARY_PROFILE=ferripost ./scripts/notarize-app.sh target/bundle/Ferripost.app
+#
+# NOTARY_PROFILE names the access that "xcrun notarytool store-credentials" keeps in
+# the Keychain, see docs/RELEASE.md. Without it, an App Store Connect API key works:
+#
 #   APPLE_API_KEY_PATH=AuthKey_XXXX.p8 APPLE_API_KEY_ID=XXXX APPLE_API_ISSUER_ID=... \
 #     ./scripts/notarize-app.sh target/bundle/Ferripost.app
 #
-# Uses an App Store Connect API key (team key).
+# It has to be a team key.
 
 set -euo pipefail
 
@@ -24,16 +29,20 @@ case "$TARGET" in
   *) fail "Usage: $0 path/to/App.app | path/to/Image.dmg" ;;
 esac
 
-for variable in APPLE_API_KEY_PATH APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
-  [[ -n "${!variable:-}" ]] || fail "$variable is not set."
-done
-[[ -f "$APPLE_API_KEY_PATH" ]] || fail "API key file not found: $APPLE_API_KEY_PATH"
+if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+  AUTH=(--keychain-profile "$NOTARY_PROFILE")
+else
+  for variable in APPLE_API_KEY_PATH APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
+    [[ -n "${!variable:-}" ]] || fail "$variable is not set."
+  done
+  [[ -f "$APPLE_API_KEY_PATH" ]] || fail "API key file not found: $APPLE_API_KEY_PATH"
+  AUTH=(--key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID")
+fi
 
 codesign --verify --strict "$TARGET" || fail "$TARGET is not validly signed."
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/notarize.XXXXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
-AUTH=(--key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID")
 
 # notarytool accepts .dmg directly; an .app bundle must be zipped first.
 if [[ "$TARGET" == *.app ]]; then
