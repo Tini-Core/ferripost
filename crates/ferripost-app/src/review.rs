@@ -1,5 +1,5 @@
 //! Launch the native shell with rich synthetic data or a fresh onboarding wizard.
-//! cargo run -p ferripost-app --example visual-review [-- inbox|paper|reply|compose|waiting|tasks|calendar|ferris|settings|accounts-settings|ferris-settings|calendar-settings|privacy-settings|onboarding]
+//! cargo run -p ferripost-app --example visual-review [-- inbox|paper|reply|compose|templates|open-placeholder|template-settings|waiting|tasks|calendar|ferris|settings|accounts-settings|ferris-settings|calendar-settings|privacy-settings|onboarding]
 #![forbid(unsafe_code)]
 pub mod app;
 pub mod calendar_ui;
