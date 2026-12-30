@@ -174,6 +174,8 @@ pub(super) fn account_entries(
                     .filter(|other| other.shared.is_some() && other.login_id() == a.id)
                     .map(|other| other.email.clone())
                     .collect(),
+                away: super::away::offer(a),
+                away_days: super::away::stored_days(services, a),
             }
         })
         .collect()

@@ -97,6 +97,18 @@ pub enum AccountAction {
         account_id: i64,
         mailbox: super::MailboxChoice,
     },
+    Away {
+        account_id: i64,
+        request: AwayRequest,
+    },
+}
+
+/// What the mail server shall do with the out-of-office reply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AwayRequest {
+    Read,
+    TurnOn(ferripost_mail::away::AwayReply),
+    TurnOff,
 }
 
 /// How Ferris learns to write like the user.

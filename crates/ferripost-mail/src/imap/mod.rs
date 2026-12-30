@@ -22,6 +22,9 @@ pub use scheduler::*;
 pub use shared::{FoundMailbox, SharedNamespace, find_shared_mailboxes};
 pub use sync::*;
 pub use wire::*;
+pub(crate) use wire_transport::{
+    WireError, build_tls_config, imap_io, read_exact_chunked, read_line_bounded, write_all_chunked,
+};
 pub use wire_transport::{
     probe_loopback_smtp_implicit_tls, probe_loopback_tls_mode, sign_in_rejected,
 };

@@ -101,7 +101,7 @@ impl From<AppError> for WireError {
 }
 
 /// Run one I/O future bounded by `timeout` and cancellable via `cancel`.
-async fn imap_io<T>(
+pub(crate) async fn imap_io<T>(
     timeout: Duration,
     cancel: &CancellationToken,
     fut: impl Future<Output = std::io::Result<T>>,
@@ -122,7 +122,7 @@ async fn imap_io<T>(
 /// Read exactly `buf.len()` bytes in `IO_CHUNK_BYTES` chunks, each bounded
 /// by its own `timeout` (per-chunk idle timeout). A slow link no
 /// longer fails a large literal just because the total exceeds one timeout.
-async fn read_exact_chunked<R>(
+pub(crate) async fn read_exact_chunked<R>(
     reader: &mut R,
     buf: &mut [u8],
     timeout: Duration,
@@ -142,7 +142,7 @@ where
 
 /// Write all `bytes` in `IO_CHUNK_BYTES` chunks, each bounded by its own
 /// `timeout` (per-chunk idle timeout for large APPEND bodies).
-async fn write_all_chunked<W>(
+pub(crate) async fn write_all_chunked<W>(
     writer: &mut W,
     bytes: &[u8],
     timeout: Duration,
@@ -196,7 +196,7 @@ fn literal_len(line: &[u8]) -> Option<usize> {
 
 /// Read one CRLF-terminated line, bounded in memory by `MAX_IMAP_LINE_BYTES`
 /// (via `take`) and in time by `timeout`.
-async fn read_line_bounded<R>(
+pub(crate) async fn read_line_bounded<R>(
     reader: &mut BufReader<R>,
     timeout: Duration,
     cancel: &CancellationToken,
@@ -832,7 +832,9 @@ impl SecuredImapStream {
 
 /// Build the rustls client config: hybrid PQ provider first; loopback pin
 /// store → in-handshake TOFU verifier, otherwise webpki roots.
-fn build_tls_config(config: &WireImapConfig) -> Result<Arc<rustls::ClientConfig>, AppError> {
+pub(crate) fn build_tls_config(
+    config: &WireImapConfig,
+) -> Result<Arc<rustls::ClientConfig>, AppError> {
     ferripost_core::ensure_hybrid_tls_provider()?;
     let provider = ferripost_core::hybrid_crypto_provider();
     let builder = rustls::ClientConfig::builder_with_provider(provider)

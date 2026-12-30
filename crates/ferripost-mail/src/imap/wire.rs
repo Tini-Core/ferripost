@@ -870,4 +870,4 @@ impl ImapSession for WireImapSession {
 
 #[cfg(test)]
 #[path = "wire_tests.rs"]
-mod tests;
+pub(crate) mod tests;

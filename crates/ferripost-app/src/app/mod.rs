@@ -12,6 +12,7 @@ mod accounts;
 pub(crate) mod ai_health;
 mod ai_setup;
 pub(crate) mod ask_time;
+mod away;
 pub mod background;
 mod busy_times;
 mod caldav;
@@ -83,6 +84,8 @@ pub(crate) mod work_wire;
 
 pub use diagnostics_wire::is_enabled as measures_performance;
 
+#[cfg(test)]
+mod away_tests;
 #[cfg(test)]
 mod background_tests;
 #[cfg(test)]
