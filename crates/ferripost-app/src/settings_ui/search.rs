@@ -101,6 +101,14 @@ pub static SETTINGS_INDEX: &[SettingEntry] = &[
         true,
     ),
     entry(
+        "defaultMailApp",
+        General,
+        DefaultMailApp,
+        Some(DefaultMailAppDesc),
+        "standard mailto link email address e-mail-adresse",
+        false,
+    ),
+    entry(
         "autoUpdate",
         General,
         SetAutoUpdate,

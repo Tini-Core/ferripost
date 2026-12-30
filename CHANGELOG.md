@@ -8,9 +8,13 @@
 - Emails can be moved into any folder of their account, one or several at once: with `O`, the folder button above an email, the bar of a selection or the command palette. Type a few letters of the folder, the ones used last are on top, and one undo brings all of them back.
 - Your own folders are now read as well, once you show the folders in the sidebar or move an email into one. Their emails can be opened and found by the search. Until now these folders stayed empty.
 - Ferripost keeps running when its window is closed, with the red button or the new `⌘W`: mail still arrives, notifications and reminders come, and planned emails go out on time. A click on the icon in the Dock, on a notification or on a menu item such as "New Message" opens the window again as it was, with the email you were writing. `⌘Q` quits.
+- Ferripost can be the default mail app of the Mac: Settings, General, "Email links". A click on an email address on a website or in another app then opens a new email here with its recipients, subject and text, also when Ferripost is closed or locked. Nothing is sent until you send it, and an email you were writing is set aside as a draft.
+- A click on an email address in an email starts a new email in Ferripost, from the account that got it. In emails without formatting, addresses are now links too.
 
 ### Fixed
 
+- Ferris or a dictation could go on writing in the next email when another one was opened in the compose view.
+- A click on `mailto:` followed by an address in an email without formatting warned of a wrong target.
 - Very rarely, an email that was waiting for its undo time to end could be mixed up with one that arrived in the meantime, and the new one was archived or deleted instead. An internal number is now never used twice.
 - Archiving a new answer no longer takes older emails of the conversation out of the folders they were filed in.
 - Folder names with umlauts and other special letters are readable, and the sidebar remembers whether it shows the folders.
