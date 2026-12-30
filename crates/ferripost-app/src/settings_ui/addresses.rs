@@ -156,7 +156,7 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn search_shared(&mut self, account: &AccountEntry, cx: &mut Context<Self>) {
+    pub(crate) fn search_shared(&mut self, account: &AccountEntry, cx: &mut Context<Self>) {
         let by_address = account.shared_offer == SharedOffer::ByAddress;
         self.addresses.shared = Some(SharedPanel {
             account: account.id,

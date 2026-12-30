@@ -28,7 +28,8 @@ fn a_mail_goes_out_only_under_an_address_of_its_account() {
     let db = crate::open_in_memory().expect("db");
     let nils = make_account(&db, "Nils@linden.example", "Work");
     let club = make_account(&db, "nils@club.example", "Club");
-    let sales = add_sender_address(&db, nils, " Sales@Linden.example ", " Linden Sales ").expect("db");
+    let sales =
+        add_sender_address(&db, nils, " Sales@Linden.example ", " Linden Sales ").expect("db");
     add_sender_address(&db, nils, "info@linden.example", "  ").expect("db");
     let sender = |account, address| {
         sender_of_mail(&db, account, address)

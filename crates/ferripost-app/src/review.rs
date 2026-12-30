@@ -423,6 +423,24 @@ fn main() {
                         });
                         view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
                     }
+                    Some("shared-mailboxes") => {
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
+                        view.read(cx).settings.clone().update(cx, |v, cx| {
+                            v.page = settings_ui::rows::SettingsPageId::Accounts;
+                            let Some(account) = v.state.accounts.first().cloned() else {
+                                return;
+                            };
+                            v.search_shared(&account, cx);
+                            let found = ["info@linden.example", "Bewerbungen"].map(|name| {
+                                let root = ferripost_db::repos::SharedRoot {
+                                    path: format!("Shared/{name}"),
+                                    delimiter: "/".to_owned(),
+                                };
+                                settings_ui::MailboxChoice::found(name.to_owned(), root)
+                            });
+                            v.shared_found(account.id, Ok(found.into()), cx);
+                        });
+                    }
                     Some("ferris-settings") => {
                         view.read(cx).settings.clone().update(cx, |v, cx| {
                             v.state.expert = true;

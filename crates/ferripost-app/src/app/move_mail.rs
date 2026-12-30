@@ -83,7 +83,7 @@ impl Shell {
             .map(|mut folder| {
                 folder.path = self
                     .path_in_mailbox(folder.account_id, &folder.path)
-                    .into_owned();
+                    .to_owned();
                 FolderChoice::new(&folder, lang)
             })
             .collect();

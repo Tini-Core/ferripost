@@ -1,9 +1,7 @@
 //! Which address of the user a mail goes out as: the choice in the composers,
 //! and the address that an answer starts with.
 
-use std::borrow::Cow;
-
-use ferripost_core::{MailAddresses, answering_address, folder_text};
+use ferripost_core::{MailAddresses, answering_address};
 use ferripost_db::repos::{AccountRecord, Recipient, SenderAddress, ThreadMessageDetail};
 use gpui::Context;
 
@@ -63,12 +61,12 @@ fn answered<'a>(
 }
 
 impl Shell {
-    /// The path of a folder as the user reads it. A shared mailbox shows its
+    /// The path of a folder inside its mailbox. A shared mailbox shows its
     /// folders like any other one, without their place on the server.
-    pub(crate) fn path_in_mailbox<'a>(&self, account_id: i64, path: &'a str) -> Cow<'a, str> {
+    pub(crate) fn path_in_mailbox<'a>(&self, account_id: i64, path: &'a str) -> &'a str {
         let account = self.accounts.iter().find(|a| a.id == account_id);
         let root = account.and_then(|account| account.shared_root());
-        folder_text(root.and_then(|root| root.relative(path)).unwrap_or(path))
+        root.and_then(|root| root.relative(path)).unwrap_or(path)
     }
 
     pub(crate) fn senders(&self) -> Vec<AccountSummary> {

@@ -174,7 +174,7 @@ impl Shell {
                 .read(cx)
                 .reply_card()?
                 .read(cx)
-                .from_picker(),
+                .sender_picker(),
             Desk::FollowUp => return None,
         };
         let sender = picker.read(cx).selected_account()?.clone();

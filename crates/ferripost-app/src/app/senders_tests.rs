@@ -130,7 +130,7 @@ fn a_reply_keeps_the_address_that_was_chosen(cx: &mut TestAppContext) {
     let (shell, cx) = desk.start(cx);
     let card = reply(&shell, "offer", cx);
     card.update(cx, |card, cx| {
-        let picker = card.from_picker();
+        let picker = card.sender_picker();
         picker.update(cx, |picker, cx| {
             picker.select_sender(desk.account, Some(MAIN), cx);
         });

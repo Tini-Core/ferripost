@@ -237,7 +237,7 @@ impl ReplyComposerCard {
         cx.notify();
     }
 
-    pub(crate) fn from_picker(&self) -> Entity<FromAccountPicker> {
+    pub(crate) fn sender_picker(&self) -> Entity<FromAccountPicker> {
         self.from_picker.clone()
     }
 

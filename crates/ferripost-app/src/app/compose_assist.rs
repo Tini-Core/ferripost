@@ -153,7 +153,7 @@ impl Shell {
         let card = cx.new(|cx| {
             let mut card = ReplyComposerCard::new(env, &tk, messages, own_emails, mode, cx);
             card.set_senders(senders, cx);
-            card.from_picker().update(cx, |picker, cx| {
+            card.sender_picker().update(cx, |picker, cx| {
                 picker.select_sender(account_id, from.as_deref(), cx);
             });
             card.check_recipients_with(check);
@@ -176,7 +176,7 @@ impl Shell {
             (
                 card.recipient_fields(),
                 card.encryption(),
-                card.from_picker(),
+                card.sender_picker(),
             )
         };
         self.email_sheet
