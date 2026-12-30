@@ -161,6 +161,7 @@ impl LiveAppServices {
     pub(crate) fn plan_encryption(
         &self,
         account_id: i64,
+        from: String,
         recipients: Vec<String>,
         encrypt: Option<bool>,
     ) -> Result<EncryptionPlan, AppError> {
@@ -168,11 +169,7 @@ impl LiveAppServices {
         let policy = self.encryption_policy();
         self.ensure_own_key(&account, &policy);
         self.look_up_keys(&recipients, &policy);
-        let mut input = PlanInput::new(
-            AccountId::try_from(account.id)?,
-            account.email.clone(),
-            recipients,
-        );
+        let mut input = PlanInput::new(AccountId::try_from(account.id)?, from, recipients);
         input.encrypt = encrypt;
         input.smime_sign = self.user_switch("smime.sign") != Some(false);
         let store = self.pgp_key_store().as_ref();

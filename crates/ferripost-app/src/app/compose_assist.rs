@@ -18,6 +18,7 @@ use crate::shell::Shell;
 use super::draft_store;
 use super::drafts::OpenReply;
 use super::ferris_writes::Desk;
+use super::senders::addresses;
 use super::services::LiveAppServices;
 use super::unusual_recipients::recipient_check;
 
@@ -125,33 +126,36 @@ impl Shell {
             self.read_failed(cx);
             return;
         };
-        let Some(last) = rows.last() else {
+        let Some(answered) = self.answered_mail(&rows, cx) else {
             return;
         };
-        let account_id = last.account_id;
+        let account_id = answered.account_id;
         let messages: Vec<ReplyMessage> = rows
             .iter()
             .filter(|row| row.account_id == account_id)
             .map(|row| ReplyMessage {
                 id: row.id,
                 from_addr: row.from_addr.clone(),
-                to: row.to.iter().map(|r| r.address.clone()).collect(),
-                cc: row.cc.iter().map(|r| r.address.clone()).collect(),
-                reply_to: row.reply_to.iter().map(|r| r.address.clone()).collect(),
+                to: addresses(&row.to),
+                cc: addresses(&row.cc),
+                reply_to: addresses(&row.reply_to),
                 subject: row.subject.clone(),
             })
             .collect();
-        let own_emails: Vec<String> = self.accounts.iter().map(|a| a.email.clone()).collect();
+        let own_emails: Vec<String> = self.senders().into_iter().map(|s| s.email).collect();
+        let senders = self.senders_of(account_id);
+        let from = self.answering_address(account_id, &rows);
         let state = self.state.read(cx);
         let env = ComposerEnv::new(state.theme, state.mode, state.language);
-        let sig = self.load_signature_for_account(account_id);
-
         let check = recipient_check(&self.services, Some(account_id));
 
         let tk = thread_key.to_owned();
         let card = cx.new(|cx| {
             let mut card = ReplyComposerCard::new(env, &tk, messages, own_emails, mode, cx);
-            card.set_signature(sig, cx);
+            card.set_senders(senders, cx);
+            card.from_picker().update(cx, |picker, cx| {
+                picker.select_sender(account_id, from.as_deref(), cx);
+            });
             card.check_recipients_with(check);
             if let Some(stored) = &stored {
                 card.restore(&stored.draft, stored.addressed, cx);
@@ -167,9 +171,13 @@ impl Shell {
         let editor = card.read(cx).editor();
         let autosave = cx.observe(&editor, |shell, _, cx| shell.schedule_draft_save(cx));
         let fields_autosave = cx.observe(&card, |shell, _, cx| shell.schedule_draft_save(cx));
-        let (fields, toggle) = {
+        let (fields, toggle, picker) = {
             let card = card.read(cx);
-            (card.recipient_fields(), card.encryption())
+            (
+                card.recipient_fields(),
+                card.encryption(),
+                card.from_picker(),
+            )
         };
         self.email_sheet
             .update(cx, |sheet, cx| sheet.set_reply_card(Some(card), cx));
@@ -180,14 +188,26 @@ impl Shell {
                 .map(|field| cx.observe(field, |shell, _, cx| shell.schedule_draft_save(cx))),
         );
         subscriptions.extend(Self::watch_recipients(Desk::Reply, fields, toggle, cx));
+        subscriptions.push(Self::watch_sender(Desk::Reply, &picker, cx));
         self.drafts.reply = Some(OpenReply {
             thread: thread_key.to_owned(),
             account_id,
             stored: stored.is_some(),
             _events: subscriptions,
         });
+        self.load_signature(Desk::Reply, cx);
         self.plan_encryption_soon(Desk::Reply, cx);
         cx.notify();
+    }
+
+    /// The addresses of an account changed in the settings.
+    pub(crate) fn update_reply_senders(&mut self, cx: &mut Context<Self>) {
+        let reply = self.drafts.reply.as_ref().map(|reply| reply.account_id);
+        let card = self.email_sheet.read(cx).reply_card();
+        if let Some((account_id, card)) = reply.zip(card) {
+            let senders = self.senders_of(account_id);
+            card.update(cx, |card, cx| card.set_senders(senders, cx));
+        }
     }
 
     /// Stores the open reply. Returns `false` when it could not be stored, so

@@ -69,6 +69,7 @@ impl Composer for ComposeSheet {
                 .selected_account()
                 .map(|account| account.email.clone())
                 .unwrap_or_default(),
+            written_as: picker.missing_sender().map(str::to_owned),
             to: addresses(&self.to),
             cc: addresses(&self.cc),
             bcc: addresses(&self.bcc),
@@ -186,8 +187,9 @@ impl ComposeSheet {
     pub(crate) fn start_draft(&mut self, draft: &RestoredDraft, cx: &mut Context<Self>) {
         self.clear_fields(cx);
         if let Some(account) = draft.account_id {
-            self.from_picker
-                .update(cx, |picker, cx| picker.select(account, cx));
+            self.from_picker.update(cx, |picker, cx| {
+                picker.select_sender(account, draft.from.as_deref(), cx);
+            });
         }
         self.core.subject = draft.subject.clone();
         self.core.restore(draft, cx);

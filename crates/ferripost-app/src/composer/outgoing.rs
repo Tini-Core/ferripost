@@ -25,6 +25,9 @@ pub enum SendBlocker {
     EmptySubject,
     AttachmentMentioned,
     UnusedFerrisNote,
+    /// The mail was written as an address that is no longer set up. This one
+    /// took its place.
+    OtherSender(String),
     /// Probably not who the mail is meant for.
     UnusualRecipient(UnusualRecipient),
     EncryptionBlocked,
@@ -43,6 +46,7 @@ impl SendBlocker {
                 | Self::EmptySubject
                 | Self::AttachmentMentioned
                 | Self::UnusedFerrisNote
+                | Self::OtherSender(_)
                 | Self::UnusualRecipient(_)
         )
     }
@@ -84,6 +88,14 @@ pub fn warning_text(env: &ComposerEnv, blocker: &SendBlocker) -> String {
         SendBlocker::EmptySubject => ask(StringKey::ComposeEmptySubject),
         SendBlocker::AttachmentMentioned => ask(StringKey::ComposeForgotAttachment),
         SendBlocker::UnusedFerrisNote => env.t(StringKey::ComposeUnusedNote).to_owned(),
+        SendBlocker::OtherSender(now) => {
+            let text = fmt(
+                env.language,
+                StringKey::ComposeOtherSender,
+                &[("addr", now)],
+            );
+            format!("{text} {}", env.t(StringKey::ComposeAskAgain))
+        }
         SendBlocker::UnusualRecipient(found) => {
             let (key, other) = match found {
                 UnusualRecipient::LooksLike { known, .. } => (StringKey::ComposeLooksLike, known),

@@ -112,7 +112,7 @@ impl Shell {
     fn show_compose(&mut self, draft: &RestoredDraft, cx: &mut Context<Self>) {
         self.compose_sheet
             .update(cx, |sheet, cx| sheet.start_draft(draft, cx));
-        self.load_active_compose_signature(cx);
+        self.load_signature(Desk::NewMail, cx);
         self.set_view(ShellView::Compose, cx);
         self.refresh_rail(cx);
     }
@@ -393,7 +393,9 @@ impl Shell {
             self.read_failed(cx);
             return;
         };
-        let Some(last) = rows.last() else { return };
+        let Some(last) = self.answered_mail(&rows, cx) else {
+            return;
+        };
         let message = ForwardMessage {
             from_name: last.from_name.clone(),
             from_addr: last.from_addr.clone(),
@@ -449,6 +451,7 @@ impl Shell {
             .collect();
         let draft = RestoredDraft {
             account_id: Some(last.account_id),
+            from: self.answering_address(last.account_id, &rows),
             subject: forward_subject(last.subject.as_deref()),
             text_body: forward_body(&message, self.state.read(cx).language),
             attachments,
@@ -553,27 +556,31 @@ impl Shell {
             .collect())
     }
 
-    /// Loads the active account's structured signature (`settings["sig.<id>"]`,
-    /// falling back to `accounts.signature`) into `ComposeSheet`.
-    pub(crate) fn load_active_compose_signature(&mut self, cx: &mut Context<Self>) {
-        let account_id = self
-            .compose_sheet
-            .read(cx)
-            .from_picker()
-            .read(cx)
-            .selected_id()
-            .or_else(|| self.accounts.first().map(|a| a.id));
-        let Some(account_id) = account_id else {
+    /// Puts the signature of the chosen sender below the mail.
+    pub(crate) fn load_signature(&mut self, desk: Desk, cx: &mut Context<Self>) {
+        let Some((account_id, from)) = self.sender_at(desk, cx) else {
             return;
         };
-        let sig = self.load_signature_for_account(account_id);
-        self.compose_sheet
-            .update(cx, |sheet, cx| sheet.set_signature(sig, cx));
+        let signature = self.load_signature_for_account(account_id, &from);
+        match desk {
+            Desk::NewMail => self
+                .compose_sheet
+                .update(cx, |sheet, cx| sheet.set_signature(signature, cx)),
+            _ => {
+                if let Some(card) = self.email_sheet.read(cx).reply_card() {
+                    card.update(cx, |card, cx| card.set_signature(signature, cx));
+                }
+            }
+        }
     }
 
     /// Reads `settings["sig.<account_id>"]` (falling back to `accounts.signature`)
-    /// and prepares it for sending.
-    pub(crate) fn load_signature_for_account(&self, account_id: i64) -> Option<Signature> {
+    /// and prepares it for a mail from `from`.
+    pub(crate) fn load_signature_for_account(
+        &self,
+        account_id: i64,
+        from: &str,
+    ) -> Option<Signature> {
         let key = format!("sig.{account_id}");
         let raw_json = self
             .services
@@ -581,12 +588,9 @@ impl Shell {
             .read_err(|conn| repos::get_setting(conn, &key))
             .ok()
             .flatten();
-        let fallback = self
-            .accounts
-            .iter()
-            .find(|a| a.id == account_id)
-            .and_then(|a| a.signature.clone());
-        let cfg = raw_json
+        let account = self.accounts.iter().find(|a| a.id == account_id);
+        let fallback = account.and_then(|a| a.signature.clone());
+        let mut cfg = raw_json
             .as_deref()
             .and_then(ferripost_core::parse_signature_config)
             .or_else(|| {
@@ -594,6 +598,13 @@ impl Shell {
                     .as_deref()
                     .and_then(ferripost_core::parse_signature_config)
             })?;
+        // The account's own address below a mail from another one would mislead.
+        if let Some(shown) = cfg.values.get_mut("email")
+            && !from.is_empty()
+            && account.is_some_and(|a| a.email.eq_ignore_ascii_case(shown.trim()))
+        {
+            *shown = from.to_owned();
+        }
         Some(Signature::new(cfg))
     }
 }

@@ -10,6 +10,7 @@ use crate::settings_ui::AccountAction;
 use crate::shell::Shell;
 
 use super::accounts::{publish_account_changed, reload_accounts};
+use super::ferris_writes::Desk;
 use super::signature_image::{SignaturePicture, fit_picture, read_picture};
 
 impl Shell {
@@ -125,7 +126,7 @@ impl Shell {
                         },
                     )
                 });
-                self.load_active_compose_signature(cx);
+                self.load_signature(Desk::NewMail, cx);
             }
 
             AccountAction::PickSignatureImage { account_id } => {

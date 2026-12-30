@@ -13,7 +13,8 @@ use super::ferris_writes::Desk;
 use crate::composer::encryption_toggle::EncryptionEvent;
 use crate::composer::recipient_input::{RecipientEvent, Suggestion};
 use crate::composer::{
-    Composer as _, EncryptionToggle, RecipientField, RecipientInput, RecipientKeyPlan,
+    Composer as _, EncryptionToggle, FromAccountPicker, RecipientField, RecipientInput,
+    RecipientKeyPlan,
 };
 use crate::shell::Shell;
 
@@ -27,6 +28,7 @@ const PLAN_DELAY: Duration = Duration::from_millis(600);
 pub(crate) struct PlanKey {
     desk: Desk,
     account: i64,
+    from: String,
     recipients: Vec<String>,
     encrypt: Option<bool>,
 }
@@ -57,17 +59,25 @@ impl Shell {
             }
         })
         .detach();
-        // Another sender has another key and another signature.
-        let mut shown = picker.read(cx).selected_id();
-        cx.observe(&picker, move |shell, picker, cx| {
-            let selected = picker.read(cx).selected_id();
+        Self::watch_sender(Desk::NewMail, &picker, cx).detach();
+    }
+
+    /// Another sender has another key and another signature.
+    pub(crate) fn watch_sender(
+        desk: Desk,
+        picker: &Entity<FromAccountPicker>,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        let mut shown = picker.read(cx).selected_account().cloned();
+        cx.observe(picker, move |shell, picker, cx| {
+            let selected = picker.read(cx).selected_account().cloned();
             if selected != shown {
                 shown = selected;
-                shell.load_active_compose_signature(cx);
-                shell.plan_encryption_soon(Desk::NewMail, cx);
+                shell.load_signature(desk, cx);
+                shell.plan_encryption_soon(desk, cx);
+                shell.schedule_draft_save(cx);
             }
         })
-        .detach();
     }
 
     /// Suggestions and the encryption plan for one set of address fields.
@@ -155,22 +165,36 @@ impl Shell {
         }
     }
 
+    /// The account and the address that a mail is written as.
+    pub(crate) fn sender_at(&self, desk: Desk, cx: &App) -> Option<(i64, String)> {
+        let picker = match desk {
+            Desk::NewMail => self.compose_sheet.read(cx).from_picker(),
+            Desk::Reply => self
+                .email_sheet
+                .read(cx)
+                .reply_card()?
+                .read(cx)
+                .from_picker(),
+            Desk::FollowUp => return None,
+        };
+        let sender = picker.read(cx).selected_account()?.clone();
+        Some((sender.id, sender.email))
+    }
+
     fn encryption_desk(
         &self,
         desk: Desk,
         cx: &App,
-    ) -> Option<(Entity<EncryptionToggle>, i64, Vec<String>)> {
+    ) -> Option<(Entity<EncryptionToggle>, Vec<String>)> {
         match desk {
             Desk::NewMail => {
                 let sheet = self.compose_sheet.read(cx);
-                let account = sheet.from_picker().read(cx).selected_id()?;
-                Some((sheet.encryption(), account, sheet.recipient_addresses(cx)))
+                Some((sheet.encryption(), sheet.recipient_addresses(cx)))
             }
             Desk::Reply => {
                 let card = self.email_sheet.read(cx).reply_card()?;
                 let card = card.read(cx);
-                let account = self.drafts.reply.as_ref()?.account_id;
-                Some((card.encryption(), account, card.recipient_addresses(cx)))
+                Some((card.encryption(), card.recipient_addresses(cx)))
             }
             Desk::FollowUp => None,
         }
@@ -179,7 +203,9 @@ impl Shell {
     /// Works out whether the mail can be encrypted, shortly after the last
     /// change.
     pub(crate) fn plan_encryption_soon(&mut self, desk: Desk, cx: &mut Context<Self>) {
-        let Some((toggle, account, mut recipients)) = self.encryption_desk(desk, cx) else {
+        let Some(((toggle, mut recipients), (account, from))) =
+            self.encryption_desk(desk, cx).zip(self.sender_at(desk, cx))
+        else {
             return;
         };
         for address in &mut recipients {
@@ -190,6 +216,7 @@ impl Shell {
         let key = PlanKey {
             desk,
             account,
+            from,
             recipients,
             encrypt: toggle.read(cx).encrypt(),
         };
@@ -210,7 +237,12 @@ impl Shell {
             cx.background_executor().timer(PLAN_DELAY).await;
             let plan = cx
                 .background_spawn(async move {
-                    services.plan_encryption(wanted.account, wanted.recipients, wanted.encrypt)
+                    services.plan_encryption(
+                        wanted.account,
+                        wanted.from,
+                        wanted.recipients,
+                        wanted.encrypt,
+                    )
                 })
                 .await;
             let _ = shell.update(cx, |shell, cx| match plan {

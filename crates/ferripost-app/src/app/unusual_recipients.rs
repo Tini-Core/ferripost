@@ -43,10 +43,21 @@ fn find(
         addresses.iter().map(|a| a.trim().to_lowercase()).collect()
     };
     let accounts = repos::list_accounts(conn)?;
-    let sender = accounts.iter().find(|a| Some(a.id) == account);
+    let sender = if envelope.from_addr.is_empty() {
+        let account = accounts.iter().find(|a| Some(a.id) == account);
+        account.map(|a| a.email.to_lowercase()).unwrap_or_default()
+    } else {
+        envelope.from_addr.to_lowercase()
+    };
+    let more = repos::list_sender_addresses(conn)?;
+    let own = accounts
+        .iter()
+        .map(|a| a.email.to_lowercase())
+        .chain(more.into_iter().map(|sender| sender.email))
+        .collect();
     let people = MailPeople {
-        sender: sender.map(|a| a.email.to_lowercase()).unwrap_or_default(),
-        own: accounts.iter().map(|a| a.email.to_lowercase()).collect(),
+        sender,
+        own,
         recipients: lower(&[&envelope.to[..], &envelope.cc, &envelope.bcc].concat()),
         conversation: lower(&conversation),
     };

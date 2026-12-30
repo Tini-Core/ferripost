@@ -55,6 +55,7 @@ pub(crate) mod recipients;
 mod removal;
 pub mod runtime;
 mod search_wire;
+pub(crate) mod senders;
 pub(crate) mod sending;
 pub mod services;
 mod settings_accounts;
@@ -102,6 +103,8 @@ mod main_window_tests;
 mod recipients_tests;
 #[cfg(test)]
 mod search_index_tests;
+#[cfg(test)]
+mod senders_tests;
 #[cfg(test)]
 mod settings_tests;
 #[cfg(test)]

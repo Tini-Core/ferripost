@@ -55,6 +55,9 @@ pub struct Envelope {
     /// `None` when the thread decides.
     pub account_id: Option<i64>,
     pub from_addr: String,
+    /// The address the mail was written as, when `from_addr` took its place
+    /// without the user choosing it.
+    pub written_as: Option<String>,
     pub to: Vec<String>,
     pub cc: Vec<String>,
     pub bcc: Vec<String>,
@@ -246,6 +249,10 @@ impl MailCore {
             has_files: !self.attachments.is_empty(),
             note_unused: self.ferris_bar.read(cx).is_note_unused(cx),
             unusual: &unusual,
+            other_sender: envelope
+                .written_as
+                .as_ref()
+                .map(|_| envelope.from_addr.as_str()),
         };
         let now = cx.background_executor().now();
         if let Some(blocker) = self.guard.check(&check, now) {
@@ -406,6 +413,10 @@ pub trait Composer: EventEmitter<ComposerEvent> + Sized + 'static {
         let document = core.editor.read(cx).document();
         RestoredDraft {
             account_id: envelope.account_id,
+            // The next start has to ask again.
+            from: envelope
+                .written_as
+                .or(Some(envelope.from_addr).filter(|from| !from.is_empty())),
             to: envelope.to,
             cc: envelope.cc,
             bcc: envelope.bcc,

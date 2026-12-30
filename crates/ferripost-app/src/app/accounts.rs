@@ -76,7 +76,13 @@ pub(crate) fn create_imap_account(
 /// onboarding wizard, compose picker and settings accounts page.
 pub(crate) fn reload_accounts(shell: &mut Shell, cx: &mut Context<Shell>) {
     // Unknown is not the same as none: the accounts on screen stay.
-    let Ok(accounts) = shell.services.account_records() else {
+    let read = shell.services.db().read(|conn| {
+        Ok((
+            repos::list_accounts(conn)?,
+            repos::list_sender_addresses(conn)?,
+        ))
+    });
+    let Ok((accounts, sender_addresses)) = read else {
         shell.read_failed(cx);
         return;
     };
@@ -103,20 +109,15 @@ pub(crate) fn reload_accounts(shell: &mut Shell, cx: &mut Context<Shell>) {
             message_count: entry.message_count,
         })
         .collect();
-    let senders = accounts
-        .iter()
-        .map(|a| crate::composer::AccountSummary {
-            id: a.id,
-            name: a.account_name.clone(),
-            email: a.email.clone(),
-        })
-        .collect();
+    let senders = super::senders::composer_senders(&accounts, &sender_addresses);
     shell
         .compose_sheet
         .read(cx)
         .from_picker()
         .update(cx, |picker, cx| picker.set_accounts(senders, cx));
     shell.accounts = accounts;
+    shell.sender_addresses = sender_addresses;
+    shell.update_reply_senders(cx);
     shell
         .onboarding
         .update(cx, |w, cx| w.set_accounts(onboarding, cx));

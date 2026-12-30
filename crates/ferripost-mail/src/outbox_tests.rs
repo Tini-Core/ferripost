@@ -33,6 +33,7 @@ fn seed_db(port: i64) -> (Arc<DbHandle>, i64) {
 
 fn payload() -> OutboxPayload {
     OutboxPayload {
+        from: None,
         encrypt: None,
         to: vec!["bob@example.invalid".to_owned()],
         cc: vec![],

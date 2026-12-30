@@ -346,6 +346,17 @@ impl LiveAppServices {
         unavailable(self.db.read(repos::list_accounts))
     }
 
+    /// Who a mail of an account comes from. A mail that was written as an
+    /// address that is no longer set up is refused.
+    pub(crate) fn sender_of(
+        &self,
+        account_id: i64,
+        from: Option<String>,
+    ) -> Result<repos::Sender, AppError> {
+        let sender = |conn: &_| repos::sender_of_mail(conn, account_id, from.as_deref());
+        unavailable(self.db.read(sender))?.ok_or(AppError::PolicyDenied)
+    }
+
     pub fn calendar_accounts(&self) -> Result<Vec<(i64, String)>, AppError> {
         unavailable(self.db.read(|conn| {
             let mut query = conn.prepare("SELECT id, name FROM cal_accounts ORDER BY id")?;

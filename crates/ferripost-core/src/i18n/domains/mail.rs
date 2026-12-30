@@ -399,6 +399,8 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::ComposeLooksLike, "{addr} is new and looks almost like {other}.", "{addr} ist neu und sieht fast aus wie {other}."),
     (StringKey::ComposeNewTogether, "First email to {addr} together with people at {other}.", "Erste E-Mail an {addr} zusammen mit Leuten von {other}."),
     (StringKey::ComposeLeavesCompany, "So far, only people at {other} were in this conversation. New from outside: {addr}.", "Bisher waren nur Leute von {other} in dieser Unterhaltung. Neu von außen: {addr}."),
+    (StringKey::FollowUpUnknownSender, "The email was sent from {addr}, which isn’t set up here. Add the address under Settings › Accounts first.", "Die E-Mail wurde von {addr} gesendet. Diese Adresse ist hier nicht eingerichtet. Füge sie zuerst unter Einstellungen › Konten hinzu."),
+    (StringKey::ComposeOtherSender, "The address this email was written as is no longer set up. It would now go out as {addr}.", "Die Adresse, unter der diese E-Mail geschrieben wurde, ist nicht mehr eingerichtet. Sie würde jetzt von {addr} kommen."),
     (StringKey::ComposeFixAddress, "Correct address", "Adresse korrigieren"),
     (StringKey::ComposeTakeOut, "Remove from email", "Aus der E-Mail entfernen"),
     (StringKey::ComposeHalfTyped, "One address isn’t complete yet.", "Eine Adresse ist noch nicht vollständig."),

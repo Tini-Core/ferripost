@@ -331,6 +331,7 @@ impl ItipOutbox for InvitationOutbox<'_> {
         let payload = OutboxPayload {
             // Calendar programs cannot read an encrypted invitation.
             encrypt: Some(false),
+            from: None,
             to: mail.to.clone(),
             cc: Vec::new(),
             bcc: Vec::new(),
