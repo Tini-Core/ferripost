@@ -89,9 +89,10 @@ impl LiveAppServices {
 
     /// Creates the account's own key when Autocrypt is on and there is none.
     /// An expired key is for the user to extend or replace: a second identity
-    /// next to it would only confuse the recipients.
+    /// next to it would only confuse the recipients. A shared mailbox gets none:
+    /// answers encrypted for it would be closed to everyone else who reads it.
     fn ensure_own_key(&self, account: &AccountRecord, policy: &OrgPolicy) {
-        if policy.autocrypt == Some(false) {
+        if policy.autocrypt == Some(false) || account.shared.is_some() {
             return;
         }
         let Ok(id) = AccountId::try_from(account.id) else {

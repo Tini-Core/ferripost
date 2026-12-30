@@ -49,7 +49,10 @@ pub(super) fn answer_as_of(
         .map(|guest| guest.email.to_ascii_lowercase())
         .collect();
     let accounts: Vec<String> = db
-        .prepare("SELECT lower(email) FROM accounts ORDER BY id = ?1 DESC, id")?
+        .prepare(
+            "SELECT lower(email) FROM accounts WHERE login_account_id IS NULL OR id = ?1
+             ORDER BY id = ?1 DESC, id",
+        )?
         .query_map([mail_account_id], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
     let listed = guests.iter().filter(|email| mine.contains(*email));

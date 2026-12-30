@@ -3,7 +3,7 @@
 //! OverrideMenu, ReportProblemDialog, and Settings help/report/reset triggers.
 
 use ferripost_core::i18n::{StringKey, fmt, t};
-use ferripost_core::{Language, Pool, folder_text};
+use ferripost_core::{Language, Pool};
 use ferripost_db::repos;
 use ferripost_mail::outbox::{DraftCopy, OutboxPayload};
 use gpui::{AppContext, ClipboardItem, Context};
@@ -250,7 +250,7 @@ impl Shell {
             .folders
             .into_iter()
             .map(|folder| {
-                let path = folder_text(&folder.path);
+                let path = self.path_in_mailbox(folder.account_id, &folder.path);
                 let name = match folder.delimiter.as_deref() {
                     Some(d) if !d.is_empty() => path.rsplit(d).next(),
                     _ => None,

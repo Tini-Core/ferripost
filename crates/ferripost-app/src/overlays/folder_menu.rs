@@ -1,8 +1,8 @@
 //! Asks for a folder to move mail into: a search field over the folders of one
 //! account, those that were used last on top.
 
+use ferripost_core::Language;
 use ferripost_core::i18n::{StringKey, fmt, t};
-use ferripost_core::{Language, folder_text};
 use ferripost_db::repos::FolderRecord;
 use gpui::prelude::*;
 use gpui::{Context, FocusHandle, FontWeight, ScrollHandle, SharedString, Window, div, px, rgb};
@@ -36,17 +36,18 @@ pub struct FolderChoice {
 }
 
 impl FolderChoice {
+    /// The path of the folder is readable text already.
     pub fn new(folder: &FolderRecord, lang: Language) -> Self {
         let role_name = match folder.role.as_deref() {
             Some("\\Inbox") => Some(StringKey::FolderInbox),
             Some("\\Archive") => Some(StringKey::FolderArchive),
             _ => None,
         };
-        let path = folder_text(&folder.path);
+        let path = folder.path.as_str();
         let delimiter = folder.delimiter.as_deref().filter(|d| !d.is_empty());
         let mut parts: Vec<&str> = match delimiter {
             Some(delimiter) => path.split(delimiter).collect(),
-            None => vec![&path],
+            None => vec![path],
         };
         let own_name = parts.pop().unwrap_or_default();
         // Some servers put every folder below the inbox.

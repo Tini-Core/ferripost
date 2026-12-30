@@ -161,6 +161,8 @@ impl Shell {
         let rejected: Vec<i64> = self
             .accounts
             .iter()
+            // One sign-in, one notice.
+            .filter(|account| account.shared.is_none())
             .map(|account| account.id)
             .filter(|id| self.services.mail_sync.shown(*id, language).0 == SyncState::NeedsReauth)
             .collect();

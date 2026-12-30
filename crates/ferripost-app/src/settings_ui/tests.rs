@@ -321,6 +321,11 @@ fn settings_index_matches_rendered_rows(cx: &mut gpui::TestAppContext) {
             signature: String::new(),
             sync_days: None,
             oauth: false,
+            sender_name: String::new(),
+            senders: Vec::new(),
+            login: None,
+            shared_offer: super::SharedOffer::Search,
+            opens: Vec::new(),
         });
         view.state.block_images = true;
         view.state.verified_only = true;

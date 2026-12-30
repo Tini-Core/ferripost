@@ -20,6 +20,11 @@ fn editor(cx: &mut TestAppContext) -> (Entity<SettingsView>, &mut VisualTestCont
             signature: String::new(),
             sync_days: Some(90),
             oauth: false,
+            sender_name: String::new(),
+            senders: Vec::new(),
+            login: None,
+            shared_offer: super::SharedOffer::Search,
+            opens: Vec::new(),
         });
         v.state.toggle_signature_editing(7);
         v

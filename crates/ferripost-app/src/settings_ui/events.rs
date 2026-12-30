@@ -74,6 +74,29 @@ pub enum AccountAction {
         account_id: i64,
         password: Zeroizing<String>,
     },
+    /// The name beside an address. Without `sender_id` it is the address of
+    /// the account itself.
+    NameSender {
+        account_id: i64,
+        sender_id: Option<i64>,
+        name: String,
+    },
+    AddSender {
+        account_id: i64,
+        email: String,
+        name: String,
+    },
+    RemoveSender {
+        sender_id: i64,
+    },
+    /// Looks for mailboxes that others share with the account.
+    FindShared {
+        account_id: i64,
+    },
+    AddShared {
+        account_id: i64,
+        mailbox: super::MailboxChoice,
+    },
 }
 
 /// How Ferris learns to write like the user.

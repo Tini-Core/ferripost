@@ -176,6 +176,26 @@ impl Shell {
             AccountAction::Sync { .. } => {
                 self.sync_now(cx);
             }
+
+            AccountAction::NameSender {
+                account_id,
+                sender_id,
+                name,
+            } => self.name_sender(account_id, sender_id, &name, cx),
+            AccountAction::AddSender {
+                account_id,
+                email,
+                name,
+            } => self.add_sender(account_id, &email, &name, cx),
+            AccountAction::RemoveSender { sender_id } => {
+                self.save_setting(cx, |tx| repos::remove_sender_address(tx, sender_id));
+                reload_accounts(self, cx);
+            }
+            AccountAction::FindShared { account_id } => self.find_shared(account_id, cx),
+            AccountAction::AddShared {
+                account_id,
+                mailbox,
+            } => self.open_shared(account_id, mailbox, cx),
         }
     }
 }

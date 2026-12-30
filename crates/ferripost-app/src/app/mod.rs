@@ -65,6 +65,7 @@ mod settings_hydrate;
 mod settings_rules;
 mod settings_style;
 mod settings_wire;
+mod shared_mailboxes;
 pub(crate) mod shell_panes;
 pub(crate) mod shell_wiring;
 mod signature_image;
@@ -107,6 +108,8 @@ mod search_index_tests;
 mod senders_tests;
 #[cfg(test)]
 mod settings_tests;
+#[cfg(test)]
+mod shared_mailboxes_tests;
 #[cfg(test)]
 mod snooze_tests;
 #[cfg(test)]

@@ -87,7 +87,7 @@ pub(crate) fn reload_accounts(shell: &mut Shell, cx: &mut Context<Shell>) {
         return;
     };
     let language = shell.state.read(cx).language;
-    let entries = account_entries(&shell.services, &accounts, language);
+    let entries = account_entries(&shell.services, &accounts, &sender_addresses, language);
     let onboarding: Vec<OnboardingAccount> = accounts
         .iter()
         .zip(&entries)
@@ -132,6 +132,7 @@ pub(crate) fn reload_accounts(shell: &mut Shell, cx: &mut Context<Shell>) {
 pub(super) fn account_entries(
     services: &LiveAppServices,
     accounts: &[repos::AccountRecord],
+    sender_addresses: &[repos::SenderAddress],
     language: ferripost_core::Language,
 ) -> Vec<AccountEntry> {
     let counts = services
@@ -157,6 +158,22 @@ pub(super) fn account_entries(
                     a.credential_type,
                     CredentialType::OauthGoogle | CredentialType::OauthMs
                 ),
+                sender_name: a.display_name.clone().unwrap_or_default(),
+                senders: sender_addresses
+                    .iter()
+                    .filter(|sender| sender.account_id == a.id)
+                    .cloned()
+                    .collect(),
+                login: accounts
+                    .iter()
+                    .find(|login| a.shared.is_some() && login.id == a.login_id())
+                    .map(|login| login.email.clone()),
+                shared_offer: super::shared_mailboxes::offer(a),
+                opens: accounts
+                    .iter()
+                    .filter(|other| other.shared.is_some() && other.login_id() == a.id)
+                    .map(|other| other.email.clone())
+                    .collect(),
             }
         })
         .collect()
@@ -671,7 +688,13 @@ impl Shell {
         }
         let deleted = self.services.db().write(|tx| {
             let now = chrono::Local::now().timestamp_millis();
-            let kept = super::planned_mail::keep_waiting_as_drafts(tx, account_id, now)?;
+            let mut kept = super::planned_mail::keep_waiting_as_drafts(tx, account_id, now)?;
+            // The shared mailboxes it opens go with it.
+            for shared in repos::shared_mailboxes_of(tx, account_id)? {
+                kept.extend(super::planned_mail::keep_waiting_as_drafts(
+                    tx, shared, now,
+                )?);
+            }
             Ok(repos::delete_account_tx(tx, account_id)?.then_some(kept))
         });
         let Ok(Some(kept)) = deleted else {

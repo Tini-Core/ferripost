@@ -8,6 +8,7 @@
 
 pub mod accounts_page;
 mod address_books;
+mod addresses;
 mod app_lock;
 mod caldav;
 mod decision_model;
@@ -17,6 +18,7 @@ pub mod general_page;
 mod helpers;
 mod invitations;
 pub(crate) use accounts_page::{grouped, short_time};
+pub use addresses::MailboxChoice;
 pub(crate) use caldav::{CalDavInput, CalDavRequest, CalendarTemplate, CalendarsFound};
 pub use events::{
     AccountAction, AddressBookView, AiAction, AiProfileView, CalAccountCardView, CalItemView,
@@ -53,8 +55,8 @@ pub mod text_field;
 mod writing_style;
 
 pub use state::{
-    AccountEntry, ColorMode, ConfirmEvent, Density, FerrisMode, SettingsState, SyncState, TextSize,
-    confirm_after,
+    AccountEntry, ColorMode, ConfirmEvent, Density, FerrisMode, SettingsState, SharedOffer,
+    SyncState, TextSize, confirm_after,
 };
 
 use std::cell::Cell;
@@ -120,6 +122,7 @@ pub struct SettingsView {
     pub(crate) export_with_benchmark: bool,
     /// The account whose name was typed and whether it is saved.
     pub(crate) account_name: Option<AccountNameEdit>,
+    pub(crate) addresses: addresses::AddressPanel,
     pub(crate) sig_editing_block: Option<(u64, String)>,
     pub(crate) sig_field_focus: FocusHandle,
     pub(crate) sig_editor: signature_own::SignatureEditorState,
@@ -237,6 +240,7 @@ impl SettingsView {
             diagnostics_job: DiagnosticsJob::None,
             export_with_benchmark: true,
             account_name: None,
+            addresses: Default::default(),
             sig_editing_block: None,
             sig_field_focus: cx.focus_handle(),
             sig_editor: Default::default(),
@@ -410,6 +414,7 @@ impl SettingsView {
 
     fn set_page(&mut self, page: SettingsPageId, cx: &mut Context<Self>) {
         self.clear_sensitive_fields();
+        self.addresses = Default::default();
         self.page = page;
         self.search.clear();
         self.scroll.set_offset(gpui::Point::default());

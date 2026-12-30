@@ -159,6 +159,22 @@ pub static SETTINGS_INDEX: &[SettingEntry] = &[
     ),
     entry("signature", Accounts, SetSignature, None, "", false),
     entry(
+        "senders",
+        Accounts,
+        SetSenders,
+        Some(SetSendersDesc),
+        "alias from von name info@ sales@",
+        false,
+    ),
+    entry(
+        "sharedMailboxes",
+        Accounts,
+        SetShared,
+        Some(SetSharedDesc),
+        "team group gruppe info@ sales@ freigegeben",
+        false,
+    ),
+    entry(
         "style",
         Accounts,
         SetLearnStyle,
