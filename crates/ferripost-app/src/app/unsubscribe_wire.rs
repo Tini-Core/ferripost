@@ -57,9 +57,17 @@ fn question(
     let Some(route) = routes.into_iter().find(allowed) else {
         return Ok(None);
     };
+    // The list knows the address that its issues go to.
     let account_addr = conn.query_row(
-        "SELECT email FROM accounts WHERE id = ?1",
-        [newsletter.account_id],
+        "SELECT o.email FROM own_addresses o
+         JOIN accounts a ON a.id = o.account_id JOIN messages m ON m.id = ?2
+         WHERE o.account_id = ?1
+         ORDER BY EXISTS (
+             SELECT 1 FROM json_each(CASE WHEN json_valid(m.to_json) THEN m.to_json ELSE '[]' END)
+             WHERE lower(json_extract(value, '$.address')) = o.email
+           ) DESC, o.email = lower(a.email) DESC, o.email
+         LIMIT 1",
+        [newsletter.account_id, message_id],
         |row| row.get(0),
     )?;
     let threat = ferripost_security::threat_assessment(conn, message_id)?;
@@ -154,6 +162,7 @@ impl Shell {
         self.show_overlay(None, cx);
         let payload = OutboxPayload {
             encrypt: Some(false),
+            from: Some(question.account_addr.clone()),
             to: vec![mail.to],
             cc: Vec::new(),
             bcc: Vec::new(),

@@ -49,6 +49,21 @@ fn store(db: &Connection, ics: &[&str], verified: bool) {
     store_invitations(db, 1, &parts, verified, 5).expect("store");
 }
 
+/// An invitation to the whole team is not one to this user.
+#[test]
+fn a_shared_mailbox_is_not_me() {
+    let db = database("guest@example.invalid");
+    db.execute_batch(
+        "INSERT INTO accounts(id,account_name,email,provider,credential_type,imap_host,imap_port,
+                              smtp_host,smtp_port,created_at,login_account_id)
+         VALUES(2,'Info','info@example.invalid','imap','password','i',993,'s',465,0,1);",
+    )
+    .expect("shared");
+    let mine = my_addresses(&db).expect("mine");
+    assert!(mine.contains("me@example.invalid"));
+    assert!(!mine.contains("info@example.invalid"));
+}
+
 fn states(db: &Connection) -> Vec<String> {
     let mut stmt = db
         .prepare("SELECT state FROM invitations ORDER BY part_index")

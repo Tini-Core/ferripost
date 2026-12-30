@@ -12,6 +12,13 @@ fn memory_vault_lifecycle() -> std::result::Result<(), vault::VaultError> {
     Ok(())
 }
 
+/// Takes migration 068 and the later ones back. Older ones need that first.
+const WITHOUT_068: &str =
+    "DROP TABLE mail_templates; DROP VIEW own_addresses; DROP TABLE sender_addresses;
+    ALTER TABLE accounts DROP COLUMN login_account_id;
+    ALTER TABLE accounts DROP COLUMN shared_root;
+    ALTER TABLE accounts DROP COLUMN shared_delimiter;";
+
 /// Takes the migrations since 059 back, so that they can run again.
 const WITHOUT_059: &str = "ALTER TABLE folders DROP COLUMN filed_at;
     ALTER TABLE folders DROP COLUMN gone;
@@ -88,6 +95,7 @@ fn encrypted_backup_precedes_upgrade_and_survives_reopen() -> Result<()> {
     let path = dir.path().join("mail.db");
     let db = DbHandle::open(&path, fixture_key())?;
     db.write(|tx| {
+        tx.execute_batch(WITHOUT_068)?;
         tx.execute_batch(WITHOUT_059)?;
         Ok(tx.execute_batch("DROP TABLE cal_occurrence_reply; ALTER TABLE outbox DROP COLUMN planned; PRAGMA user_version=55;")?)
     })?;
@@ -117,6 +125,7 @@ fn downgrade_is_refused_and_migration_failure_restores_foreign_keys() -> Result<
         migrate::run(&mut db, None),
         Err(DbError::DatabaseTooNew { .. })
     ));
+    db.execute_batch(WITHOUT_068)?;
     db.execute_batch(WITHOUT_059)?;
     db.execute_batch(
         "PRAGMA user_version=55; DROP TABLE cal_occurrence_reply;
@@ -181,6 +190,7 @@ fn wal_readers_see_only_committed_writes() -> Result<()> {
 #[test]
 fn migration_060_keeps_old_mail_searchable() -> Result<()> {
     let mut db = open_in_memory()?;
+    db.execute_batch(WITHOUT_068)?;
     db.execute_batch(WITHOUT_059)?;
     db.execute_batch(
         "PRAGMA user_version=59; ALTER TABLE outbox DROP COLUMN planned;
@@ -200,6 +210,7 @@ fn migration_060_keeps_old_mail_searchable() -> Result<()> {
 #[test]
 fn migration_059_brings_every_old_draft_along() -> Result<()> {
     let mut db = open_in_memory()?;
+    db.execute_batch(WITHOUT_068)?;
     db.execute_batch(WITHOUT_059)?;
     db.execute_batch(
         r#"PRAGMA user_version=58; ALTER TABLE outbox DROP COLUMN planned;
@@ -350,6 +361,7 @@ fn migration_061_keeps_the_keys_that_are_there() -> Result<()> {
     let own_key = "INSERT INTO pgp_keys_store_own
         VALUES('F', NULL, '[]', 0, NULL, NULL, 'public', 'generated', x'00', 3)";
     db.execute_batch(own_key)?;
+    db.execute_batch(WITHOUT_068)?;
     db.execute_batch(
         "ALTER TABLE folders DROP COLUMN filed_at; ALTER TABLE folders DROP COLUMN gone;
          DROP TABLE attachment_words; DROP TABLE attachment_texts; DROP TABLE attachment_queue;
@@ -368,6 +380,7 @@ fn migration_061_keeps_the_keys_that_are_there() -> Result<()> {
 #[test]
 fn migration_064_queues_mail_that_is_there_already() -> Result<()> {
     let mut db = open_in_memory()?;
+    db.execute_batch(WITHOUT_068)?;
     db.execute_batch(
         "ALTER TABLE folders DROP COLUMN filed_at; ALTER TABLE folders DROP COLUMN gone;
          DROP TABLE attachment_words; DROP TABLE attachment_texts; DROP TABLE attachment_queue;
@@ -392,6 +405,7 @@ fn migration_064_queues_mail_that_is_there_already() -> Result<()> {
 #[test]
 fn migration_065_queues_only_pdf_files_that_had_no_text() -> Result<()> {
     let mut db = open_in_memory()?;
+    db.execute_batch(WITHOUT_068)?;
     db.execute_batch(
         "INSERT INTO accounts(id,account_name,email,provider,credential_type,imap_host,imap_port,
                               smtp_host,smtp_port,created_at)

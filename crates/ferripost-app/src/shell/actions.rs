@@ -8,7 +8,7 @@ use crate::app::menus::{OpenAddAccount, OpenReportProblem};
 use crate::keyboard::{
     ArchiveMail, DeleteMail, Dictate, EscapeCascade, ForwardMail, GoCalendar, GoFerris, GoInbox,
     GoTasks, GoWaiting, NewCompose, OpenHelp, OpenOverrideMenu, OpenPalette, OpenSettings, Overlay,
-    ReplyAllMail, ReplyMail, SelectAllText, TextSizeDown, TextSizeReset, TextSizeUp,
+    PickTemplate, ReplyAllMail, ReplyMail, SelectAllText, TextSizeDown, TextSizeReset, TextSizeUp,
     ToggleFerrisBar, UndoAction,
 };
 use crate::settings_ui::SettingsBack;
@@ -127,6 +127,9 @@ pub(super) fn with_actions(root: Div, cx: &mut Context<Shell>) -> Div {
     }))
     .on_action(cx.listener(|this, _: &Dictate, _, cx| {
         this.dictate_mail(cx);
+    }))
+    .on_action(cx.listener(|this, _: &PickTemplate, _, cx| {
+        this.pick_template(cx);
     }))
     .on_action(cx.listener(|this, _: &ForwardMail, _, cx| {
         this.forward_thread(cx);

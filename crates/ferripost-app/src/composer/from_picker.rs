@@ -1,4 +1,4 @@
-//! FROM account picker with autopilot.
+//! FROM picker with autopilot: every address the user may write from.
 //!
 //! New messages silently follow the mailbox last used for the first recipient
 //! (contact history). When the autopilot changes the visible FROM account, an
@@ -25,7 +25,8 @@ pub fn account_hotkey_for_index(index: usize) -> Option<char> {
     (index < ACCOUNT_HOTKEY_LIMIT).then(|| char::from(b'1' + index as u8))
 }
 
-/// One selectable sender account (native mirror of `AccountSummary`).
+/// One address the user may write from. An account with several has an entry
+/// for each, its own address first.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AccountSummary {
     pub id: i64,
@@ -88,9 +89,14 @@ pub struct FromAccountPicker {
     pub(crate) env: ComposerEnv,
     focus: FocusHandle,
     accounts: Vec<AccountSummary>,
-    selected: Option<i64>,
+    /// The chosen entry. Without one the first is shown.
+    selected: Option<AccountSummary>,
     manually_selected: bool,
+    /// The address the mail was written as, when it is no longer set up. It is
+    /// empty when only the account is known to be gone.
+    missing: Option<String>,
     open: bool,
+    align_left: bool,
     /// Keyboard-active entry while the menu is open (arrow navigation).
     active_index: usize,
 }
@@ -103,7 +109,9 @@ impl FromAccountPicker {
             accounts,
             selected: None,
             manually_selected: false,
+            missing: None,
             open: false,
+            align_left: false,
             active_index: 0,
         }
     }
@@ -113,10 +121,22 @@ impl FromAccountPicker {
     }
 
     pub(crate) fn set_accounts(&mut self, accounts: Vec<AccountSummary>, cx: &mut Context<Self>) {
+        let shown = self.selected_account().cloned();
         self.accounts = accounts;
-        if self.selected_account().is_none() {
-            self.selected = None;
-            self.manually_selected = false;
+        let back = self.missing.as_ref().and_then(|missing| {
+            let mut entries = self.accounts.iter();
+            entries.find(|a| a.email.eq_ignore_ascii_case(missing))
+        });
+        if let Some(entry) = back.cloned() {
+            self.choose(entry, cx);
+        } else if let Some(shown) = shown {
+            match self.entry(shown.id, &shown.email) {
+                Some(entry) => self.selected = Some(entry),
+                None => {
+                    let missing = self.missing.take().unwrap_or(shown.email);
+                    self.replace_missing(shown.id, missing, cx);
+                }
+            }
         }
         self.active_index = self.active_index.min(self.accounts.len().saturating_sub(1));
         cx.notify();
@@ -137,22 +157,63 @@ impl FromAccountPicker {
 
     /// The effectively displayed account (explicit selection or the first).
     pub fn selected_account(&self) -> Option<&AccountSummary> {
-        let id = self
-            .selected
-            .or_else(|| self.accounts.first().map(|a| a.id))?;
-        self.accounts.iter().find(|a| a.id == id)
+        self.selected.as_ref().or_else(|| self.accounts.first())
+    }
+
+    /// The address the mail was written as, when another one took its place
+    /// without the user choosing it.
+    pub fn missing_sender(&self) -> Option<&str> {
+        self.missing.as_deref()
     }
 
     pub fn selected_id(&self) -> Option<i64> {
         self.selected_account().map(|a| a.id)
     }
 
+    /// The entry of the account's own address.
+    fn main_address(&self, account_id: i64) -> Option<AccountSummary> {
+        self.accounts.iter().find(|a| a.id == account_id).cloned()
+    }
+
     /// A manual choice wins.
+    fn choose(&mut self, entry: AccountSummary, cx: &mut Context<Self>) {
+        self.selected = Some(entry);
+        self.manually_selected = true;
+        self.missing = None;
+        self.open = false;
+        cx.notify();
+    }
+
+    /// Writes as the account's own address.
     pub fn select(&mut self, account_id: i64, cx: &mut Context<Self>) {
-        if self.accounts.iter().any(|a| a.id == account_id) {
-            self.selected = Some(account_id);
-            self.manually_selected = true;
+        self.select_sender(account_id, None, cx);
+    }
+
+    /// Writes as `email`, or as the account's own address without one. When
+    /// that is not set up, another address is shown and
+    /// [`Self::missing_sender`] says so.
+    pub fn select_sender(&mut self, account_id: i64, email: Option<&str>, cx: &mut Context<Self>) {
+        let entry = match email {
+            None => self.main_address(account_id),
+            Some(email) => self.entry(account_id, email),
+        };
+        match entry {
+            Some(entry) => self.choose(entry, cx),
+            None => self.replace_missing(account_id, email.unwrap_or_default().to_owned(), cx),
         }
+    }
+
+    fn entry(&self, account_id: i64, email: &str) -> Option<AccountSummary> {
+        let mut entries = self.accounts.iter().filter(|a| a.id == account_id);
+        entries
+            .find(|a| a.email.eq_ignore_ascii_case(email))
+            .cloned()
+    }
+
+    fn replace_missing(&mut self, account_id: i64, missing: String, cx: &mut Context<Self>) {
+        self.selected = self.main_address(account_id);
+        self.manually_selected = true;
+        self.missing = Some(missing);
         self.open = false;
         cx.notify();
     }
@@ -164,7 +225,7 @@ impl FromAccountPicker {
             self.active_index = self
                 .accounts
                 .iter()
-                .position(|a| Some(a.id) == self.selected_id())
+                .position(|a| Some(a) == self.selected_account())
                 .unwrap_or(0);
         }
         cx.notify();
@@ -187,9 +248,8 @@ impl FromAccountPicker {
 
     /// Selects the keyboard-active entry (Enter).
     pub fn select_active(&mut self, cx: &mut Context<Self>) {
-        if let Some(account) = self.accounts.get(self.active_index) {
-            let id = account.id;
-            self.select(id, cx);
+        if let Some(entry) = self.accounts.get(self.active_index).cloned() {
+            self.choose(entry, cx);
         }
     }
 
@@ -212,9 +272,8 @@ impl FromAccountPicker {
             let c = key.key.chars().next().unwrap_or('\0');
             if c.is_ascii_digit() && c != '0' {
                 let index = (c as usize) - ('1' as usize);
-                if let Some(account) = self.accounts.get(index) {
-                    let id = account.id;
-                    self.select(id, cx);
+                if let Some(entry) = self.accounts.get(index).cloned() {
+                    self.choose(entry, cx);
                 }
                 return true;
             }
@@ -248,6 +307,10 @@ impl FromAccountPicker {
         preferred_account_id: Option<i64>,
         cx: &mut Context<Self>,
     ) -> bool {
+        // An account named by its history doesn't say which of its addresses.
+        if preferred_account_id == self.selected_id() {
+            return false;
+        }
         let account_ids: Vec<i64> = self.accounts.iter().map(|a| a.id).collect();
         let plan = plan_auto_switch(
             preferred_account_id,
@@ -258,14 +321,24 @@ impl FromAccountPicker {
         let Some(plan) = plan else {
             return false;
         };
-        self.selected = Some(plan.account_id);
+        self.selected = self.main_address(plan.account_id);
         cx.notify();
         plan.show_note
     }
 
-    /// Lets the history choose again, for the next mail.
+    /// Lets the history choose again, for the next mail. That one starts with
+    /// the account's own address: another one is only used on purpose.
     pub fn forget_manual_choice(&mut self) {
         self.manually_selected = false;
+        self.missing = None;
+        let main = self.selected.as_ref().map(|entry| entry.id);
+        self.selected = main.and_then(|id| self.main_address(id));
+    }
+
+    /// Opens the menu below the left edge.
+    pub(crate) fn align_left(mut self) -> Self {
+        self.align_left = true;
+        self
     }
 }
 
@@ -280,10 +353,14 @@ impl gpui::Render for FromAccountPicker {
             .as_ref()
             .map(|a| account_swatch_color(a.id, p))
             .unwrap_or_else(|| rgb(p.border).into());
-        let label = selected
-            .as_ref()
-            .map(|a| format!("{} · {}", a.name, a.email))
-            .unwrap_or_else(|| self.env.t(StringKey::MailboxFilterNone).to_owned());
+        // The address stays readable when the name is long.
+        let (name, email) = match selected {
+            Some(entry) => (entry.name, format!("· {}", entry.email)),
+            None => (
+                self.env.t(StringKey::MailboxFilterNone).to_owned(),
+                String::new(),
+            ),
+        };
         div()
             .debug_selector(|| "from-picker".into())
             .track_focus(&self.focus)
@@ -334,9 +411,12 @@ impl gpui::Render for FromAccountPicker {
                     .child(
                         div()
                             .min_w_0()
+                            .flex()
+                            .gap(px(4.))
                             .fs_xs()
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(one_line(label)),
+                            .child(div().min_w(px(24.)).child(one_line(name)))
+                            .child(div().flex_none().max_w(px(230.)).child(one_line(email))),
                     )
                     .child(crate::icons::icon(
                         crate::icons::IconKind::Down,
@@ -354,11 +434,12 @@ impl FromAccountPicker {
     fn render_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let look = self.env.look();
         let p = look.palette;
-        let selected = self.selected_id();
+        let selected = self.selected_account();
         let last = self.accounts.len().saturating_sub(1);
         let entries = self.accounts.iter().enumerate().map(|(index, account)| {
             let id = account.id;
-            let checked = Some(id) == selected;
+            let checked = Some(account) == selected;
+            let entry = account.clone();
             let hotkey = account_hotkey_for_index(index);
             div()
                 .debug_selector(|| "from-picker-entry".into())
@@ -382,7 +463,7 @@ impl FromAccountPicker {
                 }))
                 .hover(|el| el.bg(rgb(p.selected)))
                 .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                    this.select(id, cx);
+                    this.choose(entry.clone(), cx);
                 }))
                 .child(
                     div()
@@ -427,7 +508,13 @@ impl FromAccountPicker {
         div()
             .absolute()
             .top_full()
-            .right_0()
+            .map(|el| {
+                if self.align_left {
+                    el.left_0()
+                } else {
+                    el.right_0()
+                }
+            })
             .mt(px(4.))
             .w(px(292.))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))

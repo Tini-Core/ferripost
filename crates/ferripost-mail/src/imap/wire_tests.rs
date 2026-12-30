@@ -325,6 +325,18 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
                 )
                 .await;
             }
+        } else if upper.starts_with("NAMESPACE") {
+            let answer = "* NAMESPACE ((\"\" \"/\")) ((\"Shared/\" \"/\")) NIL";
+            write_str(io, &format!("{answer}\r\n{tag} OK done\r\n")).await;
+        } else if upper.starts_with("LIST \"\" \"SHARED/*") {
+            let info = "* LIST (\\HasChildren) \"/\" Shared/info@linden.example";
+            let sent = format!("{info}/Sent");
+            let place = "* LIST (\\Noselect) \"/\" Shared";
+            write_str(
+                io,
+                &format!("{place}\r\n{info}\r\n{sent}\r\n{tag} OK done\r\n"),
+            )
+            .await;
         } else if upper.starts_with("LIST") {
             write_str(
                 io,
@@ -491,6 +503,24 @@ async fn implicit_tls_login_list_select() {
     assert!(status.condstore, "CONDSTORE advertised");
     assert!(status.qresync, "QRESYNC advertised independently");
     assert_eq!(ok(session.current_uidvalidity("INBOX", &cancel).await), 42);
+}
+
+#[tokio::test]
+async fn shared_mailboxes_are_found_where_the_server_says() {
+    let cancel = CancellationToken::new();
+    let mut opts = default_opts();
+    let quiet = spawn_server(default_opts()).await;
+    let session = WireImapSession::new(test_config(quiet.port, true, false));
+    assert!(ok(crate::imap::find_shared_mailboxes(&session, &cancel).await).is_empty());
+    assert!(!has_command(&get_commands(&quiet), "NAMESPACE"));
+
+    opts.caps = "IMAP4rev1 NAMESPACE";
+    let server = spawn_server(opts).await;
+    let session = WireImapSession::new(test_config(server.port, true, false));
+    let found = ok(crate::imap::find_shared_mailboxes(&session, &cancel).await);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].root, "Shared/info@linden.example");
+    assert_eq!(found[0].name, "info@linden.example");
 }
 
 #[tokio::test]

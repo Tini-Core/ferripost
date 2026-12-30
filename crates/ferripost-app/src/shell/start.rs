@@ -3,21 +3,22 @@
 use std::sync::Arc;
 
 use ferripost_core::{Language, ORG_CONFIG};
-use ferripost_db::repos::{AccountRecord, Provider};
+use ferripost_db::repos::{self, AccountRecord, Provider, SenderAddress};
 use gpui::{AppContext as _, Context, WeakEntity, WindowAppearance};
 
 use super::{AppState, Panes, Shell, ShellView};
 use crate::app::dropped_changes::DroppedChanges;
+use crate::app::senders::composer_senders;
 use crate::app::services::LiveAppServices;
 use crate::app::startup::StartupBackgroundScheduler;
 use crate::calendar_ui::{
     CalendarSheet, CalendarSidebar, CalendarState, CalendarSummary, RailAgenda,
 };
 use crate::chrome::{CommandBar, Sidebar, ToastQueue, TopBar};
-use crate::composer::{AccountSummary, ComposeSheet, ComposerEnv};
+use crate::composer::{ComposeSheet, ComposerEnv};
 use crate::lists::{InboxList, TasksList, WaitingList};
 use crate::overlays::{
-    FolderMenu, HelpOverlay, OverrideMenu, PaperPalette, TimeMenu, UnsubscribeDialog,
+    FolderMenu, HelpOverlay, OverrideMenu, PaperPalette, TemplateMenu, TimeMenu, UnsubscribeDialog,
 };
 use crate::reader::{EmailSheet, FerrisRail, FerrisRailData, ReaderEnv, TaskSheet, WaitingSheet};
 use crate::settings_ui::SettingsView;
@@ -30,6 +31,7 @@ use crate::views::{
 /// What the database knows when the window opens.
 struct Stored {
     accounts: Vec<AccountRecord>,
+    sender_addresses: Vec<SenderAddress>,
     onboarding_accounts: Vec<OnboardingAccount>,
     show_onboarding: bool,
     calendars: Vec<CalendarSummary>,
@@ -45,17 +47,21 @@ impl Stored {
     fn read(services: &LiveAppServices) -> Self {
         let db = services.db();
         let accounts = services.account_records();
+        let sender_addresses = db.read(repos::list_sender_addresses);
         let calendars = services.calendar_summaries();
         let calendar_accounts = services.calendar_accounts();
-        let read_failed = accounts.is_err() || calendars.is_err() || calendar_accounts.is_err();
+        let read_failed = accounts.is_err()
+            || sender_addresses.is_err()
+            || calendars.is_err()
+            || calendar_accounts.is_err();
         // An account that can't be read is no reason to set up a new one.
         let show_onboarding = accounts.as_ref().is_ok_and(Vec::is_empty);
         let accounts = accounts.unwrap_or_default();
         let counts = db
-            .read(ferripost_db::repos::message_counts_by_account)
+            .read(repos::message_counts_by_account)
             .unwrap_or_default();
         let sidebar = db
-            .read(|conn| ferripost_db::repos::get_setting(conn, "ui.sidebarOpen"))
+            .read(|conn| repos::get_setting(conn, "ui.sidebarOpen"))
             .unwrap_or_default();
         Self {
             onboarding_accounts: accounts
@@ -66,6 +72,7 @@ impl Stored {
                 })
                 .collect(),
             accounts,
+            sender_addresses: sender_addresses.unwrap_or_default(),
             show_onboarding,
             calendars: calendars.unwrap_or_default(),
             calendar_accounts: calendar_accounts.unwrap_or_default(),
@@ -196,15 +203,7 @@ impl Shell {
         let env = ComposerEnv::new(theme, mode, language);
         let reader_env = ReaderEnv::new(theme, mode, language);
         let stored = Stored::read(&services);
-        let account_summaries = stored
-            .accounts
-            .iter()
-            .map(|account| AccountSummary {
-                id: account.id,
-                name: account.account_name.clone(),
-                email: account.email.clone(),
-            })
-            .collect();
+        let account_summaries = composer_senders(&stored.accounts, &stored.sender_addresses);
         let onboarding_accounts = stored.onboarding_accounts;
         let notices = UpdateNotices::from_org_config(&ORG_CONFIG, false);
         let state = cx.new(|_| AppState {
@@ -227,6 +226,7 @@ impl Shell {
             show_onboarding: stored.show_onboarding,
             scheduler,
             accounts: stored.accounts,
+            sender_addresses: stored.sender_addresses,
             mailbox: Default::default(),
             paint_watch: Default::default(),
             reading: Default::default(),
@@ -307,6 +307,8 @@ impl Shell {
             time_question: None,
             folder_menu: cx.new(|cx| FolderMenu::new(theme, mode, language, cx)),
             folder_question: None,
+            template_menu: cx.new(|cx| TemplateMenu::new(theme, mode, language, cx)),
+            template_question: None,
             unsubscribe: cx.new(|cx| UnsubscribeDialog::new(theme, mode, language, cx)),
             add_account: cx.new(|cx| AddAccountDialog::new(env, cx)),
             report_problem: cx.new(|cx| {
@@ -339,6 +341,7 @@ impl Shell {
             shell.finish_removals(cx);
             shell.stop_ferris_writing(cx);
             shell.save_drafts(cx);
+            shell.save_open_template(cx);
             shell.previews.close();
             async {}
         })
@@ -356,6 +359,7 @@ impl Shell {
         shell.connect_work(cx);
         shell.connect_time_menu(cx);
         shell.connect_folder_menu(cx);
+        shell.connect_template_menu(cx);
         shell.connect_unsubscribe(cx);
         shell.pick_up_outbox(cx);
         shell.show_crash_notice(cx);

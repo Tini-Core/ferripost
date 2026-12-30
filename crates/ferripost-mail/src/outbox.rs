@@ -15,8 +15,9 @@ use base64::Engine;
 use ferripost_core::{AfterFailure, AppError, CONNECTION_RETRY_MS, LATEST_START_MS, after_failure};
 pub use ferripost_core::{MAX_SEND_ATTEMPTS, retry_delay_ms};
 use ferripost_db::repos::outbox::{self as outbox_repo, OutboxRecord};
+use ferripost_db::repos::sender_of_mail;
 use ferripost_db::{DbError, DbHandle};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
@@ -91,6 +92,9 @@ impl std::fmt::Debug for OutboxAttachment {
 pub struct OutboxPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encrypt: Option<bool>,
+    /// The address the mail was written as. `None` is the one of the account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     pub to: Vec<String>,
     #[serde(default)]
     pub cc: Vec<String>,
@@ -145,6 +149,7 @@ impl OutboxPayload {
             // A mail that was to be encrypted must not lose that on the way.
             encrypt: field(&stored, "encrypt")
                 .or_else(|| json.contains("\"encrypt\":true").then_some(true)),
+            from: field(&stored, "from"),
             to: field(&stored, "to").unwrap_or_default(),
             cc: field(&stored, "cc").unwrap_or_default(),
             bcc: field(&stored, "bcc").unwrap_or_default(),
@@ -277,17 +282,11 @@ impl EventDrivenOutboxWorker {
         payload: &OutboxPayload,
         undo: Duration,
     ) -> Result<(i64, i64), DbError> {
-        let email: Option<String> = tx
-            .query_row(
-                "SELECT email FROM accounts WHERE id = ?1",
-                [account_id],
-                |row| row.get(0),
-            )
-            .optional()?;
+        let sender = sender_of_mail(tx, account_id, payload.from.as_deref())?;
         // The domain only makes the Message-ID unique.
-        let domain = email
-            .as_deref()
-            .and_then(|email| email.rsplit_once('@'))
+        let domain = sender
+            .as_ref()
+            .and_then(|sender| sender.email.rsplit_once('@'))
             .map_or("ferripost.invalid", |(_, domain)| domain);
         let undo =
             i64::try_from(undo.as_millis()).map_err(|_| DbError::InvalidInput("time to undo"))?;
@@ -501,8 +500,17 @@ impl EventDrivenOutboxWorker {
 }
 
 /// Queues the copy of a sent mail for the Sent folder. Only plain IMAP servers
-/// need it, the others keep a copy themselves.
+/// need it, the others keep a copy themselves. The copy of a shared mailbox lies
+/// there, or in the user's own Sent folder when it has none.
 pub fn file_sent_copy(tx: &Connection, account_id: i64, raw: &[u8]) -> ferripost_db::Result<()> {
+    let account_id = tx.query_row(
+        "SELECT CASE WHEN login_account_id IS NULL OR EXISTS (
+                  SELECT 1 FROM folders WHERE account_id = ?1 AND special_use = '\\Sent')
+                THEN id ELSE login_account_id END
+         FROM accounts WHERE id = ?1",
+        [account_id],
+        |row| row.get(0),
+    )?;
     let provider: String = tx.query_row(
         "SELECT provider FROM accounts WHERE id = ?1",
         [account_id],

@@ -13,6 +13,7 @@ mod mail_actions;
 mod messages;
 mod move_targets;
 mod recipient_history;
+mod senders;
 mod snooze;
 mod templates;
 mod thread_groups;

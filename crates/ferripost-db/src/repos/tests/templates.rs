@@ -62,9 +62,13 @@ fn a_person_is_called_as_in_the_address_book_or_the_mails() {
     assert_eq!(first_name(&db, "nobody@kunde.example"), None);
 
     db.execute_batch(
-        "INSERT INTO addressbooks(id, account_id, url) VALUES(1, 1, 'https://dav.example/a');
-         INSERT INTO dav_contacts(id, addressbook_id, href, uid, full_name, given_name, family_name)
-         VALUES(1, 1, 'a', 'a', 'Klara Maria García López', 'Klara', 'García López');
+        "INSERT INTO cal_accounts(id, name, server_url, home_url, username, created_at)
+         VALUES(1, 'Work', 'https://dav.example', '', 'me', 0);
+         INSERT INTO addressbooks(id, account_id, url, display_name)
+         VALUES(1, 1, 'https://dav.example/a', 'People');
+         INSERT INTO dav_contacts(id, addressbook_id, href, uid, full_name, given_name,
+                                  family_name, updated_at)
+         VALUES(1, 1, 'a', 'a', 'Klara Maria García López', 'Klara', 'García López', 1);
          INSERT INTO dav_contact_emails(contact_id, email) VALUES(1, 'clara@kunde.example');",
     )
     .expect("address book");

@@ -10,6 +10,7 @@ use crate::settings_ui::AccountAction;
 use crate::shell::Shell;
 
 use super::accounts::{publish_account_changed, reload_accounts};
+use super::ferris_writes::Desk;
 use super::signature_image::{SignaturePicture, fit_picture, read_picture};
 
 impl Shell {
@@ -125,7 +126,7 @@ impl Shell {
                         },
                     )
                 });
-                self.load_active_compose_signature(cx);
+                self.load_signature(Desk::NewMail, cx);
             }
 
             AccountAction::PickSignatureImage { account_id } => {
@@ -175,6 +176,26 @@ impl Shell {
             AccountAction::Sync { .. } => {
                 self.sync_now(cx);
             }
+
+            AccountAction::NameSender {
+                account_id,
+                sender_id,
+                name,
+            } => self.name_sender(account_id, sender_id, &name, cx),
+            AccountAction::AddSender {
+                account_id,
+                email,
+                name,
+            } => self.add_sender(account_id, &email, &name, cx),
+            AccountAction::RemoveSender { sender_id } => {
+                self.save_setting(cx, |tx| repos::remove_sender_address(tx, sender_id));
+                reload_accounts(self, cx);
+            }
+            AccountAction::FindShared { account_id } => self.find_shared(account_id, cx),
+            AccountAction::AddShared {
+                account_id,
+                mailbox,
+            } => self.open_shared(account_id, mailbox, cx),
         }
     }
 }

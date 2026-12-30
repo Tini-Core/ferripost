@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use ferripost_core::Language;
 use ferripost_db::DbError;
-use ferripost_db::repos::AccountRecord;
+use ferripost_db::repos::{AccountRecord, SenderAddress};
 use gpui::{App, Context, Entity, FocusHandle, Window, actions, div, prelude::*, rgb};
 
 use crate::app::services::LiveAppServices;
@@ -31,7 +31,7 @@ use crate::composer::{ComposeSheet, Composer as _};
 use crate::keyboard::Overlay;
 use crate::lists::{InboxList, TasksList, WaitingList};
 use crate::overlays::{
-    FolderMenu, HelpOverlay, OverrideMenu, PaperPalette, TimeMenu, UnsubscribeDialog,
+    FolderMenu, HelpOverlay, OverrideMenu, PaperPalette, TemplateMenu, TimeMenu, UnsubscribeDialog,
 };
 use crate::reader::{EmailSheet, FerrisRail, TaskSheet, WaitingSheet};
 use crate::settings_ui::SettingsView;
@@ -125,6 +125,8 @@ pub struct Shell {
     pub(crate) show_onboarding: bool,
     scheduler: Arc<StartupBackgroundScheduler>,
     pub(crate) accounts: Vec<AccountRecord>,
+    /// The addresses the user writes from besides those of the accounts.
+    pub(crate) sender_addresses: Vec<SenderAddress>,
     pub(crate) mailbox: crate::app::mailbox::Mailbox,
     pub(crate) paint_watch: crate::app::performance::PaintWatch,
     pub(crate) reading: crate::app::open_thread::Reading,
@@ -178,6 +180,8 @@ pub struct Shell {
     pub(crate) override_menu: Entity<OverrideMenu>,
     pub(crate) time_menu: Entity<TimeMenu>,
     pub(crate) time_question: Option<crate::app::ask_time::TimeQuestion>,
+    pub(crate) template_menu: Entity<TemplateMenu>,
+    pub(crate) template_question: Option<crate::app::templates::TemplateQuestion>,
     pub(crate) folder_menu: Entity<FolderMenu>,
     pub(crate) folder_question: Option<crate::app::move_mail::FolderQuestion>,
     pub(crate) unsubscribe: Entity<UnsubscribeDialog>,
@@ -345,6 +349,7 @@ impl gpui::Render for Shell {
         }
         self.follow_time_menu(window, cx);
         self.follow_folder_menu(window, cx);
+        self.follow_template_menu(window, cx);
         // Whatever had the keyboard may be gone with this frame, such as a
         // closed dialog. Then the shortcuts of the shell must still work.
         cx.defer_in(window, |shell, window, cx| {

@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use ferripost_core::{AiPolicyGate, AppError, ProtectedMailClass, is_ai_dispatch_allowed};
-use ferripost_db::repos::{get_setting, html_to_text};
+use ferripost_db::repos::{addresses_of_account, get_setting, html_to_text};
 use ferripost_db::{DbError, DbHandle};
 use jiff::tz::TimeZone;
 use rusqlite::{Connection, OptionalExtension};
@@ -328,7 +328,8 @@ struct Writer<'a> {
     conn: &'a Connection,
     access: MailAccess,
     account_id: i64,
-    email: String,
+    /// All addresses the account writes from.
+    own_addresses: Vec<String>,
     /// `Name <address>`
     owner: String,
     /// Whether the user has a name that a mail can end with.
@@ -373,7 +374,7 @@ impl<'a> Writer<'a> {
             account_id,
             named: shown.is_some(),
             owner: format!("{} <{email}>", shown.as_deref().unwrap_or(&email)),
-            email,
+            own_addresses: addresses_of_account(conn, account_id)?,
             signature: signature(conn, account_id, legacy)?,
             profile: stored_profile(conn, account_id),
             instructions: instructions.join("\n"),
@@ -381,7 +382,7 @@ impl<'a> Writer<'a> {
     }
 
     fn is_own(&self, address: Option<&str>) -> bool {
-        address.is_some_and(|address| address.eq_ignore_ascii_case(&self.email))
+        address.is_some_and(|address| self.own_addresses.contains(&address.to_lowercase()))
     }
 
     fn reply(

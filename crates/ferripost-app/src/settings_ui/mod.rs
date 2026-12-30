@@ -8,6 +8,7 @@
 
 pub mod accounts_page;
 mod address_books;
+mod addresses;
 mod app_lock;
 mod caldav;
 mod decision_model;
@@ -17,13 +18,14 @@ pub mod general_page;
 mod helpers;
 mod invitations;
 pub(crate) use accounts_page::{grouped, short_time};
+pub use addresses::MailboxChoice;
 pub(crate) use caldav::{CalDavInput, CalDavRequest, CalendarTemplate, CalendarsFound};
 pub use events::{
     AccountAction, AddressBookView, AiAction, AiProfileView, CalAccountCardView, CalItemView,
     CalendarAction, DiagnosticsAction, DiagnosticsJob, DraftRulePreview, KeyAction, ModelState,
     OwnPgpKeyView, PeerPgpKeyView, PerformanceView, RuleAction, RuleItemView, SearchModelView,
-    SettingsAction, SmimeCertView, StyleAction, TaskModelAssignments, VtodoCalendarChoice,
-    WritingStyleView,
+    SettingsAction, SmimeCertView, StyleAction, TaskModelAssignments, TemplateAction,
+    VtodoCalendarChoice, WritingStyleView,
 };
 pub(crate) use model_panel::{ModelPanel, Outcome};
 pub(crate) use providers::ProfileTest;
@@ -49,12 +51,13 @@ mod signature_own;
 mod signature_tests;
 pub mod state;
 mod task_models;
+mod templates;
 pub mod text_field;
 mod writing_style;
 
 pub use state::{
-    AccountEntry, ColorMode, ConfirmEvent, Density, FerrisMode, SettingsState, SyncState, TextSize,
-    confirm_after,
+    AccountEntry, ColorMode, ConfirmEvent, Density, FerrisMode, SettingsState, SharedOffer,
+    SyncState, TextSize, confirm_after,
 };
 
 use std::cell::Cell;
@@ -120,6 +123,8 @@ pub struct SettingsView {
     pub(crate) export_with_benchmark: bool,
     /// The account whose name was typed and whether it is saved.
     pub(crate) account_name: Option<AccountNameEdit>,
+    pub(crate) templates: templates::TemplatePanel,
+    pub(crate) addresses: addresses::AddressPanel,
     pub(crate) sig_editing_block: Option<(u64, String)>,
     pub(crate) sig_field_focus: FocusHandle,
     pub(crate) sig_editor: signature_own::SignatureEditorState,
@@ -237,6 +242,8 @@ impl SettingsView {
             diagnostics_job: DiagnosticsJob::None,
             export_with_benchmark: true,
             account_name: None,
+            templates: Default::default(),
+            addresses: Default::default(),
             sig_editing_block: None,
             sig_field_focus: cx.focus_handle(),
             sig_editor: Default::default(),
@@ -381,6 +388,8 @@ impl SettingsView {
         } else if self.lock_focus[1].is_focused(window) && !self.lock_fields[1].is_empty() {
             self.lock_fields[1].clear();
             true
+        } else if self.page == SettingsPageId::Mail && self.search.is_empty() {
+            self.close_template(cx)
         } else {
             false
         };
@@ -410,6 +419,7 @@ impl SettingsView {
 
     fn set_page(&mut self, page: SettingsPageId, cx: &mut Context<Self>) {
         self.clear_sensitive_fields();
+        self.addresses = Default::default();
         self.page = page;
         self.search.clear();
         self.scroll.set_offset(gpui::Point::default());

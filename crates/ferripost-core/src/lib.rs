@@ -18,7 +18,7 @@ mod recipient_check;
 mod services;
 mod settings;
 mod signature;
-pub mod templates;
+mod templates;
 mod tls;
 mod util;
 pub mod vault;

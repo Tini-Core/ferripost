@@ -250,7 +250,7 @@ impl Shell {
             .folders
             .into_iter()
             .map(|folder| {
-                let path = folder_text(&folder.path);
+                let path = folder_text(self.path_in_mailbox(folder.account_id, &folder.path));
                 let name = match folder.delimiter.as_deref() {
                     Some(d) if !d.is_empty() => path.rsplit(d).next(),
                     _ => None,
@@ -472,28 +472,37 @@ impl Shell {
         });
     }
 
-    fn send_waiting_nudge(
+    pub(super) fn send_waiting_nudge(
         &mut self,
         message_id: i64,
         text: &str,
         html: &str,
         cx: &mut Context<Self>,
     ) {
-        type Sent = (i64, String, String, Option<String>);
+        type Sent = (i64, Option<String>, String, String, Option<String>);
         let sent = self.services.db().read(|conn| {
             Ok(conn.query_row(
-                "SELECT account_id, COALESCE(subject, ''), COALESCE(to_json, '[]'), thread_key
+                "SELECT account_id, from_addr, COALESCE(subject, ''), COALESCE(to_json, '[]'), thread_key
                  FROM messages WHERE id = ?1",
                 [message_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             )?)
         });
-        let Ok((account_id, subject, to, thread_key)): Result<Sent, _> = sent else {
+        let Ok((account_id, from, subject, to, thread_key)): Result<Sent, _> = sent else {
             self.read_failed(cx);
             return;
         };
         let to: Vec<repos::Recipient> = serde_json::from_str(&to).unwrap_or_default();
-        let signature = self.load_signature_for_account(account_id);
+        // The reminder comes from the address that the mail came from.
+        let from = from.unwrap_or_default().trim().to_owned();
+        let mut own = self.senders_of(account_id).into_iter();
+        let Some(from) = own.find(|own| own.email.eq_ignore_ascii_case(&from)) else {
+            let lang = self.state.read(cx).language;
+            let text = fmt(lang, StringKey::FollowUpUnknownSender, &[("addr", &from)]);
+            self.push_error(text, None, cx);
+            return;
+        };
+        let signature = self.load_signature_for_account(account_id, &from.email);
         let typed = DraftCopy {
             thread_key,
             text: text.to_owned(),
@@ -508,6 +517,7 @@ impl Shell {
         let name = first.name.clone().unwrap_or_else(|| first.address.clone());
         let payload = OutboxPayload {
             encrypt: None,
+            from: Some(from.email),
             to: to.into_iter().map(|recipient| recipient.address).collect(),
             cc: Vec::new(),
             bcc: Vec::new(),

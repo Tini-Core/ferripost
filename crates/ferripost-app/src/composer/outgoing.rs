@@ -25,8 +25,13 @@ pub enum SendBlocker {
     EmptySubject,
     AttachmentMentioned,
     UnusedFerrisNote,
+    /// The mail was written as an address that is no longer set up. This one
+    /// took its place.
+    OtherSender(String),
     /// Probably not who the mail is meant for.
     UnusualRecipient(UnusualRecipient),
+    /// Placeholders that nobody filled in, as they stand in the mail.
+    OpenPlaceholders(Vec<String>),
     EncryptionBlocked,
     AttachmentTooMany,
     AttachmentTooLarge,
@@ -43,7 +48,9 @@ impl SendBlocker {
                 | Self::EmptySubject
                 | Self::AttachmentMentioned
                 | Self::UnusedFerrisNote
+                | Self::OtherSender(_)
                 | Self::UnusualRecipient(_)
+                | Self::OpenPlaceholders(_)
         )
     }
 }
@@ -84,6 +91,14 @@ pub fn warning_text(env: &ComposerEnv, blocker: &SendBlocker) -> String {
         SendBlocker::EmptySubject => ask(StringKey::ComposeEmptySubject),
         SendBlocker::AttachmentMentioned => ask(StringKey::ComposeForgotAttachment),
         SendBlocker::UnusedFerrisNote => env.t(StringKey::ComposeUnusedNote).to_owned(),
+        SendBlocker::OtherSender(now) => {
+            let text = fmt(
+                env.language,
+                StringKey::ComposeOtherSender,
+                &[("addr", now)],
+            );
+            format!("{text} {}", env.t(StringKey::ComposeAskAgain))
+        }
         SendBlocker::UnusualRecipient(found) => {
             let (key, other) = match found {
                 UnusualRecipient::LooksLike { known, .. } => (StringKey::ComposeLooksLike, known),
@@ -96,6 +111,11 @@ pub fn warning_text(env: &ComposerEnv, blocker: &SendBlocker) -> String {
             };
             let addresses = found.addresses().join(", ");
             let text = fmt(env.language, key, &[("addr", &addresses), ("other", other)]);
+            format!("{text} {}", env.t(StringKey::ComposeAskAgain))
+        }
+        SendBlocker::OpenPlaceholders(gaps) => {
+            let gaps = gaps.join(", ");
+            let text = fmt(env.language, StringKey::ComposeOpenGaps, &[("gaps", &gaps)]);
             format!("{text} {}", env.t(StringKey::ComposeAskAgain))
         }
         SendBlocker::EncryptionBlocked => env.t(StringKey::PgpComposeBlocked).to_owned(),

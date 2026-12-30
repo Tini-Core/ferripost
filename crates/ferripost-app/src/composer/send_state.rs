@@ -24,6 +24,8 @@ pub enum ComposerPhase {
 #[derive(Clone, Default, PartialEq)]
 pub struct RestoredDraft {
     pub account_id: Option<i64>,
+    /// The address it is written as. `None` is the one of the account.
+    pub from: Option<String>,
     pub to: Vec<String>,
     pub cc: Vec<String>,
     pub bcc: Vec<String>,
@@ -50,6 +52,7 @@ impl std::fmt::Debug for RestoredDraft {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RestoredDraft")
             .field("account_id", &self.account_id)
+            .field("from", &self.from.is_some())
             .field("to", &format!("<{} recipients>", self.to.len()))
             .field("cc", &format!("<{} recipients>", self.cc.len()))
             .field("bcc", &format!("<{} recipients>", self.bcc.len()))
@@ -124,6 +127,7 @@ mod tests {
         // RestoredDraft: no recipients, Bcc or body text in Debug output.
         let draft = RestoredDraft {
             account_id: Some(1),
+            from: None,
             to: vec!["lena@ferripost.example".to_owned()],
             cc: vec!["cc@ferripost.example".to_owned()],
             bcc: vec!["secret-bcc@ferripost.example".to_owned()],

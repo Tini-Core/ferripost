@@ -33,6 +33,7 @@ fn seed_db(port: i64) -> (Arc<DbHandle>, i64) {
 
 fn payload() -> OutboxPayload {
     OutboxPayload {
+        from: None,
         encrypt: None,
         to: vec!["bob@example.invalid".to_owned()],
         cc: vec![],
@@ -482,6 +483,41 @@ fn only_a_plain_imap_server_gets_a_copy_for_sent() {
             .expect("ops");
         assert_eq!(ops.len(), copies, "{provider}");
     }
+}
+
+/// Colleagues find the answer where they look for it. A shared mailbox that has
+/// no Sent folder leaves it with the user.
+#[test]
+fn the_copy_of_a_shared_mailbox_lies_there() {
+    let (db, account) = seed_db(465);
+    let shared = ferripost_db::repos::NewSharedMailbox {
+        login_id: account,
+        email: "info@example.invalid".to_owned(),
+        account_name: "Info".to_owned(),
+        root: None,
+        created_at: 0,
+    };
+    let info = db
+        .write(|tx| {
+            tx.execute("UPDATE accounts SET provider = 'imap'", [])?;
+            ferripost_db::repos::add_shared_mailbox(tx, &shared)
+        })
+        .expect("shared");
+    let copies = |of| {
+        db.write_err(|tx| file_sent_copy(tx, info, b"Subject: s\r\n\r\ntext"))
+            .expect("filed");
+        let ops = db.read_err(|conn| outbox_repo::list_ready_ops(conn, of, i64::MAX));
+        ops.expect("ops").len()
+    };
+    assert_eq!(copies(account), 1);
+    db.write(|tx| {
+        Ok(tx.execute(
+            "INSERT INTO folders(account_id, path, special_use) VALUES (?1, 'Shared/info/Sent', '\\Sent')",
+            [info],
+        )?)
+    })
+    .expect("folder");
+    assert_eq!(copies(info), 1);
 }
 
 /// A mail that missed its time is reported and stays until the user saw it.

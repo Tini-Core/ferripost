@@ -8,7 +8,10 @@ use std::sync::Arc;
 
 use ferripost_core::{AppError, AppEvent, MailOutcome};
 use ferripost_dav::itip::{DeliveryState, record_mail_outcome, record_refusal};
-use ferripost_db::{DbError, repos::OutboxRecord};
+use ferripost_db::{
+    DbError,
+    repos::{OutboxRecord, Sender},
+};
 use ferripost_mail::imap::probe_loopback_smtp_implicit_tls;
 use ferripost_mail::mime_builder::{OutgoingMessageInput, build_rfc5322_message};
 use ferripost_mail::outbox::{Courier, OutboxPayload, SendFuture, SendOutcome, file_sent_copy};
@@ -64,6 +67,7 @@ fn parse_addresses(values: &[String]) -> Vec<ferripost_core::EmailAddress> {
 async fn prepare_delivery_async(
     services: Arc<LiveAppServices>,
     account_id: i64,
+    sender: &Sender,
     payload: &OutboxPayload,
     message_id: Option<&str>,
     cancel: CancellationToken,
@@ -99,7 +103,7 @@ async fn prepare_delivery_async(
     };
     let config = build_smtp_config(&services, &account, probed_implicit).map_err(send_failure)?;
     let envelope = OutgoingEnvelope::new(
-        &account.email,
+        &sender.email,
         payload.to.clone(),
         payload.cc.clone(),
         payload.bcc.clone(),
@@ -116,12 +120,12 @@ async fn prepare_delivery_async(
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     let wire_entity = build_rfc5322_message(&OutgoingMessageInput {
-        from_name: account
-            .display_name
+        from_name: sender
+            .name
             .as_deref()
             .map(str::trim)
             .filter(|name| !name.is_empty()),
-        from_addr: &account.email,
+        from_addr: &sender.email,
         to: &payload.to,
         cc: &payload.cc,
         subject: &payload.subject,
@@ -201,9 +205,15 @@ impl Courier for AccountCourier {
         let (row, payload) = (row.clone(), payload.clone());
         Box::pin(async move {
             let _span = ferripost_core::span("mail.send");
+            // Without its sender the mail comes back as a draft, also while the
+            // server is out of reach.
+            let sender = services
+                .sender_of(row.account_id, payload.from.clone())
+                .map_err(send_failure)?;
             let prepared = prepare_delivery_async(
                 Arc::clone(&services),
                 row.account_id,
+                &sender,
                 &payload,
                 row.message_id.as_deref(),
                 cancel.clone(),
@@ -357,3 +367,7 @@ pub(crate) async fn run_outbox_loop(services: Arc<LiveAppServices>, cancel: Canc
         }
     }
 }
+
+#[cfg(test)]
+#[path = "outbox_tests.rs"]
+mod tests;

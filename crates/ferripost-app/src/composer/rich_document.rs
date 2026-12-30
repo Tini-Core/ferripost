@@ -349,17 +349,66 @@ impl RichDocument {
         if !is_typing {
             self.push_undo();
         }
-        let len = self.len_chars();
-        let (start, end) = match &self.selection {
-            Some(range) => (range.start.min(len), range.end.min(len)),
-            None => (self.cursor.min(len), self.cursor.min(len)),
-        };
-        let end = end.max(start);
+        let Range { start, end } = self.replaced();
         let format = if start == end {
             self.typing.clone()
         } else {
             self.format_at(start)
         };
+        let inserted = self.splice(start..end, text, format);
+        self.cursor = start + inserted;
+        self.selection = None;
+        self.typed_until = (inserted == 1).then_some(self.cursor);
+    }
+
+    /// What an insertion replaces: the selection, or nothing at the cursor.
+    fn replaced(&self) -> Range<usize> {
+        let len = self.len_chars();
+        let range = self.selection_or_cursor();
+        let start = range.start.min(len);
+        start..range.end.min(len).max(start)
+    }
+
+    /// Inserts another document with its formats, as one undo step. Returns
+    /// where it stands now.
+    pub fn insert_document(&mut self, other: &RichDocument) -> Range<usize> {
+        self.push_undo();
+        let replaced = self.replaced();
+        let start = replaced.start;
+        let end = start + self.splice(replaced, &other.text, Format::default());
+        self.spans.extend(other.spans.iter().map(|span| Span {
+            start: start + span.start,
+            end: start + span.end,
+            format: span.format.clone(),
+        }));
+        self.merge_spans();
+        self.set_cursor(end);
+        start..end
+    }
+
+    /// Replaces several ranges, given in order, as one undo step. Every text
+    /// gets the format of what it replaces.
+    pub fn replace_all(&mut self, changes: &[(Range<usize>, String)]) {
+        if changes.is_empty() {
+            return;
+        }
+        self.push_undo();
+        let mut cursor = self.cursor;
+        for (range, text) in changes.iter().rev() {
+            let inserted = self.splice(range.clone(), text, self.format_at(range.start));
+            if cursor >= range.end {
+                cursor = cursor - range.end + range.start + inserted;
+            } else if cursor > range.start {
+                cursor = range.start + inserted;
+            }
+        }
+        self.set_cursor(cursor);
+    }
+
+    /// Replaces a range and moves the formats behind it. Returns the length
+    /// of the new text.
+    fn splice(&mut self, range: Range<usize>, text: &str, format: Format) -> usize {
+        let Range { start, end } = range;
         let byte_start = byte_index(&self.text, start);
         let byte_end = byte_index(&self.text, end);
         self.text.replace_range(byte_start..byte_end, text);
@@ -401,9 +450,7 @@ impl RichDocument {
         }
         self.spans = spans;
         self.merge_spans();
-        self.cursor = start + inserted;
-        self.selection = None;
-        self.typed_until = (inserted == 1).then_some(self.cursor);
+        inserted
     }
 
     /// Applies `f` to the format of every char in `range`; with a collapsed
@@ -558,6 +605,38 @@ mod tests {
         assert_eq!(doc.to_safe_html(), "<p>Hello</p>");
         assert!(!doc.undo());
         assert!(doc.redo());
+    }
+
+    #[test]
+    fn a_document_is_inserted_with_its_formats_in_one_step() {
+        let mut doc = RichDocument::from_plain_text("ä old z");
+        doc.select(0..7);
+        doc.toggle_italic();
+        let mut other = RichDocument::from_plain_text("a bold b");
+        other.select(2..6);
+        other.toggle_bold();
+        doc.select(2..5);
+        assert_eq!(doc.insert_document(&other), 2..10);
+        assert_eq!(
+            doc.to_safe_html(),
+            "<p><i>ä </i>a <b>bold</b> b<i> z</i></p>"
+        );
+        assert_eq!((doc.cursor(), doc.selection()), (10, None));
+        assert!(doc.undo());
+        assert_eq!(doc.to_safe_html(), "<p><i>ä old z</i></p>");
+    }
+
+    #[test]
+    fn several_places_are_replaced_in_one_step() {
+        let mut doc = RichDocument::from_plain_text("ä {a} and {b}!");
+        doc.select(2..5);
+        doc.toggle_bold();
+        doc.set_cursor(14);
+        doc.replace_all(&[(2..5, "Clara".to_owned()), (10..13, "x".to_owned())]);
+        assert_eq!(doc.to_safe_html(), "<p>ä <b>Clara</b> and x!</p>");
+        assert_eq!(doc.cursor(), doc.len_chars());
+        assert!(doc.undo());
+        assert_eq!(doc.to_plain_text(), "ä {a} and {b}!");
     }
 
     #[test]

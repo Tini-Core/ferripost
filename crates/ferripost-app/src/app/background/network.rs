@@ -45,12 +45,12 @@ fn oauth_access(
 ) -> Result<Zeroizing<String>, AppError> {
     if let Some(client) = services.oauth.for_type(account.credential_type) {
         return client
-            .cached_access_token(&format!("account:{}", account.id))
+            .cached_access_token(&format!("account:{}", account.login_id()))
             .ok_or(AppError::Unavailable);
     }
     vault_string(
         services,
-        &super::super::accounts::oauth_access_label(account.id),
+        &super::super::accounts::oauth_access_label(account.login_id()),
     )
     .map(Zeroizing::new)
 }
@@ -81,20 +81,20 @@ pub fn resolve_imap_config(
     };
     let auth = if is_oauth(account) {
         ImapAuth::XOAuth2 {
-            user: account.email.clone(),
+            user: account.login_name().to_owned(),
             access_token: oauth_access(services, account)?,
         }
     } else {
         ImapAuth::Password {
-            user: account.email.clone(),
-            password: Zeroizing::new(vault_string(services, &password_label(account.id))?),
+            user: account.login_name().to_owned(),
+            password: Zeroizing::new(vault_string(services, &password_label(account.login_id()))?),
         }
     };
     let loopback_pinning = if loopback {
         let pin_store: Arc<dyn PinStore> = services.pin_store().clone();
         Some(LoopbackPinning {
             pin_store,
-            account_id: account.id,
+            account_id: account.login_id(),
         })
     } else {
         None
@@ -124,7 +124,7 @@ pub fn build_smtp_config(
     let credential = if is_oauth(account) {
         oauth_access(services, account)?.to_string()
     } else {
-        vault_string(services, &password_label(account.id))?
+        vault_string(services, &password_label(account.login_id()))?
     };
     let loopback = ferripost_core::is_loopback_host(&account.smtp_host);
     let implicit_tls = if loopback {
@@ -133,7 +133,7 @@ pub fn build_smtp_config(
         port == 465
     };
     let loopback_verifier = if loopback {
-        let account_id = AccountId::try_from(account.id)?;
+        let account_id = AccountId::try_from(account.login_id())?;
         Some(Arc::new(PinningLoopbackVerifier::new(
             account_id,
             account.smtp_host.clone(),
@@ -147,7 +147,7 @@ pub fn build_smtp_config(
         host: account.smtp_host.clone(),
         port,
         implicit_tls,
-        username: Some(account.email.clone()),
+        username: Some(account.login_name().to_owned()),
         credential: Some(Zeroizing::new(credential)),
         xoauth2: is_oauth(account),
         loopback_verifier,

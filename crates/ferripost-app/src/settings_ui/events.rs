@@ -6,6 +6,7 @@ use ferripost_ai::providers::ApiStyle;
 use ferripost_ai::providers::registry::is_loopback_url;
 use ferripost_core::i18n::StringKey;
 use ferripost_core::{BudgetReport, LoadSample, SlowEvent, TimingSummary};
+use ferripost_db::repos::MailTemplate;
 use zeroize::Zeroizing;
 
 /// All user-initiated actions emitted by `SettingsView` to the Shell.
@@ -20,6 +21,7 @@ pub enum SettingsAction {
     Style(StyleAction),
     Ai(AiAction),
     Rule(RuleAction),
+    Template(TemplateAction),
     Calendar(CalendarAction),
     Keys(KeyAction),
     Diagnostics(DiagnosticsAction),
@@ -73,6 +75,29 @@ pub enum AccountAction {
     UpdatePassword {
         account_id: i64,
         password: Zeroizing<String>,
+    },
+    /// The name beside an address. Without `sender_id` it is the address of
+    /// the account itself.
+    NameSender {
+        account_id: i64,
+        sender_id: Option<i64>,
+        name: String,
+    },
+    AddSender {
+        account_id: i64,
+        email: String,
+        name: String,
+    },
+    RemoveSender {
+        sender_id: i64,
+    },
+    /// Looks for mailboxes that others share with the account.
+    FindShared {
+        account_id: i64,
+    },
+    AddShared {
+        account_id: i64,
+        mailbox: super::MailboxChoice,
     },
 }
 
@@ -160,6 +185,14 @@ pub enum RuleAction {
     Delete {
         id: i64,
     },
+}
+
+/// Text templates.
+#[derive(Clone)]
+pub enum TemplateAction {
+    /// A new one for id 0.
+    Save(MailTemplate),
+    Delete(i64),
 }
 
 /// Calendar accounts and what they bring: contacts, tasks, invitations.

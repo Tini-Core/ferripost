@@ -108,6 +108,7 @@ pub(super) fn in_sheet(shell: &Entity<Shell>, cx: &VisualTestContext) -> Restore
     shell.read_with(cx, |shell, cx| {
         let mut draft = shell.compose_sheet.read(cx).snapshot(cx);
         draft.account_id = None;
+        draft.from = None;
         draft.html_body.clear();
         draft
     })
