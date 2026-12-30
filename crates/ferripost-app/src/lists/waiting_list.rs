@@ -239,7 +239,7 @@ mod tests {
                 let mut list = WaitingList::new(theme, Mode::Light, Language::En).with_focus(cx);
                 list.rows = rows();
                 list.selected_id = Some("m1".to_owned());
-                window.focus(list.focus.as_ref().expect("focus handle"));
+                window.focus(list.focus.as_ref().expect("focus handle"), cx);
                 list
             });
             cx.simulate_resize(size(px(1440.), px(900.)));
@@ -263,7 +263,7 @@ mod tests {
             let mut list =
                 WaitingList::new(Theme::Ferripost, Mode::Light, Language::En).with_focus(cx);
             list.rows = rows();
-            window.focus(list.focus.as_ref().expect("focus handle"));
+            window.focus(list.focus.as_ref().expect("focus handle"), cx);
             list
         });
         let events = Rc::new(RefCell::new(Vec::new()));

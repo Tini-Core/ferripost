@@ -333,7 +333,7 @@ mod tests {
                 "Invoice".to_owned(),
             )
             .with_focus(cx);
-            window.focus(menu.focus.as_ref().expect("focus handle"));
+            window.focus(menu.focus.as_ref().expect("focus handle"), cx);
             menu
         });
         let events = Rc::new(RefCell::new(Vec::new()));
@@ -368,7 +368,7 @@ mod tests {
                 "Invoice".to_owned(),
             )
             .with_focus(cx);
-            window.focus(menu.focus.as_ref().expect("focus handle"));
+            window.focus(menu.focus.as_ref().expect("focus handle"), cx);
             menu
         });
         let events = Rc::new(RefCell::new(Vec::new()));
@@ -418,7 +418,7 @@ mod tests {
                 let menu =
                     OverrideMenu::new(theme, Mode::Dark, Language::De, "Rechnung".to_owned())
                         .with_focus(cx);
-                window.focus(menu.focus.as_ref().expect("focus handle"));
+                window.focus(menu.focus.as_ref().expect("focus handle"), cx);
                 menu
             });
             cx.simulate_resize(size(px(1440.), px(900.)));

@@ -27,17 +27,17 @@ pub(crate) struct BorrowedFocus {
 
 impl BorrowedFocus {
     /// Gives the keyboard to the menu, once.
-    pub(crate) fn take(&mut self, menu: &FocusHandle, window: &mut Window, cx: &App) {
+    pub(crate) fn take(&mut self, menu: &FocusHandle, window: &mut Window, cx: &mut App) {
         if !self.taken {
             self.taken = true;
             self.returns_to = window.focused(cx);
-            window.focus(menu);
+            window.focus(menu, cx);
         }
     }
 
-    pub(crate) fn give_back(self, window: &mut Window) {
+    pub(crate) fn give_back(self, window: &mut Window, cx: &mut App) {
         if let Some(focus) = self.returns_to {
-            window.focus(&focus);
+            window.focus(&focus, cx);
         }
     }
 }
@@ -81,7 +81,7 @@ impl Shell {
     pub(crate) fn follow_time_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.read(cx).overlay != Some(Overlay::TimeMenu) {
             if let Some(question) = self.time_question.take() {
-                question.focus.give_back(window);
+                question.focus.give_back(window, cx);
             }
         } else if let Some(question) = &mut self.time_question {
             let menu = self.time_menu.read(cx).focus_handle();

@@ -5,8 +5,8 @@
 //! full width, gives way when there is less, and shortens what it draws.
 
 use gpui::{
-    App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, ShapedLine, SharedString, Style, TextStyle, Window, px,
+    App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId,
+    Pixels, ShapedLine, SharedString, Style, TextAlign, TextStyle, TruncateFrom, Window, px,
     relative, size,
 };
 
@@ -27,14 +27,6 @@ fn shape(text: SharedString, style: &TextStyle, window: &Window) -> ShapedLine {
     let size = style.font_size.to_pixels(window.rem_size());
     let runs = [style.to_run(text.len())];
     window.text_system().shape_line(text, size, &runs, None)
-}
-
-impl IntoElement for OneLine {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for OneLine {
@@ -93,8 +85,8 @@ impl Element for OneLine {
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
         let mut wrapper = cx.text_system().line_wrapper(style.font(), font_size);
-        let mut runs = vec![style.to_run(self.0.len())];
-        let short = wrapper.truncate_line(self.0.clone(), room, "…", &mut runs);
+        let runs = [style.to_run(self.0.len())];
+        let (short, _) = wrapper.truncate_line(self.0.clone(), room, "…", &runs, TruncateFrom::End);
         Some(shape(short, &style, window))
     }
 
@@ -110,6 +102,13 @@ impl Element for OneLine {
     ) {
         let line = short.as_ref().unwrap_or(line);
         // The only failure is a missing glyph in the atlas; the rest is drawn.
-        let _ = line.paint(bounds.origin, bounds.size.height, window, cx);
+        let _ = line.paint(
+            bounds.origin,
+            bounds.size.height,
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
     }
 }

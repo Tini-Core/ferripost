@@ -260,19 +260,19 @@ impl gpui::Render for ComposeSheet {
             .on_action(cx.listener(|this, _: &ComposeDiscard, _, cx| this.discard(cx)))
             .on_action(cx.listener(|this, _: &ToggleCc, window, cx| {
                 this.show_cc = true;
-                window.focus(&this.cc.read(cx).focus_handle());
+                window.focus(&this.cc.read(cx).focus_handle(), cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleBcc, window, cx| {
                 this.show_bcc = true;
-                window.focus(&this.bcc.read(cx).focus_handle());
+                window.focus(&this.bcc.read(cx).focus_handle(), cx);
                 cx.notify();
             }))
             .child(
                 div()
                     .relative()
                     // Fills the sheet, and grows past it with a long mail.
-                    .flex_grow()
+                    .flex_grow_1()
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
@@ -301,7 +301,7 @@ impl gpui::Render for ComposeSheet {
                     .child(self.render_fields(cx))
                     .child(
                         mail_core::body(self, actions, window, cx)
-                            .flex_grow()
+                            .flex_grow_1()
                             .flex_shrink_0(),
                     ),
             )
@@ -410,7 +410,7 @@ impl ComposeSheet {
                             quiet("toggle-cc", "+ CC", StringKey::ComposeRevealCcHint).on_click(
                                 cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
                                     this.toggle_cc(cx);
-                                    window.focus(&this.cc.read(cx).focus_handle());
+                                    window.focus(&this.cc.read(cx).focus_handle(), cx);
                                 }),
                             ),
                         )
@@ -420,7 +420,7 @@ impl ComposeSheet {
                             quiet("toggle-bcc", "+ BCC", StringKey::ComposeRevealBccHint).on_click(
                                 cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
                                     this.toggle_bcc(cx);
-                                    window.focus(&this.bcc.read(cx).focus_handle());
+                                    window.focus(&this.bcc.read(cx).focus_handle(), cx);
                                 }),
                             ),
                         )

@@ -138,6 +138,7 @@ pub fn drop_shadow(y: f32, blur: f32, opacity: f32) -> Vec<BoxShadow> {
         offset: point(px(0.), px(y)),
         blur_radius: px(blur / 2.),
         spread_radius: px(0.),
+        inset: false,
     }]
 }
 
@@ -441,8 +442,7 @@ pub fn follow_requests(scroll: &ScrollHandle) -> impl IntoElement + use<> {
             if below == above {
                 return;
             }
-            let offset =
-                (scroll.offset().y - below + above).clamp(-scroll.max_offset().height, px(0.));
+            let offset = (scroll.offset().y - below + above).clamp(-scroll.max_offset().y, px(0.));
             window.defer(cx, move |window, _| {
                 scroll.set_offset(gpui::point(px(0.), offset));
                 window.refresh();
@@ -473,5 +473,17 @@ impl<V: 'static> ListenerAction<V> for gpui::Context<'_, V> {
                 cx.notify();
             });
         }
+    }
+}
+
+/// A view inside a window, where it takes its own height. GPUI stretches the
+/// view that a test opens as the window itself.
+#[cfg(test)]
+pub struct Hosted<V>(pub gpui::Entity<V>);
+
+#[cfg(test)]
+impl<V: gpui::Render> gpui::Render for Hosted<V> {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        div().child(self.0.clone())
     }
 }

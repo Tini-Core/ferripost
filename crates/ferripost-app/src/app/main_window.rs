@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use ferripost_core::{Pool, record_pool};
 use gpui::{
-    Action, App, Bounds, DisplayId, Entity, Global, Pixels, TitlebarOptions, WindowBounds,
+    Action, App, Bounds, DisplayId, Entity, Global, Pixels, Task, TitlebarOptions, WindowBounds,
     WindowOptions, point, px, size,
 };
 
@@ -27,14 +27,23 @@ struct MainWindow {
     gate: Entity<AppLockGate<Shell>>,
     /// Where the user left the window.
     place: Option<(DisplayId, Bounds<Pixels>)>,
+    /// GPUI opens a window a moment later. A second one must not follow.
+    opening: bool,
+    /// What the menu bar asked for while there was no window.
+    requested: Vec<Box<dyn Action>>,
 }
 
 impl Global for MainWindow {}
 
 /// Opens the first window. From now on [`show`] brings it back.
-pub fn start(gate: Entity<AppLockGate<Shell>>, cx: &mut App) -> gpui::Result<()> {
-    cx.set_global(MainWindow { gate, place: None });
-    cx.on_window_closed(|cx| {
+pub fn start(gate: Entity<AppLockGate<Shell>>, cx: &mut App) -> Task<gpui::Result<()>> {
+    cx.set_global(MainWindow {
+        gate,
+        place: None,
+        opening: false,
+        requested: Vec::new(),
+    });
+    cx.on_window_closed(|cx, _| {
         if !cx.windows().is_empty() {
             return;
         }
@@ -70,16 +79,22 @@ pub fn show(cx: &mut App) {
     cx.defer(|cx| {
         if let Some(window) = cx.windows().first() {
             let _ = window.update(cx, |_, window, _| window.activate_window());
-        } else if cx.has_global::<MainWindow>()
-            && let Err(error) = open(cx)
-        {
-            eprintln!("Could not open Ferripost window: {error}");
+        } else if cx.try_global::<MainWindow>().is_some_and(|w| !w.opening) {
+            let opened = open(cx);
+            cx.spawn(async move |cx| {
+                if let Err(error) = opened.await {
+                    eprintln!("Could not open Ferripost window: {error}");
+                }
+                cx.update(|cx| cx.activate(true));
+            })
+            .detach();
+            return;
         }
         cx.activate(true);
     });
 }
 
-fn open(cx: &mut App) -> gpui::Result<()> {
+fn open(cx: &mut App) -> Task<gpui::Result<()>> {
     let main = cx.global::<MainWindow>();
     let gate = main.gate.clone();
     // The display may be unplugged by now.
@@ -100,7 +115,8 @@ fn open(cx: &mut App) -> gpui::Result<()> {
         ..Default::default()
     };
     let opening = Instant::now();
-    cx.open_window(options, move |window, cx| {
+    cx.global_mut::<MainWindow>().opening = true;
+    let opened = cx.open_window(options, move |window, cx| {
         window.on_next_frame(move |_, _| record_pool(Pool::Window, opening.elapsed()));
         gate.update(cx, |gate, cx| {
             cx.observe_window_bounds(window, |_, window, cx| {
@@ -117,10 +133,22 @@ fn open(cx: &mut App) -> gpui::Result<()> {
             || gate.read(cx).password_focus_handle(),
             |shell| shell.read(cx).focus_handle(),
         );
-        window.focus(&focus);
+        window.focus(&focus, cx);
         gate
-    })?;
-    Ok(())
+    });
+    cx.spawn(async move |cx| {
+        let opened = opened.await;
+        let requested = cx.update_global(|main: &mut MainWindow, _| {
+            main.opening = false;
+            std::mem::take(&mut main.requested)
+        });
+        let window = opened?;
+        window.update(cx, |_, window, cx| {
+            for action in requested {
+                window.dispatch_action(action, cx);
+            }
+        })
+    })
 }
 
 /// The window is gone and the app stays.
@@ -158,13 +186,9 @@ fn connect_menu_without_window(cx: &mut App) {
             if !cx.windows().is_empty() {
                 return;
             }
+            let main = cx.global_mut::<MainWindow>();
+            main.requested.push(action.boxed_clone());
             show(cx);
-            let action = action.boxed_clone();
-            cx.defer(move |cx| {
-                if let Some(window) = cx.windows().first() {
-                    let _ = window.update(cx, |_, window, cx| window.dispatch_action(action, cx));
-                }
-            });
         });
     }
     open_for::<NewCompose>(cx);

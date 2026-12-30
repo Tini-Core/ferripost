@@ -99,7 +99,7 @@ impl SecretInput<'_> {
             .whitespace_nowrap()
             .overflow_hidden()
             .focus(move |el| el.border_color(rgb(p.accent)))
-            .on_click(move |_, window, _| window.focus(&handle))
+            .on_click(move |_, window, cx| window.focus(&handle, cx))
             .on_key_down(cx.listener(move |view, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "backspace"
                     || crate::keyboard::typed_text(event).is_some()

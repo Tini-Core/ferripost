@@ -415,14 +415,11 @@ impl Shell {
                 cx.background_executor()
                     .timer(Duration::from_millis(530))
                     .await;
-                let ticked = view.update(cx, |view, cx| {
+                view.update(cx, |view, cx| {
                     if view.phase() == FerrisPhase::Asking {
                         view.tick_caret(cx);
                     }
                 });
-                if ticked.is_err() {
-                    return;
-                }
             }
         })
         .detach();
@@ -566,7 +563,7 @@ impl Shell {
             let _guard = guard;
             let mut streamed = false;
             while let Some(message) = rx.recv().await {
-                let applied = match message {
+                match message {
                     StreamMsg::Delta(delta) => {
                         streamed |= !delta.is_empty();
                         view.update(cx, |v, cx| {
@@ -576,9 +573,6 @@ impl Shell {
                     StreamMsg::Sources(sources) => view.update(cx, |v, cx| {
                         v.apply_chunk(&chat_id, "", Some(sources), false, None, cx)
                     }),
-                };
-                if applied.is_err() {
-                    return;
                 }
             }
             let result = worker.await;
@@ -599,7 +593,9 @@ impl Shell {
                     false
                 }
             });
-            let Ok(true) = finished else { return };
+            if !finished {
+                return;
+            }
             // Persist the finished exchange (port of the ai:chatChunk
             // done-handler): title from the first question, pending flags
             // are pure view state and never saved.
@@ -620,7 +616,7 @@ impl Shell {
                     _ => None,
                 }
             });
-            let Ok(Some((title, messages, open_id))) = saved else {
+            let Some((title, messages, open_id)) = saved else {
                 return;
             };
             let Some(id) = save_conversation(&db, open_id, &title, &messages) else {
@@ -628,8 +624,8 @@ impl Shell {
                 let _ = shell.update(cx, |shell, cx| shell.save_failed(cx));
                 return;
             };
-            let _ = view.update(cx, |v, cx| v.set_saved(id, cx));
-            let _ = pane.update(cx, |pane, cx| {
+            view.update(cx, |v, cx| v.set_saved(id, cx));
+            pane.update(cx, |pane, cx| {
                 pane.set_open_id(Some(id), cx);
                 if let Ok(rows) = list_conversations(&db) {
                     pane.set_rows(rows, cx);

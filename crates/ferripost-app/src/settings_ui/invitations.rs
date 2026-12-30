@@ -245,7 +245,7 @@ fn rooms(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsView
                                 name: String::new(),
                                 url: String::new(),
                             });
-                            window.focus(&v.field(format!("room-name-{i}"), cx));
+                            window.focus(&v.field(format!("room-name-{i}"), cx), cx);
                             cx.notify();
                         })),
                 ),

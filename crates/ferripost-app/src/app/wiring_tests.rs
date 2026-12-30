@@ -123,7 +123,7 @@ pub(super) fn test_shell<'a>(
     let scheduler = StartupBackgroundScheduler::new(Vec::new(), Duration::from_secs(60));
     cx.add_window_view(|window, cx| {
         let shell = Shell::with_services(cx, services, scheduler);
-        window.focus(&shell.focus_handle());
+        window.focus(&shell.focus_handle(), cx);
         shell
     })
 }

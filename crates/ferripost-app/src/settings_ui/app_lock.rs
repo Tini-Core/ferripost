@@ -7,7 +7,7 @@
 use crate::corners::Corners as _;
 use crate::type_scale::TypeScale as _;
 use ferripost_core::i18n::{self, StringKey, t};
-use gpui::{Context, Div, IntoElement, Window, div, prelude::*, rgb};
+use gpui::{App, Context, Div, IntoElement, Window, div, prelude::*, rgb};
 use zeroize::Zeroizing;
 
 use super::page::{SettingRow, setting};
@@ -45,7 +45,7 @@ pub fn render_app_lock_rows(
             } else if v.state.app_lock_biometrics && v.state.app_lock_has_password {
                 configure(v, true, cx);
             } else {
-                show_password_form(v, true, window);
+                show_password_form(v, true, window, cx);
             }
             cx.notify();
         }));
@@ -74,11 +74,11 @@ fn configure(view: &SettingsView, enabled: bool, cx: &mut Context<SettingsView>)
 }
 
 /// Opens an empty form, or closes it and forgets what was typed.
-fn show_password_form(view: &mut SettingsView, open: bool, window: &mut Window) {
+fn show_password_form(view: &mut SettingsView, open: bool, window: &mut Window, cx: &mut App) {
     close_password_form(view);
     if open {
         view.state.app_lock_form_open = true;
-        window.focus(&view.lock_focus[0]);
+        window.focus(&view.lock_focus[0], cx);
     }
 }
 
@@ -191,7 +191,7 @@ fn password_field(
         .fs_sm()
         .text_color(rgb(if shown.is_empty() { p.text3 } else { p.text }))
         .cursor_text()
-        .on_click(move |_, window, _| window.focus(&focus))
+        .on_click(move |_, window, cx| window.focus(&focus, cx))
         .on_key_down(cx.listener(move |v, event: &gpui::KeyDownEvent, _, cx| {
             match event.keystroke.key.as_str() {
                 "enter" => submit_lock_password_form(v, cx),
@@ -240,7 +240,7 @@ fn timeout_row(
     };
     let password = link_button(p, "app-lock-change-pw", t(lang, password_label)).on_click(
         cx.listener(|v, _, window, cx| {
-            show_password_form(v, !v.state.app_lock_form_open, window);
+            show_password_form(v, !v.state.app_lock_form_open, window, cx);
             cx.notify();
         }),
     );

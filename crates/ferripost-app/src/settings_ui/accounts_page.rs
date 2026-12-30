@@ -107,7 +107,7 @@ fn sign_in_row(
             v.close_reauth_form(cx);
             if !was_open {
                 v.reauth_pw_account = Some(id);
-                window.focus(&v.reauth_pw_focus);
+                window.focus(&v.reauth_pw_focus, cx);
             }
         }
         cx.notify();
@@ -162,8 +162,8 @@ fn password_form(
                 .fs_sm()
                 .text_color(rgb(if typed { p.text } else { p.text3 }))
                 .cursor_text()
-                .on_click(cx.listener(|v, _, window, _| {
-                    window.focus(&v.reauth_pw_focus);
+                .on_click(cx.listener(|v, _, window, cx| {
+                    window.focus(&v.reauth_pw_focus, cx);
                 }))
                 .on_key_down(cx.listener(move |v, ev: &gpui::KeyDownEvent, _, cx| {
                     let key = ev.keystroke.key.as_str();

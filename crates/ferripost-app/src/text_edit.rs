@@ -341,7 +341,7 @@ fn mouse_down<V: TextHost>(
     cx: &mut Context<V>,
 ) {
     let core = host.text_core_mut();
-    window.focus(&core.focus);
+    window.focus(&core.focus, cx);
     let at = core.char_at(event.position);
     match event.click_count {
         1 => {
@@ -389,11 +389,12 @@ fn mouse_up<V: TextHost>(host: &mut V, _: &gpui::MouseUpEvent, _: &mut Window, _
 }
 
 /// Does what a key does, for the entries of the Edit menu.
-fn press<V: TextHost>(host: &mut V, key: &str, window: &mut Window, cx: &mut Context<V>) {
+fn press<V: TextHost>(host: &mut V, key: &'static str, window: &mut Window, cx: &mut Context<V>) {
     if let Ok(keystroke) = Keystroke::parse(key) {
         let event = KeyDownEvent {
             keystroke,
             is_held: false,
+            prefer_character_input: false,
         };
         key_down(host, &event, window, cx);
     }
@@ -538,14 +539,6 @@ impl<V: TextHost> TextElement<V> {
             TextLayout::new(core.text(), &look.runs, base, width, window),
             look,
         )
-    }
-}
-
-impl<V: TextHost> IntoElement for TextElement<V> {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 

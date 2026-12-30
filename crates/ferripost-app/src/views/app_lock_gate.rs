@@ -466,7 +466,7 @@ impl<V: gpui::Render> AppLockGate<V> {
             .whitespace_nowrap()
             .overflow_hidden()
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                window.focus(&this.password_focus);
+                window.focus(&this.password_focus, cx);
                 cx.notify();
             }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
@@ -594,7 +594,7 @@ impl<V: gpui::Render> gpui::Render for AppLockGate<V> {
         let p = self.env.palette();
         let locked = self.locked;
         if locked && !self.password_focus.is_focused(window) {
-            window.focus(&self.password_focus);
+            window.focus(&self.password_focus, cx);
         }
         div()
             .debug_selector(|| "app-lock-gate".into())
@@ -613,7 +613,7 @@ impl<V: gpui::Render> gpui::Render for AppLockGate<V> {
             .when(!locked, |el| {
                 el.capture_key_down(cx.listener(|gate, _, _, cx| gate.record_activity(cx)))
                     .capture_any_mouse_down(cx.listener(|gate, _, _, cx| gate.record_activity(cx)))
-                    .on_scroll_wheel(cx.listener(|gate, _, _, cx| gate.record_activity(cx)))
+                    .on_scroll(cx.listener(|gate, _, _, cx| gate.record_activity(cx)))
                     .when_some(self.child.clone(), |el, child| el.child(child))
             })
     }

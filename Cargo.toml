@@ -14,7 +14,8 @@ repository = "https://github.com/Tini-Core/ferripost"
 libc = "=0.2.192"
 ferripost-core = { path = "crates/ferripost-core" }
 ferripost-db = { path = "crates/ferripost-db" }
-gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "runtime_shaders"] }
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
 rusqlite = { version = "=0.40.2", features = ["bundled-sqlcipher-vendored-openssl", "trace"] }
 sqlite-vec = "=0.1.9"
 security-framework = "=3.7.0"

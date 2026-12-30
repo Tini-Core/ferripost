@@ -349,6 +349,7 @@ fn enter_confirms_but_not_while_it_is_held(cx: &mut TestAppContext) {
     cx.simulate_event(gpui::KeyDownEvent {
         keystroke,
         is_held: true,
+        prefer_character_input: false,
     });
     cx.run_until_parked();
     assert_eq!(cx.opened_url(), None);

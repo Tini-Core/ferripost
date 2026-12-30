@@ -68,14 +68,14 @@ fn columns(first: AnyElement, when: AnyElement, organizer: AnyElement, day: AnyE
     let cell = |share: f32| {
         div()
             .flex_basis(gpui::relative(share))
-            .flex_shrink()
+            .flex_shrink(1.)
             .min_w_0()
     };
     div()
         .flex()
         .gap(px(24.))
         .px(px(18.))
-        .child(cell(0.4).flex_grow().child(first))
+        .child(cell(0.4).flex_grow_1().child(first))
         .child(cell(0.25).child(when))
         .child(cell(0.2).child(organizer))
         .child(div().flex_none().w(px(DECLINED_WIDTH)).child(day))

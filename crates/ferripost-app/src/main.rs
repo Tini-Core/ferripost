@@ -45,7 +45,7 @@ use std::sync::atomic::Ordering;
 
 use ferripost_core::{AppError, AppEvent, Language, ORG_CONFIG};
 use ferripost_security::AppLockManager;
-use gpui::{App, AppContext, Application, Entity, Global, actions};
+use gpui::{App, AppContext, Entity, Global, actions};
 
 use app::menus::LockNow;
 use app::runtime::{AppDataDirs, AppRuntime, disk_vault};
@@ -127,7 +127,7 @@ fn main() {
     let scheduler = runtime.scheduler.clone();
     let tokio_runtime = runtime.tokio.clone();
 
-    let app = Application::new().with_assets(chrome::turned_text::TurnedText);
+    let app = gpui_platform::application().with_assets(chrome::turned_text::TurnedText);
     // A click on the icon in the Dock.
     app.on_reopen(main_window::reopen);
     let clicks = mailto::listen(&app);
@@ -164,13 +164,20 @@ fn main() {
         })
         .detach();
         let gate = app_gate(services, scheduler, cx);
-        if let Err(error) = main_window::start(gate, cx) {
-            eprintln!("Could not open Ferripost window: {error}");
-            cx.quit();
-            return;
-        }
-        mailto::start(clicks, cx);
-        cx.activate(true);
+        let opened = main_window::start(gate, cx);
+        cx.spawn(async move |cx| {
+            let opened = opened.await;
+            cx.update(|cx| {
+                if let Err(error) = opened {
+                    eprintln!("Could not open Ferripost window: {error}");
+                    cx.quit();
+                    return;
+                }
+                mailto::start(clicks, cx);
+                cx.activate(true);
+            });
+        })
+        .detach();
     });
 }
 
@@ -252,7 +259,7 @@ fn app_gate(
                         .background_executor()
                         .spawn(async move { prompt.unlock_with_biometrics() })
                         .await;
-                    let _ = gate.update(cx, |gate, cx| {
+                    gate.update(cx, |gate, cx| {
                         let failure = match result {
                             Ok(()) if lock.is_locked() => Err(UnlockFailure::Failed),
                             Ok(()) => Ok(()),
@@ -307,7 +314,7 @@ fn connect_lock_events(
                 }
                 // Behind the lock nobody else follows a click on a notification.
                 Ok(AppEvent::OpenThread(_) | AppEvent::OpenEvent { .. }) if manager.is_locked() => {
-                    let _ = cx.update(main_window::show);
+                    cx.update(main_window::show);
                 }
                 Ok(_) => {}
                 Err(RecvError::Closed) => return,

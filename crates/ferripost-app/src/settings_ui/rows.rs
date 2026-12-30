@@ -510,6 +510,7 @@ pub fn color_dot(color: u32, selected: bool, p: &'static Palette) -> Div {
                     offset: gpui::point(px(0.), px(0.)),
                     blur_radius: px(0.),
                     spread_radius: px(width),
+                    inset: false,
                 })
                 .to_vec(),
         )

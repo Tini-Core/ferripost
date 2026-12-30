@@ -358,7 +358,7 @@ impl EventEditor {
     pub fn toggle_video_call_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.video_call.open_add();
         if self.video_call.mode == VideoCallMode::Paste {
-            window.focus(&self.vc_paste_focus);
+            window.focus(&self.vc_paste_focus, cx);
         }
         cx.notify();
     }
@@ -370,7 +370,7 @@ impl EventEditor {
         cx: &mut Context<Self>,
     ) {
         self.video_call.open_paste(initial);
-        window.focus(&self.vc_paste_focus);
+        window.focus(&self.vc_paste_focus, cx);
         cx.notify();
     }
 
@@ -501,13 +501,13 @@ impl EventEditor {
     }
 
     /// Moves the keyboard to where the last step wants it.
-    pub(super) fn take_focus(&mut self, window: &mut Window) {
+    pub(super) fn take_focus(&mut self, window: &mut Window, cx: &mut App) {
         match self.focus_next.take() {
-            Some(NextFocus::Save) => window.focus(&self.save_focus),
+            Some(NextFocus::Save) => window.focus(&self.save_focus, cx),
             Some(NextFocus::Prompt) if self.prompt == Some(EditorPrompt::Publish) => {
-                self.information_input.focus(window);
+                self.information_input.focus(window, cx);
             }
-            Some(NextFocus::Prompt) => window.focus(&self.prompt_focus),
+            Some(NextFocus::Prompt) => window.focus(&self.prompt_focus, cx),
             None => {}
         }
     }

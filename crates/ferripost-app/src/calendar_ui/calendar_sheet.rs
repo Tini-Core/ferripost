@@ -641,7 +641,7 @@ impl CalendarSheet {
             .child(
                 div()
                     .flex()
-                    .flex_grow()
+                    .flex_grow_1()
                     .flex_shrink_0()
                     .justify_end()
                     .items_center()
@@ -765,7 +765,7 @@ impl gpui::Render for CalendarSheet {
         // The keyboard goes to the button once, when the question appears.
         let asks = self.state.delete_target.is_some();
         if asks && !std::mem::replace(&mut self.delete_asked, asks) {
-            window.focus(&self.delete_focus);
+            window.focus(&self.delete_focus, cx);
         }
         self.delete_asked = asks;
 

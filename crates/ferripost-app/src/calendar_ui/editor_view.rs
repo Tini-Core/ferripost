@@ -654,7 +654,7 @@ impl gpui::Render for EventEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.fields.drop_left_drafts(window);
         self.commit_left_addresses(window);
-        self.take_focus(window);
+        self.take_focus(window, cx);
         let look = self.look();
         let p = look.palette;
         div()
@@ -671,7 +671,8 @@ impl gpui::Render for EventEditor {
             .on_key_down(
                 cx.listener(|editor, event: &gpui::KeyDownEvent, window, cx| {
                     let key = &event.keystroke;
-                    if key.key == "enter" && key.modifiers.secondary() && editor.prompt.is_none() {
+                    if key.key == "enter" && key.modifiers.secondary(cx) && editor.prompt.is_none()
+                    {
                         cx.stop_propagation();
                         editor.handle_save_clicked(window, cx);
                     }

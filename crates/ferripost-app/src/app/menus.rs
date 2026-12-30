@@ -77,6 +77,7 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Quit Ferripost", Quit),
             ],
+            disabled: false,
         },
         Menu {
             name: "File".into(),
@@ -87,6 +88,7 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Close Window", CloseWindow),
             ],
+            disabled: false,
         },
         Menu {
             name: "Edit".into(),
@@ -102,6 +104,7 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::action("Text Size Down", TextSizeDown),
                 MenuItem::action("Actual Size", TextSizeReset),
             ],
+            disabled: false,
         },
         Menu {
             name: "View".into(),
@@ -113,6 +116,7 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::action("Next Theme", NextTheme),
                 MenuItem::action("Toggle Light/Dark", ToggleMode),
             ],
+            disabled: false,
         },
         Menu {
             name: "Mail".into(),
@@ -131,6 +135,7 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::action("Forward", ForwardMail),
                 MenuItem::action("Insert Template…", PickTemplate),
             ],
+            disabled: false,
         },
         Menu {
             name: "Window".into(),
@@ -140,6 +145,7 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Enter Full Screen", ToggleFullScreen),
             ],
+            disabled: false,
         },
         Menu {
             name: "Help".into(),
@@ -147,6 +153,7 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::action("Ferripost Help", OpenHelp),
                 MenuItem::action("Report Problem…", OpenReportProblem),
             ],
+            disabled: false,
         },
     ]
 }

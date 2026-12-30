@@ -87,7 +87,7 @@ impl Shell {
                 self.set_view(ShellView::Ferris, cx);
                 self.ferris_view.update(cx, |ferris, cx| {
                     ferris.new_question(cx);
-                    window.focus(&ferris.focus_handle());
+                    window.focus(&ferris.focus_handle(), cx);
                 });
             }
             "i" if view == ShellView::Inbox => {
@@ -273,11 +273,13 @@ fn neighbor<T: PartialEq + Copy>(ids: &[T], current: &Option<T>, step: isize) ->
 
 #[cfg(test)]
 mod tests {
+    use gpui::OperatingSystem;
+
     use super::*;
     use crate::keyboard::Overlay;
 
     fn pressed(keys: &str) -> Option<String> {
-        shortcut_key(&Keystroke::parse(keys).expect("a key"))
+        shortcut_key(&Keystroke::parse_with_os(keys, OperatingSystem::Mac).expect("a key"))
     }
 
     #[test]
@@ -327,7 +329,7 @@ mod tests {
         cx.run_until_parked();
         let editor = card.read_with(cx, |card, _| card.editor());
         let focus = editor.read_with(cx, |editor, _| editor.focus_handle());
-        cx.update(|window, _| window.focus(&focus));
+        cx.update(|window, cx| window.focus(&focus, cx));
         cx.run_until_parked();
         cx.simulate_input("jk/?l#ne1");
         editor.read_with(cx, |editor, _| {
@@ -340,7 +342,7 @@ mod tests {
 
         // The keys work again once the text field is left.
         let shell_focus = shell.read_with(cx, |shell, _| shell.focus_handle());
-        cx.update(|window, _| window.focus(&shell_focus));
+        cx.update(|window, cx| window.focus(&shell_focus, cx));
         cx.simulate_keystrokes("?");
         state.read_with(cx, |state, _| {
             assert_eq!(state.overlay, Some(Overlay::Help))
@@ -354,7 +356,7 @@ mod tests {
         let query = shell.read_with(cx, |shell, cx| shell.palette.read(cx).query.clone());
         assert_eq!(query, "n?");
         cx.simulate_keystrokes("escape");
-        cx.update(|window, _| window.focus(&shell_focus));
+        cx.update(|window, cx| window.focus(&shell_focus, cx));
         cx.simulate_keystrokes("n");
         state.read_with(cx, |state, _| assert_eq!(state.view, ShellView::Ferris));
     }

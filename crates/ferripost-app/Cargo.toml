@@ -20,6 +20,7 @@ ferripost-ai = { path = "../ferripost-ai" }
 ferripost-search = { path = "../ferripost-search" }
 ferripost-macos = { path = "../ferripost-macos" }
 gpui.workspace = true
+gpui_platform.workspace = true
 rusqlite.workspace = true
 rustls = "=0.23.49"
 tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "time", "net", "io-util", "process", "fs"] }
@@ -41,7 +42,6 @@ html5ever = "0.40"
 markup5ever = "0.40"
 markup5ever_rcdom = "0.40"
 icu_normalizer = "=2.4.0"
-lyon = "=1.0.19"
 flate2 = "=1.1.11"
 zeroize.workspace = true
 

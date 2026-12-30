@@ -154,6 +154,7 @@ mod tests {
                 key_char: Some(c.to_owned()),
             },
             is_held: false,
+            prefer_character_input: false,
         }
     }
 
@@ -165,6 +166,7 @@ mod tests {
                 key_char: None,
             },
             is_held: false,
+            prefer_character_input: false,
         }
     }
 
@@ -200,6 +202,7 @@ mod tests {
                 key_char: Some("\u{7f}".to_owned()),
             },
             is_held: false,
+            prefer_character_input: false,
         };
         assert_eq!(field.apply_key(&event), Edit::Ignored);
         assert!(field.is_empty());

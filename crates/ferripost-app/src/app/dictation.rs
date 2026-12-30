@@ -350,7 +350,7 @@ impl Shell {
         self.dictation.task = Some(cx.spawn(async move |shell, cx| {
             let _guard = guard;
             while let Some((state, seconds)) = updates.recv().await {
-                let _ = strip.update(cx, |strip, cx| {
+                strip.update(cx, |strip, cx| {
                     strip.set_state(state, cx);
                     strip.set_seconds(seconds, cx);
                 });

@@ -228,9 +228,7 @@ async fn watch(cx: &mut AsyncApp) {
     let mut window_start = Instant::now();
     loop {
         let working = is_working();
-        let Ok(watched) = cx.read_global(|monitor: &Monitor, _| monitor.watched.get()) else {
-            return;
-        };
+        let watched = cx.read_global(|monitor: &Monitor, _| monitor.watched.get());
         if working || watched {
             let timer = clock.clone();
             let ready = clock
@@ -268,7 +266,7 @@ async fn watch(cx: &mut AsyncApp) {
         waits.clear();
         before = now;
         // The window looks at the new numbers, and says if the panel is open.
-        let updated = cx.update_global(|monitor: &mut Monitor, _| {
+        cx.update_global(|monitor: &mut Monitor, _| {
             monitor.watched.set(false);
             if performance(|p| p.timings.enabled) {
                 monitor.add(sample);
@@ -278,9 +276,6 @@ async fn watch(cx: &mut AsyncApp) {
                 report_unsaved(monitor.save());
             }
         });
-        if updated.is_err() {
-            return;
-        }
     }
 }
 

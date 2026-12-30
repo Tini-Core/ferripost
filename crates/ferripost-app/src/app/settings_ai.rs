@@ -268,7 +268,7 @@ impl Shell {
         });
         cx.spawn(async move |_, cx| {
             let (models, ms) = work.await.unwrap_or((Err(failed), 0));
-            let _ = settings.update(cx, |view, cx| {
+            settings.update(cx, |view, cx| {
                 if test {
                     let result = match &models {
                         Ok(models) => ProfileTest::Works {
@@ -310,7 +310,7 @@ impl Shell {
                     }),
                 }
             });
-            let _ = settings.update(cx, |view, cx| {
+            settings.update(cx, |view, cx| {
                 view.finish_model_test(slot, &profile, &model, outcome, cx);
             });
         })

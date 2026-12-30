@@ -387,6 +387,7 @@ fn holding_the_archive_key_archives_only_once(cx: &mut TestAppContext) {
         app.cx.simulate_event(gpui::KeyDownEvent {
             keystroke: stroke.clone(),
             is_held,
+            prefer_character_input: false,
         });
         app.cx.run_until_parked();
     }

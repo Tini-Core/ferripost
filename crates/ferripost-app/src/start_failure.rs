@@ -3,9 +3,9 @@
 use ferripost_core::i18n::StringKey;
 use ferripost_core::{AppError, Language};
 use gpui::{
-    App, AppContext as _, Application, Bounds, Context, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, TitlebarOptions, Window,
-    WindowAppearance, WindowBounds, WindowOptions, div, px, rgb, size,
+    App, AppContext as _, Bounds, Context, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, TitlebarOptions, Window, WindowAppearance,
+    WindowBounds, WindowOptions, div, px, rgb, size,
 };
 
 use crate::composer::ComposerEnv;
@@ -82,9 +82,9 @@ impl Render for StartFailure {
 }
 
 pub(crate) fn show(error: AppError) {
-    Application::new().run(move |cx: &mut App| {
+    gpui_platform::application().run(move |cx: &mut App| {
         type_scale::load_fonts(cx);
-        cx.on_window_closed(|cx| cx.quit()).detach();
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
@@ -104,12 +104,16 @@ pub(crate) fn show(error: AppError) {
             };
             cx.new(|_| StartFailure { mode, error })
         });
-        match opened {
-            Ok(_) => cx.activate(true),
-            Err(error) => {
-                eprintln!("Could not open a window: {error}");
-                cx.quit();
-            }
-        }
+        cx.spawn(async move |cx| {
+            let opened = opened.await;
+            cx.update(|cx| match opened {
+                Ok(_) => cx.activate(true),
+                Err(error) => {
+                    eprintln!("Could not open a window: {error}");
+                    cx.quit();
+                }
+            });
+        })
+        .detach();
     });
 }

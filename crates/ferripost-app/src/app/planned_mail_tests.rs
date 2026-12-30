@@ -127,7 +127,7 @@ fn closing_the_menu_changes_nothing(cx: &mut TestAppContext) {
     let focus = editor.read_with(cx, |editor, _| editor.focus_handle());
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    cx.update(|window, _| window.focus(&focus));
+    cx.update(|window, cx| window.focus(&focus, cx));
     cx.simulate_keystrokes("cmd-shift-enter");
     cx.run_until_parked();
     assert!(menu_open(&shell, cx), "the key opens it, too");

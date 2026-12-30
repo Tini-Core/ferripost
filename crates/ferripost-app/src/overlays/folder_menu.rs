@@ -461,7 +461,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut menu = FolderMenu::new(Theme::Ferripost, Mode::Light, Language::De, cx);
             menu.open("Angebot".to_owned(), folders(), cx);
-            window.focus(&menu.focus);
+            window.focus(&menu.focus, cx);
             menu
         });
         let events = Events::default();

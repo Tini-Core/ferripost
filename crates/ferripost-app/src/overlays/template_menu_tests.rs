@@ -32,7 +32,7 @@ fn menu(cx: &mut TestAppContext) -> (Entity<TemplateMenu>, Events, &mut VisualTe
     let (view, cx) = cx.add_window_view(|window, cx| {
         let mut menu = TemplateMenu::new(Theme::Ferripost, Mode::Light, Language::De, cx);
         menu.open(templates(), vec![6, 99, 2], true, cx);
-        window.focus(&menu.focus);
+        window.focus(&menu.focus, cx);
         menu
     });
     let events = Events::default();

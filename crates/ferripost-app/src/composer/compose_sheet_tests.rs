@@ -41,7 +41,7 @@ fn sheet_renders_and_guards_send_in_both_themes(cx: &mut TestAppContext) {
         let env = ComposerEnv::new(theme, Mode::Light, Language::En);
         let (view, cx) = cx.add_window_view(|window, cx| {
             let sheet = ComposeSheet::new(env, accounts(), cx);
-            window.focus(&sheet.focus_handle());
+            window.focus(&sheet.focus_handle(), cx);
             sheet
         });
         let events = Rc::new(RefCell::new(Vec::new()));
@@ -189,7 +189,7 @@ fn keyboard_editing_and_encryption_guard(cx: &mut TestAppContext) {
             accounts(),
             cx,
         );
-        window.focus(&view.editor().read(cx).focus_handle());
+        window.focus(&view.editor().read(cx).focus_handle(), cx);
         view
     });
     cx.run_until_parked();

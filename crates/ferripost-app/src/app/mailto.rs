@@ -38,9 +38,7 @@ pub fn listen(app: &Application) -> Clicks {
 pub fn start(Clicks(mut clicks): Clicks, cx: &mut App) {
     cx.spawn(async move |cx| {
         while let Some(links) = clicks.recv().await {
-            if cx.update(|cx| open(links, cx)).is_err() {
-                return;
-            }
+            cx.update(|cx| open(links, cx));
         }
     })
     .detach();

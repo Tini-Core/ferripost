@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ferripost_core::{AppEvent, Language};
-use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui::{AppContext as _, Entity, TaskExt as _, TestAppContext, VisualTestContext};
 use tempfile::TempDir;
 
 use super::drafts_tests::mail;
@@ -41,7 +41,7 @@ pub(super) fn run(cx: &mut TestAppContext) -> Running {
             cx.new(|cx| Shell::with_services(cx, services.clone(), scheduler))
         };
         let gate = cx.new(|cx| AppLockGate::new(env, false, shell, cx));
-        main_window::start(gate.clone(), cx).expect("window");
+        main_window::start(gate.clone(), cx).detach_and_log_err(cx);
         gate
     });
     cx.run_until_parked();
@@ -135,11 +135,11 @@ fn an_address_is_still_taken_over_when_the_field_is_left(cx: &mut TestAppContext
     let mut window = window(cx);
     window.update(|window, cx| {
         window.activate_window();
-        window.focus(&to.read(cx).focus_handle());
+        window.focus(&to.read(cx).focus_handle(), cx);
     });
     window.run_until_parked();
     window.simulate_input("stranger@example.invalid");
-    window.update(|window, cx| window.focus(&shell.read(cx).focus_handle()));
+    window.update(|window, cx| window.focus(&shell.read(cx).focus_handle(), cx));
     window.run_until_parked();
     // As a chip, no longer as typed text.
     let taken = to.read_with(&window, |to, _| to.chips().len());
@@ -226,4 +226,18 @@ fn a_lock_without_a_window_asks_for_the_finger_only_in_the_next_one(cx: &mut Tes
     assert_eq!(asked.get(), 1);
     app.gate
         .read_with(cx, |gate, _| assert!(gate.child().is_none()));
+}
+
+#[gpui::test]
+fn requests_while_the_window_opens_share_it(cx: &mut TestAppContext) {
+    let app = run(cx);
+    close(cx);
+    // Nothing is parked in between, so all of them come before the window.
+    cx.update(|cx| cx.dispatch_action(&NewCompose));
+    cx.update(main_window::reopen);
+    cx.update(|cx| cx.dispatch_action(&OpenSettings));
+    cx.run_until_parked();
+    window(cx);
+    let view = app.shell(cx).read_with(cx, |s, cx| s.view(cx));
+    assert_eq!(view, ShellView::Settings, "the last request wins");
 }

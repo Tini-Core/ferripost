@@ -131,7 +131,7 @@ fn test_shell(cx: &mut TestAppContext, services: Arc<LiveAppServices>) -> ShellC
     let scheduler = StartupBackgroundScheduler::new(Vec::new(), Duration::from_secs(60));
     cx.add_window_view(|window, cx| {
         let shell = Shell::with_services(cx, services, scheduler);
-        window.focus(&shell.focus_handle());
+        window.focus(&shell.focus_handle(), cx);
         shell
     })
 }
@@ -796,6 +796,8 @@ fn ferris_tokio_stream_preserves_history_and_local_protected_context(cx: &mut Te
     use crate::views::{FerrisMessage, FerrisRole};
     use ferripost_ai::providers::{ApiStyle, registry::ProfileInput};
     use std::io::{BufRead, BufReader, Read, Write};
+    // The answer comes from a thread that GPUI does not know.
+    cx.executor().allow_parking();
     let dir = tempfile::tempdir().expect("dir");
     let (services, _, db) = test_services(&dir).expect("services");
     db.write(|tx| Ok(tx.execute("INSERT INTO accounts(account_name,email,provider,credential_type,imap_host,imap_port,smtp_host,smtp_port,created_at)

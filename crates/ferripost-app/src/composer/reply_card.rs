@@ -545,7 +545,7 @@ impl ReplyComposerCard {
                         .on_click(cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
                             this.toggle_extras(cx);
                             if this.show_extras {
-                                window.focus(&this.extra_to.read(cx).focus_handle());
+                                window.focus(&this.extra_to.read(cx).focus_handle(), cx);
                             }
                         }))
                         .child(if extras > 0 {
@@ -673,7 +673,10 @@ impl ReplyComposerCard {
                                         let key = event.keystroke.key.as_str();
                                         if matches!(key, "enter" | "escape") {
                                             this.finish_subject(cx);
-                                            window.focus(&this.core.editor.read(cx).focus_handle());
+                                            window.focus(
+                                                &this.core.editor.read(cx).focus_handle(),
+                                                cx,
+                                            );
                                             cx.stop_propagation();
                                         }
                                     },
@@ -689,7 +692,7 @@ impl ReplyComposerCard {
                             el.min_w_0()
                                 .on_click(cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
                                     this.toggle_subject_editing(cx);
-                                    window.focus(&this.subject_focus);
+                                    window.focus(&this.subject_focus, cx);
                                 }))
                                 .tooltip(tooltip_for(
                                     self.core.env.t(StringKey::ReplySubjectEdit).to_owned(),
@@ -773,7 +776,7 @@ mod tests {
                     ReplyMode::Reply,
                     cx,
                 );
-                window.focus(&card.focus_handle());
+                window.focus(&card.focus_handle(), cx);
                 card
             });
             let events = Rc::new(RefCell::new(Vec::new()));

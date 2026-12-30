@@ -283,7 +283,7 @@ pub fn takes_files<E: InteractiveElement>(
             let picture = cx.read_from_clipboard().and_then(|item| {
                 item.into_entries().find_map(|entry| match entry {
                     ClipboardEntry::Image(image) => Some(image),
-                    ClipboardEntry::String(_) => None,
+                    ClipboardEntry::String(_) | ClipboardEntry::ExternalPaths(_) => None,
                 })
             });
             if let Some(image) = picture {

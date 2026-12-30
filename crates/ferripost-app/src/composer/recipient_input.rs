@@ -437,7 +437,7 @@ impl gpui::Render for RecipientInput {
             .relative()
             .on_mouse_down(
                 gpui::MouseButton::Left,
-                cx.listener(|this, _, window, _| window.focus(&this.focus)),
+                cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)),
             )
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if this.handle_key(event, cx) {
@@ -623,7 +623,7 @@ impl RecipientInput {
                         cx.stop_propagation();
                         window.prevent_default();
                         this.add_chip(&address, cx);
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                     })
                 })
                 .map(|el| match name {
@@ -779,7 +779,7 @@ mod tests {
         cx.run_until_parked();
 
         let focus = view.read_with(cx, |input, _| input.focus_handle());
-        cx.update(|window, _| window.focus(&focus));
+        cx.update(|window, cx| window.focus(&focus, cx));
         // Typing then Tab commits the raw text as a chip.
         cx.simulate_input("a@b.c");
         view.read_with(cx, |input, _| assert_eq!(input.text(), "a@b.c"));

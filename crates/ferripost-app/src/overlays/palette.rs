@@ -137,7 +137,7 @@ impl PaperPalette {
         self.commands = commands;
         self.type_query("");
         if let Some(focus) = &self.focus {
-            window.focus(focus);
+            window.focus(focus, cx);
         }
         cx.notify();
     }
@@ -669,7 +669,7 @@ mod tests {
                 manual: true,
             };
             palette.search_pending = true;
-            window.focus(palette.focus.as_ref().expect("focus handle"));
+            window.focus(palette.focus.as_ref().expect("focus handle"), cx);
             palette
         });
         cx.simulate_resize(gpui::size(px(1440.), px(900.)));
@@ -697,7 +697,7 @@ mod tests {
                 PaperPalette::new(Theme::Ferripost, Mode::Light, Language::En, cx).with_focus(cx);
             palette.commands = commands();
             palette.query = "hello".to_owned();
-            window.focus(palette.focus.as_ref().expect("focus handle"));
+            window.focus(palette.focus.as_ref().expect("focus handle"), cx);
             palette
         });
         let events = Rc::new(RefCell::new(Vec::new()));
@@ -732,7 +732,7 @@ mod tests {
             let mut palette =
                 PaperPalette::new(Theme::Ferripost, Mode::Light, Language::En, cx).with_focus(cx);
             palette.commands = commands();
-            window.focus(palette.focus.as_ref().expect("focus handle"));
+            window.focus(palette.focus.as_ref().expect("focus handle"), cx);
             palette
         });
         let asked = Rc::new(std::cell::Cell::new(0));
@@ -786,7 +786,7 @@ mod tests {
                     PaperPalette::new(theme, Mode::Light, Language::En, cx).with_focus(cx);
                 palette.commands = commands();
                 palette.query = ">".to_owned();
-                window.focus(palette.focus.as_ref().expect("focus handle"));
+                window.focus(palette.focus.as_ref().expect("focus handle"), cx);
                 palette
             });
             cx.simulate_resize(gpui::size(px(1440.), px(900.)));

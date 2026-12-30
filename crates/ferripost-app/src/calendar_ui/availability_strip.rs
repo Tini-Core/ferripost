@@ -297,7 +297,7 @@ fn frame(p: &Palette) -> Div {
 
 fn note_bar(env: &ReaderEnv, note: StringKey, striped: bool) -> Div {
     let p = env.palette();
-    let stripes = pattern_slash(rgba((p.border << 8) | 0xb3).into(), 1., 4.);
+    let stripes = pattern_slash(rgba((p.border << 8) | 0xb3), 1., 4.);
     frame(p)
         .map(|el| match striped {
             true => el.bg(stripes),
@@ -346,7 +346,7 @@ fn busy_bar(
         .children(stretches.iter().map(|(stretch, tentative)| {
             let fill = place(*stretch).top_0().bottom_0();
             if *tentative {
-                fill.bg(pattern_slash(rgba((p.text2 << 8) | 0xb3).into(), 2., 2.))
+                fill.bg(pattern_slash(rgba((p.text2 << 8) | 0xb3), 2., 2.))
             } else {
                 fill.bg(rgba((p.text2 << 8) | 0x8c))
             }

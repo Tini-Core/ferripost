@@ -210,17 +210,17 @@ impl RichEditorView {
 impl gpui::Render for RichEditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.wants_focus) {
-            window.focus(&self.core.focus);
+            window.focus(&self.core.focus, cx);
         }
         if std::mem::take(&mut self.link.wants_focus) {
-            window.focus(&self.link.focus);
+            window.focus(&self.link.focus, cx);
         }
         let p = self.env.palette();
         let tip = self.render_tip(cx);
         div()
             .debug_selector(|| "rich-editor".into())
             .key_context("RichEditor")
-            .flex_grow()
+            .flex_grow_1()
             .flex_shrink_0()
             .flex()
             .flex_col()
@@ -256,7 +256,7 @@ impl gpui::Render for RichEditorView {
                 text_area(self, cx)
                     .debug_selector(|| "editor-body".into())
                     .on_mouse_move(cx.listener(Self::hover_word))
-                    .flex_grow()
+                    .flex_grow_1()
                     .min_h(px(self.min_height))
                     .pt(px(12.))
                     .pb(px(16.))

@@ -219,7 +219,7 @@ impl RenderOnce for TextField {
             })
             .cursor_text()
             // The rest of the box is part of the field.
-            .on_click(move |_, window, _| window.focus(&focus))
+            .on_click(move |_, window, cx| window.focus(&focus, cx))
             .child(state)
             .into_any_element()
     }

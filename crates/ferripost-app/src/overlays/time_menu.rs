@@ -171,13 +171,13 @@ impl TimeMenu {
         let typing = is_typing(window, cx);
         let key = event.keystroke.key.as_str();
         match key {
-            "up" if typing => window.focus(&self.focus),
+            "up" if typing => window.focus(&self.focus, cx),
             "up" => self.selected = self.selected.saturating_sub(1),
             "down" if typing => {}
             "down" if self.selected + 1 < self.options.len() => self.selected += 1,
-            "down" => window.focus(&self.day_focus),
-            "tab" if self.day_focus.is_focused(window) => window.focus(&self.time_focus),
-            "tab" => window.focus(&self.day_focus),
+            "down" => window.focus(&self.day_focus, cx),
+            "tab" if self.day_focus.is_focused(window) => window.focus(&self.time_focus, cx),
+            "tab" => window.focus(&self.day_focus, cx),
             // A held key belongs to whatever opened the menu.
             "enter" if event.is_held => {}
             "enter" if typing => self.pick(self.typed(), cx),
@@ -465,7 +465,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut menu = TimeMenu::new(Theme::Ferripost, Mode::Light, Language::En, cx);
             menu.open(StringKey::TimeOther, None, "Plan".to_owned(), cx);
-            window.focus(&menu.focus);
+            window.focus(&menu.focus, cx);
             menu
         });
         let events = Events::default();
@@ -493,9 +493,9 @@ mod tests {
     #[gpui::test]
     fn numbers_in_the_fields_are_text(cx: &mut TestAppContext) {
         let (view, events, cx) = menu(cx);
-        view.update_in(cx, |menu, window, _| {
+        view.update_in(cx, |menu, window, cx| {
             menu.time.clear();
-            window.focus(&menu.time_focus);
+            window.focus(&menu.time_focus, cx);
         });
         cx.run_until_parked();
         cx.simulate_input("1");

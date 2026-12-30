@@ -575,7 +575,7 @@ mod tests {
                     task(3, "Done task", true, Some("2020-01-01")),
                 ];
                 list.selected_id = Some(1);
-                window.focus(list.focus.as_ref().expect("focus handle"));
+                window.focus(list.focus.as_ref().expect("focus handle"), cx);
                 list
             });
             cx.simulate_resize(size(px(1440.), px(900.)));
@@ -603,7 +603,7 @@ mod tests {
                 task(1, "Answer Ada", false, None),
                 task(2, "File", false, None),
             ];
-            window.focus(list.focus.as_ref().expect("focus handle"));
+            window.focus(list.focus.as_ref().expect("focus handle"), cx);
             list
         });
         let (events, _subscription) = collect(&view, cx);
@@ -622,7 +622,7 @@ mod tests {
             let mut list =
                 TasksList::new(Theme::Ferripost, Mode::Light, Language::En).with_focus(cx);
             list.rows = vec![task(1, "Answer Ada", false, None)];
-            window.focus(list.focus.as_ref().expect("focus handle"));
+            window.focus(list.focus.as_ref().expect("focus handle"), cx);
             list
         });
         let (events, _subscription) = collect(&view, cx);
@@ -647,7 +647,7 @@ mod tests {
             let mut list =
                 TasksList::new(Theme::Ferripost, Mode::Light, Language::En).with_focus(cx);
             list.rows = vec![task(1, "Open", false, None), task(2, "Done", true, None)];
-            window.focus(list.focus.as_ref().expect("focus handle"));
+            window.focus(list.focus.as_ref().expect("focus handle"), cx);
             list
         });
         let (events, _subscription) = collect(&view, cx);
@@ -688,7 +688,7 @@ mod tests {
             let mut row = task(1, "Synced task", false, None);
             row.sync_state = Some(TaskSync::Synced);
             list.rows = vec![row];
-            window.focus(list.focus.as_ref().expect("focus handle"));
+            window.focus(list.focus.as_ref().expect("focus handle"), cx);
             list
         });
         cx.simulate_resize(size(px(1440.), px(900.)));

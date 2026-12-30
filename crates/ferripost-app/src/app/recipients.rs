@@ -133,7 +133,7 @@ impl Shell {
                     name: contact.name.filter(|name| !name.trim().is_empty()),
                 })
                 .collect();
-            let _ = field.update(cx, |field, cx| {
+            field.update(cx, |field, cx| {
                 // A newer letter has its own search.
                 if field.text().trim() == text {
                     field.set_suggestions(contacts, cx);

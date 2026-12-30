@@ -45,7 +45,7 @@ impl OnboardingWizard {
                 if this.ai_ready() {
                     this.continue_from_ai(cx);
                 } else if this.ai_choice == AiChoice::Cloud {
-                    window.focus(this.field(Field::OpenRouterKey));
+                    window.focus(this.field(Field::OpenRouterKey), cx);
                 }
             }));
         let skip = org.then(|| {
@@ -548,7 +548,7 @@ impl OnboardingWizard {
                     .cursor_text()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.select_org_key_input(&select, cx);
-                        window.focus(this.field(Field::OrgKey));
+                        window.focus(this.field(Field::OrgKey), cx);
                     }))
                     .child(placeholder)
                     .into_any_element()

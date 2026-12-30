@@ -392,7 +392,7 @@ impl Render for Sidebar {
                                 .flex()
                                 .flex_col()
                                 .min_h_0()
-                                .flex_shrink()
+                                .flex_shrink(1.)
                                 .overflow_y_scroll()
                                 .mt(px(2.))
                                 .mx(px(-4.))
@@ -471,7 +471,7 @@ mod tests {
                     sidebar.open = open;
                     sidebar.items[0].count = Some(12);
                     sidebar.items[1].count = Some(150);
-                    window.focus(sidebar.focus.as_ref().expect("focus handle"));
+                    window.focus(sidebar.focus.as_ref().expect("focus handle"), cx);
                     sidebar
                 });
                 cx.simulate_resize(size(px(1440.), px(900.)));
@@ -536,7 +536,7 @@ mod tests {
                     thread_count: 0,
                 },
             ];
-            window.focus(sidebar.focus.as_ref().expect("focus handle"));
+            window.focus(sidebar.focus.as_ref().expect("focus handle"), cx);
             sidebar
         });
         let events = Rc::new(RefCell::new(Vec::new()));

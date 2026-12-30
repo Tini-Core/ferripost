@@ -322,7 +322,7 @@ fn custom_model(
                     .border_color(rgb(p.border))
                     .on_click(cx.listener(move |v, _, window, cx| {
                         v.models.custom.insert(slot, String::new());
-                        window.focus(&v.field(slot, cx));
+                        window.focus(&v.field(slot, cx), cx);
                         cx.notify();
                     })),
             )

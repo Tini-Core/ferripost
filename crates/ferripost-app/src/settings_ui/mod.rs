@@ -293,14 +293,14 @@ impl SettingsView {
     /// Focus the OpenRouter API key field (clicking it routes keystrokes there).
     pub fn focus_api_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_focus = SettingsFocus::OpenRouterApiKey;
-        window.focus(&self.api_key_focus);
+        window.focus(&self.api_key_focus, cx);
         cx.notify();
     }
 
     /// Focus the search field.
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_focus = SettingsFocus::Search;
-        window.focus(&self.search_focus);
+        window.focus(&self.search_focus, cx);
         cx.notify();
     }
 
@@ -342,7 +342,7 @@ impl SettingsView {
                     return;
                 }
                 let offset = scroll.offset().y - (row.center().y - scroll.bounds().center().y);
-                let offset = offset.clamp(-scroll.max_offset().height, px(0.));
+                let offset = offset.clamp(-scroll.max_offset().y, px(0.));
                 window.defer(cx, move |window, _| {
                     scroll.set_offset(gpui::point(px(0.), offset));
                     window.refresh();
