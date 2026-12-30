@@ -12,7 +12,7 @@ With any certificate from Apple, macOS knows the next build of Ferripost again a
 
 1. Set `version` in the workspace `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and put a heading with the version and the date under "Unreleased" in `CHANGELOG.md`. Merge that.
 2. On an up-to-date `main` without local changes, run `scripts/build-rust-mac.sh` and `scripts/package-dmg.sh`. The build needs cargo-about for the licenses: `cargo install --locked cargo-about --version 0.9.3 --features cli`.
-3. Tag the commit you built and upload `target/bundle/Ferripost.dmg` under exactly this name as a [new release](https://github.com/Tini-Core/ferripost/releases/new), with the text of `build/release-notes.md`. The download link in the README always leads to the newest release. Pushing a tag alone publishes nothing.
+3. Tag the commit you built and upload `target/bundle/Ferripost.dmg` under exactly this name as a [new release](https://github.com/Tini-Core/ferripost/releases/new), with the text of `build/release-notes.md`. `https://github.com/Tini-Core/ferripost/releases/latest/download/Ferripost.dmg` always leads to the newest release. Pushing a tag alone publishes nothing.
 
 Use `CODESIGN_IDENTITY=-` for the build, unless you have a "Developer ID Application" certificate. An "Apple Development" one is only for your own Mac.
 
@@ -37,4 +37,4 @@ scripts/build-rust-mac.sh &&
   scripts/notarize-app.sh target/bundle/Ferripost.dmg
 ```
 
-Before the first version like this, take the steps about the warning out of `docs/INSTALL.md`, `README.md` and `build/release-notes.md`.
+Before the first version like this, put the download back into `README.md` and `docs/INSTALL.md`, and take the steps about the warning out of `build/release-notes.md`.
