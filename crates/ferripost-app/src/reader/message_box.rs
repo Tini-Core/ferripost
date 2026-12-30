@@ -37,7 +37,7 @@ pub enum MessageBoxEvent {
     /// decision is the classified outcome (open externally, confirm first).
     /// "Always allow from {sender}" was tapped on the remote-image banner.
     AllowSender(String),
-    /// An attachment chip was clicked (open).
+    /// An attachment chip was clicked (preview).
     AttachmentOpen(i64),
     /// An attachment Save/Retry button was clicked.
     AttachmentSave(i64),
@@ -288,6 +288,11 @@ impl MessageBox {
     ) {
         self.attachments
             .update(cx, |view, cx| view.set_save_state(attachment, state, cx));
+    }
+
+    pub fn set_opening_attachment(&mut self, attachment: Option<i64>, cx: &mut Context<Self>) {
+        self.attachments
+            .update(cx, |view, cx| view.set_opening(attachment, cx));
     }
 
     pub fn latest(&self) -> bool {

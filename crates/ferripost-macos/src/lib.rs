@@ -15,6 +15,7 @@
 //! - [`page_reader`]: recognises text on scanned pages (`Vision`).
 //! - [`power`]: battery, heat, the time since the last input, and App Nap.
 //! - [`process`]: processor time and memory of the app.
+//! - [`quick_look`]: preview of attached files (`QLPreviewPanel`).
 //! - [`sandbox`]: shuts a process off before it opens untrusted files.
 //! - [`webview`]: native `WKWebView` + `WKContentRuleListStore` bridge.
 //!
@@ -34,5 +35,6 @@ pub mod page_reader;
 pub mod pasteboard;
 pub mod power;
 pub mod process;
+pub mod quick_look;
 pub mod sandbox;
 pub mod webview;

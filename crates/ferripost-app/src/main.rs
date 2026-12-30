@@ -118,6 +118,7 @@ fn main() {
     let crashed = runtime.services.begin_run(runtime.dirs.root());
     runtime.services.crashed.store(crashed, Ordering::Relaxed);
     record_panics(&runtime.services);
+    app::previews::remove_leftovers();
     runtime.scheduler.arm();
     let profile = runtime.dirs.root().to_path_buf();
     let measurements = runtime.dirs.diagnostics();
