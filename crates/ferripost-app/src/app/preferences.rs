@@ -274,6 +274,13 @@ impl Shell {
                 found.is_some_and(|(_, raw)| raw != "0")
             };
             let (was, on) = (local_only(&previous), local_only(&next));
+            let folders = |stored: &Vec<(&str, String)>| {
+                stored.contains(&("mail.showFolders", bool_str(true).to_owned()))
+            };
+            if folders(&next) && !folders(&previous) {
+                // Only now the user's own folders are read.
+                shell.sync_now(cx);
+            }
             previous = next;
             shell.apply_preferences(cx);
             if was != on {
@@ -313,6 +320,7 @@ impl Shell {
         let s = &settings.state;
         let (theme, mode, language, single) =
             (s.theme, s.resolved_mode(), s.language, s.single_keys);
+        let show_folders = s.show_folders;
         let text_scale = match s.text_size {
             crate::settings_ui::TextSize::Default => 1.,
             crate::settings_ui::TextSize::Large => 1.12,
@@ -328,10 +336,14 @@ impl Shell {
             registry.set_local_only(s.local_only);
             registry.set_ai_policy(s.pgp_ai_policy);
         }
-        self.sidebar.update(cx, |v, cx| {
+        let folders_opened = self.sidebar.update(cx, |v, cx| {
             v.single_keys = single;
-            cx.notify()
+            cx.notify();
+            show_folders && !std::mem::replace(&mut v.show_folders, show_folders)
         });
+        if folders_opened {
+            self.refresh_sidebar_folders(cx);
+        }
         self.help.update(cx, |v, cx| {
             v.single_keys = single;
             cx.notify()

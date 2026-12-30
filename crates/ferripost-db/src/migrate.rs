@@ -9,7 +9,7 @@ macro_rules! sql {
 }
 
 // The array position plus one is the schema version. Only append migrations.
-const MIGRATIONS: [&str; 66] = [
+const MIGRATIONS: [&str; 67] = [
     sql!("001_init.sql"),
     sql!("002_list_unsubscribe.sql"),
     sql!("003_tasks.sql"),
@@ -76,6 +76,7 @@ const MIGRATIONS: [&str; 66] = [
     sql!("064_attachment_text.sql"),
     sql!("065_scanned_files.sql"),
     sql!("066_quick_deletes.sql"),
+    sql!("067_move_to_folder.sql"),
 ];
 
 /// The version of a database that has every migration.
@@ -138,6 +139,16 @@ fn apply(db: &mut Connection, from: u32) -> Result<()> {
         tx.commit()?;
     }
     Ok(())
+}
+
+/// Stops at an older version, to test what the next migration does.
+#[cfg(test)]
+pub(super) fn run_to(db: &mut Connection, version: usize) -> Result<()> {
+    for sql in &MIGRATIONS[..version] {
+        db.execute_batch(sql)?;
+    }
+    db.pragma_update(None, "user_version", version as u32)?;
+    Ok(db.pragma_update(None, "foreign_keys", true)?)
 }
 
 #[cfg(test)]

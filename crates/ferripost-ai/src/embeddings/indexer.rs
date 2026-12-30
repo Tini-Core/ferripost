@@ -77,7 +77,8 @@ pub fn index_counts(conn: &Connection) -> rusqlite::Result<IndexCounts> {
          JOIN folders f ON f.id = m.folder_id
          LEFT JOIN message_embedding_state s ON s.message_id = m.id
          WHERE m.body_state = 'full'
-           AND f.special_use IN ('\\Inbox', '\\Sent', '\\Archive')",
+           AND (f.special_use IS NULL
+                OR f.special_use IN ('\\Inbox', '\\Sent', '\\Archive'))",
         [EMBEDDING_MODEL],
         |row| {
             Ok(IndexCounts {
@@ -119,7 +120,8 @@ fn select_pending(conn: &Connection, before: i64) -> rusqlite::Result<Vec<Pendin
                 OR s.embedding_model != '{EMBEDDING_MODEL}')
            AND s.message_id < ?4
            AND m.body_state = 'full'
-           AND f.special_use IN ('\\Inbox', '\\Sent', '\\Archive')
+           AND (f.special_use IS NULL
+                OR f.special_use IN ('\\Inbox', '\\Sent', '\\Archive'))
            AND (?1 OR coalesce(sec.encrypted, 0) = 0)
            AND (?2 OR coalesce(sec.encrypted, 0) != 0
                 OR lower(coalesce(sec.signature, '')) IN ('', 'none'))

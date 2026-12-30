@@ -516,17 +516,22 @@ pub fn upsert_envelope(
 
     // Gmail dedupe: the same mail can arrive via several synced folders.
     if let Some(gm) = &env.gm_msgid {
-        let dupe: Option<i64> = db
+        let dupe: Option<(i64, bool)> = db
             .query_row(
-                "SELECT id FROM messages
-                 WHERE account_id = ?1 AND gm_msgid = ?2 AND folder_id != ?3
+                "SELECT m.id, f.special_use IS NULL
+                          AND (SELECT special_use FROM folders WHERE id = ?3) = '\\Inbox'
+                 FROM messages m JOIN folders f ON f.id = m.folder_id
+                 WHERE m.account_id = ?1 AND m.gm_msgid = ?2 AND m.folder_id != ?3
                  LIMIT 1",
                 params![account_id, gm, folder_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get::<_, Option<bool>>(1)? == Some(true))),
             )
             .optional()?;
-        if dupe.is_some() {
-            return Ok(EnvelopeOutcome::DuplicateGmailMessage);
+        match dupe {
+            // Under one of the user's labels it must not hide from the inbox.
+            Some((id, true)) => delete_messages_by_ids(db, &[id])?,
+            Some(_) => return Ok(EnvelopeOutcome::DuplicateGmailMessage),
+            None => {}
         }
     }
 
@@ -674,7 +679,7 @@ pub fn apply_flag_updates(
 
 /// Atomically delete messages along with their full-text and embedding-state
 /// entries. Vectors go with the message. Uses `json_each` so large batches never hit the parameter limit.
-pub fn delete_messages_by_ids(tx: &Transaction<'_>, ids: &[i64]) -> Result<()> {
+pub fn delete_messages_by_ids(tx: &Connection, ids: &[i64]) -> Result<()> {
     if ids.is_empty() {
         return Ok(());
     }

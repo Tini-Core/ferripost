@@ -2,7 +2,7 @@
 //! answer.
 
 use ferripost_core::i18n::StringKey;
-use gpui::{Context, FocusHandle, Window};
+use gpui::{App, Context, FocusHandle, Window};
 
 use crate::keyboard::Overlay;
 use crate::overlays::TimeMenuEvent;
@@ -13,10 +13,33 @@ type Then = Box<dyn FnOnce(&mut Shell, i64, &mut Context<Shell>)>;
 /// The question that the open menu asks.
 pub(crate) struct TimeQuestion {
     then: Option<Then>,
-    /// Whether the menu got the keyboard.
-    focused: bool,
+    focus: BorrowedFocus,
+}
+
+/// The keyboard while a menu has it. Without a way back the next letters of a
+/// mail would be shortcuts.
+#[derive(Default)]
+pub(crate) struct BorrowedFocus {
+    taken: bool,
     /// What had the keyboard before, such as the text of a mail.
     returns_to: Option<FocusHandle>,
+}
+
+impl BorrowedFocus {
+    /// Gives the keyboard to the menu, once.
+    pub(crate) fn take(&mut self, menu: &FocusHandle, window: &mut Window, cx: &App) {
+        if !self.taken {
+            self.taken = true;
+            self.returns_to = window.focused(cx);
+            window.focus(menu);
+        }
+    }
+
+    pub(crate) fn give_back(self, window: &mut Window) {
+        if let Some(focus) = self.returns_to {
+            window.focus(&focus);
+        }
+    }
 }
 
 impl Shell {
@@ -48,27 +71,21 @@ impl Shell {
             .update(cx, |menu, cx| menu.open(title, note, subject, cx));
         self.time_question = Some(TimeQuestion {
             then: Some(Box::new(then)),
-            focused: false,
-            returns_to: None,
+            focus: BorrowedFocus::default(),
         });
         self.show_overlay(Some(Overlay::TimeMenu), cx);
         cx.notify();
     }
 
-    /// Gives the keyboard to the menu, and back once it is closed. Without
-    /// that the next letters of a mail would be shortcuts.
+    /// Gives the keyboard to the menu, and back once it is closed.
     pub(crate) fn follow_time_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.state.read(cx).overlay == Some(Overlay::TimeMenu);
-        if !open {
-            if let Some(focus) = self.time_question.take().and_then(|q| q.returns_to) {
-                window.focus(&focus);
+        if self.state.read(cx).overlay != Some(Overlay::TimeMenu) {
+            if let Some(question) = self.time_question.take() {
+                question.focus.give_back(window);
             }
-            return;
-        }
-        if let Some(question) = self.time_question.as_mut().filter(|q| !q.focused) {
-            question.focused = true;
-            question.returns_to = window.focused(cx);
-            window.focus(&self.time_menu.read(cx).focus_handle());
+        } else if let Some(question) = &mut self.time_question {
+            let menu = self.time_menu.read(cx).focus_handle();
+            question.focus.take(&menu, window, cx);
         }
     }
 }

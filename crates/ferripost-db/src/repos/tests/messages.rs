@@ -33,6 +33,16 @@ fn envelope_ingest_and_gmail_dedupe() {
     env_ok.gm_msgid = Some("gm-456".to_string());
     let out4 = upsert_envelope(&db, acc, archive, &env_ok).expect("upsert ok");
     assert!(matches!(out4, EnvelopeOutcome::Inserted { .. }));
+
+    // A label of the user does not hide a mail from the inbox.
+    let label = make_folder(&db, acc, "Kunden", None);
+    env.gm_msgid = Some("gm-789".to_string());
+    env.uid = 8;
+    insert_envelope(&db, acc, label, &env);
+    let shown = upsert_envelope(&db, acc, inbox, &env).expect("upsert inbox");
+    assert!(matches!(shown, EnvelopeOutcome::Inserted { .. }));
+    let again = upsert_envelope(&db, acc, label, &env).expect("upsert label");
+    assert_eq!(again, EnvelopeOutcome::DuplicateGmailMessage);
 }
 
 #[test]

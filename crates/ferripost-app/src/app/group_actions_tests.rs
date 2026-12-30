@@ -14,17 +14,17 @@ use crate::lists::Mbox;
 use crate::lists::inbox_list::RowAction;
 use crate::shell::Shell;
 
-struct App<'a> {
-    shell: Entity<Shell>,
-    cx: &'a mut VisualTestContext,
-    db: Arc<DbHandle>,
+pub(super) struct App<'a> {
+    pub(super) shell: Entity<Shell>,
+    pub(super) cx: &'a mut VisualTestContext,
+    pub(super) db: Arc<DbHandle>,
     _dir: TempDir,
 }
 
 /// Threads `t0` (newest) to `t7` in the inbox, one mail each. The even ones
 /// are from the shop, the odd ones from Ann. `t1` and `t2` are read, `t2` has
 /// a flag. `s0` is spam.
-fn app(cx: &mut TestAppContext) -> App<'_> {
+pub(super) fn app(cx: &mut TestAppContext) -> App<'_> {
     let dir = tempfile::tempdir().expect("temp dir");
     let (services, _lock, db) = test_services(&dir).expect("services");
     db.write(|tx| {
@@ -70,12 +70,12 @@ fn app(cx: &mut TestAppContext) -> App<'_> {
 }
 
 impl App<'_> {
-    fn keys(&mut self, keys: &str) {
+    pub(super) fn keys(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
         self.cx.run_until_parked();
     }
 
-    fn pick(&mut self, threads: &[&str]) {
+    pub(super) fn pick(&mut self, threads: &[&str]) {
         let list = self.shell.read_with(self.cx, |s, _| s.inbox_list.clone());
         list.update(self.cx, |list, cx| {
             list.clear_group(cx);
@@ -86,7 +86,7 @@ impl App<'_> {
         self.cx.run_until_parked();
     }
 
-    fn picked(&mut self) -> Vec<String> {
+    pub(super) fn picked(&mut self) -> Vec<String> {
         let mut keys = self
             .shell
             .read_with(self.cx, |s, cx| s.inbox_list.read(cx).group.keys());
@@ -94,19 +94,19 @@ impl App<'_> {
         keys
     }
 
-    fn shown(&mut self) -> Vec<String> {
+    pub(super) fn shown(&mut self) -> Vec<String> {
         self.shell.read_with(self.cx, |s, cx| {
             let rows = &s.inbox_list.read(cx).rows;
             rows.iter().map(|row| row.thread_key.clone()).collect()
         })
     }
 
-    fn open(&mut self) -> Option<String> {
+    pub(super) fn open(&mut self) -> Option<String> {
         self.shell
             .read_with(self.cx, |s, cx| s.inbox_list.read(cx).selected_key.clone())
     }
 
-    fn act(&mut self, action: RowAction) {
+    pub(super) fn act(&mut self, action: RowAction) {
         self.shell.update(self.cx, |s, cx| {
             let targets = s.inbox_list.read(cx).targets();
             s.act_on_threads(&targets, action, cx);
@@ -114,12 +114,12 @@ impl App<'_> {
         self.cx.run_until_parked();
     }
 
-    fn wait_for_the_end_of_undo(&mut self) {
+    pub(super) fn wait_for_the_end_of_undo(&mut self) {
         self.cx.executor().advance_clock(GROUP_UNDO);
         self.cx.run_until_parked();
     }
 
-    fn toast(&mut self) -> String {
+    pub(super) fn toast(&mut self) -> String {
         self.shell.read_with(self.cx, |s, _| {
             let toast = s.toasts.current.as_ref();
             toast.map(|toast| toast.text.clone()).unwrap_or_default()
@@ -127,7 +127,7 @@ impl App<'_> {
     }
 
     /// The stored threads that match an SQL condition.
-    fn stored(&self, condition: &str) -> Vec<String> {
+    pub(super) fn stored(&self, condition: &str) -> Vec<String> {
         self.db
             .read(|conn| {
                 let sql = format!(
@@ -140,7 +140,7 @@ impl App<'_> {
             .expect("threads")
     }
 
-    fn ops(&self) -> Vec<serde_json::Value> {
+    pub(super) fn ops(&self) -> Vec<serde_json::Value> {
         self.db
             .read(|conn| {
                 let mut stmt = conn.prepare("SELECT payload_json FROM op_queue ORDER BY id")?;
