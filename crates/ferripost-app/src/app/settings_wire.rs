@@ -20,6 +20,7 @@ impl Shell {
     /// Subscribes to `SettingsAction` and hydrates all live Settings panels.
     pub(crate) fn connect_settings_actions(&mut self, cx: &mut Context<Self>) {
         self.hydrate_settings_panels(cx);
+        self.load_templates(cx);
         cx.subscribe(&self.settings, |shell, _, action: &SettingsAction, cx| {
             shell.handle_settings_action(action.clone(), cx);
         })
@@ -77,6 +78,7 @@ impl Shell {
             SettingsAction::Style(action) => self.handle_style_action(action, cx),
             SettingsAction::Ai(action) => self.handle_ai_action(action, cx),
             SettingsAction::Rule(action) => self.handle_rule_action(action, cx),
+            SettingsAction::Template(action) => self.handle_template_action(action, cx),
             SettingsAction::Calendar(action) => self.handle_calendar_action(action, cx),
         }
     }

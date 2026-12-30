@@ -318,6 +318,14 @@ pub static SETTINGS_INDEX: &[SettingEntry] = &[
         "spam",
         false,
     ),
+    entry(
+        "templates",
+        Mail,
+        TemplatesHead,
+        Some(TemplatesNote),
+        "vorlage textbaustein snippet canned response standard answer platzhalter placeholder",
+        false,
+    ),
     entry("rules", Mail, RulesHead, None, "filter", false),
     // Calendar
     entry(

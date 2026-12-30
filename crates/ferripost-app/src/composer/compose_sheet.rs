@@ -92,6 +92,10 @@ impl Composer for ComposeSheet {
     fn focus_handle(&self) -> FocusHandle {
         self.focus.clone()
     }
+
+    fn subject_field(&self) -> Option<FocusHandle> {
+        Some(self.subject_focus.clone())
+    }
 }
 
 impl ComposeSheet {

@@ -10,6 +10,7 @@ use gpui::{AppContext, Context};
 use crate::composer::attachments::{
     AttachmentSource, MAX_OUTGOING_ATTACHMENT_BYTES, OutgoingAttachment,
 };
+use crate::composer::templates::Templates as _;
 use crate::composer::{
     Composer as _, ComposerEnv, ReplyComposerCard, ReplyMessage, ReplyMode, SendBlocker,
 };
@@ -20,6 +21,7 @@ use super::drafts::OpenReply;
 use super::ferris_writes::Desk;
 use super::senders::addresses;
 use super::services::LiveAppServices;
+use super::templates::name_lookup;
 use super::unusual_recipients::recipient_check;
 
 // ---------------------------------------------------------------------------
@@ -148,6 +150,7 @@ impl Shell {
         let state = self.state.read(cx);
         let env = ComposerEnv::new(state.theme, state.mode, state.language);
         let check = recipient_check(&self.services, Some(account_id));
+        let names = name_lookup(&self.services);
 
         let tk = thread_key.to_owned();
         let card = cx.new(|cx| {
@@ -157,6 +160,7 @@ impl Shell {
                 picker.select_sender(account_id, from.as_deref(), cx);
             });
             card.check_recipients_with(check);
+            card.look_up_names_with(names);
             if let Some(stored) = &stored {
                 card.restore(&stored.draft, stored.addressed, cx);
             }

@@ -91,6 +91,10 @@ impl Shell {
         Some((desk, self.desk_parts(desk, cx)?))
     }
 
+    pub(crate) fn desk_in_front(&mut self, cx: &mut Context<Self>) -> Option<Desk> {
+        self.current_desk(cx).map(|(desk, _)| desk)
+    }
+
     /// Returns whether Ferris was writing.
     pub(crate) fn stop_ferris_writing(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(writing) = self.assistant.writing.take() else {

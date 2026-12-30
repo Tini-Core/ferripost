@@ -9,8 +9,10 @@ use gpui::{Context, Entity};
 use super::draft_store;
 use super::ferris_writes::Desk;
 use super::sending::SendDesk;
+use super::templates::name_lookup;
 use super::unusual_recipients::recipient_check;
 use crate::chrome::{Toast, ToastAction, ToastCommand, ToastKind};
+use crate::composer::templates::Templates as _;
 use crate::composer::{
     AddRejection, AttachProblem, Composer, ComposerEvent, ComposerPhase, NEW_MESSAGE_SLOT,
     OfferedFiles, RecipientField, RestoredDraft, Signature, read_offered,
@@ -42,8 +44,11 @@ impl Shell {
         }
         self.connect_new_mail_recipients(cx);
         let check = recipient_check(&self.services, None);
-        self.compose_sheet
-            .update(cx, |sheet, _| sheet.check_recipients_with(check));
+        let names = name_lookup(&self.services);
+        self.compose_sheet.update(cx, |sheet, _| {
+            sheet.check_recipients_with(check);
+            sheet.look_up_names_with(names);
+        });
     }
 
     /// Does what a composer asks for. `key` is where its draft lies.
@@ -77,6 +82,7 @@ impl Shell {
             ComposerEvent::Discard => self.discard_draft(key, cx),
             ComposerEvent::Ferris(event) => self.handle_ferris_bar(desk, event, cx),
             ComposerEvent::DictateRequested => self.dictate_mail(cx),
+            ComposerEvent::PickTemplate => self.pick_template(cx),
         }
     }
 

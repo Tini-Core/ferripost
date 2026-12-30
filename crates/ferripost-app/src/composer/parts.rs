@@ -29,6 +29,8 @@ pub enum ComposerAction {
     /// Choose when the mail goes out.
     SendLater,
     Dictate,
+    /// Choose a text template.
+    Template,
     Attach,
     Format,
     /// Discard the text, or close an empty editor.
@@ -46,6 +48,8 @@ pub struct ActionRow {
     pub busy: bool,
     /// Offers to choose when the mail goes out.
     pub later: bool,
+    /// Offers text templates.
+    pub template: bool,
     /// Offers to attach files.
     pub attach: bool,
     pub format_open: bool,
@@ -161,6 +165,18 @@ impl ActionRow {
                     .flex()
                     .items_center()
                     .gap(px(2.))
+                    .when(self.template, |el| {
+                        el.child(
+                            tool("template", false, idle, ComposerAction::Template)
+                                .tooltip(tip(StringKey::ComposeTemplate, Some("⌘⇧T")))
+                                .child(icon_with_stroke(
+                                    IconKind::Template,
+                                    18.,
+                                    1.75,
+                                    rgb(p.text2),
+                                )),
+                        )
+                    })
                     .when(self.attach, |el| {
                         el.child(
                             tool("attach", false, idle, ComposerAction::Attach)

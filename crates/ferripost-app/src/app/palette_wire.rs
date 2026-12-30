@@ -135,6 +135,7 @@ impl Shell {
         );
         commands.extend([
             fixed("compose", StringKey::CmdCompose, None, "⌘N"),
+            fixed("template", StringKey::ComposeTemplate, None, "⌘⇧T"),
             fixed("draft-back", StringKey::CmdBringDraftBack, None, ""),
             fixed("go-inbox", StringKey::CmdGoInbox, None, "⌘1"),
             command(
@@ -229,6 +230,7 @@ impl Shell {
                     self.dictate_mail(cx);
                 }
             }
+            "template" => self.pick_template(cx),
             "summarize" => {
                 if let Some(thread) = self.thread_for_command(cx) {
                     self.summarize(&thread, cx);

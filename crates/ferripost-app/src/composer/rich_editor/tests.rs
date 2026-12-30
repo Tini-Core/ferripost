@@ -278,3 +278,30 @@ fn editor_cursor_selection_and_clipboard(cx: &mut TestAppContext) {
         assert_eq!(editor.document().cursor(), 1);
     });
 }
+
+#[gpui::test]
+fn the_format_buttons_stand_side_by_side(cx: &mut TestAppContext) {
+    let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
+    let (_, cx) = cx.add_window_view(|_, cx| {
+        let mut editor = RichEditorView::new(env, cx);
+        editor.toggle_format_bar(cx);
+        editor
+    });
+    cx.run_until_parked();
+    let mut end = px(0.);
+    for id in [
+        "format-bold",
+        "format-italic",
+        "format-underline",
+        "format-size-small",
+        "format-size-normal",
+        "format-size-large",
+        "format-link",
+        "format-close",
+    ] {
+        let button = cx.debug_bounds(id).expect(id);
+        // Those for the size share their borders.
+        assert!(button.left() >= end - px(1.), "{id}");
+        end = button.right();
+    }
+}

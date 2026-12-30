@@ -9,8 +9,8 @@ use crate::Quit;
 use crate::keyboard::{
     ArchiveMail, CopyText, CutText, DeleteMail, Dictate, EscapeCascade, ForwardMail, GoCalendar,
     GoFerris, GoInbox, GoTasks, GoWaiting, NewCompose, OpenHelp, OpenPalette, OpenSettings,
-    PasteText, ReplyAllMail, ReplyMail, SelectAllText, TextSizeDown, TextSizeReset, TextSizeUp,
-    ToggleFerrisBar, UndoAction,
+    PasteText, PickTemplate, ReplyAllMail, ReplyMail, SelectAllText, TextSizeDown, TextSizeReset,
+    TextSizeUp, ToggleFerrisBar, UndoAction,
 };
 use crate::shell::{NextTheme, ToggleMode, ToggleSidebar};
 
@@ -41,6 +41,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-w", CloseWindow, None),
         KeyBinding::new("cmd-j", ToggleFerrisBar, None),
         KeyBinding::new("cmd-d", Dictate, None),
+        KeyBinding::new("cmd-shift-t", PickTemplate, None),
         KeyBinding::new("cmd-1", GoInbox, None),
         KeyBinding::new("cmd-2", GoWaiting, None),
         KeyBinding::new("cmd-3", GoTasks, None),
@@ -128,6 +129,7 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::action("Reply", ReplyMail),
                 MenuItem::action("Reply All", ReplyAllMail),
                 MenuItem::action("Forward", ForwardMail),
+                MenuItem::action("Insert Template…", PickTemplate),
             ],
         },
         Menu {
