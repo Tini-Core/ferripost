@@ -427,9 +427,11 @@ fn main() {
                         view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
                         view.read(cx).settings.clone().update(cx, |v, cx| {
                             v.page = settings_ui::rows::SettingsPageId::Accounts;
-                            let Some(account) = v.state.accounts.first().cloned() else {
+                            let Some(mut account) = v.state.accounts.first().cloned() else {
                                 return;
                             };
+                            // No server is asked.
+                            account.shared_offer = settings_ui::SharedOffer::ByAddress;
                             v.search_shared(&account, cx);
                             let found = ["info@linden.example", "Bewerbungen"].map(|name| {
                                 let root = ferripost_db::repos::SharedRoot {

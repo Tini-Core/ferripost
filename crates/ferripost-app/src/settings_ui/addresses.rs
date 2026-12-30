@@ -7,7 +7,7 @@ use gpui::{Context, Div, IntoElement, div, prelude::*, px, rgb};
 
 use super::events::{AccountAction, SettingsAction};
 use super::page::{SettingRow, setting};
-use super::rows::{NoteTone, help, link_button, note_line, plain_button, stack, strong_button};
+use super::rows::{NoteTone, help, link_button, note_line, stack, strong_button};
 use super::{AccountEntry, SettingsView, SharedOffer};
 use crate::text_edit::TextField;
 use crate::theme::Palette;
@@ -329,17 +329,14 @@ fn sender_line(
     .placeholder(placeholder.to_owned())
     .boxed();
     let remove = sender.map(|sender| {
-        plain_button(
-            p,
-            format!("sender-remove-{sender}"),
-            t(lang, StringKey::IvCallRemove),
-            true,
-        )
-        .on_click(cx.listener(move |_, _, _, cx| {
-            cx.emit(SettingsAction::Account(AccountAction::RemoveSender {
-                sender_id: sender,
-            }));
-        }))
+        let label = t(lang, StringKey::IvCallRemove);
+        link_button(p, ("sender-remove", sender.unsigned_abs()), label)
+            .debug_selector(move || format!("sender-remove-{sender}"))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(SettingsAction::Account(AccountAction::RemoveSender {
+                    sender_id: sender,
+                }));
+            }))
     });
     div()
         .flex()
@@ -438,6 +435,7 @@ fn new_sender_form(
             note_line(p, error, NoteTone::Danger)
                 .debug_selector(|| "sender-error".into())
                 .mt_0()
+                .pt(px(0.))
         }))
         .child(help(p, t(lang, StringKey::SetSenderHint)))
 }
@@ -500,7 +498,9 @@ fn shared_panel(
     let lang = view.state.language;
     let body = match &panel.search {
         Search::Running => stack().child(help(p, t(lang, StringKey::SearchSearching))),
-        Search::Failed(error) => stack().child(note_line(p, error, NoteTone::Danger).mt_0()),
+        Search::Failed(error) => {
+            stack().child(note_line(p, error, NoteTone::Danger).mt_0().pt(px(0.)))
+        }
         Search::Found(found) if found.is_empty() => {
             stack().child(help(p, t(lang, StringKey::SetSharedNone)))
         }
@@ -518,6 +518,7 @@ fn shared_panel(
             note_line(p, error, NoteTone::Danger)
                 .debug_selector(|| "shared-error".into())
                 .mt_0()
+                .pt(px(0.))
         }))
 }
 
@@ -581,7 +582,7 @@ fn shared_line(
         .when(!choice.name.is_empty(), |el| {
             let name = address_text(&choice.name, p);
             el.child(if field.is_some() {
-                name.flex_none().w(px(220.))
+                div().flex().flex_none().w(px(220.)).child(name)
             } else {
                 name
             })
