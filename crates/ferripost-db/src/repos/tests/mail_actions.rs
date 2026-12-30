@@ -224,3 +224,18 @@ fn a_large_group_is_split_into_operations_a_server_accepts() {
     }
     assert_eq!(named, (1..=1201).map(|uid| uid * 2).collect::<Vec<_>>());
 }
+
+#[test]
+fn deleting_mail_does_not_rewrite_the_search_index() {
+    let db = crate::open_in_memory().expect("database");
+    for table in crate::repos::messages::FULL_TEXT_TABLES {
+        let share: i64 = db
+            .query_row(
+                &format!("SELECT v FROM {table}_config WHERE k = 'deletemerge'"),
+                [],
+                |row| row.get(0),
+            )
+            .expect("setting");
+        assert_eq!(share, 0, "{table}");
+    }
+}

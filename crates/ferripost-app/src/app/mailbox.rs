@@ -24,6 +24,8 @@ pub(crate) struct Mailbox {
     pub(super) scope: Option<repos::ThreadListQuery>,
     /// Archived, deleted, snoozed or marked threads that can still go back.
     pub(super) undoable: Option<super::mail_actions::Undoable>,
+    /// Threads whose removal is final but not stored yet.
+    pub(super) leaving: Vec<super::removal::Leaving>,
     /// Replacing it stops the old search and keeps its results out.
     pub(super) search: Option<gpui::Task<()>>,
 }
@@ -36,6 +38,7 @@ impl Default for Mailbox {
             folder_id: None,
             scope: None,
             undoable: None,
+            leaving: Vec::new(),
             search: None,
         }
     }
@@ -104,6 +107,7 @@ impl Shell {
             .undoable
             .iter()
             .flat_map(|last| last.hidden())
+            .chain(self.mailbox.leaving.iter().flat_map(|l| &l.thread_keys))
             .cloned()
             .collect();
         query.limit = query.limit.saturating_add(hidden.len());

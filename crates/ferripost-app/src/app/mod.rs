@@ -50,6 +50,7 @@ mod preferences;
 pub mod previews;
 pub(crate) mod rail_wire;
 pub(crate) mod recipients;
+mod removal;
 pub mod runtime;
 mod search_wire;
 pub(crate) mod sending;
