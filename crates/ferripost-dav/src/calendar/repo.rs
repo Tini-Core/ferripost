@@ -484,6 +484,42 @@ pub fn materialize_instances(
     Ok(())
 }
 
+/// Raise this when series are expanded differently than before.
+const SERIES_VERSION: i64 = 1;
+const SERIES_BUILT: &str = "calendar.seriesBuilt";
+
+/// Computes the dates of all series again when their window has moved on by a
+/// month or this version of Ferripost expands them differently. An event that
+/// nobody changes would otherwise keep its old dates and run out of them.
+/// Returns whether it did.
+pub fn refresh_series(db: &Connection, now_ms: i64) -> Result<bool, RepoError> {
+    let state = format!("{SERIES_VERSION}:{}", now_ms / (30 * super::tz::DAY_MS));
+    let built: Option<String> = db
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [SERIES_BUILT],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if built.as_deref() == Some(state.as_str()) {
+        return Ok(false);
+    }
+    let series: Vec<i64> = db
+        .prepare("SELECT id FROM cal_objects WHERE has_rrule = 1")?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let window = (now_ms - WINDOW_BACK_MS, now_ms + WINDOW_FORWARD_MS);
+    for id in &series {
+        materialize_instances(db, *id, Some(window))?;
+    }
+    db.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [SERIES_BUILT, state.as_str()],
+    )?;
+    Ok(!series.is_empty())
+}
+
 /// Revision hash of an ICS payload (SHA-256, hex). Two payloads with the same
 /// hash are the same local edit revision — used to detect whether a newer
 /// edit coalesced while a PUT was in flight.
@@ -780,4 +816,54 @@ pub fn set_account_last_sync(
         params![now_ms, account_id],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use ferripost_test_harness::TestDb;
+
+    use super::*;
+    use crate::calendar::tz::DAY_MS;
+
+    #[test]
+    fn dates_of_a_series_move_on_although_nobody_changes_it() {
+        let db = TestDb::open_in_memory().expect("db");
+        db.conn
+            .execute_batch(
+                "INSERT INTO cal_accounts(id, name, server_url, home_url, username, created_at)
+                 VALUES (1, 'a', 'https://dav.example.org/', 'https://dav.example.org/h/', 'a', 0);
+                 INSERT INTO calendars(id, account_id, url, display_name, components)
+                 VALUES (2, 1, 'https://dav.example.org/h/c/', 'c', 'VEVENT');",
+            )
+            .expect("calendar");
+        let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:s\r\n\
+                   DTSTART:20270104T100000Z\r\nRRULE:FREQ=WEEKLY;BYDAY=MO\r\n\
+                   END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let input = UpsertObjectInput {
+            calendar_id: 2,
+            href: "/h/c/s.ics",
+            etag: None,
+            ics,
+            pending_op: None,
+        };
+        upsert_object(&db.conn, &input).expect("series");
+        let last = || -> i64 {
+            db.conn
+                .query_row("SELECT max(start_utc) FROM cal_instances", [], |row| {
+                    row.get(0)
+                })
+                .expect("last date")
+        };
+        // Dates an older version computed.
+        db.conn
+            .execute("UPDATE cal_instances SET start_utc = 1", [])
+            .expect("wrong dates");
+        let now = now_ms();
+        assert!(refresh_series(&db.conn, now).expect("first look"));
+        assert!(last() > now + WINDOW_FORWARD_MS - 8 * DAY_MS);
+        assert!(!refresh_series(&db.conn, now).expect("nothing to do"));
+        let later = now + 90 * DAY_MS;
+        assert!(refresh_series(&db.conn, later).expect("later"));
+        assert!(last() > later + WINDOW_FORWARD_MS - 8 * DAY_MS);
+    }
 }
