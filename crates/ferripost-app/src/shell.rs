@@ -128,6 +128,7 @@ pub struct Shell {
     pub(crate) mailbox: crate::app::mailbox::Mailbox,
     pub(crate) paint_watch: crate::app::performance::PaintWatch,
     pub(crate) reading: crate::app::open_thread::Reading,
+    pub(crate) previews: crate::app::previews::Previews,
     pub(crate) calendar: crate::app::calendar::CalendarDesk,
     pub(crate) assistant: crate::app::ai_health::Assistant,
     pub(crate) dictation: crate::app::dictation::Dictation,
@@ -225,6 +226,7 @@ impl Shell {
     /// as it is for the next window, except what must not go on unseen.
     pub(crate) fn window_closed(&mut self, cx: &mut Context<Self>) {
         self.cancel_dictation(cx);
+        self.previews.close();
         self.settings
             .update(cx, |settings, _| settings.clear_sensitive_fields());
         self.save_drafts(cx);

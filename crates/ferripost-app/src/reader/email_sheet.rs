@@ -153,6 +153,15 @@ impl EmailSheet {
         }
     }
 
+    /// Shows which attachment is on its way to the preview.
+    pub fn set_opening_attachment(&mut self, attachment: Option<i64>, cx: &mut Context<Self>) {
+        for message in &self.messages {
+            message.update(cx, |message, cx| {
+                message.set_opening_attachment(attachment, cx);
+            });
+        }
+    }
+
     pub fn message_ids(&self, cx: &gpui::App) -> Vec<i64> {
         let ids = self.messages.iter().map(|message| message.read(cx).id());
         ids.collect()

@@ -289,6 +289,8 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::MailAttachmentSaveAria, "Save attachment {filename}", "Anhang {filename} speichern"),
     (StringKey::MailAttachmentSavedToast, "Saved: {filename}", "Gespeichert: {filename}"),
     (StringKey::MailAttachmentSaveFailed, "Could not save {filename}", "{filename} konnte nicht gespeichert werden"),
+    (StringKey::MailAttachmentOpening, "Opening…", "Wird geöffnet…"),
+    (StringKey::MailAttachmentOpenFailed, "Could not open {filename}", "{filename} konnte nicht geöffnet werden"),
     (StringKey::MailAttachmentTypePdf, "PDF document", "PDF-Dokument"),
     (StringKey::MailAttachmentTypeImage, "Image", "Bild"),
     (StringKey::MailAttachmentTypeDocument, "Document", "Dokument"),
