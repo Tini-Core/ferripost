@@ -11,6 +11,7 @@
 
 mod op_executor;
 mod scheduler;
+mod shared;
 mod sync;
 mod wire;
 mod wire_parse;
@@ -18,6 +19,7 @@ mod wire_transport;
 
 pub use op_executor::*;
 pub use scheduler::*;
+pub use shared::{FoundMailbox, SharedNamespace, find_shared_mailboxes};
 pub use sync::*;
 pub use wire::*;
 pub use wire_transport::{
@@ -163,6 +165,31 @@ impl ImapSyncBatch {
 /// Clean async IMAP transport trait.
 pub trait ImapSession: Send + Sync {
     fn list_folders(&self, cancel: &CancellationToken) -> ServiceFuture<'_, Vec<ImapFolderInfo>>;
+
+    /// The folders whose path starts with `start`, also those that a server
+    /// leaves out of the whole list.
+    fn list_folders_below(
+        &self,
+        start: &str,
+        cancel: &CancellationToken,
+    ) -> ServiceFuture<'_, Vec<ImapFolderInfo>> {
+        let start = start.to_owned();
+        let cancel = cancel.clone();
+        Box::pin(async move {
+            let mut folders = self.list_folders(&cancel).await?;
+            folders.retain(|folder| folder.path.starts_with(&start));
+            Ok(folders)
+        })
+    }
+
+    /// Where the server shows folders that are not the user's own. Empty when
+    /// it does not say.
+    fn shared_namespaces(
+        &self,
+        _cancel: &CancellationToken,
+    ) -> ServiceFuture<'_, Vec<SharedNamespace>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
 
     fn select(&self, path: &str, cancel: &CancellationToken) -> ServiceFuture<'_, MailboxStatus>;
 

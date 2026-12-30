@@ -64,7 +64,7 @@ impl Clients {
         if let Some(client) = self.for_type(account.credential_type) {
             client
                 .access_token(
-                    &format!("account:{}", account.id),
+                    &format!("account:{}", account.login_id()),
                     Arc::new(ReqwestTokenExchange::new()?),
                 )
                 .await?;

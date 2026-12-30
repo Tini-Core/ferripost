@@ -1,7 +1,7 @@
 use super::*;
 use crate::imap::{
     BodyStructurePart, ImapFlagUpdate, ImapFolderInfo, ImapSyncEngineHandle, PriorityScheduler,
-    SyncPriority, VanishedRange,
+    SharedNamespace, SyncPriority, VanishedRange,
 };
 use ferripost_db::{DbHandle, open_in_memory};
 use std::sync::Mutex;
@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// In-memory mock IMAP session for tests.
 struct MockSession {
+    places: Vec<SharedNamespace>,
     folders: Vec<ImapFolderInfo>,
     envelopes: Mutex<Vec<ImapEnvelope>>,
     status: MailboxStatus,
@@ -25,6 +26,7 @@ struct MockSession {
 impl MockSession {
     fn new() -> Self {
         Self {
+            places: Vec::new(),
             folders: vec![
                 ImapFolderInfo {
                     path: "INBOX".to_owned(),
@@ -79,6 +81,13 @@ impl MockSession {
 }
 
 impl ImapSession for MockSession {
+    fn shared_namespaces(
+        &self,
+        _cancel: &CancellationToken,
+    ) -> ferripost_core::ServiceFuture<'_, Vec<SharedNamespace>> {
+        let places = self.places.clone();
+        Box::pin(async move { Ok(places) })
+    }
     fn list_folders(
         &self,
         _cancel: &CancellationToken,
@@ -302,6 +311,116 @@ async fn own_folders_are_listed_and_read_once_they_are_used() {
     let folders = folders.expect("list");
     assert_eq!(mode(&folders, "Projekte"), folder_repo::SyncMode::Off);
     assert_eq!(mode(&folders, "INBOX"), folder_repo::SyncMode::Full);
+}
+
+fn listed(path: &str, special_use: Option<&str>) -> ImapFolderInfo {
+    ImapFolderInfo {
+        path: path.to_owned(),
+        delimiter: Some("/".to_owned()),
+        special_use: special_use.map(str::to_owned),
+        flags: vec![],
+    }
+}
+
+/// The user's own mailbox and info@, as a mail server lists them.
+fn shared_session(folders: &[(&str, Option<&str>)]) -> MockSession {
+    let mut session = MockSession::new();
+    session.places = vec![SharedNamespace {
+        prefix: "Shared/".to_owned(),
+        delimiter: "/".to_owned(),
+    }];
+    let folders = folders.iter();
+    session.folders = folders.map(|(path, role)| listed(path, *role)).collect();
+    session
+}
+
+async fn roles(session: &MockSession, db: &Connection, account: i64) -> Vec<(String, String)> {
+    let id = AccountId::try_from(account).expect("id");
+    let folders = sync_folder_list(session, db, id, &CancellationToken::new()).await;
+    let folders = folders.expect("list").into_iter();
+    folders
+        .map(|folder| (folder.path, folder.role.unwrap_or_default()))
+        .collect()
+}
+
+fn add_info(db: &mut Connection, login_id: i64) -> i64 {
+    let tx = db.transaction().expect("begin");
+    let new = ferripost_db::repos::NewSharedMailbox {
+        login_id,
+        email: "info@linden.example".to_owned(),
+        account_name: "Info".to_owned(),
+        root: Some(SharedRoot {
+            path: "Shared/info".to_owned(),
+            delimiter: "/".to_owned(),
+        }),
+        created_at: 1,
+    };
+    let id = ferripost_db::repos::add_shared_mailbox(&tx, &new).expect("shared");
+    tx.commit().expect("commit");
+    id
+}
+
+#[tokio::test]
+async fn a_shared_mailbox_has_its_own_folders_and_roles() {
+    let mut db = open_in_memory().expect("db");
+    let own = seed_account(&db);
+    let session = shared_session(&[
+        ("INBOX", None),
+        ("Shared/info", None),
+        ("Shared/info/Gesendet", Some("\\Sent")),
+        ("Shared/info/Trash", None),
+        ("Shared/info2", None),
+        ("Shared/info2/Sent", Some("\\Sent")),
+        ("Sent", None),
+    ]);
+    let pair = |path: &str, role: &str| (path.to_owned(), role.to_owned());
+    let role_of = |folders: &[(String, String)], path: &str| {
+        let folder = folders.iter().find(|folder| folder.0 == path);
+        folder.map(|folder| folder.1.clone())
+    };
+
+    // Before it is added, no mail of the user is filed there.
+    let folders = roles(&session, &db, own).await;
+    assert_eq!(role_of(&folders, "Sent").as_deref(), Some("\\Sent"));
+    for path in ["Shared/info", "Shared/info/Gesendet", "Shared/info2/Sent"] {
+        assert_eq!(role_of(&folders, path).as_deref(), Some(""), "{path}");
+    }
+
+    let info = add_info(&mut db, own);
+    let mut folders = roles(&session, &db, info).await;
+    folders.sort();
+    assert_eq!(
+        folders,
+        [
+            pair("Shared/info", "\\Inbox"),
+            pair("Shared/info/Gesendet", "\\Sent"),
+            pair("Shared/info/Trash", "\\Trash"),
+        ]
+    );
+    let folders = roles(&session, &db, own).await;
+    assert_eq!(role_of(&folders, "Shared/info"), None);
+    assert_eq!(role_of(&folders, "INBOX").as_deref(), Some("\\Inbox"));
+}
+
+#[tokio::test]
+async fn an_inbox_that_is_listed_twice_is_read_once() {
+    let mut db = open_in_memory().expect("db");
+    let own = seed_account(&db);
+    let info = add_info(&mut db, own);
+    let session = shared_session(&[("Shared/info", None), ("Shared/info/INBOX", None)]);
+    let folders = roles(&session, &db, info).await;
+    assert_eq!(folders.len(), 1);
+    assert_eq!(
+        folders[0],
+        ("Shared/info/INBOX".to_owned(), "\\Inbox".to_owned())
+    );
+
+    // Without access nothing is forgotten.
+    let id = AccountId::try_from(info).expect("id");
+    let gone = sync_folder_list(&shared_session(&[]), &db, id, &CancellationToken::new()).await;
+    assert_eq!(gone.err(), Some(AppError::Unavailable));
+    let kept = folder_repo::list_folders(&db, info).expect("folders");
+    assert_eq!(kept.len(), 1);
 }
 
 #[tokio::test]

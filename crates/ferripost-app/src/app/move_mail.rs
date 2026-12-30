@@ -79,8 +79,13 @@ impl Shell {
             ),
         };
         let choices = folders
-            .iter()
-            .map(|folder| FolderChoice::new(folder, lang))
+            .into_iter()
+            .map(|mut folder| {
+                folder.path = self
+                    .path_in_mailbox(folder.account_id, &folder.path)
+                    .to_owned();
+                FolderChoice::new(&folder, lang)
+            })
             .collect();
         self.folder_menu
             .update(cx, |menu, cx| menu.open(subject, choices, cx));

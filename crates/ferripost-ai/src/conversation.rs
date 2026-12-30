@@ -118,6 +118,7 @@ struct Row {
     locked: bool,
     by_user: bool,
     account_email: String,
+    own_addresses: Vec<String>,
     account_name: Option<String>,
     ai_enabled: bool,
 }
@@ -130,8 +131,9 @@ fn rows(conn: &Connection, thread_key: &str) -> rusqlite::Result<Vec<Row>> {
                 coalesce(s.encrypted, 0) AS encrypted, s.signature,
                 (coalesce(s.encrypted, 0) = 1 AND s.decryption <> 'ok') AS locked,
                 (coalesce(f.special_use, '') = '\\Sent'
-                   OR EXISTS(SELECT 1 FROM accounts own
-                              WHERE lower(own.email) = lower(trim(m.from_addr)))) AS by_user,
+                   OR lower(trim(m.from_addr)) IN (SELECT email FROM own_addresses)) AS by_user,
+                (SELECT json_group_array(o.email) FROM own_addresses o
+                  WHERE o.account_id = a.id) AS own_addresses,
                 a.email, a.display_name, a.ai_enabled
          FROM messages m
          JOIN accounts a ON a.id = m.account_id
@@ -161,6 +163,8 @@ fn rows(conn: &Connection, thread_key: &str) -> rusqlite::Result<Vec<Row>> {
             locked: row.get("locked")?,
             by_user: row.get("by_user")?,
             account_email: row.get("email")?,
+            own_addresses: serde_json::from_str(&row.get::<_, String>("own_addresses")?)
+                .unwrap_or_default(),
             account_name: row.get("display_name")?,
             ai_enabled: row.get("ai_enabled")?,
         })
@@ -233,7 +237,7 @@ impl Row {
             .unwrap_or("?");
         let sender = sanitize_untrusted_line(sender, 120);
         let placement = recipient_placement(
-            Some(&self.account_email),
+            &self.own_addresses,
             self.to_json.as_deref(),
             self.cc_json.as_deref(),
         );

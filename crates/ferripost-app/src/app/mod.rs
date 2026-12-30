@@ -56,6 +56,7 @@ pub(crate) mod recipients;
 mod removal;
 pub mod runtime;
 mod search_wire;
+pub(crate) mod senders;
 pub(crate) mod sending;
 pub mod services;
 mod settings_accounts;
@@ -65,6 +66,7 @@ mod settings_hydrate;
 mod settings_rules;
 mod settings_style;
 mod settings_wire;
+mod shared_mailboxes;
 pub(crate) mod shell_panes;
 pub(crate) mod shell_wiring;
 mod signature_image;
@@ -76,6 +78,7 @@ pub mod startup;
 pub(crate) mod storage;
 mod task_scan_wire;
 mod unsubscribe_wire;
+mod unusual_recipients;
 pub(crate) mod work_wire;
 
 pub use diagnostics_wire::is_enabled as measures_performance;
@@ -105,9 +108,15 @@ mod recipients_tests;
 #[cfg(test)]
 mod search_index_tests;
 #[cfg(test)]
+mod senders_tests;
+#[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
+mod shared_mailboxes_tests;
+#[cfg(test)]
 mod snooze_tests;
+#[cfg(test)]
+mod unusual_recipients_tests;
 #[cfg(test)]
 mod wiring_tests;
 #[cfg(test)]

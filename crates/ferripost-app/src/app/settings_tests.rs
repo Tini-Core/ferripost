@@ -358,7 +358,9 @@ fn a_copied_signature_is_kept_and_goes_into_the_next_mail(cx: &mut TestAppContex
     let missing = notice(&shell, cx).expect("notice");
     assert!(missing.contains('1'), "{missing}");
 
-    let signature = shell.read_with(cx, |shell, _| shell.load_signature_for_account(account_id));
+    let signature = shell.read_with(cx, |shell, _| {
+        shell.load_signature_for_account(account_id, "")
+    });
     let signature = signature.expect("signature");
     assert_eq!(signature.text(), "Lena\nEditor");
     assert!(signature.html().contains("<b>Lena</b>"));

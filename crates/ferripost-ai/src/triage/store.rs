@@ -127,6 +127,7 @@ fn create_tasks(
     }
     let addressee = task_addressee_verdict(&AddresseeContext {
         account_email: Some(&input.account_email),
+        own_addresses: &input.own_addresses,
         display_name: input.display_name.as_deref(),
         account_name: input.account_name.as_deref(),
         to_json: input.to_json.as_deref(),

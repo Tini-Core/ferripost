@@ -370,6 +370,35 @@ fn main() {
                             v.mails_wait_for_connection(1, &[1], true, cx);
                         });
                     }
+                    Some(scene @ ("unusual-recipient" | "mistyped-address")) => {
+                        let to: &[&str] = if scene == "unusual-recipient" {
+                            &[
+                                "ben@example.invalid",
+                                "ida@example.invalid",
+                                "events@westhall.example",
+                            ]
+                        } else {
+                            &["print@orchrad.example"]
+                        };
+                        let draft = composer::RestoredDraft {
+                            account_id: Some(1),
+                            to: to.iter().map(|a| (*a).to_owned()).collect(),
+                            subject: "Margins for the winter issue".to_owned(),
+                            text_body: "Hi both,\n\nhere are our internal numbers.".to_owned(),
+                            ..composer::RestoredDraft::default()
+                        };
+                        view.update(cx, |v, cx| {
+                            v.open_compose(&draft, cx);
+                            let sheet = v.compose_sheet.clone();
+                            // The line about encryption comes first.
+                            cx.spawn(async move |_, cx| {
+                                let pause = std::time::Duration::from_secs(2);
+                                cx.background_executor().timer(pause).await;
+                                sheet.update(cx, composer::Composer::send)
+                            })
+                            .detach();
+                        });
+                    }
                     Some("compose") => {
                         view.update(cx, |v, cx| v.new_compose(cx));
                     }
@@ -393,6 +422,26 @@ fn main() {
                             cx.notify();
                         });
                         view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
+                    }
+                    Some("shared-mailboxes") => {
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
+                        view.read(cx).settings.clone().update(cx, |v, cx| {
+                            v.page = settings_ui::rows::SettingsPageId::Accounts;
+                            let Some(mut account) = v.state.accounts.first().cloned() else {
+                                return;
+                            };
+                            // No server is asked.
+                            account.shared_offer = settings_ui::SharedOffer::ByAddress;
+                            v.search_shared(&account, cx);
+                            let found = ["info@linden.example", "Bewerbungen"].map(|name| {
+                                let root = ferripost_db::repos::SharedRoot {
+                                    path: format!("Shared/{name}"),
+                                    delimiter: "/".to_owned(),
+                                };
+                                settings_ui::MailboxChoice::found(name.to_owned(), root)
+                            });
+                            v.shared_found(account.id, Ok(found.into()), cx);
+                        });
                     }
                     Some("ferris-settings") => {
                         view.read(cx).settings.clone().update(cx, |v, cx| {

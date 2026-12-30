@@ -97,6 +97,60 @@ pub struct AccountRecord {
     pub signature: Option<String>,
     pub sync_days: Option<i64>,
     pub created_at: i64,
+    /// Set for a mailbox of others that another account may open.
+    pub shared: Option<SharedMailbox>,
+}
+
+/// How a shared mailbox is reached: with the sign-in of another account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedMailbox {
+    /// The account whose sign-in opens it.
+    pub login_id: i64,
+    pub login_email: String,
+    /// The folder on the server that holds the mailbox. `None` when the server
+    /// opens it under its own address (Microsoft).
+    pub root: Option<SharedRoot>,
+}
+
+/// A mailbox that the server shows as a folder among those of the account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedRoot {
+    pub path: String,
+    pub delimiter: String,
+}
+
+impl SharedRoot {
+    /// The path as the owner of the mailbox sees it, or `None` for a folder
+    /// outside of it. Some servers show the inbox as the root itself.
+    pub fn relative<'a>(&self, path: &'a str) -> Option<&'a str> {
+        let rest = path.strip_prefix(&self.path)?;
+        if rest.is_empty() {
+            return Some("INBOX");
+        }
+        rest.strip_prefix(&self.delimiter)
+            .filter(|rest| !rest.is_empty())
+    }
+}
+
+impl AccountRecord {
+    /// The account whose password or token opens this mailbox.
+    pub fn login_id(&self) -> i64 {
+        self.shared
+            .as_ref()
+            .map_or(self.id, |shared| shared.login_id)
+    }
+
+    /// The name to sign in with.
+    pub fn login_name(&self) -> &str {
+        match &self.shared {
+            Some(shared) if shared.root.is_some() => &shared.login_email,
+            _ => &self.email,
+        }
+    }
+
+    pub fn shared_root(&self) -> Option<&SharedRoot> {
+        self.shared.as_ref()?.root.as_ref()
+    }
 }
 
 /// Input for [`insert_account`]. `account_name` must be non-empty after
@@ -164,12 +218,28 @@ fn row_to_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccountRecord> {
         signature: row.get("signature")?,
         sync_days: row.get("sync_days")?,
         created_at: row.get("created_at")?,
+        shared: row
+            .get::<_, Option<i64>>("login_account_id")?
+            .map(|login_id| {
+                let path: Option<String> = row.get("shared_root")?;
+                let delimiter: Option<String> = row.get("shared_delimiter")?;
+                Ok::<_, rusqlite::Error>(SharedMailbox {
+                    login_id,
+                    login_email: row.get("login_email")?,
+                    root: path
+                        .zip(delimiter)
+                        .map(|(path, delimiter)| SharedRoot { path, delimiter }),
+                })
+            })
+            .transpose()?,
     })
 }
 
 const ACCOUNT_COLS: &str = "id, email, account_name, display_name, provider, credential_type, \
      imap_host, imap_port, smtp_host, smtp_port, tls_fingerprint256, ai_enabled, color, \
-     signature, sync_days, created_at";
+     signature, sync_days, created_at, login_account_id, shared_root, shared_delimiter, \
+     (SELECT login.email FROM accounts login WHERE login.id = accounts.login_account_id) \
+       AS login_email";
 
 /// All accounts ordered by id.
 pub fn list_accounts(db: &Connection) -> Result<Vec<AccountRecord>> {
@@ -205,7 +275,7 @@ pub fn message_counts_by_account(db: &Connection) -> Result<std::collections::Ha
 }
 
 /// Names the value that another account already has.
-fn taken(error: rusqlite::Error) -> DbError {
+pub(super) fn taken(error: rusqlite::Error) -> DbError {
     match &error {
         rusqlite::Error::SqliteFailure(code, Some(text))
             if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
@@ -313,12 +383,13 @@ pub fn delete_account(db: &Connection, id: i64) -> Result<bool> {
     Ok(changed)
 }
 
-/// Deletes one account inside an already-open transaction: the
-/// explicit full-text cleanup (virtual tables do not cascade via foreign
+/// Deletes one account inside an already-open transaction: first the
+/// shared mailboxes that it opens, then the explicit full-text cleanup (virtual tables do not cascade via foreign
 /// keys) plus the account row. The caller owns the transaction, so vault
 /// secret removal can be checked BEFORE the commit — no orphaned Keychain
 /// password, no half-deleted account. Returns whether a row was deleted.
 pub fn delete_account_tx(tx: &Transaction<'_>, id: i64) -> Result<bool> {
+    super::senders::delete_shared_mailboxes(tx, id)?;
     for table in FULL_TEXT_TABLES {
         tx.execute(
             &format!(

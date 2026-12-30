@@ -21,10 +21,12 @@ use ferripost_core::{AccountId, AppError, FolderId};
 use ferripost_db::DbHandle;
 use ferripost_db::repos::folders as folder_repo;
 use ferripost_db::repos::messages as msg_repo;
+use ferripost_db::repos::{AccountRecord, SharedRoot, list_accounts};
 use rusqlite::{Connection, Transaction};
 use tokio_util::sync::CancellationToken;
 
-use super::{ImapEnvelope, ImapSession, ImapSyncBatch, MailboxStatus};
+use super::shared::is_selectable;
+use super::{ImapEnvelope, ImapFolderInfo, ImapSession, ImapSyncBatch, MailboxStatus};
 use crate::threading::{
     ThreadKeyInput, compute_thread_key, index_message_references, merge_late_parent,
 };
@@ -556,6 +558,61 @@ fn ingest_one_envelope_in_tx(
     }
 }
 
+/// The folders of an account with their roles. Mailboxes of others on the same
+/// server stay apart: they give no role to an own account, or a mail could end
+/// up in the Sent folder of somebody else.
+async fn folders_with_roles(
+    session: &dyn ImapSession,
+    account: &AccountRecord,
+    shared: &[SharedRoot],
+    cancel: &CancellationToken,
+) -> Result<Vec<(ImapFolderInfo, Option<String>)>, AppError> {
+    let (own, others): (Vec<_>, Vec<_>) = if let Some(root) = account.shared_root() {
+        let mut list = session.list_folders_below(&root.path, cancel).await?;
+        list.retain(|folder| root.relative(&folder.path).is_some() && is_selectable(folder));
+        // Some servers show the inbox twice: as the mailbox itself and below it.
+        let is_inbox = |folder: &ImapFolderInfo| {
+            let name = root.relative(&folder.path).unwrap_or_default();
+            folder.path != root.path && name.eq_ignore_ascii_case("INBOX")
+        };
+        if list.iter().any(is_inbox) {
+            list.retain(|folder| folder.path != root.path);
+        }
+        if list.is_empty() {
+            // The access may be taken away for a moment only. What was read stays.
+            return Err(AppError::Unavailable);
+        }
+        (list, Vec::new())
+    } else {
+        let mut list = session.list_folders(cancel).await?;
+        list.retain(|folder| {
+            let mut added = shared.iter();
+            !added.any(|root| root.relative(&folder.path).is_some())
+        });
+        let places = session.shared_namespaces(cancel).await?;
+        list.into_iter()
+            .partition(|folder| !places.iter().any(|place| place.holds(&folder.path)))
+    };
+    let path = |folder: &ImapFolderInfo| {
+        let root = account.shared_root();
+        let relative = root.and_then(|root| root.relative(&folder.path));
+        relative.unwrap_or(&folder.path).to_owned()
+    };
+    let paths: Vec<String> = own.iter().map(path).collect();
+    let boxes: Vec<ferripost_core::FolderBox> = own
+        .iter()
+        .zip(&paths)
+        .map(|(folder, path)| ferripost_core::FolderBox {
+            path,
+            delimiter: folder.delimiter.as_deref(),
+            special_use: folder.special_use.as_deref(),
+        })
+        .collect();
+    let roles = ferripost_core::infer_special_uses(&boxes);
+    let others = others.into_iter().map(|folder| (folder, None));
+    Ok(own.into_iter().zip(roles).chain(others).collect())
+}
+
 /// Sync the folder list for an account: LIST + SPECIAL-USE inference,
 /// skipping Gmail `\All`/`\Flagged` to prevent duplicates.
 pub async fn sync_folder_list(
@@ -565,24 +622,22 @@ pub async fn sync_folder_list(
     cancel: &CancellationToken,
 ) -> Result<Vec<folder_repo::FolderRecord>, AppError> {
     let account_id = account.0.get();
-    let list = session.list_folders(cancel).await?;
-
-    let boxes: Vec<ferripost_core::FolderBox> = list
+    let accounts = list_accounts(db).map_err(|_| AppError::Unavailable)?;
+    let record = accounts.iter().find(|record| record.id == account_id);
+    let record = record.ok_or(AppError::Unavailable)?;
+    let shared: Vec<SharedRoot> = accounts
         .iter()
-        .map(|f| ferripost_core::FolderBox {
-            path: &f.path,
-            delimiter: f.delimiter.as_deref(),
-            special_use: f.special_use.as_deref(),
-        })
+        .filter(|other| other.id != account_id && other.login_id() == account_id)
+        .filter_map(|other| other.shared_root().cloned())
         .collect();
-    let special_uses = ferripost_core::infer_special_uses(&boxes);
+    let list = folders_with_roles(session, record, &shared, cancel).await?;
 
     let tx = db
         .unchecked_transaction()
         .map_err(|_| AppError::Unavailable)?;
 
     let mut listed = Vec::new();
-    for (info, special_use) in list.iter().zip(special_uses.iter()) {
+    for (info, special_use) in &list {
         let skip = info
             .flags
             .iter()
@@ -590,7 +645,7 @@ pub async fn sync_folder_list(
             || special_use
                 .as_deref()
                 .is_some_and(|s| GMAIL_SKIP_FLAGS.contains(&s));
-        if skip || info.flags.iter().any(|f| f == "\\Noselect") {
+        if skip || !is_selectable(info) {
             continue;
         }
 

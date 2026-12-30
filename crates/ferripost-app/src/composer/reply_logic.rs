@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-use ferripost_core::Language;
+use ferripost_core::{EmailAddress, Language};
 use regex::Regex;
 
 /// Reply scope (M80): just the sender or everybody.
@@ -284,6 +284,27 @@ pub fn forward_body(message: &ForwardMessage, lang: Language) -> String {
     format!("\n\n{}\n\n{text}", header.join("\n"))
 }
 
+/// Everybody named in the header of the forwarded mail that `text` holds, as
+/// [`forward_body`] writes it.
+pub(super) fn forwarded_people(text: &str) -> Vec<String> {
+    let marker = |line: &&str| {
+        line.starts_with("---------- ") && line.ends_with(" ----------") && line.len() < 60
+    };
+    let is_person_line = |line: &&str| {
+        ["Von: ", "From: ", "An: ", "To: ", "CC: "]
+            .iter()
+            .any(|field| line.starts_with(field))
+    };
+    text.lines()
+        .skip_while(|line| !marker(line))
+        .take_while(|line| !line.trim().is_empty())
+        .filter(is_person_line)
+        .flat_map(|line| line.split(|c: char| c.is_whitespace() || "<>,;".contains(c)))
+        .filter(|part| EmailAddress::parse(part).is_ok())
+        .map(str::to_owned)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,6 +322,36 @@ mod tests {
 
     fn own() -> Vec<String> {
         vec!["ferris@ferripost.example".to_owned()]
+    }
+
+    #[test]
+    fn the_people_of_a_forwarded_mail_are_read_from_its_header() {
+        let pair = |name: &str, address: &str| (Some(name.to_owned()), address.to_owned());
+        let message = ForwardMessage {
+            subject: Some("Ask kim@northwind.example".to_owned()),
+            from_name: Some("Ben".to_owned()),
+            from_addr: Some("ben@linden.example".to_owned()),
+            to: vec![
+                pair("Clara", "clara@linden.example"),
+                (None, "ida@linden.example".to_owned()),
+            ],
+            cc: vec![pair("Tom", "tom@orchard.example")],
+            body_text: Some("To: nobody@example.invalid".to_owned()),
+            ..ForwardMessage::default()
+        };
+        for language in [Language::De, Language::En] {
+            let text = format!("FYI{}", forward_body(&message, language));
+            assert_eq!(
+                forwarded_people(&text),
+                [
+                    "ben@linden.example",
+                    "clara@linden.example",
+                    "ida@linden.example",
+                    "tom@orchard.example"
+                ]
+            );
+        }
+        assert!(forwarded_people("To: ben@linden.example").is_empty());
     }
 
     #[test]

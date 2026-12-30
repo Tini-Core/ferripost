@@ -143,6 +143,11 @@ fn accounts_page_renders_signature_editor_and_style_controls(cx: &mut TestAppCon
             signature: "Jane Doe".into(),
             sync_days: Some(90),
             oauth: false,
+            sender_name: String::new(),
+            senders: Vec::new(),
+            login: None,
+            shared_offer: super::SharedOffer::Search,
+            opens: Vec::new(),
         });
         v.state.toggle_signature_editing(7);
         v
@@ -189,6 +194,11 @@ fn the_signature_editor_arranges_blocks_and_the_image(cx: &mut TestAppContext) {
             signature: String::new(),
             sync_days: Some(90),
             oauth: false,
+            sender_name: String::new(),
+            senders: Vec::new(),
+            login: None,
+            shared_offer: super::SharedOffer::Search,
+            opens: Vec::new(),
         });
         v.state.toggle_signature_editing(7);
         v
