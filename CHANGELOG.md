@@ -5,9 +5,13 @@
 ### Added
 
 - Ferripost keeps running when its window is closed, with the red button or the new `⌘W`: mail still arrives, notifications and reminders come, and planned emails go out on time. A click on the icon in the Dock, on a notification or on a menu item such as "New Message" opens the window again as it was, with the email you were writing. `⌘Q` quits.
+- Ferripost can be the default mail app of the Mac: Settings, General, "Email links". A click on an email address on a website or in another app then opens a new email here with its recipients, subject and text, also when Ferripost is closed or locked. Nothing is sent until you send it, and an email you were writing is set aside as a draft.
+- A click on an email address in an email starts a new email in Ferripost, from the account that got it. In emails without formatting, addresses are now links too.
 
 ### Fixed
 
+- Ferris or a dictation could go on writing in the next email when another one was opened in the compose view.
+- A click on `mailto:` followed by an address in an email without formatting warned of a wrong target.
 - The window froze for a moment when thousands of emails were deleted, archived or reported as junk at once. They are now stored in the background, and quitting right after it still finishes the job.
 - Minimize, Zoom and Enter Full Screen in the Window menu did nothing.
 - macOS asked for the password of the Mac once for every password and key that Ferripost keeps in the Keychain, after every update and in between if "Always Allow" wasn't chosen. They are now in one entry that is read once per start, so macOS asks once after an update. Existing entries move over the first time they are read, and macOS asks for each of them one last time.

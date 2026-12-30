@@ -129,6 +129,10 @@ impl Shell {
             self.toast_key(StringKey::ComposeStillPreparing, cx);
             return false;
         }
+        // What Ferris or a dictation would still add belongs to this mail, not
+        // to the next one.
+        self.stop_ferris_writing_new_mail(cx);
+        self.cancel_dictation(cx);
         if !self.save_compose_draft(cx) {
             return false;
         }

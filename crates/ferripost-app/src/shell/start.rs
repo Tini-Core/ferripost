@@ -354,6 +354,7 @@ impl Shell {
         shell.show_crash_notice(cx);
         shell.show_storage_notice(cx);
         shell.report_rejected_sign_ins(cx);
+        shell.open_waiting_mail_links(cx);
         shell
     }
 }

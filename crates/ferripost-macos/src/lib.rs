@@ -8,6 +8,7 @@
 //! `#![forbid(unsafe_code)]`:
 //!
 //! - [`biometrics`]: Touch ID via `LocalAuthentication` (`LAContext`).
+//! - [`default_mail_app`]: the app for `mailto:` links (`NSWorkspace`).
 //! - [`lock_monitor`]: macOS sleep & screen-lock notifications.
 //! - [`notifications`]: native notification sink (`UNUserNotificationCenter`).
 //! - [`file_picker`]: bounded attachment picker (`NSOpenPanel`).
@@ -27,6 +28,7 @@
 //! each carrying a `// SAFETY:` comment.
 
 pub mod biometrics;
+pub mod default_mail_app;
 pub mod file_picker;
 pub mod lock_monitor;
 pub mod notifications;
