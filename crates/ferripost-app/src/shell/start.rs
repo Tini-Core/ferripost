@@ -228,6 +228,7 @@ impl Shell {
             mailbox: Default::default(),
             paint_watch: Default::default(),
             reading: Default::default(),
+            previews: Default::default(),
             calendar: crate::app::calendar::CalendarDesk::new(
                 stored.calendars.clone(),
                 calendar_state.clone(),
@@ -334,6 +335,7 @@ impl Shell {
             shell.commit_removal(cx);
             shell.stop_ferris_writing(cx);
             shell.save_drafts(cx);
+            shell.previews.close();
             async {}
         })
         .detach();
