@@ -25,6 +25,8 @@ fn editor(cx: &mut TestAppContext) -> (Entity<SettingsView>, &mut VisualTestCont
             login: None,
             shared_offer: super::SharedOffer::Search,
             opens: Vec::new(),
+            away: super::AwayOffer::Server,
+            away_days: None,
         });
         v.state.toggle_signature_editing(7);
         v

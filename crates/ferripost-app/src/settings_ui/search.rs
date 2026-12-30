@@ -175,6 +175,14 @@ pub static SETTINGS_INDEX: &[SettingEntry] = &[
         false,
     ),
     entry(
+        "away",
+        Accounts,
+        SetAway,
+        Some(SetAwayDesc),
+        "vacation holiday auto-reply autoresponder urlaub abwesend automatische antwort",
+        false,
+    ),
+    entry(
         "style",
         Accounts,
         SetLearnStyle,

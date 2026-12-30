@@ -2,6 +2,7 @@
 //! Ferripost mail engine: unified MIME parsing, JWZ threading, OAuth2 PKCE,
 //! TOFU loopback TLS pinning, priority IMAP sync and event-driven outbox.
 
+pub mod away;
 pub mod imap;
 pub mod loopback_tls;
 pub mod mime;

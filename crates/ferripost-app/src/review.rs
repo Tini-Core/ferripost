@@ -540,6 +540,36 @@ fn main() {
                             v.shared_found(account.id, Ok(found.into()), cx);
                         });
                     }
+                    Some(scene @ ("away" | "away-on" | "away-clash")) => {
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
+                        view.read(cx).settings.clone().update(cx, |v, cx| {
+                            use ferripost_mail::away::{AwayState, Clash};
+                            v.page = settings_ui::rows::SettingsPageId::Accounts;
+                            let Some(account) = v.state.accounts.first().map(|a| a.id) else {
+                                return;
+                            };
+                            // No server is asked.
+                            v.show_away(account);
+                            let mut state = AwayState {
+                                reply: None,
+                                on: false,
+                                rules: Some("sogo".to_owned()),
+                                clash: (scene == "away-clash").then_some(Clash::Reply),
+                            };
+                            v.away_answered(account, Ok(state.clone()), cx);
+                            if scene == "away-on" {
+                                state.on = true;
+                                let today = chrono::Local::now().date_naive();
+                                state.reply = Some(ferripost_mail::away::AwayReply {
+                                    first_day: today,
+                                    last_day: today + chrono::Days::new(7),
+                                    subject: String::new(),
+                                    text: String::new(),
+                                });
+                                v.away_answered(account, Ok(state), cx);
+                            }
+                        });
+                    }
                     Some("ferris-settings") => {
                         view.read(cx).settings.clone().update(cx, |v, cx| {
                             v.state.expert = true;

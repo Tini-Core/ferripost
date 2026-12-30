@@ -14,6 +14,7 @@ use crate::text_edit::TextField;
 use crate::theme::Palette;
 
 use super::addresses::{senders_row, shared_row};
+use super::away::away_row;
 use super::events::{AccountAction, SettingsAction};
 use super::page::{SettingRow, page, setting};
 use super::rows::{NoteTone, ROW_PY, avatar, color_dot, link_button, link_text, note_line};
@@ -279,6 +280,7 @@ fn account_section(
         .child(signature_row(view, account, p, cx))
         .child(senders_row(view, account, p, cx))
         .children(shared_row(view, account, p, cx))
+        .children(away_row(view, account, p, cx))
         .when(s.ferris_mode != FerrisMode::Off, |el| {
             el.children(render_writing_style_rows(view, id, p, cx))
         })

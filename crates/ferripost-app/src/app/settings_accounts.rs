@@ -196,6 +196,10 @@ impl Shell {
                 account_id,
                 mailbox,
             } => self.open_shared(account_id, mailbox, cx),
+            AccountAction::Away {
+                account_id,
+                request,
+            } => self.ask_for_away(account_id, request, cx),
         }
     }
 }

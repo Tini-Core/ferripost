@@ -184,7 +184,7 @@ async fn read_line<S: AsyncRead + Unpin>(io: &mut BufReader<S>) -> Option<String
     }
 }
 
-fn test_acceptor() -> tokio_rustls::TlsAcceptor {
+pub(crate) fn test_acceptor() -> tokio_rustls::TlsAcceptor {
     let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).expect("cert");
     let cert_der = rustls::pki_types::CertificateDer::from(cert.cert.der().to_vec());
     let key_der =

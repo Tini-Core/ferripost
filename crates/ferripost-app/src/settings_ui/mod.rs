@@ -10,6 +10,7 @@ pub mod accounts_page;
 mod address_books;
 mod addresses;
 mod app_lock;
+mod away;
 mod caldav;
 mod decision_model;
 mod encryption;
@@ -21,11 +22,11 @@ pub(crate) use accounts_page::{grouped, short_time};
 pub use addresses::MailboxChoice;
 pub(crate) use caldav::{CalDavInput, CalDavRequest, CalendarTemplate, CalendarsFound};
 pub use events::{
-    AccountAction, AddressBookView, AiAction, AiProfileView, CalAccountCardView, CalItemView,
-    CalendarAction, DiagnosticsAction, DiagnosticsJob, DraftRulePreview, KeyAction, ModelState,
-    OwnPgpKeyView, PeerPgpKeyView, PerformanceView, RuleAction, RuleItemView, SearchModelView,
-    SettingsAction, SmimeCertView, StyleAction, TaskModelAssignments, TemplateAction,
-    VtodoCalendarChoice, WritingStyleView,
+    AccountAction, AddressBookView, AiAction, AiProfileView, AwayRequest, CalAccountCardView,
+    CalItemView, CalendarAction, DiagnosticsAction, DiagnosticsJob, DraftRulePreview, KeyAction,
+    ModelState, OwnPgpKeyView, PeerPgpKeyView, PerformanceView, RuleAction, RuleItemView,
+    SearchModelView, SettingsAction, SmimeCertView, StyleAction, TaskModelAssignments,
+    TemplateAction, VtodoCalendarChoice, WritingStyleView,
 };
 pub(crate) use model_panel::{ModelPanel, Outcome};
 pub(crate) use providers::ProfileTest;
@@ -56,8 +57,8 @@ pub mod text_field;
 mod writing_style;
 
 pub use state::{
-    AccountEntry, ColorMode, ConfirmEvent, Density, FerrisMode, SettingsState, SharedOffer,
-    SyncState, TextSize, confirm_after,
+    AccountEntry, AwayOffer, ColorMode, ConfirmEvent, Density, FerrisMode, SettingsState,
+    SharedOffer, SyncState, TextSize, confirm_after,
 };
 
 use std::cell::Cell;
@@ -125,6 +126,7 @@ pub struct SettingsView {
     pub(crate) account_name: Option<AccountNameEdit>,
     pub(crate) templates: templates::TemplatePanel,
     pub(crate) addresses: addresses::AddressPanel,
+    away: Option<away::AwayPanel>,
     pub(crate) sig_editing_block: Option<(u64, String)>,
     pub(crate) sig_field_focus: FocusHandle,
     pub(crate) sig_editor: signature_own::SignatureEditorState,
@@ -244,6 +246,7 @@ impl SettingsView {
             account_name: None,
             templates: Default::default(),
             addresses: Default::default(),
+            away: None,
             sig_editing_block: None,
             sig_field_focus: cx.focus_handle(),
             sig_editor: Default::default(),
