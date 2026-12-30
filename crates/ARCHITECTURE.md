@@ -61,6 +61,8 @@ A click on an attachment shows it in Quick Look, which draws files in sandboxed 
 
 Snoozing never moves a mail. A row in `snoozed_messages` hides it while `wake_at` lies ahead, and the list and all counts compare that with the clock. So a mail is back in time after a crash or while nothing ran, and a lost row can only bring it back early. The reminder loop only announces the return.
 
+[Conversation summaries](ferripost-ai/src/conversation.rs) run only on request, with the writing model. At most the newest 60 emails and 16,000 characters go into the prompt; long emails share what short ones leave. Likely phishing is left out, and the card counts everything that was not read. The app takes quoted history out first, so no email speaks for another sender. Summaries are kept in memory only.
+
 Background AI asks [`Pace`](ferripost-app/src/app/background/pace.rs) before and after each piece of work, so it stays out of the user's way. Jobs with `ai_jobs.requested = 1` come from "Scan for tasks", run without pauses, and never apply rules or the spam filter to mail older than 30 days.
 
 `cargo run --release -p ferripost-ai --example performance -- search 100000` measures the search with made-up mail; `-- ai` measures the search model and the local language model on this computer.

@@ -6,7 +6,7 @@
 use gpui::{Context, KeyDownEvent, Keystroke, Window};
 use rusqlite::OptionalExtension;
 
-use ferripost_core::i18n::{self, StringKey, t};
+use ferripost_core::i18n::StringKey;
 
 use crate::keyboard::{
     AccountHotkey, MailKeyAction, OpenHelp, OpenOverrideMenu, OpenPalette,
@@ -163,7 +163,7 @@ impl Shell {
             MailKeyAction::Forward => self.forward_thread(cx),
             MailKeyAction::Redraft => self.redraft_reply(cx),
             MailKeyAction::Dictate => self.dictate_mail(cx),
-            MailKeyAction::Summarize => self.show_summary(&thread, cx),
+            MailKeyAction::Summarize => self.summarize(&thread, cx),
             MailKeyAction::Override => window.dispatch_action(Box::new(OpenOverrideMenu), cx),
             MailKeyAction::TaskAccept | MailKeyAction::TaskDismiss => {
                 let suggested = self.email_sheet.read(cx).suggested_task();
@@ -174,19 +174,6 @@ impl Shell {
             }
             MailKeyAction::Undo => {}
         }
-    }
-
-    /// Shows what Ferris thinks the mail is about.
-    pub(super) fn show_summary(&mut self, thread: &str, cx: &mut Context<Self>) {
-        let rows = &self.inbox_list.read(cx).rows;
-        let row = rows.iter().find(|row| row.thread_key == thread);
-        let summary = row.and_then(|row| row.ai_summary.clone());
-        let lang = self.state.read(cx).language;
-        let text = match summary {
-            Some(gist) => i18n::fmt(lang, StringKey::ToastFerrisGist, &[("gist", &gist)]),
-            None => t(lang, StringKey::ToastNoQuestion).to_owned(),
-        };
-        self.push_info_toast(text, chrono::Local::now().timestamp_millis(), cx);
     }
 
     /// Moves the selection of the visible list by one row.

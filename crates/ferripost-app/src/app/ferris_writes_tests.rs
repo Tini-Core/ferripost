@@ -18,9 +18,9 @@ use crate::composer::{Composer as _, FerrisBar, ReplyMode, RichDocument, RichEdi
 use crate::shell::{Shell, ShellView};
 
 /// Answers every request with the next prepared text.
-struct Model {
-    prompts: Receiver<String>,
-    answers: Sender<&'static str>,
+pub(super) struct Model {
+    pub(super) prompts: Receiver<String>,
+    pub(super) answers: Sender<&'static str>,
 }
 
 fn serve(listener: std::net::TcpListener) -> Model {
@@ -52,29 +52,37 @@ fn serve(listener: std::net::TcpListener) -> Model {
             }
             let mut body = vec![0; length];
             reader.read_exact(&mut body).expect("body");
-            let _ = prompt_tx.send(String::from_utf8(body).expect("text"));
+            let prompt = String::from_utf8(body).expect("text");
+            let streamed = prompt.contains("\"stream\":true");
+            let _ = prompt_tx.send(prompt);
             let Ok(answer) = answer_rx.recv() else { return };
-            let delta = serde_json::json!({"choices": [{"delta": {"content": answer}}]});
+            let (kind, body) = if streamed {
+                let delta = serde_json::json!({"choices": [{"delta": {"content": answer}}]});
+                let body = format!("data: {delta}\n\ndata: [DONE]\n\n");
+                ("text/event-stream", body)
+            } else {
+                let whole = serde_json::json!({"choices": [{"message": {"content": answer}}]});
+                ("application/json", whole.to_string())
+            };
             // The app may have hung up already.
             let _ = write!(
                 socket,
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
-                 data: {delta}\n\ndata: [DONE]\n\n"
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nConnection: close\r\n\r\n{body}"
             );
         }
     });
     Model { prompts, answers }
 }
 
-struct Fixture {
-    shell: Entity<Shell>,
-    db: std::sync::Arc<DbHandle>,
-    model: Model,
+pub(super) struct Fixture {
+    pub(super) shell: Entity<Shell>,
+    pub(super) db: std::sync::Arc<DbHandle>,
+    pub(super) model: Model,
     _runtime: std::sync::Arc<tokio::runtime::Runtime>,
     _dir: TempDir,
 }
 
-fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
+pub(super) fn fixture(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().expect("temp dir");
     let (services, _lock, db) = test_services(&dir).expect("services");
