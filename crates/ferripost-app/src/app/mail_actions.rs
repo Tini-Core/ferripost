@@ -213,6 +213,7 @@ impl Shell {
             RowAction::File => self.archive_threads(thread_keys, cx),
             RowAction::Snooze => self.choose_snooze_time(thread_keys, cx),
             RowAction::Wake => self.wake_threads(thread_keys, cx),
+            RowAction::Move => self.choose_folder(thread_keys, cx),
             RowAction::Delete => self.delete_threads(thread_keys, cx),
             RowAction::Spam => self.report_spam(thread_keys, cx),
             RowAction::NotSpam => self.stage_removal(thread_keys, MailAction::NotSpam, cx),
@@ -247,7 +248,38 @@ impl Shell {
         action: MailAction,
         cx: &mut Context<Self>,
     ) {
-        let ids = self.message_ids(thread_keys, cx);
+        let (one, group) = match action {
+            MailAction::Delete => (StringKey::ToastDeleted, StringKey::ToastGroupDeleted),
+            MailAction::Spam => (StringKey::ToastJunked, StringKey::ToastGroupJunked),
+            MailAction::NotSpam => (StringKey::ToastBackInbox, StringKey::ToastGroupNotJunk),
+            _ => (StringKey::ToastFiled, StringKey::ToastGroupArchived),
+        };
+        let text = counted(self.state.read(cx).language, thread_keys.len(), one, group);
+        self.stage_removal_as(thread_keys, action, text, cx);
+    }
+
+    /// The same with the words that say what happened.
+    pub(super) fn stage_removal_as(
+        &mut self,
+        thread_keys: &[String],
+        action: MailAction,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        let ids = if action == MailAction::Delete {
+            // Deleting a conversation takes all of it.
+            self.message_ids(thread_keys, cx)
+        } else {
+            let query = self.mailbox_query(cx);
+            let ids = self
+                .services
+                .db()
+                .read_err(|conn| repos::messages_to_move(conn, &query, thread_keys));
+            ids.unwrap_or_else(|_| {
+                self.read_failed(cx);
+                Vec::new()
+            })
+        };
         if ids.is_empty() {
             return;
         }
@@ -262,13 +294,6 @@ impl Shell {
             self.select_neighbor_of(thread_keys, cx);
         }
         self.inbox_list.update(cx, |list, cx| list.clear_group(cx));
-        let (one, group) = match action {
-            MailAction::Delete => (StringKey::ToastDeleted, StringKey::ToastGroupDeleted),
-            MailAction::Spam => (StringKey::ToastJunked, StringKey::ToastGroupJunked),
-            MailAction::NotSpam => (StringKey::ToastBackInbox, StringKey::ToastGroupNotJunk),
-            _ => (StringKey::ToastFiled, StringKey::ToastGroupArchived),
-        };
-        let text = counted(self.state.read(cx).language, thread_keys.len(), one, group);
         self.offer_undo(thread_keys, Step::Remove { ids, action }, text, cx);
         self.load_mailbox(cx);
     }
@@ -338,8 +363,17 @@ impl Shell {
         };
         self.dismiss_toast(last.toast_id, cx);
         match last.step {
-            Step::Remove { .. } => {
-                self.confirm_action(StringKey::ToastBackInbox, cx);
+            Step::Remove { action, .. } => {
+                // Only mail of the inbox is back in the inbox.
+                let list = self.inbox_list.read(cx);
+                let in_folder = matches!(action, MailAction::MoveTo(_))
+                    && (self.mailbox.folder_id.is_some() || !list.mbox.holds_inbox_mail());
+                let text = if in_folder {
+                    StringKey::ToastUndone
+                } else {
+                    StringKey::ToastBackInbox
+                };
+                self.confirm_action(text, cx);
                 self.show_again(last.thread_keys, last.scope, cx);
             }
             Step::Marked { ids, reverse } => {

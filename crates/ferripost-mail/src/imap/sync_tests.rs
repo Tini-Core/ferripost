@@ -267,6 +267,44 @@ async fn folder_list_skips_gmail_all() {
 }
 
 #[tokio::test]
+async fn own_folders_are_listed_and_read_once_they_are_used() {
+    let db = open_in_memory().expect("db");
+    let account = seed_account(&db);
+    let mut session = MockSession::new();
+    session.folders.push(ImapFolderInfo {
+        path: "Projekte".to_owned(),
+        delimiter: None,
+        special_use: None,
+        flags: vec![],
+    });
+    let cancel = CancellationToken::new();
+    let id = AccountId::try_from(account).expect("id");
+    let mode = |folders: &[folder_repo::FolderRecord], path: &str| {
+        let folder = folders.iter().find(|folder| folder.path == path);
+        folder.expect("folder").sync_mode
+    };
+
+    let folders = sync_folder_list(&session, &db, id, &cancel).await;
+    let folders = folders.expect("list");
+    assert_eq!(mode(&folders, "Projekte"), folder_repo::SyncMode::Off);
+
+    db.execute(
+        "UPDATE folders SET filed_at = 1 WHERE path = 'Projekte'",
+        [],
+    )
+    .expect("used");
+    let folders = sync_folder_list(&session, &db, id, &cancel).await;
+    let folders = folders.expect("list");
+    assert_eq!(mode(&folders, "Projekte"), folder_repo::SyncMode::Full);
+
+    session.folders.pop();
+    let folders = sync_folder_list(&session, &db, id, &cancel).await;
+    let folders = folders.expect("list");
+    assert_eq!(mode(&folders, "Projekte"), folder_repo::SyncMode::Off);
+    assert_eq!(mode(&folders, "INBOX"), folder_repo::SyncMode::Full);
+}
+
+#[tokio::test]
 async fn envelope_ingest_and_uidnext_advance() {
     let db = open_in_memory().expect("db");
     let account = seed_account(&db);

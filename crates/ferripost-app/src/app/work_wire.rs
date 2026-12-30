@@ -3,7 +3,7 @@
 //! OverrideMenu, ReportProblemDialog, and Settings help/report/reset triggers.
 
 use ferripost_core::i18n::{StringKey, fmt, t};
-use ferripost_core::{Language, Pool};
+use ferripost_core::{Language, Pool, folder_text};
 use ferripost_db::repos;
 use ferripost_mail::outbox::{DraftCopy, OutboxPayload};
 use gpui::{AppContext, ClipboardItem, Context};
@@ -83,6 +83,7 @@ impl Shell {
                 CmdAction::Dictate => shell.dictate_mail(cx),
                 CmdAction::File => shell.act_on_threads(&targets, RowAction::File, cx),
                 CmdAction::Snooze => shell.act_on_threads(&targets, RowAction::Snooze, cx),
+                CmdAction::Move => shell.act_on_threads(&targets, RowAction::Move, cx),
                 CmdAction::Delete => shell.act_on_threads(&targets, RowAction::Delete, cx),
                 CmdAction::Spam => shell.act_on_threads(&targets, RowAction::Spam, cx),
                 CmdAction::NotSpam => shell.act_on_threads(&targets, RowAction::NotSpam, cx),
@@ -249,16 +250,17 @@ impl Shell {
             .folders
             .into_iter()
             .map(|folder| {
+                let path = folder_text(&folder.path);
                 let name = match folder.delimiter.as_deref() {
-                    Some(d) if !d.is_empty() => folder.path.rsplit(d).next(),
+                    Some(d) if !d.is_empty() => path.rsplit(d).next(),
                     _ => None,
                 };
                 FolderEntry {
                     id: folder.id.unsigned_abs(),
                     account_id: folder.account_id.unsigned_abs(),
-                    name: name.unwrap_or(&folder.path).to_owned(),
+                    name: name.unwrap_or(&path).to_owned(),
                     role: folder_role_of(folder.special_use.as_deref()),
-                    path: folder.path,
+                    path: path.into_owned(),
                     delimiter: folder.delimiter,
                     unread_count: folder.unread as usize,
                     thread_count: folder.threads as usize,
@@ -284,6 +286,7 @@ impl Shell {
         self.sidebar.update(cx, |sidebar, cx| {
             sidebar.folder_tree.accounts = tree_accounts;
             sidebar.folder_tree.folders = folders;
+            sidebar.folder_tree.show_user_folders = true;
             sidebar.folder_tree.spam_count = Some(spam_count);
             for item in &mut sidebar.items {
                 item.count = match item.id {

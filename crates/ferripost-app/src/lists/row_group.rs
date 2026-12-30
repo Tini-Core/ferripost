@@ -216,6 +216,7 @@ impl InboxList {
             Mbox::Inbox => &[
                 RowAction::File,
                 RowAction::Snooze,
+                RowAction::Move,
                 RowAction::Delete,
                 RowAction::Spam,
                 RowAction::ToggleRead,
@@ -225,17 +226,20 @@ impl InboxList {
                 RowAction::Wake,
                 RowAction::Snooze,
                 RowAction::File,
+                RowAction::Move,
                 RowAction::Delete,
                 RowAction::ToggleRead,
                 RowAction::ToggleFlag,
             ],
             Mbox::Sent => &[
+                RowAction::Move,
                 RowAction::Delete,
                 RowAction::ToggleRead,
                 RowAction::ToggleFlag,
             ],
             Mbox::Spam => &[
                 RowAction::NotSpam,
+                RowAction::Move,
                 RowAction::Delete,
                 RowAction::ToggleRead,
                 RowAction::ToggleFlag,
@@ -249,6 +253,7 @@ impl InboxList {
                 }
                 RowAction::Snooze => (IconKind::Clock, StringKey::Snooze, Some("B")),
                 RowAction::Wake => (IconKind::Inbox, StringKey::SnoozeWakeNow, None),
+                RowAction::Move => (IconKind::Folder, StringKey::Move, Some("O")),
                 RowAction::Delete => (IconKind::Trash, StringKey::BarDelete, Some("⌫")),
                 RowAction::Spam => (IconKind::Junk, StringKey::BarJunk, None),
                 RowAction::NotSpam => (IconKind::NotJunk, StringKey::BarNotJunk, None),
@@ -292,8 +297,10 @@ impl InboxList {
                 .bg(rgb(palette.raised))
                 .on_click(|_, _, cx: &mut App| cx.stop_propagation())
                 .child(
+                    // In a narrow list the buttons go below the number.
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(px(2.))
                         .child(
@@ -308,8 +315,7 @@ impl InboxList {
                         )
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
+                                .flex_auto()
                                 .fs_sm()
                                 .line_tight()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -317,7 +323,14 @@ impl InboxList {
                                 .whitespace_nowrap()
                                 .child(fmt(self.lang, StringKey::GroupCount, &[("n", &count)])),
                         )
-                        .children(actions.iter().copied().map(button)),
+                        .child(
+                            div()
+                                .debug_selector(|| "group-actions".into())
+                                .flex()
+                                .flex_none()
+                                .gap(px(2.))
+                                .children(actions.iter().copied().map(button)),
+                        ),
                 )
                 .child(
                     div()

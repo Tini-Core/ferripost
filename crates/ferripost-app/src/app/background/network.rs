@@ -197,12 +197,14 @@ fn sync_since(account: &repos::AccountRecord, searchable: bool) -> Option<i64> {
     Some(chrono::Utc::now().timestamp_millis() - days * DAY_MS)
 }
 
-/// Whether mail in this folder is read completely, not only listed.
+/// Whether mail in this folder is read completely, not only listed. That holds
+/// for the user's own folders too: who files a mail wants to find it again.
 fn is_searchable(folder: &repos::FolderRecord) -> bool {
-    matches!(
-        folder.role.as_deref(),
-        Some("\\Inbox" | "\\Sent" | "\\Archive")
-    )
+    folder.sync_mode == repos::SyncMode::Full
+        && matches!(
+            folder.role.as_deref(),
+            None | Some("\\Inbox" | "\\Sent" | "\\Archive")
+        )
 }
 
 fn folders_of(
@@ -230,7 +232,6 @@ async fn sync_account(
     }
     send_changes(services, account, session, cancel).await?;
 
-    let scheduler = Arc::new(PriorityScheduler::new(cancel.clone()));
     let mut folders = folders_of(services, account.id)?;
     folders
         .retain(|folder| scope == Scope::Everything || folder.role.as_deref() == Some("\\Inbox"));
@@ -238,34 +239,51 @@ async fn sync_account(
     folders.sort_by_key(|folder| folder.role.as_deref() != Some("\\Inbox"));
     let mut result = Err(AppError::Unavailable);
     for folder in &folders {
-        let folder_id = FolderId::try_from(folder.id)?;
-        let engine = ImapSyncEngineHandle::new(
-            account_id,
-            Arc::clone(session),
-            Arc::clone(&scheduler),
-            services.db().clone(),
-        )
-        .with_cancellation(cancel.clone())
-        .since(sync_since(account, is_searchable(folder)));
-        match engine
-            .sync_with_priority(folder_id, SyncPriority::Background, cancel)
-            .await
-        {
-            Ok(()) => {
-                result = Ok(());
-                services
-                    .events()
-                    .publish(AppEvent::FolderChanged(folder_id));
-            }
-            Err(AppError::Cancelled) => return Err(AppError::Cancelled),
-            // One failing folder does not hold up the others.
-            Err(error) => services.report("folder sync", &error),
+        if read_folder(services, account, session, folder, cancel).await? {
+            result = Ok(());
         }
     }
     result
 }
 
-/// Carries out queued moves and flag changes on the server.
+/// Reads what is new in one folder. A failure is reported and does not hold up
+/// the others. Returns whether it worked.
+async fn read_folder(
+    services: &LiveAppServices,
+    account: &repos::AccountRecord,
+    session: &Arc<dyn ImapSession>,
+    folder: &repos::FolderRecord,
+    cancel: &CancellationToken,
+) -> Result<bool, AppError> {
+    let folder_id = FolderId::try_from(folder.id)?;
+    let engine = ImapSyncEngineHandle::new(
+        AccountId::try_from(account.id)?,
+        Arc::clone(session),
+        PriorityScheduler::new(cancel.clone()),
+        services.db().clone(),
+    )
+    .with_cancellation(cancel.clone())
+    .since(sync_since(account, is_searchable(folder)));
+    match engine
+        .sync_with_priority(folder_id, SyncPriority::Background, cancel)
+        .await
+    {
+        Ok(()) => {
+            services
+                .events()
+                .publish(AppEvent::FolderChanged(folder_id));
+            Ok(true)
+        }
+        Err(AppError::Cancelled) => Err(AppError::Cancelled),
+        Err(error) => {
+            services.report("folder sync", &error);
+            Ok(false)
+        }
+    }
+}
+
+/// Carries out queued moves and flag changes on the server, and reads the
+/// folders that mail was moved into, so that it shows up there.
 async fn send_changes(
     services: &LiveAppServices,
     account: &repos::AccountRecord,
@@ -273,8 +291,26 @@ async fn send_changes(
     cancel: &CancellationToken,
 ) -> Result<(), AppError> {
     let account_id = AccountId::try_from(account.id)?;
-    let db = services.db().dedicated_connection()?;
-    ferripost_mail::imap::process_op_queue(session.as_ref(), &db, account_id, cancel).await?;
+    let targets = services.db().read_err::<_, ferripost_db::DbError>(|conn| {
+        repos::waiting_move_targets(conn, account.id)
+    })?;
+    let mut folders = folders_of(services, account.id)?;
+    folders.retain(|folder| targets.contains(&folder.id));
+    // The first look at a folder leaves out mail from before the chosen period.
+    // After it, whatever arrives is read. So it comes before the move, or an
+    // old mail would be gone from the app.
+    for folder in folders.iter().filter(|folder| folder.uidnext.is_none()) {
+        read_folder(services, account, session, folder, cancel).await?;
+    }
+    let sent = {
+        let db = services.db().dedicated_connection()?;
+        ferripost_mail::imap::process_op_queue(session.as_ref(), &db, account_id, cancel).await?
+    };
+    if sent > 0 {
+        for folder in &folders {
+            read_folder(services, account, session, folder, cancel).await?;
+        }
+    }
     Ok(())
 }
 
@@ -667,6 +703,10 @@ async fn serve(
                             Err(error) => Err(error),
                         };
                         if sent.is_ok() {
+                            // Moved mail comes back without its text.
+                            if !missing.iter().any(|known| known.id == account.id) {
+                                missing.push(account);
+                            }
                             break;
                         }
                         connections.0.remove(&account.id);

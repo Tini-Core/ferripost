@@ -63,6 +63,8 @@ pub struct FolderRecord {
     pub last_synced_at: Option<i64>,
     pub envelope_backfill_since: Option<i64>,
     pub body_backfill_since: Option<i64>,
+    /// When the user last moved mail into it.
+    pub filed_at: Option<i64>,
 }
 
 /// Input for [`upsert_folder`].
@@ -102,11 +104,13 @@ fn row_to_folder(row: &rusqlite::Row<'_>) -> rusqlite::Result<FolderRecord> {
         last_synced_at: row.get("last_synced_at")?,
         envelope_backfill_since: row.get("envelope_backfill_since")?,
         body_backfill_since: row.get("body_backfill_since")?,
+        filed_at: row.get("filed_at")?,
     })
 }
 
 const FOLDER_COLS: &str = "id, account_id, path, delimiter, special_use, uidvalidity, uidnext, \
-     highest_modseq, sync_mode, last_synced_at, envelope_backfill_since, body_backfill_since";
+     highest_modseq, sync_mode, last_synced_at, envelope_backfill_since, body_backfill_since, \
+     filed_at";
 
 /// All folders of an account, ordered by path (case-insensitive).
 pub fn list_folders(db: &Connection, account_id: i64) -> Result<Vec<FolderRecord>> {

@@ -39,6 +39,8 @@ pub enum RowAction {
     Snooze,
     /// Bring snoozed mail back to the inbox now.
     Wake,
+    /// Into a folder that the user is asked for.
+    Move,
     Delete,
     Spam,
     NotSpam,

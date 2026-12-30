@@ -13,7 +13,9 @@ fn memory_vault_lifecycle() -> std::result::Result<(), vault::VaultError> {
 }
 
 /// Takes the migrations since 059 back, so that they can run again.
-const WITHOUT_059: &str = "DROP TABLE attachment_words;
+const WITHOUT_059: &str = "ALTER TABLE folders DROP COLUMN filed_at;
+    ALTER TABLE folders DROP COLUMN gone;
+    DROP TABLE attachment_words;
     DROP TABLE attachment_texts;
     DROP TABLE attachment_queue;
     DROP TABLE snoozed_messages;
@@ -349,7 +351,8 @@ fn migration_061_keeps_the_keys_that_are_there() -> Result<()> {
         VALUES('F', NULL, '[]', 0, NULL, NULL, 'public', 'generated', x'00', 3)";
     db.execute_batch(own_key)?;
     db.execute_batch(
-        "DROP TABLE attachment_words; DROP TABLE attachment_texts; DROP TABLE attachment_queue;
+        "ALTER TABLE folders DROP COLUMN filed_at; ALTER TABLE folders DROP COLUMN gone;
+         DROP TABLE attachment_words; DROP TABLE attachment_texts; DROP TABLE attachment_queue;
          DROP TABLE snoozed_messages; DROP TABLE tofu_pins;
          ALTER TABLE outbox DROP COLUMN planned; PRAGMA user_version=60;",
     )?;
@@ -366,7 +369,8 @@ fn migration_061_keeps_the_keys_that_are_there() -> Result<()> {
 fn migration_064_queues_mail_that_is_there_already() -> Result<()> {
     let mut db = open_in_memory()?;
     db.execute_batch(
-        "DROP TABLE attachment_words; DROP TABLE attachment_texts; DROP TABLE attachment_queue;
+        "ALTER TABLE folders DROP COLUMN filed_at; ALTER TABLE folders DROP COLUMN gone;
+         DROP TABLE attachment_words; DROP TABLE attachment_texts; DROP TABLE attachment_queue;
          PRAGMA user_version=63;
          INSERT INTO accounts(id,account_name,email,provider,credential_type,imap_host,imap_port,
                               smtp_host,smtp_port,created_at)
@@ -400,6 +404,7 @@ fn migration_065_queues_only_pdf_files_that_had_no_text() -> Result<()> {
                  (4,8,'0.1',NULL,'application/pdf');
          INSERT INTO attachment_texts(attachment_id,text) VALUES(2,'text');
          INSERT INTO attachment_queue(message_id,attempts) VALUES(8,2);
+         ALTER TABLE folders DROP COLUMN filed_at; ALTER TABLE folders DROP COLUMN gone;
          PRAGMA user_version=64;",
     )?;
     migrate::run(&mut db, None)?;
@@ -410,5 +415,61 @@ fn migration_065_queues_only_pdf_files_that_had_no_text() -> Result<()> {
         |row| row.get(0),
     )?;
     assert_eq!(queued, "5:0 8:2");
+    Ok(())
+}
+
+/// The names and texts of everything that belongs to the table of mails.
+fn mail_schema(db: &Connection) -> Result<Vec<(String, String)>> {
+    let mut stmt = db.prepare(
+        "SELECT name, sql FROM sqlite_schema
+         WHERE sql IS NOT NULL AND type IN ('index', 'trigger')
+           AND (tbl_name = 'messages' OR sql LIKE '%messages%')
+         ORDER BY name",
+    )?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+#[test]
+fn migration_067_keeps_every_mail_and_never_gives_an_id_out_twice() -> Result<()> {
+    // The database as it was before, from its own migrations.
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    migrate::run_to(&mut db, 66)?;
+    db.execute_batch(
+        "INSERT INTO accounts(id,account_name,email,provider,credential_type,imap_host,imap_port,
+                              smtp_host,smtp_port,created_at)
+           VALUES(1,'a','a@example.invalid','imap','password','h',993,'h',465,0);
+         INSERT INTO folders(id,account_id,path,special_use) VALUES(1,1,'INBOX','\\Inbox');
+         INSERT INTO messages(id,account_id,folder_id,uid,thread_key,subject,from_addr,flagged,
+                              snippet,body_state,body_attempts,list_unsubscribe_url)
+           VALUES(5,1,1,1,'t','One','ann@example.invalid',1,'text','full',2,'https://x.invalid'),
+                 (9,1,1,2,'u','Two','ann@example.invalid',0,NULL,'none',0,NULL);
+         INSERT INTO message_bodies(message_id,text_plain) VALUES(5,'the text');",
+    )?;
+    let columns = "SELECT group_concat(quote(m.id) || quote(uid) || quote(subject) || quote(flagged)
+        || quote(snippet) || quote(body_state) || quote(body_attempts) || quote(list_unsubscribe_url)
+        || quote(b.text_plain), ' ')
+        FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id";
+    let received = "SELECT received_count FROM contact_stats WHERE addr = 'ann@example.invalid'";
+    let rows = |db: &Connection| db.query_row(columns, [], |row| row.get::<_, String>(0));
+    let count = |db: &Connection| db.query_row(received, [], |row| row.get::<_, i64>(0));
+    let (mails, schema) = (rows(&db)?, mail_schema(&db)?);
+    assert_eq!(count(&db)?, 2);
+
+    migrate::run(&mut db, None)?;
+    assert_eq!(rows(&db)?, mails);
+    assert_eq!(
+        mail_schema(&db)?,
+        schema,
+        "indexes and triggers are all back"
+    );
+    assert_eq!(count(&db)?, 2, "copying is not receiving");
+
+    db.execute("DELETE FROM messages WHERE id = 9", [])?;
+    db.execute(
+        "INSERT INTO messages(account_id,folder_id,uid,thread_key) VALUES(1,1,3,'v')",
+        [],
+    )?;
+    assert_eq!(db.last_insert_rowid(), 10, "9 belongs to the deleted mail");
     Ok(())
 }
