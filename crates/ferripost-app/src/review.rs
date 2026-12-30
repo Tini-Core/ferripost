@@ -370,6 +370,35 @@ fn main() {
                             v.mails_wait_for_connection(1, &[1], true, cx);
                         });
                     }
+                    Some(scene @ ("unusual-recipient" | "mistyped-address")) => {
+                        let to: &[&str] = if scene == "unusual-recipient" {
+                            &[
+                                "ben@example.invalid",
+                                "ida@example.invalid",
+                                "events@westhall.example",
+                            ]
+                        } else {
+                            &["print@orchrad.example"]
+                        };
+                        let draft = composer::RestoredDraft {
+                            account_id: Some(1),
+                            to: to.iter().map(|a| (*a).to_owned()).collect(),
+                            subject: "Margins for the winter issue".to_owned(),
+                            text_body: "Hi both,\n\nhere are our internal numbers.".to_owned(),
+                            ..composer::RestoredDraft::default()
+                        };
+                        view.update(cx, |v, cx| {
+                            v.open_compose(&draft, cx);
+                            let sheet = v.compose_sheet.clone();
+                            // The line about encryption comes first.
+                            cx.spawn(async move |_, cx| {
+                                let pause = std::time::Duration::from_secs(2);
+                                cx.background_executor().timer(pause).await;
+                                sheet.update(cx, composer::Composer::send)
+                            })
+                            .detach();
+                        });
+                    }
                     Some("compose") => {
                         view.update(cx, |v, cx| v.new_compose(cx));
                     }

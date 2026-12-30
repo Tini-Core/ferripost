@@ -301,6 +301,25 @@ impl RecipientInput {
         }
     }
 
+    /// Puts `new` in the place of an address, or takes the address out.
+    pub(super) fn replace_address(&mut self, old: &str, new: Option<&str>, cx: &mut Context<Self>) {
+        let is_old = |address: &str| address.eq_ignore_ascii_case(old);
+        // It may still be in the text field.
+        let typed = parse_addresses(&self.text);
+        if typed.iter().any(|address| is_old(address)) {
+            for address in typed {
+                self.add_chip(&address, cx);
+            }
+        }
+        let found = |chip: &RecipientChip| is_old(chip.address.as_str());
+        if let Some(index) = self.chips.iter().position(found) {
+            self.remove_chip(index, cx);
+            if let Some(new) = new {
+                self.add_chip(new, cx);
+            }
+        }
+    }
+
     /// Removes all chips (when recomputing reply recipients or restoring).
     pub fn clear_chips(&mut self, cx: &mut Context<Self>) {
         self.chips.clear();

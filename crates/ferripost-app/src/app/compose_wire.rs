@@ -9,6 +9,7 @@ use gpui::{Context, Entity};
 use super::draft_store;
 use super::ferris_writes::Desk;
 use super::sending::SendDesk;
+use super::unusual_recipients::recipient_check;
 use crate::chrome::{Toast, ToastAction, ToastCommand, ToastKind};
 use crate::composer::{
     AddRejection, AttachProblem, Composer, ComposerEvent, ComposerPhase, NEW_MESSAGE_SLOT,
@@ -40,6 +41,9 @@ impl Shell {
                 .detach();
         }
         self.connect_new_mail_recipients(cx);
+        let check = recipient_check(&self.services, None);
+        self.compose_sheet
+            .update(cx, |sheet, _| sheet.check_recipients_with(check));
     }
 
     /// Does what a composer asks for. `key` is where its draft lies.

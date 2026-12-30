@@ -5,6 +5,8 @@
 
 use std::time::{Duration, Instant};
 
+use ferripost_core::UnusualRecipient;
+
 use super::outgoing::SendBlocker;
 use super::send_state::mentions_attachment;
 
@@ -25,6 +27,7 @@ pub(crate) struct MailCheck<'a> {
     pub(crate) text: &'a str,
     pub(crate) has_files: bool,
     pub(crate) note_unused: bool,
+    pub(crate) unusual: &'a [UnusualRecipient],
 }
 
 impl MailCheck<'_> {
@@ -41,7 +44,8 @@ impl MailCheck<'_> {
 
     fn questions(&self) -> impl Iterator<Item = SendBlocker> {
         let empty = self.text.trim().is_empty() && !self.has_files;
-        [
+        let unusual = self.unusual.iter().cloned();
+        let others = [
             (empty, SendBlocker::EmptyText),
             (self.subject.trim().is_empty(), SendBlocker::EmptySubject),
             (
@@ -51,7 +55,8 @@ impl MailCheck<'_> {
             (self.note_unused, SendBlocker::UnusedFerrisNote),
         ]
         .into_iter()
-        .filter_map(|(found, blocker)| found.then_some(blocker))
+        .filter_map(|(found, blocker)| found.then_some(blocker));
+        unusual.map(SendBlocker::UnusualRecipient).chain(others)
     }
 }
 
@@ -73,14 +78,14 @@ impl SendGuard {
             if self.confirmed.contains(&question) {
                 continue;
             }
-            match self.asked {
-                Some((asked, at)) if asked == question && now - at >= CONFIRM_DELAY => {
+            match &self.asked {
+                Some((asked, at)) if *asked == question && now - *at >= CONFIRM_DELAY => {
                     self.confirmed.push(question);
                     self.asked = None;
                 }
                 // A held key keeps asking for as long as it is held.
                 _ => {
-                    self.asked = Some((question, now));
+                    self.asked = Some((question.clone(), now));
                     return Some(question);
                 }
             }
@@ -113,6 +118,7 @@ mod tests {
         text: "Hello",
         has_files: false,
         note_unused: false,
+        unusual: &[],
     };
 
     /// Every combination of findings, with every sequence of quick and slow
@@ -120,7 +126,11 @@ mod tests {
     /// answered by a press of its own after the delay.
     #[test]
     fn nothing_goes_out_without_an_answer_to_every_question() {
-        for bits in 0..256_u32 {
+        let lookalike = [UnusualRecipient::LooksLike {
+            address: "lena@orchrad.example".to_owned(),
+            known: "lena@orchard.example".to_owned(),
+        }];
+        for bits in 0..512_u32 {
             let on = |bit: u32| bits & (1 << bit) != 0;
             let mail = MailCheck {
                 addressed: !on(0),
@@ -135,6 +145,7 @@ mod tests {
                 },
                 has_files: false,
                 note_unused: on(7),
+                unusual: if on(8) { &lookalike } else { &[] },
             };
             let refused = mail.refusal().is_some();
             let questions = mail.questions().count();
@@ -157,6 +168,29 @@ mod tests {
                 assert_eq!(out, !refused && slow >= questions, "{mail:?} {presses:b}");
             }
         }
+    }
+
+    #[test]
+    fn an_answer_about_one_recipient_does_not_cover_the_next() {
+        let now = Instant::now();
+        let mut guard = SendGuard::default();
+        let found = |addresses: &[&str]| {
+            [UnusualRecipient::NewTogether {
+                addresses: addresses.iter().map(|a| (*a).to_owned()).collect(),
+                company: "linden.example".to_owned(),
+            }]
+        };
+        let (one, two) = (
+            found(&["tom@orchard.example"]),
+            found(&["tom@orchard.example", "kim@northwind.example"]),
+        );
+        let mail = |unusual| MailCheck { unusual, ..FINE };
+        let asks =
+            |found: &[UnusualRecipient; 1]| Some(SendBlocker::UnusualRecipient(found[0].clone()));
+        assert_eq!(guard.check(&mail(&one), now), asks(&one));
+        guard.confirm();
+        assert_eq!(guard.check(&mail(&one), now), None);
+        assert_eq!(guard.check(&mail(&two), now), asks(&two));
     }
 
     #[test]

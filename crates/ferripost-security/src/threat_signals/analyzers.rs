@@ -4,18 +4,19 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use ferripost_core::{
-    count_invisible_chars, find_mixed_script_words, has_bidi_controls, link_host_mismatch,
+    count_invisible_chars, find_mixed_script_words, has_bidi_controls, is_freemail,
+    link_host_mismatch,
 };
 use regex::Regex;
 use url::{Host, Url};
 
 use super::data::{
-    CONFIDENTIAL_PAYMENT, DANGEROUS_EXT, DOUBLE_EXT, EXECUTIVE_TITLE, FREEMAIL, HTML_EXT,
-    MACRO_EXT, SENSITIVE_REQUEST_PHRASES, SHORTENERS, SPAM_PHRASES, URGENCY_PHRASES, cap,
+    CONFIDENTIAL_PAYMENT, DANGEROUS_EXT, DOUBLE_EXT, EXECUTIVE_TITLE, HTML_EXT, MACRO_EXT,
+    SENSITIVE_REQUEST_PHRASES, SHORTENERS, SPAM_PHRASES, URGENCY_PHRASES, cap,
 };
 use super::domains::{
-    base_domain, brand_in_name, domain_of_addr, is_homoglyph_host, is_official, is_trusted,
-    lookalike_brand, same_domain, unicode_host,
+    brand_in_name, domain_of_addr, is_homoglyph_host, is_official, is_trusted, lookalike_brand,
+    same_domain, unicode_host,
 };
 use super::{AuthResult, MailSignals, ThreatInput, ThreatSignalKind as Kind};
 
@@ -173,7 +174,8 @@ pub(super) fn analyze_sender(input: &ThreatInput, out: &mut MailSignals) {
         );
     }
 
-    let freemail = FREEMAIL.contains(&base_domain(&from).as_str());
+    // A bank or service never writes from there.
+    let freemail = is_freemail(&from);
     if let Some(brand) = brand_in_name(name).filter(|brand| !is_official(brand, &from)) {
         if freemail {
             out.add(

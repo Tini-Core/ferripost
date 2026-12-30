@@ -6,8 +6,8 @@
 //! — never hand-rolled sanitization — and defines the send blockers both
 //! composers warn about.
 
-use ferripost_core::AppError;
-use ferripost_core::i18n::StringKey;
+use ferripost_core::i18n::{StringKey, fmt};
+use ferripost_core::{AppError, UnusualRecipient};
 use ferripost_security::{MailHtmlSanitizer, SanitizeOptions};
 
 use super::ComposerEnv;
@@ -16,7 +16,7 @@ use super::encryption_toggle::PlannedSecurity;
 use super::signature_view::{Signature, append_signature_text};
 
 /// Why a send was held back (the warning the composers show).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SendBlocker {
     NoRecipient,
     HalfTypedAddress,
@@ -25,6 +25,8 @@ pub enum SendBlocker {
     EmptySubject,
     AttachmentMentioned,
     UnusedFerrisNote,
+    /// Probably not who the mail is meant for.
+    UnusualRecipient(UnusualRecipient),
     EncryptionBlocked,
     AttachmentTooMany,
     AttachmentTooLarge,
@@ -34,13 +36,14 @@ pub enum SendBlocker {
 
 impl SendBlocker {
     /// Whether the user may send the mail all the same.
-    pub fn is_question(self) -> bool {
+    pub fn is_question(&self) -> bool {
         matches!(
             self,
             Self::EmptyText
                 | Self::EmptySubject
                 | Self::AttachmentMentioned
                 | Self::UnusedFerrisNote
+                | Self::UnusualRecipient(_)
         )
     }
 }
@@ -71,7 +74,7 @@ pub struct OutgoingDraft {
 }
 
 /// The bilingual warning text for a send blocker.
-pub fn warning_text(env: &ComposerEnv, blocker: SendBlocker) -> String {
+pub fn warning_text(env: &ComposerEnv, blocker: &SendBlocker) -> String {
     let ask = |question| format!("{} {}", env.t(question), env.t(StringKey::ComposeAskAgain));
     match blocker {
         SendBlocker::NoRecipient => env.t(StringKey::ToastNoRecipient).to_owned(),
@@ -81,6 +84,20 @@ pub fn warning_text(env: &ComposerEnv, blocker: SendBlocker) -> String {
         SendBlocker::EmptySubject => ask(StringKey::ComposeEmptySubject),
         SendBlocker::AttachmentMentioned => ask(StringKey::ComposeForgotAttachment),
         SendBlocker::UnusedFerrisNote => env.t(StringKey::ComposeUnusedNote).to_owned(),
+        SendBlocker::UnusualRecipient(found) => {
+            let (key, other) = match found {
+                UnusualRecipient::LooksLike { known, .. } => (StringKey::ComposeLooksLike, known),
+                UnusualRecipient::NewTogether { company, .. } => {
+                    (StringKey::ComposeNewTogether, company)
+                }
+                UnusualRecipient::LeavesCompany { company, .. } => {
+                    (StringKey::ComposeLeavesCompany, company)
+                }
+            };
+            let addresses = found.addresses().join(", ");
+            let text = fmt(env.language, key, &[("addr", &addresses), ("other", other)]);
+            format!("{text} {}", env.t(StringKey::ComposeAskAgain))
+        }
         SendBlocker::EncryptionBlocked => env.t(StringKey::PgpComposeBlocked).to_owned(),
         SendBlocker::AttachmentTooMany => env.t(StringKey::ComposeTooManyFiles).to_owned(),
         SendBlocker::AttachmentTooLarge => env.t(StringKey::ComposeTooLarge).to_owned(),
@@ -178,14 +195,14 @@ mod tests {
         let en = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
         let de = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::De);
         assert_eq!(
-            warning_text(&en, SendBlocker::NoRecipient),
+            warning_text(&en, &SendBlocker::NoRecipient),
             "Add at least one recipient"
         );
         assert_eq!(
-            warning_text(&de, SendBlocker::NoRecipient),
+            warning_text(&de, &SendBlocker::NoRecipient),
             "Gib mindestens einen Empfänger an"
         );
-        assert!(warning_text(&en, SendBlocker::AttachmentMentioned).contains("attachment"));
+        assert!(warning_text(&en, &SendBlocker::AttachmentMentioned).contains("attachment"));
     }
 
     #[test]

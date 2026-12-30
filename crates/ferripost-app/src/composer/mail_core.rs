@@ -6,11 +6,15 @@
 //! Everything that decides whether a mail may go out belongs here, so that it
 //! holds for every mail.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
+use ferripost_core::UnusualRecipient;
 use ferripost_core::i18n::StringKey;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle,
     IntoElement as _, ParentElement as _, SharedString, Styled as _, Subscription, Window, div,
-    prelude::*, rgb,
+    prelude::*, px, rgb,
 };
 
 use super::attachments::{AddRejection, OfferedFiles, OutgoingAttachment, fit_attachments};
@@ -20,6 +24,7 @@ use super::ferris_bar::{FerrisBar, FerrisBarEvent, FerrisNoteStore, FerrisVarian
 use super::outgoing::{
     OutgoingDraft, SendBlocker, build_bodies, sanitize_outgoing_html, warning_text,
 };
+use super::recipient_input::RecipientInput;
 use super::rich_document::RichDocument;
 use super::rich_editor::RichEditorView;
 use super::send_guard::{MailCheck, SendGuard};
@@ -59,6 +64,10 @@ pub struct Envelope {
     pub reply_to_message_id: Option<i64>,
 }
 
+/// Looks for recipients the mail is probably not meant for. The second list
+/// holds everybody in the conversation that is answered or forwarded.
+pub(crate) type RecipientCheck = Rc<dyn Fn(&Envelope, Vec<String>) -> Vec<UnusualRecipient>>;
+
 /// The shared state of a composer.
 pub struct MailCore {
     pub(super) env: ComposerEnv,
@@ -76,7 +85,12 @@ pub struct MailCore {
     attachment_rejection: Option<AddRejection>,
     signature: Option<SignatureView>,
     guard: SendGuard,
+    /// Needs the mails of the user, which the window has.
+    recipient_check: Option<RecipientCheck>,
     last_send_blocked: Option<SendBlocker>,
+    /// The reason was not on the screen yet. A second press must not answer a
+    /// question that nobody could see.
+    show_notice: Rc<Cell<bool>>,
     /// The open question belongs to a mail that is to go out later.
     asked_for_later: bool,
     _ferris_events: Subscription,
@@ -126,7 +140,9 @@ impl MailCore {
             attachment_rejection: None,
             signature: None,
             guard: SendGuard::default(),
+            recipient_check: None,
             last_send_blocked: None,
+            show_notice: Rc::default(),
             asked_for_later: false,
             _ferris_events: ferris_events,
         }
@@ -207,7 +223,14 @@ impl MailCore {
     }
 
     /// Checks the mail and builds it, or says why it stays here.
-    fn prepare(&mut self, envelope: Envelope, cx: &App) -> Result<OutgoingDraft, SendBlocker> {
+    fn prepare(
+        &mut self,
+        envelope: Envelope,
+        conversation: Vec<String>,
+        cx: &App,
+    ) -> Result<OutgoingDraft, SendBlocker> {
+        let recipient_check = self.recipient_check.as_ref();
+        let unusual = recipient_check.map_or_else(Vec::new, |find| find(&envelope, conversation));
         let document = self.editor.read(cx).document();
         let typed_text = document.to_plain_text().to_owned();
         let check = MailCheck {
@@ -222,6 +245,7 @@ impl MailCore {
             text: &typed_text,
             has_files: !self.attachments.is_empty(),
             note_unused: self.ferris_bar.read(cx).is_note_unused(cx),
+            unusual: &unusual,
         };
         let now = cx.background_executor().now();
         if let Some(blocker) = self.guard.check(&check, now) {
@@ -275,6 +299,9 @@ pub trait Composer: EventEmitter<ComposerEvent> + Sized + 'static {
     fn core(&self) -> &MailCore;
     fn core_mut(&mut self) -> &mut MailCore;
     fn envelope(&self, cx: &App) -> Envelope;
+    /// Everybody in the conversation that is answered or forwarded.
+    fn conversation(&self, cx: &App) -> Vec<String>;
+    fn address_fields(&self) -> Vec<Entity<RecipientInput>>;
     fn focus_handle(&self) -> FocusHandle;
 
     fn subject(&self) -> &str {
@@ -291,7 +318,29 @@ pub trait Composer: EventEmitter<ComposerEvent> + Sized + 'static {
     }
 
     fn last_send_blocked(&self) -> Option<SendBlocker> {
-        self.core().last_send_blocked
+        self.core().last_send_blocked.clone()
+    }
+
+    fn check_recipients_with(&mut self, check: RecipientCheck) {
+        self.core_mut().recipient_check = Some(check);
+    }
+
+    /// Corrects the address the question is about, or takes these people out.
+    /// Nothing is sent by that.
+    fn fix_recipients(&mut self, found: &UnusualRecipient, cx: &mut Context<Self>) {
+        let new = match found {
+            UnusualRecipient::LooksLike { known, .. } => Some(known.as_str()),
+            _ => None,
+        };
+        for field in self.address_fields() {
+            field.update(cx, |field, cx| {
+                for address in found.addresses() {
+                    field.replace_address(address, new, cx);
+                }
+            });
+        }
+        self.core_mut().last_send_blocked = None;
+        cx.notify();
     }
 
     fn editor(&self) -> Entity<RichEditorView> {
@@ -384,10 +433,10 @@ pub trait Composer: EventEmitter<ComposerEvent> + Sized + 'static {
         if self.phase() == ComposerPhase::Sending {
             return;
         }
-        let envelope = self.envelope(cx);
+        let (envelope, conversation) = (self.envelope(cx), self.conversation(cx));
         let core = self.core_mut();
         core.asked_for_later = false;
-        match core.prepare(envelope, cx) {
+        match core.prepare(envelope, conversation, cx) {
             Ok(_) => {
                 core.last_send_blocked = None;
                 cx.emit(ComposerEvent::AskSendTime);
@@ -411,9 +460,9 @@ pub trait Composer: EventEmitter<ComposerEvent> + Sized + 'static {
         if self.phase() == ComposerPhase::Sending {
             return;
         }
-        let envelope = self.envelope(cx);
+        let (envelope, conversation) = (self.envelope(cx), self.conversation(cx));
         let core = self.core_mut();
-        match core.prepare(envelope, cx) {
+        match core.prepare(envelope, conversation, cx) {
             Ok(mut draft) => {
                 draft.send_at = send_at;
                 core.ask_again();
@@ -435,6 +484,7 @@ pub trait Composer: EventEmitter<ComposerEvent> + Sized + 'static {
             core.phase = ComposerPhase::Ready;
         }
         core.last_send_blocked = Some(blocker);
+        core.show_notice.set(true);
         cx.notify();
     }
 
@@ -511,7 +561,12 @@ fn rejection_notice<C: Composer>(core: &MailCore, cx: &mut Context<C>) -> Option
     };
     let row = parts::notice_row(env, true)
         .debug_selector(|| "attachment-warning".into())
-        .child(div().flex_1().child(warning_text(&env, blocker)))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(220.))
+                .child(warning_text(&env, &blocker)),
+        )
         .child(parts::notice_action(
             env,
             "attachment-warning-dismiss",
@@ -526,27 +581,46 @@ fn rejection_notice<C: Composer>(core: &MailCore, cx: &mut Context<C>) -> Option
 /// Why the mail did not go out, with a way on.
 fn send_notice<C: Composer>(core: &MailCore, cx: &mut Context<C>) -> Option<AnyElement> {
     let env = core.env;
-    let blocker = core.last_send_blocked?;
+    let blocker = core.last_send_blocked.clone()?;
+    let text = warning_text(&env, &blocker);
+    let is_question = blocker.is_question();
+    // In one block, so that they stay side by side below a long text.
+    let mut ways = div().flex().flex_wrap().gap_x(px(12.)).gap_y(px(4.));
+    if let SendBlocker::UnusualRecipient(found) = blocker {
+        let label = match found {
+            UnusualRecipient::LooksLike { .. } => StringKey::ComposeFixAddress,
+            _ => StringKey::ComposeTakeOut,
+        };
+        ways = ways.child(parts::notice_action(
+            env,
+            "fix-recipients",
+            env.t(label),
+            cx.listener_action(move |composer: &mut C, cx| composer.fix_recipients(&found, cx)),
+        ));
+    }
+    if is_question {
+        ways = ways.child(parts::notice_action(
+            env,
+            "send-anyway",
+            env.t(StringKey::ComposeSendAnyway),
+            cx.listener_action(|composer: &mut C, cx| {
+                composer.core_mut().guard.confirm();
+                composer.send(cx);
+            }),
+        ));
+    }
+    let ways = ways.child(parts::notice_action(
+        env,
+        "send-warning-dismiss",
+        env.t(StringKey::ComposerDismiss),
+        cx.listener_action(|composer: &mut C, _| composer.core_mut().ask_again()),
+    ));
     let row = parts::notice_row(env, true)
         .debug_selector(|| "send-warning".into())
-        .child(div().flex_1().child(warning_text(&env, blocker)))
-        .when(blocker.is_question(), |el| {
-            el.child(parts::notice_action(
-                env,
-                "send-anyway",
-                env.t(StringKey::ComposeSendAnyway),
-                cx.listener_action(|composer: &mut C, cx| {
-                    composer.core_mut().guard.confirm();
-                    composer.send(cx);
-                }),
-            ))
-        })
-        .child(parts::notice_action(
-            env,
-            "send-warning-dismiss",
-            env.t(StringKey::ComposerDismiss),
-            cx.listener_action(|composer: &mut C, _| composer.core_mut().ask_again()),
-        ));
+        .relative()
+        .child(crate::ui_kit::show_once(&core.show_notice))
+        .child(div().flex_1().min_w(px(220.)).child(text))
+        .child(ways);
     Some(row.into_any_element())
 }
 
