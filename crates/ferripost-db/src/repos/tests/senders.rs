@@ -28,11 +28,11 @@ fn a_mail_goes_out_only_under_an_address_of_its_account() {
     let db = crate::open_in_memory().expect("db");
     let nils = make_account(&db, "Nils@linden.example", "Work");
     let club = make_account(&db, "nils@club.example", "Club");
-    let sales = add_sender_address(&db, nils, " Sales@Linden.example ", " Linden Sales ").unwrap();
-    add_sender_address(&db, nils, "info@linden.example", "  ").unwrap();
+    let sales = add_sender_address(&db, nils, " Sales@Linden.example ", " Linden Sales ").expect("db");
+    add_sender_address(&db, nils, "info@linden.example", "  ").expect("db");
     let sender = |account, address| {
         sender_of_mail(&db, account, address)
-            .unwrap()
+            .expect("db")
             .map(|s| (s.email, s.name.unwrap_or_default()))
     };
     let is = |email: &str, name: &str| Some((email.to_owned(), name.to_owned()));
@@ -55,12 +55,12 @@ fn a_mail_goes_out_only_under_an_address_of_its_account() {
     assert_eq!(sender(nils, Some("")), None);
     assert_eq!(sender(99, None), None);
 
-    rename_sender_address(&db, sales, "").unwrap();
+    rename_sender_address(&db, sales, "").expect("db");
     assert_eq!(
         sender(nils, Some("sales@linden.example")),
         is("sales@linden.example", "Test User")
     );
-    remove_sender_address(&db, sales).unwrap();
+    remove_sender_address(&db, sales).expect("db");
     assert_eq!(sender(nils, Some("sales@linden.example")), None);
 }
 
@@ -69,7 +69,7 @@ fn an_address_belongs_to_one_account() {
     let db = crate::open_in_memory().expect("db");
     let nils = make_account(&db, "nils@linden.example", "Work");
     let club = make_account(&db, "nils@club.example", "Club");
-    add_sender_address(&db, nils, "sales@linden.example", "").unwrap();
+    add_sender_address(&db, nils, "sales@linden.example", "").expect("db");
     for known in ["NILS@club.example", "sales@linden.example"] {
         let again = add_sender_address(&db, club, known, "");
         assert!(matches!(again, Err(DbError::EmailTaken)), "{known}");
@@ -77,31 +77,31 @@ fn an_address_belongs_to_one_account() {
     let wrong = add_sender_address(&db, club, "no address", "");
     assert!(matches!(wrong, Err(DbError::InvalidInput(_))));
     assert_eq!(
-        addresses_of_account(&db, nils).unwrap(),
+        addresses_of_account(&db, nils).expect("db"),
         ["nils@linden.example", "sales@linden.example"]
     );
-    delete_account(&db, nils).unwrap();
-    assert!(list_sender_addresses(&db).unwrap().is_empty());
+    delete_account(&db, nils).expect("db");
+    assert!(list_sender_addresses(&db).expect("db").is_empty());
 }
 
 #[test]
 fn a_shared_mailbox_signs_in_with_the_other_account() {
     let mut db = crate::open_in_memory().expect("db");
     let nils = make_account(&db, "nils@linden.example", "Work");
-    let tx = db.transaction().unwrap();
+    let tx = db.transaction().expect("db");
     let info = add_shared_mailbox(
         &tx,
         &shared(nils, "Info@linden.example", Some("Shared/info")),
     )
-    .unwrap();
-    let cloud = add_shared_mailbox(&tx, &shared(nils, "cloud@linden.example", None)).unwrap();
+    .expect("db");
+    let cloud = add_shared_mailbox(&tx, &shared(nils, "cloud@linden.example", None)).expect("db");
     let nested = add_shared_mailbox(&tx, &shared(info, "deep@linden.example", None));
     assert!(matches!(nested, Err(DbError::NotFound(_))));
     let twice = add_shared_mailbox(&tx, &shared(nils, "info@linden.example", None));
     assert!(matches!(twice, Err(DbError::EmailTaken)));
-    tx.commit().unwrap();
+    tx.commit().expect("db");
 
-    let account = |id| get_account(&db, id).unwrap().expect("account");
+    let account = |id| get_account(&db, id).expect("db").expect("account");
     let (nils_, info_, cloud_) = (account(nils), account(info), account(cloud));
     assert_eq!(
         (nils_.login_id(), nils_.login_name()),
@@ -126,8 +126,8 @@ fn a_shared_mailbox_signs_in_with_the_other_account() {
     }
 
     // They go together with the account that opens them.
-    delete_account(&db, nils).unwrap();
-    assert!(list_accounts(&db).unwrap().is_empty());
+    delete_account(&db, nils).expect("db");
+    assert!(list_accounts(&db).expect("db").is_empty());
 }
 
 #[test]
@@ -145,14 +145,14 @@ fn mails_read_so_far_move_into_the_shared_mailbox() {
          VALUES (?1, 'move', json_object('folderId', ?2), 1), (?1, 'move', json_object('folderId', ?3), 1)",
         [nils, own, other],
     )
-    .unwrap();
-    let tx = db.transaction().unwrap();
+    .expect("db");
+    let tx = db.transaction().expect("db");
     let info = add_shared_mailbox(
         &tx,
         &shared(nils, "info@linden.example", Some("Shared/info")),
     )
-    .unwrap();
-    tx.commit().unwrap();
+    .expect("db");
+    tx.commit().expect("db");
     let moved = |table: &str, column: &str| {
         text(
             &db,
