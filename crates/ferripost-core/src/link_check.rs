@@ -11,11 +11,15 @@ use regex::Regex;
 use url::{Host, Url};
 
 use crate::confusables::skeleton;
+use crate::mail_link::named_recipients;
 use crate::mail_request::strip_invisible;
 use crate::util::registrable_domain;
 
 static HTTP_PREFIX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^https?:[/\\]*").expect("valid prefix regex"));
+
+static MAIL_PREFIX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^mailto:").expect("valid prefix regex"));
 
 static HTTP_SCHEME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^https?:").expect("valid scheme regex"));
@@ -46,6 +50,7 @@ fn shown_target(anchor_text: &str) -> Option<Shown> {
     if text.is_empty() || text.contains(char::is_whitespace) {
         return None;
     }
+    let text = &*MAIL_PREFIX.replace(text, "");
     let without_scheme = HTTP_PREFIX.replace(text, "");
     let has_scheme = without_scheme.len() != text.len();
     let authority = without_scheme
@@ -129,7 +134,7 @@ pub fn link_host_mismatch(anchor_text: &str, href: &str) -> Option<(String, Stri
 /// shows and where the link leads if these differ. Every recipient of a
 /// `mailto:` link counts, hidden ones too.
 pub fn link_text_mismatch(anchor_text: &str, href: &str) -> Option<(String, String)> {
-    let recipients = mail_recipients(href.trim());
+    let recipients = mail_recipients(href);
     if recipients.is_empty() {
         return link_host_mismatch(anchor_text, href);
     }
@@ -143,38 +148,20 @@ pub fn link_text_mismatch(anchor_text: &str, href: &str) -> Option<(String, Stri
     Some((shown.address.unwrap_or(shown.host), other.clone()))
 }
 
-/// Everyone who gets a mail that a `mailto:` link starts.
+/// Everyone who gets a mail that a `mailto:` link starts, in the same form as
+/// the address in a text.
 fn mail_recipients(href: &str) -> Vec<String> {
-    let Some(url) = Url::parse(href).ok().filter(|url| url.scheme() == "mailto") else {
-        return Vec::new();
+    let one = |address: String| {
+        let address = address.to_lowercase();
+        match address.rsplit_once('@') {
+            Some((user, host)) => match Url::parse(&format!("http://{host}/")) {
+                Ok(url) => format!("{user}@{}", plain_host(url.host_str().unwrap_or(host))),
+                Err(_) => address,
+            },
+            None => address,
+        }
     };
-    let fields = url.query().unwrap_or_default().split('&');
-    let more = fields
-        .filter_map(|field| field.split_once('='))
-        .filter(|(name, _)| {
-            let name = percent_decode_str(name).to_lowercase();
-            matches!(name.as_str(), "to" | "cc" | "bcc")
-        })
-        .map(|(_, value)| value);
-    std::iter::once(url.path())
-        .chain(more)
-        .map(percent_decode_str)
-        .flat_map(|list| {
-            let one = |address: &str| {
-                let address = address.trim().to_lowercase();
-                // The same form as the address in the text.
-                match address.rsplit_once('@') {
-                    Some((user, host)) => match Url::parse(&format!("http://{host}/")) {
-                        Ok(url) => format!("{user}@{}", plain_host(url.host_str().unwrap_or(host))),
-                        Err(_) => address,
-                    },
-                    None => address,
-                }
-            };
-            list.split([',', ';']).map(one).collect::<Vec<_>>()
-        })
-        .filter(|address| !address.is_empty())
-        .collect()
+    named_recipients(href).into_iter().map(one).collect()
 }
 
 /// Where a link leads, to show it to the user: its host, or the address that
@@ -183,7 +170,7 @@ pub fn link_target(href: &str) -> String {
     let host = Url::parse(href.trim())
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned));
-    host.unwrap_or_else(|| mail_recipients(href.trim()).join(", "))
+    host.unwrap_or_else(|| mail_recipients(href).join(", "))
 }
 
 /// Click-time risks of a link target, independent of the link text.
@@ -285,9 +272,9 @@ pub fn strip_tracking_params(href: &str) -> String {
     result
 }
 
-/// Percent-decodes a string, leaving invalid sequences as-is. Used only for
-/// comparing tracking-parameter keys, never for re-encoding output.
-fn percent_decode_str(input: &str) -> String {
+/// Percent-decodes a string, leaving invalid sequences as-is. What is no UTF-8
+/// is read as Latin-1, which old websites use. Never for re-encoding output.
+pub(crate) fn percent_decode_str(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -304,7 +291,8 @@ fn percent_decode_str(input: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out)
+        .unwrap_or_else(|other| other.as_bytes().iter().copied().map(char::from).collect())
 }
 
 #[cfg(test)]
@@ -565,7 +553,17 @@ mod tests {
                 "mailto:help@bank.example,evil@other.example",
             ),
             ("help@bank.example", "mailto:?to=evil@other.example"),
+            // Where a link hides them from others is where the composer finds them.
+            (
+                "help@bank.example",
+                "mailto:help@bank.example?subject=1#&bcc=evil@other.example",
+            ),
+            (
+                "help@bank.example",
+                "mailto:help@bank.example%20<evil@other.example>",
+            ),
             ("https://bank.example", "mailto:evil@other.example"),
+            ("mailto:help@bank.example", "mailto:evil@other.example"),
             ("b\u{0430}nk.example.com", "mailto:info@example.org"),
         ] {
             assert!(differs(text, href), "{text} {href}");
@@ -577,6 +575,10 @@ mod tests {
             ),
             ("help@m\u{00fc}nchen.de", "mailto:help@m%C3%BCnchen.de"),
             ("www.bank.example", "mailto:info@bank.example"),
+            (
+                "mailto:info@bank.example?cc=help@bank.example",
+                "mailto:info@bank.example",
+            ),
             ("Write to us", "mailto:info@bank.example"),
         ] {
             assert!(!differs(text, href), "{text} {href}");

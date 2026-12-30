@@ -39,6 +39,7 @@ pub(crate) mod mail_actions;
 mod mail_links;
 mod mail_sync_state;
 pub(crate) mod mailbox;
+pub mod mailto;
 pub mod main_window;
 pub mod menus;
 pub(crate) mod move_mail;
@@ -95,6 +96,8 @@ mod group_actions_tests;
 mod integration_tests;
 #[cfg(test)]
 mod invitations_tests;
+#[cfg(test)]
+mod mailto_tests;
 #[cfg(test)]
 mod main_window_tests;
 #[cfg(test)]

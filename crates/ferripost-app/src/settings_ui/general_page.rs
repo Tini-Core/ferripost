@@ -143,6 +143,7 @@ pub fn render(view: &SettingsView, p: &'static Palette, cx: &mut Context<Setting
     page(&view.state, StringKey::SetGeneral, StringKey::SetGeneralSub)
         .children(language(view, p, cx))
         .children(appearance(&view.state, p, cx))
+        .children(default_mail_app(&view.state, p, cx))
         .children(updates(&view.state, p, cx))
         .children(keyboard(&view.state, cx))
         .children(expert_mode(&view.state, cx))
@@ -208,6 +209,33 @@ fn appearance(s: &SettingsState, p: &'static Palette, cx: &mut Context<SettingsV
                     .control(reset),
             )
         })
+}
+
+fn default_mail_app(
+    s: &SettingsState,
+    p: &'static Palette,
+    cx: &mut Context<SettingsView>,
+) -> Group {
+    let lang = s.language;
+    let desc = match s.is_default_mail_app {
+        Some(true) => StringKey::DefaultMailAppIsThis,
+        Some(false) => StringKey::DefaultMailAppDesc,
+        None => StringKey::DefaultMailAppNoBundle,
+    };
+    let row = setting(s, "defaultMailApp", t(lang, StringKey::DefaultMailApp)).desc(t(lang, desc));
+    let row = if s.is_default_mail_app == Some(false) {
+        let choose = link_button(
+            p,
+            "become-default",
+            t(lang, StringKey::DefaultMailAppBecome),
+        )
+        .debug_selector(|| "become-default".into())
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsAction::BecomeDefaultMailApp)));
+        row.control(choose)
+    } else {
+        row
+    };
+    section(s, StringKey::DefaultMailAppHead).child(row)
 }
 
 fn updates(s: &SettingsState, p: &'static Palette, cx: &mut Context<SettingsView>) -> Group {

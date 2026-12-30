@@ -11,6 +11,7 @@ use zeroize::Zeroizing;
 /// All user-initiated actions emitted by `SettingsView` to the Shell.
 #[derive(Clone)]
 pub enum SettingsAction {
+    BecomeDefaultMailApp,
     CheckUpdatesNow,
     ResetPaneWidths,
     ShowHelp,

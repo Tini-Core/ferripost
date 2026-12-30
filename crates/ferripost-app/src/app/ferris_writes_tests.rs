@@ -297,3 +297,43 @@ fn drafts_are_saved_while_typing(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(saved("new").as_deref(), Some("New"));
 }
+
+#[gpui::test]
+fn ferris_does_not_go_on_writing_in_the_mail_of_a_clicked_link(cx: &mut TestAppContext) {
+    let (fixture, cx) = fixture(cx);
+    let (bar, editor) = fixture.shell.update(cx, |shell, cx| {
+        shell.new_compose(cx);
+        let sheet = shell.compose_sheet.read(cx);
+        (sheet.ferris_bar(), sheet.editor())
+    });
+    editor.update(cx, |editor, cx| {
+        editor.set_document(RichDocument::from_plain_text("my own words"), cx);
+    });
+    bar.update(cx, |bar, cx| {
+        bar.set_note("polish this", cx);
+        bar.ask(cx);
+    });
+    cx.run_until_parked();
+    fixture
+        .model
+        .prompts
+        .recv_timeout(Duration::from_secs(5))
+        .expect("prompt");
+    cx.update(|_, cx| super::mailto::open(vec!["mailto:ada@x.example?body=Hi".to_owned()], cx));
+    cx.run_until_parked();
+    fixture
+        .shell
+        .update(cx, |shell, cx| shell.open_waiting_mail_links(cx));
+    fixture.model.answers.send("a late answer").expect("answer");
+    wait(&bar, cx);
+    std::thread::sleep(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(text(&editor, cx), "Hi");
+    let drafts = fixture
+        .db
+        .read_err(ferripost_db::repos::list_drafts)
+        .expect("drafts");
+    let mut texts: Vec<_> = drafts.into_iter().map(|draft| draft.text).collect();
+    texts.sort();
+    assert_eq!(texts, ["Hi", "my own words"]);
+}

@@ -127,6 +127,10 @@ impl Reading {
         let newest = shown.messages.iter().filter_map(|mail| mail.date).max();
         Some((&shown.key, newest))
     }
+
+    pub(super) fn shown_thread(&self) -> Option<&str> {
+        self.shown.as_ref().map(|shown| shown.key.as_str())
+    }
 }
 
 impl Shell {

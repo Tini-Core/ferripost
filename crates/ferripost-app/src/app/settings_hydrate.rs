@@ -33,6 +33,7 @@ impl Shell {
         let lock_mgr = self.services.lock_manager().clone();
         let biometrics = lock_mgr.biometrics_available();
         let has_pw = lock_mgr.has_password();
+        let default_mail_app = ferripost_macos::default_mail_app::is_this();
 
         let read = db.read(|conn| {
             let mut sigs = std::collections::HashMap::new();
@@ -367,6 +368,7 @@ impl Shell {
                 v.state.meeting_rooms = meeting_rooms;
             }
             v.state.app_lock_biometrics = biometrics;
+            v.state.is_default_mail_app = default_mail_app;
             v.state.app_lock_has_password = has_pw;
             v.state.ferris_mode = derived_ferris_mode;
             cx.notify();

@@ -51,6 +51,12 @@ pub fn start(gate: Entity<AppLockGate<Shell>>, cx: &mut App) -> gpui::Result<()>
     open(cx)
 }
 
+/// What the window shows or will show, unless the app is locked.
+pub fn shell(cx: &App) -> Option<Entity<Shell>> {
+    let main = cx.try_global::<MainWindow>()?;
+    main.gate.read(cx).child().cloned()
+}
+
 /// After a click on the icon in the Dock.
 pub fn reopen(cx: &mut App) {
     // GPUI calls this outside of an update. What is deferred there would wait
