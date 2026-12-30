@@ -20,6 +20,7 @@ mod calendar_instances;
 mod calendar_organizer;
 mod compose_assist;
 pub(crate) mod compose_wire;
+pub(crate) mod conversation_summary;
 mod diagnostics;
 mod diagnostics_wire;
 pub(crate) mod dictation;
@@ -78,6 +79,8 @@ pub use diagnostics_wire::is_enabled as measures_performance;
 
 #[cfg(test)]
 mod background_tests;
+#[cfg(test)]
+mod conversation_summary_tests;
 #[cfg(test)]
 mod drafts_tests;
 #[cfg(test)]

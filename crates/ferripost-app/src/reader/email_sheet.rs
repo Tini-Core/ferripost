@@ -18,10 +18,14 @@ use crate::type_scale::{TypeScale as _, reading_font};
 use crate::ui_kit::{Button, ButtonKind, Look};
 use ferripost_core::i18n::StringKey;
 use gpui::prelude::*;
-use gpui::{Entity, FontWeight, Window, div, px, rgb};
+use gpui::{Entity, FontWeight, Pixels, ScrollHandle, Window, canvas, div, px, rgb};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::composer::ReplyComposerCard;
 use crate::reader::message_box::{MessageBox, MessageBoxEvent, MessageData};
+use crate::reader::summary_card::{SummaryView, summary_card};
 use crate::reader::{AttachmentSaveState, NewsletterState, ReaderEnv};
 
 /// `max-width: 76ch` at the reading font size is about 680px — the same
@@ -63,6 +67,9 @@ pub enum EmailSheetEvent {
     AddTask,
     /// Ferris task suggestion was dismissed (×).
     DismissTask,
+    /// Ferris should summarize the conversation, or do it again.
+    Summarize,
+    CloseSummary,
 }
 
 impl gpui::EventEmitter<EmailSheetEvent> for EmailSheet {}
@@ -81,6 +88,13 @@ pub struct EmailSheet {
     empty_note: Option<StringKey>,
     /// Ferris's task suggestion for this thread, when present.
     suggested_task: Option<SuggestedTask>,
+    /// Ferris's summary of the conversation, once the user asked for it.
+    summary: Option<SummaryView>,
+    /// Ferris is on, so a summary can be offered.
+    offers_summary: bool,
+    scroll: ScrollHandle,
+    /// Where each message begins in the window, filled while drawing.
+    message_tops: Rc<RefCell<HashMap<i64, Pixels>>>,
     /// Subscription handles keeping the MessageBox → EmailSheet event
     /// forwarding alive.
     _subscriptions: Vec<gpui::Subscription>,
@@ -109,6 +123,10 @@ impl EmailSheet {
             mbox: MailboxKind::Inbox,
             empty_note: None,
             suggested_task: None,
+            summary: None,
+            offers_summary: false,
+            scroll: ScrollHandle::new(),
+            message_tops: Rc::default(),
             _subscriptions: Vec::new(),
         };
         sheet.wire_message_events(cx);
@@ -252,6 +270,57 @@ impl EmailSheet {
     pub fn suggested_task(&self) -> Option<&SuggestedTask> {
         self.suggested_task.as_ref()
     }
+
+    pub fn set_summary(
+        &mut self,
+        summary: Option<SummaryView>,
+        offers_summary: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.summary != summary || self.offers_summary != offers_summary {
+            self.summary = summary;
+            self.offers_summary = offers_summary;
+            cx.notify();
+        }
+    }
+
+    pub fn summary(&self) -> Option<&SummaryView> {
+        self.summary.as_ref()
+    }
+
+    pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
+        self.scroll.set_offset(gpui::Point::default());
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scroll_offset(&self) -> Pixels {
+        self.scroll.offset().y
+    }
+
+    /// Brings a message of the conversation to the top of the page.
+    pub fn scroll_to_message(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(top) = self.message_tops.borrow().get(&id).copied() else {
+            return;
+        };
+        let mut offset = self.scroll.offset();
+        offset.y -= top - self.scroll.bounds().top();
+        self.scroll.set_offset(offset);
+        cx.notify();
+    }
+
+    /// A message that remembers where it is drawn.
+    fn message(&self, message: &Entity<MessageBox>, cx: &gpui::App) -> gpui::Div {
+        let id = message.read(cx).id();
+        let tops = Rc::clone(&self.message_tops);
+        let mark = canvas(
+            move |bounds, _, _| {
+                tops.borrow_mut().insert(id, bounds.top());
+            },
+            |_, (), _, _| {},
+        );
+        div().child(mark.w_full().h(px(0.))).child(message.clone())
+    }
 }
 
 impl Render for EmailSheet {
@@ -265,6 +334,12 @@ impl Render for EmailSheet {
         let mbox = self.mbox;
         let suggested_task = self.suggested_task.clone();
         let reply_open = reply_card.is_some();
+        let summary = self
+            .summary
+            .clone()
+            .map(|summary| summary_card(&env, &summary, cx));
+        let summarize = (self.offers_summary && summary.is_none() && messages.len() > 1)
+            .then(|| summarize_button(&env, cx));
 
         div()
             .id("email-sheet")
@@ -274,6 +349,7 @@ impl Render for EmailSheet {
             .flex_1()
             .min_w(px(0.))
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .child(
                 div()
                     .flex()
@@ -318,6 +394,8 @@ impl Render for EmailSheet {
                                 .text_color(rgb(p.text))
                                 .child(subject),
                         )
+                        .children(summarize)
+                        .children(summary)
                         // Inline reply composer slot (audit B1/B2): opens
                         // above the conversation while keeping it readable.
                         .when_some(reply_card, |el, card| {
@@ -341,7 +419,7 @@ impl Render for EmailSheet {
                             )
                         })
                         // Newest message first.
-                        .when(!messages.is_empty(), |el| el.child(messages[0].clone()))
+                        .children(messages.first().map(|message| self.message(message, cx)))
                         // Ferris task suggestion banner.
                         .when_some(suggested_task.clone(), |el, task| {
                             if task.accepted {
@@ -356,14 +434,31 @@ impl Render for EmailSheet {
                         })
                         // Older messages below.
                         .children(messages.iter().skip(1).map(|message| {
-                            div()
+                            self.message(message, cx)
                                 .border_t_1()
                                 .border_color(rgb(p.border))
-                                .child(message.clone())
                         }))
                     }),
             )
     }
+}
+
+/// "Summarize" below the subject of a conversation.
+fn summarize_button(env: &ReaderEnv, cx: &mut Context<EmailSheet>) -> gpui::Div {
+    let sheet = cx.weak_entity();
+    let button = Button::new(
+        Look::new(env.theme, env.palette()),
+        ButtonKind::Quiet,
+        "email-sheet-summarize",
+        env.t(StringKey::SummaryAsk),
+    )
+    .icon(IconKind::Ferris)
+    .accent_icon()
+    .on_click(move |_, cx| {
+        let _ = sheet.update(cx, |_, cx| cx.emit(EmailSheetEvent::Summarize));
+    });
+    // The label, not its frame, lines up with the subject.
+    div().mt(px(4.)).ml(px(-7.)).flex().child(button)
 }
 
 /// A quiet line between two messages: what this thread is about for the user.

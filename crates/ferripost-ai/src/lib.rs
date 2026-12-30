@@ -10,6 +10,7 @@
 pub mod apple_fm;
 pub mod budget;
 pub mod chat;
+pub mod conversation;
 pub mod dictation;
 pub mod drafts;
 pub mod embeddings;

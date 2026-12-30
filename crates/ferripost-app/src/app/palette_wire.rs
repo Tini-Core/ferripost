@@ -104,7 +104,7 @@ impl Shell {
                 fixed(
                     "summarize",
                     StringKey::CmdSummarize,
-                    Some(StringKey::CmdFerrisGist),
+                    Some(StringKey::CmdSummarizeNote),
                     "⇧S",
                 ),
                 fixed(
@@ -230,7 +230,7 @@ impl Shell {
             }
             "summarize" => {
                 if let Some(thread) = self.thread_for_command(cx) {
-                    self.show_summary(&thread, cx);
+                    self.summarize(&thread, cx);
                 }
             }
             "snooze" => {

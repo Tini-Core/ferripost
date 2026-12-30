@@ -4,6 +4,7 @@
 
 ### Added
 
+- Ferris summarizes a whole conversation: what was decided, what is still open and what is expected of you, with a deadline if an email names one. Click "Summarize" below the subject or press `⇧S`. Every point links to its email, and the summary says which emails were not read. It uses your writing model, which is a local one unless you chose another. Before, `⇧S` only showed the one-line gist of the newest email.
 - Ferripost keeps running when its window is closed, with the red button or the new `⌘W`: mail still arrives, notifications and reminders come, and planned emails go out on time. A click on the icon in the Dock, on a notification or on a menu item such as "New Message" opens the window again as it was, with the email you were writing. `⌘Q` quits.
 
 ### Fixed
