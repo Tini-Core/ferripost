@@ -89,9 +89,10 @@ impl LiveAppServices {
 
     /// Creates the account's own key when Autocrypt is on and there is none.
     /// An expired key is for the user to extend or replace: a second identity
-    /// next to it would only confuse the recipients.
+    /// next to it would only confuse the recipients. A shared mailbox gets none:
+    /// answers encrypted for it would be closed to everyone else who reads it.
     fn ensure_own_key(&self, account: &AccountRecord, policy: &OrgPolicy) {
-        if policy.autocrypt == Some(false) {
+        if policy.autocrypt == Some(false) || account.shared.is_some() {
             return;
         }
         let Ok(id) = AccountId::try_from(account.id) else {
@@ -161,6 +162,7 @@ impl LiveAppServices {
     pub(crate) fn plan_encryption(
         &self,
         account_id: i64,
+        from: String,
         recipients: Vec<String>,
         encrypt: Option<bool>,
     ) -> Result<EncryptionPlan, AppError> {
@@ -168,11 +170,7 @@ impl LiveAppServices {
         let policy = self.encryption_policy();
         self.ensure_own_key(&account, &policy);
         self.look_up_keys(&recipients, &policy);
-        let mut input = PlanInput::new(
-            AccountId::try_from(account.id)?,
-            account.email.clone(),
-            recipients,
-        );
+        let mut input = PlanInput::new(AccountId::try_from(account.id)?, from, recipients);
         input.encrypt = encrypt;
         input.smime_sign = self.user_switch("smime.sign") != Some(false);
         let store = self.pgp_key_store().as_ref();

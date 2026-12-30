@@ -13,6 +13,7 @@ use crate::one_line::one_line;
 use crate::text_edit::TextField;
 use crate::theme::Palette;
 
+use super::addresses::{senders_row, shared_row};
 use super::events::{AccountAction, SettingsAction};
 use super::page::{SettingRow, page, setting};
 use super::rows::{NoteTone, ROW_PY, avatar, color_dot, link_button, link_text, note_line};
@@ -276,16 +277,19 @@ fn account_section(
         .border_color(rgb(p.border))
         .child(color_row(view, account, p, cx))
         .child(signature_row(view, account, p, cx))
+        .child(senders_row(view, account, p, cx))
+        .children(shared_row(view, account, p, cx))
         .when(s.ferris_mode != FerrisMode::Off, |el| {
             el.children(render_writing_style_rows(view, id, p, cx))
         })
         .when(s.expert, |el| {
             el.child(sync_range_row(view, account, p, cx))
         })
-        .when(failed || s.expert, |el| {
+        // A shared mailbox is opened with the sign-in of its account.
+        .when((failed || s.expert) && account.login.is_none(), |el| {
             el.child(sign_in_row(view, account, failed, p, cx))
         })
-        .child(disconnect_row(view, id, p, cx));
+        .child(disconnect_row(view, account, p, cx));
     div()
         .debug_selector(move || format!("account-{id}"))
         .flex()
@@ -324,7 +328,11 @@ fn name_and_address(
         false => (StringKey::AccountNameSaving, p.text3),
     });
     let count = grouped(lang, account.message_count);
-    let meta = i18n::fmt(lang, StringKey::MailCount, &[("n", &count)]);
+    let mut meta = i18n::fmt(lang, StringKey::MailCount, &[("n", &count)]);
+    if let Some(login) = &account.login {
+        let shared = i18n::fmt(lang, StringKey::SetSharedLogin, &[("addr", login)]);
+        meta = format!("{meta} · {shared}");
+    }
     let field = TextField::bound(
         &view.field(format!("account-name-{id}"), cx),
         name,
@@ -524,12 +532,23 @@ fn sync_range_row(
 /// Disconnecting asks once more before it happens.
 fn disconnect_row(
     view: &SettingsView,
-    id: u64,
+    account: &AccountEntry,
     p: &'static Palette,
     cx: &mut Context<SettingsView>,
 ) -> SettingRow {
     let s = &view.state;
     let lang = s.language;
+    let id = account.id;
+    let desc = if account.opens.is_empty() {
+        t(lang, StringKey::SetDisconnectDesc).to_owned()
+    } else {
+        let names = account.opens.join(", ");
+        i18n::fmt(
+            lang,
+            StringKey::SetDisconnectSharedDesc,
+            &[("names", &names)],
+        )
+    };
     let button = |name: &str, label, danger| {
         div()
             .id(SharedString::from(format!("{name}-{id}")))
@@ -568,7 +587,7 @@ fn disconnect_row(
             .into_any_element()
     };
     setting(s, "disconnect", t(lang, StringKey::SetDisconnect))
-        .desc(t(lang, StringKey::SetDisconnectDesc))
+        .desc(desc)
         .control(control)
 }
 

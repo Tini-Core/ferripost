@@ -675,6 +675,7 @@ mod provisioning {
             signature: None,
             sync_days: None,
             created_at: 0,
+            shared: None,
         };
         let password = CredentialType::Password;
         let imap = Provider::Imap;

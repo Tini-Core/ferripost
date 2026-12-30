@@ -35,10 +35,11 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
+use super::shared::parse_namespaces;
 use super::wire_parse;
 use super::{
     BodyStructurePart, ImapEnvelope, ImapFlagUpdate, ImapFolderInfo, ImapSession, ImapSyncBatch,
-    MailboxStatus, VanishedRange,
+    MailboxStatus, SharedNamespace, VanishedRange,
 };
 use crate::loopback_tls::PinStore;
 
@@ -420,15 +421,19 @@ async fn fetch_envelopes_range(
     }
 }
 
-impl ImapSession for WireImapSession {
-    fn list_folders(&self, cancel: &CancellationToken) -> ServiceFuture<'_, Vec<ImapFolderInfo>> {
+impl WireImapSession {
+    fn list_matching(
+        &self,
+        pattern: String,
+        cancel: &CancellationToken,
+    ) -> ServiceFuture<'_, Vec<ImapFolderInfo>> {
         let cancel = cancel.clone();
         self.run_op(cancel.clone(), move |conn, _selected| {
             Box::pin(async move {
-                let plain = "LIST \"\" \"*\"";
-                let with_return = "LIST \"\" \"*\" RETURN (SPECIAL-USE)";
+                let plain = format!("LIST \"\" {}", imap_quote(&pattern)?);
+                let with_return = format!("{plain} RETURN (SPECIAL-USE)");
                 let prefer_return = wire_parse::has_capability(&conn.capabilities, "SPECIAL-USE");
-                let first = if prefer_return { with_return } else { plain };
+                let first = if prefer_return { &with_return } else { &plain };
                 let (mut untagged, mut tagged) = conn.run_command(first, &cancel).await?;
                 if prefer_return
                     && !matches!(
@@ -437,7 +442,7 @@ impl ImapSession for WireImapSession {
                     )
                 {
                     // Advertised but rejected: fall back to plain LIST.
-                    (untagged, tagged) = conn.run_command(plain, &cancel).await?;
+                    (untagged, tagged) = conn.run_command(&plain, &cancel).await?;
                 }
                 if !matches!(
                     wire_parse::tagged_status(&tagged),
@@ -446,6 +451,38 @@ impl ImapSession for WireImapSession {
                     return Err(AppError::Unavailable);
                 }
                 wire_parse::parse_list(&untagged)
+            })
+        })
+    }
+}
+
+impl ImapSession for WireImapSession {
+    fn list_folders(&self, cancel: &CancellationToken) -> ServiceFuture<'_, Vec<ImapFolderInfo>> {
+        self.list_matching("*".to_owned(), cancel)
+    }
+
+    fn list_folders_below(
+        &self,
+        start: &str,
+        cancel: &CancellationToken,
+    ) -> ServiceFuture<'_, Vec<ImapFolderInfo>> {
+        // A wildcard in a name finds more than that. The caller compares paths.
+        self.list_matching(format!("{start}*"), cancel)
+    }
+
+    fn shared_namespaces(
+        &self,
+        cancel: &CancellationToken,
+    ) -> ServiceFuture<'_, Vec<SharedNamespace>> {
+        let cancel = cancel.clone();
+        self.run_op(cancel.clone(), move |conn, _selected| {
+            Box::pin(async move {
+                if !wire_parse::has_capability(&conn.capabilities, "NAMESPACE") {
+                    return Ok(Vec::new());
+                }
+                // A refusal has no such line and so names no places.
+                let (untagged, _) = conn.run_command("NAMESPACE", &cancel).await?;
+                Ok(parse_namespaces(&untagged))
             })
         })
     }

@@ -19,6 +19,7 @@ use gpui::{App, Context, Entity, FocusHandle, Window, actions, div, prelude::*, 
 
 use super::ComposerEnv;
 use super::ferris_bar::{FerrisVariant, reply_note_slot};
+use super::from_picker::{AccountSummary, FromAccountPicker};
 use super::mail_core::{self, Actions, Composer, ComposerEvent, Envelope, MailCore};
 use super::recipient_input::RecipientInput;
 use super::reply_logic::{ReplyMessage, ReplyRecipients, ReplyScope, compute_reply_recipients};
@@ -79,6 +80,8 @@ pub struct ReplyComposerCard {
     messages: Vec<ReplyMessage>,
     own_emails: Vec<String>,
     recipients: Option<ReplyRecipients>,
+    /// The addresses of the account that answers.
+    from_picker: Entity<FromAccountPicker>,
     subject_edited: bool,
     editing_subject: bool,
     to: Entity<RecipientInput>,
@@ -118,9 +121,14 @@ impl Composer for ReplyComposerCard {
             }
             all
         };
+        let picker = self.from_picker.read(cx);
         Envelope {
             account_id: None,
-            from_addr: String::new(),
+            from_addr: picker
+                .selected_account()
+                .map(|sender| sender.email.clone())
+                .unwrap_or_default(),
+            written_as: picker.missing_sender().map(str::to_owned),
             to: merged(&self.to, &self.extra_to),
             cc: merged(&self.cc, &self.extra_cc),
             bcc: self.bcc.read(cx).all_addresses(),
@@ -131,6 +139,19 @@ impl Composer for ReplyComposerCard {
             thread_key: Some(self.thread_key.clone()),
             reply_to_message_id: self.recipients.as_ref().map(|r| r.reply_to_message_id),
         }
+    }
+
+    fn conversation(&self, _: &App) -> Vec<String> {
+        let everybody = |message: &ReplyMessage| {
+            let mut people = [&message.to[..], &message.cc, &message.reply_to].concat();
+            people.extend(message.from_addr.clone());
+            people
+        };
+        self.messages.iter().flat_map(everybody).collect()
+    }
+
+    fn address_fields(&self) -> Vec<Entity<RecipientInput>> {
+        self.recipient_fields()
     }
 
     fn focus_handle(&self) -> FocusHandle {
@@ -189,6 +210,7 @@ impl ReplyComposerCard {
             messages,
             own_emails,
             recipients,
+            from_picker: cx.new(|cx| FromAccountPicker::new(env, Vec::new(), cx).align_left()),
             subject_edited: false,
             editing_subject: false,
             to,
@@ -205,6 +227,18 @@ impl ReplyComposerCard {
         card.reset_subject(cx);
         card.refill_recipients(cx);
         card
+    }
+
+    /// The addresses to choose from. Those of the account that is answered as:
+    /// the reply belongs into its mailbox.
+    pub(crate) fn set_senders(&self, senders: Vec<AccountSummary>, cx: &mut Context<Self>) {
+        self.from_picker
+            .update(cx, |picker, cx| picker.set_accounts(senders, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn sender_picker(&self) -> Entity<FromAccountPicker> {
+        self.from_picker.clone()
     }
 
     pub fn mode(&self) -> ReplyMode {
@@ -344,6 +378,12 @@ impl ReplyComposerCard {
             return;
         }
         self.core.restore(stored, cx);
+        if let Some(from) = &stored.from {
+            self.from_picker.update(cx, |picker, cx| {
+                let account = picker.selected_id().unwrap_or_default();
+                picker.select_sender(account, Some(from), cx);
+            });
+        }
         if stored.subject != self.core.subject {
             self.edit_subject(&stored.subject, cx);
         }
@@ -438,6 +478,7 @@ impl ReplyComposerCard {
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .tooltip(tooltip_for(env.t(tip).to_owned(), None, env.language))
         };
+        let choose_sender = self.from_picker.read(cx).accounts().len() > 1;
         let extras = [&self.extra_to, &self.extra_cc, &self.bcc]
             .iter()
             .map(|input| input.read(cx).chips().len())
@@ -456,6 +497,18 @@ impl ReplyComposerCard {
             .flex_none()
             .mx(px(2.))
             .mb(px(6.))
+            .when(choose_sender, |el| {
+                el.child(
+                    div()
+                        .debug_selector(|| "reply-from".into())
+                        .mb(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(label(env.t(StringKey::ComposeFrom)))
+                        .child(self.from_picker.clone()),
+                )
+            })
             .child(
                 div()
                     .flex()

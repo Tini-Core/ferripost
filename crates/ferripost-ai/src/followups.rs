@@ -46,7 +46,7 @@ struct Candidate {
     thread_key: String,
     subject: Option<String>,
     body: String,
-    own_email: String,
+    own_emails: Vec<String>,
     to_json: Option<String>,
     protection: ProtectedMailClass,
 }
@@ -60,20 +60,22 @@ pub fn wait_days(conn: &Connection) -> DbResult<i64> {
 }
 
 /// Mail to nobody but the sender: tests and notes to oneself.
-fn is_self_mail(to_json: Option<&str>, own_email: &str) -> bool {
+fn is_self_mail(to_json: Option<&str>, own_emails: &[String]) -> bool {
     let recipients: Vec<serde_json::Value> = to_json
         .and_then(|json| serde_json::from_str(json).ok())
         .unwrap_or_default();
     !recipients
         .iter()
         .filter_map(|recipient| recipient.get("address")?.as_str())
-        .any(|address| !address.is_empty() && !address.eq_ignore_ascii_case(own_email))
+        .any(|address| !address.is_empty() && !own_emails.contains(&address.to_lowercase()))
 }
 
 /// Sent mail without a foreign reply that was not checked yet, newest first.
 fn load_candidates(conn: &Connection, now_ms: i64) -> DbResult<Vec<Candidate>> {
     let mut statement = conn.prepare_cached(
-        "SELECT m.id, m.thread_key, m.subject, m.to_json, a.email, b.text_plain, b.html_raw,
+        "SELECT m.id, m.thread_key, m.subject, m.to_json,
+                (SELECT json_group_array(email) FROM own_addresses WHERE account_id = a.id),
+                b.text_plain, b.html_raw,
                 coalesce(sec.encrypted, 0), sec.signature
            FROM messages m
            JOIN folders f ON f.id = m.folder_id
@@ -87,7 +89,8 @@ fn load_candidates(conn: &Connection, now_ms: i64) -> DbResult<Vec<Candidate>> {
             AND NOT EXISTS (
               SELECT 1 FROM messages r
                WHERE r.thread_key = m.thread_key AND r.date > m.date
-                 AND lower(coalesce(r.from_addr, '')) != lower(a.email))
+                 AND lower(coalesce(r.from_addr, '')) NOT IN
+                     (SELECT email FROM own_addresses WHERE account_id = a.id))
           ORDER BY m.date DESC, m.id DESC LIMIT ?3",
     )?;
     let rows = statement.query_map(
@@ -104,7 +107,7 @@ fn load_candidates(conn: &Connection, now_ms: i64) -> DbResult<Vec<Candidate>> {
                 thread_key: row.get(1)?,
                 subject: row.get(2)?,
                 to_json: row.get(3)?,
-                own_email: row.get(4)?,
+                own_emails: serde_json::from_str(&row.get::<_, String>(4)?).unwrap_or_default(),
                 body: text
                     .filter(|text| !text.trim().is_empty())
                     .unwrap_or_else(|| html_to_text(html.as_deref().unwrap_or(""))),
@@ -125,10 +128,10 @@ fn resolve_answered(conn: &Connection, now_ms: i64) -> DbResult<usize> {
           WHERE state = 'waiting' AND EXISTS (
             SELECT 1 FROM messages r
             JOIN messages sent ON sent.id = followups.message_id
-            JOIN accounts a ON a.id = sent.account_id
             WHERE r.thread_key = followups.thread_key
               AND r.date > sent.date
-              AND lower(coalesce(r.from_addr, '')) != lower(a.email))",
+              AND lower(coalesce(r.from_addr, '')) NOT IN
+                  (SELECT email FROM own_addresses WHERE account_id = sent.account_id))",
         params![now_ms],
     )?)
 }
@@ -142,7 +145,7 @@ async fn expects_reply(
     cancel: &CancellationToken,
 ) -> Result<Option<bool>, AppError> {
     let subject = candidate.subject.as_deref();
-    if is_self_mail(candidate.to_json.as_deref(), &candidate.own_email)
+    if is_self_mail(candidate.to_json.as_deref(), &candidate.own_emails)
         || is_forward_without_request(subject, &candidate.body)
     {
         return Ok(Some(false));

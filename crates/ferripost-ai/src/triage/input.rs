@@ -61,6 +61,8 @@ pub struct TriageInput {
     pub message_id: i64,
     pub account_id: i64,
     pub account_email: String,
+    /// All addresses the account writes from, in lower case.
+    pub own_addresses: Vec<String>,
     pub account_name: Option<String>,
     pub display_name: Option<String>,
     pub subject: Option<String>,
@@ -125,7 +127,10 @@ fn load(conn: &Connection, message_id: i64) -> ferripost_db::Result<Option<Triag
         .query_row(
             "SELECT m.id, m.account_id, m.subject, m.from_name, m.from_addr, m.reply_to,
                     m.to_json, m.cc_json, m.date, m.internal_date, m.list_unsubscribe,
-                    a.email AS account_email, a.account_name, a.display_name,
+                    a.email AS account_email,
+                    (SELECT json_group_array(o.email) FROM own_addresses o
+                      WHERE o.account_id = a.id) AS own_addresses,
+                    a.account_name, a.display_name,
                     a.created_at AS account_created_at,
                     b.text_plain, b.html_raw,
                     coalesce(sec.encrypted, 0) AS encrypted, sec.signature,
@@ -137,8 +142,7 @@ fn load(conn: &Connection, message_id: i64) -> ferripost_db::Result<Option<Triag
                       WHERE other.account_id = m.account_id AND other.from_addr = m.from_addr
                       GROUP BY 1 ORDER BY count(*) DESC LIMIT 1) AS previous_category,
                     (coalesce(f.special_use, '') IN ('\\Sent', '\\Drafts')
-                       OR EXISTS(SELECT 1 FROM accounts own
-                                  WHERE lower(own.email) = lower(trim(m.from_addr))))
+                       OR lower(trim(m.from_addr)) IN (SELECT email FROM own_addresses))
                       AS user_authored
                FROM messages m
                JOIN accounts a ON a.id = m.account_id
@@ -156,6 +160,8 @@ fn load(conn: &Connection, message_id: i64) -> ferripost_db::Result<Option<Triag
                     message_id: row.get("id")?,
                     account_id: row.get("account_id")?,
                     account_email: row.get("account_email")?,
+                    own_addresses: serde_json::from_str(&row.get::<_, String>("own_addresses")?)
+                        .unwrap_or_default(),
                     account_name: row.get("account_name")?,
                     display_name: row.get("display_name")?,
                     subject: row.get("subject")?,
@@ -270,7 +276,7 @@ impl PromptBlocks {
             .find(|name| !name.is_empty())
             .map_or_else(String::new, |name| format!("{name} "));
         let placement = match recipient_placement(
-            Some(&input.account_email),
+            &input.own_addresses,
             input.to_json.as_deref(),
             input.cc_json.as_deref(),
         ) {

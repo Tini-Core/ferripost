@@ -81,7 +81,7 @@ pub fn threads_from_same_senders(
     let folders = resolve_target_folder_ids(db, query)?;
     let snooze = Snooze::of(db, query)?;
     let mut stmt = db.prepare(
-        "WITH own(addr) AS MATERIALIZED (SELECT lower(email) FROM accounts),
+        "WITH own(addr) AS MATERIALIZED (SELECT email FROM own_addresses),
          senders(addr) AS MATERIALIZED (
            SELECT DISTINCT addr FROM (
              SELECT lower(m.from_addr) addr,

@@ -62,6 +62,27 @@ pub struct AccountEntry {
     pub signature: String,
     pub sync_days: Option<u32>,
     pub oauth: bool,
+    /// The name beside the address of the account.
+    pub sender_name: String,
+    /// More addresses it writes from.
+    pub senders: Vec<ferripost_db::repos::SenderAddress>,
+    /// The account whose sign-in opens this shared mailbox.
+    pub login: Option<String>,
+    pub shared_offer: SharedOffer,
+    /// Addresses of the shared mailboxes that its sign-in opens.
+    pub opens: Vec<String>,
+}
+
+/// How the shared mailboxes of an account can be found.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SharedOffer {
+    /// The provider has none, or it is one itself.
+    #[default]
+    None,
+    /// The server lists them.
+    Search,
+    /// Only their address opens them.
+    ByAddress,
 }
 
 /// The sync state pill of an account (`syncState`).

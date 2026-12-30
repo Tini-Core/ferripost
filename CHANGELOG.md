@@ -4,6 +4,9 @@
 
 ### Added
 
+- An account can write from more than one address, such as info@ or sales@: Settings, Accounts, "Sender addresses". A reply comes from the address the email was sent to, and the "From" line shows and changes it. If an address was removed in the meantime, Ferripost asks before an email goes out from another one. Each address can have a name that recipients see, also the one of the account itself.
+- Mailboxes that others share with you open with your own sign-in: Settings, Accounts, "Shared mailboxes". Ferripost finds them on the mail server, and with Microsoft their address is enough. Each has its own inbox and folders in the sidebar, and copies of sent emails go to its Sent folder.
+- Ferripost asks before an email goes to somebody it is probably not meant for: a new address that looks almost like one you know, somebody from outside among colleagues or among people of one customer, or an outsider who joins a conversation that stayed within your company. One click corrects the address or takes the person out. Whoever was on an email with these people before is no surprise, so the question stays rare.
 - Ferris summarizes a whole conversation: what was decided, what is still open and what is expected of you, with a deadline if an email names one. Click "Summarize" below the subject or press `⇧S`. Every point links to its email, and the summary says which emails were not read. It uses your writing model, which is a local one unless you chose another. Before, `⇧S` only showed the one-line gist of the newest email.
 - A click on an attachment shows it right away in the preview of macOS: PDF files, pictures, Word, Excel, PowerPoint, Pages, Numbers, Keynote and text files and more. "Save" is still next to it. Files that could run something or tell the sender that they were opened, such as web pages, are not shown but only saved, as before.
 - Emails can be moved into any folder of their account, one or several at once: with `O`, the folder button above an email, the bar of a selection or the command palette. Type a few letters of the folder, the ones used last are on top, and one undo brings all of them back.
@@ -14,6 +17,7 @@
 
 ### Fixed
 
+- A question before sending, such as the one about a forgotten attachment, could be below the visible part of a long email. It now scrolls into view, and long ones are no longer cut off.
 - Ferris or a dictation could go on writing in the next email when another one was opened in the compose view.
 - A click on `mailto:` followed by an address in an email without formatting warned of a wrong target.
 - Very rarely, an email that was waiting for its undo time to end could be mixed up with one that arrived in the meantime, and the new one was archived or deleted instead. An internal number is now never used twice.

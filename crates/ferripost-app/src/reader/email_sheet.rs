@@ -449,6 +449,7 @@ impl Render for EmailSheet {
                         }))
                     }),
             )
+            .child(crate::ui_kit::follow_requests(&self.scroll))
     }
 }
 

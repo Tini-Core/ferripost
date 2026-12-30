@@ -209,7 +209,12 @@ fn keys_are_only_looked_up_when_the_settings_allow_it() {
     *services.key_discovery.answers.lock().expect("lock") = Some(asked.clone());
     let plan = || {
         services
-            .plan_encryption(account, vec![LENA.to_owned()], None)
+            .plan_encryption(
+                account,
+                "ferris@example.invalid".to_owned(),
+                vec![LENA.to_owned()],
+                None,
+            )
             .expect("plan");
         std::mem::take(&mut *asked.0.lock().expect("lock"))
     };

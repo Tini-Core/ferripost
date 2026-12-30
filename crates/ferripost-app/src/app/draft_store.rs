@@ -26,6 +26,8 @@ pub(crate) struct StoredDraft {
 #[serde(rename_all = "camelCase", default)]
 struct StoredMail {
     account_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from: Option<String>,
     to: Vec<String>,
     cc: Vec<String>,
     bcc: Vec<String>,
@@ -82,6 +84,7 @@ pub(crate) fn save(
     }
     let mail = serde_json::to_string(&StoredMail {
         account_id: draft.account_id,
+        from: draft.from.clone(),
         to: draft.to.clone(),
         cc: draft.cc.clone(),
         bcc: draft.bcc.clone(),
@@ -128,6 +131,7 @@ pub(crate) fn load(conn: &Connection, key: &str) -> Result<Option<StoredDraft>, 
     Ok(Some(StoredDraft {
         draft: RestoredDraft {
             account_id: mail.account_id,
+            from: mail.from,
             to: mail.to,
             cc: mail.cc,
             bcc: mail.bcc,
@@ -202,6 +206,7 @@ fn unsent(account_id: i64, payload: &OutboxPayload) -> RestoredDraft {
     };
     RestoredDraft {
         account_id: Some(account_id),
+        from: payload.from.clone(),
         to: payload.to.clone(),
         cc: payload.cc.clone(),
         bcc: payload.bcc.clone(),
@@ -220,6 +225,7 @@ mod tests {
     fn draft() -> RestoredDraft {
         RestoredDraft {
             account_id: Some(3),
+            from: Some("sales@example.invalid".to_owned()),
             to: vec!["to@example.invalid".to_owned()],
             cc: vec!["cc@example.invalid".to_owned()],
             bcc: vec!["bcc@example.invalid".to_owned()],

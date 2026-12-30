@@ -208,8 +208,12 @@ impl Shell {
                 state.app_lock = lock.is_enabled();
                 state.app_lock_minutes = lock.idle_minutes();
                 let language = state.language;
-                state.accounts =
-                    super::accounts::account_entries(services, &self.accounts, language);
+                state.accounts = super::accounts::account_entries(
+                    services,
+                    &self.accounts,
+                    &self.sender_addresses,
+                    language,
+                );
                 let loaded = services.db().read_err(|conn| {
                     for (key, _) in preferences(state) {
                         if let Some(value) = repos::get_setting(conn, key)? {

@@ -45,18 +45,21 @@ pub fn thread_task_suggestions(
     let mut found = existing_tasks(db, &keys)?;
     let mut actions = db.prepare_cached(
         "SELECT thread_key, message_id, account_id, label, due, addressed_to_me,
-                to_json, cc_json, subject, account_email, account_display_name, account_name,
+                to_json, cc_json, subject, account_email, own_addresses,
+                account_display_name, account_name,
                 text_plain, html_raw, latest_subject
          FROM (
            SELECT m.thread_key, m.id message_id, m.account_id,
                   json_extract(a.action_items_json, '$[0].title') label,
                   json_extract(a.action_items_json, '$[0].due') due,
                   a.addressed_to_me, m.to_json, m.cc_json, m.subject,
-                  acc.email account_email, acc.display_name account_display_name,
+                  acc.email account_email,
+                  (SELECT json_group_array(email) FROM own_addresses o
+                   WHERE o.account_id = acc.id) own_addresses,
+                  acc.display_name account_display_name,
                   acc.account_name, b.text_plain, b.html_raw,
                   coalesce(f.special_use, '') = '\\Sent'
-                    OR EXISTS (SELECT 1 FROM accounts own
-                               WHERE lower(own.email) = lower(m.from_addr)) own_mail,
+                    OR lower(m.from_addr) IN (SELECT email FROM own_addresses) own_mail,
                   (SELECT l.subject FROM messages l WHERE l.thread_key = m.thread_key
                    ORDER BY l.date DESC, l.id DESC LIMIT 1) latest_subject,
                   row_number() OVER (PARTITION BY m.thread_key ORDER BY m.date DESC, m.id DESC) rn
@@ -87,6 +90,7 @@ pub fn thread_task_suggestions(
             continue;
         }
         let account_email: Option<String> = row.get("account_email")?;
+        let own: Vec<String> = serde_json::from_str(&row.get::<_, String>("own_addresses")?)?;
         let display_name: Option<String> = row.get("account_display_name")?;
         let account_name: Option<String> = row.get("account_name")?;
         let to_json: Option<String> = row.get("to_json")?;
@@ -94,6 +98,7 @@ pub fn thread_task_suggestions(
         let addressed_to_me: Option<bool> = row.get("addressed_to_me")?;
         let verdict = task_addressee_verdict(&AddresseeContext {
             account_email: account_email.as_deref(),
+            own_addresses: &own,
             display_name: display_name.as_deref(),
             account_name: account_name.as_deref(),
             to_json: to_json.as_deref(),
@@ -192,7 +197,7 @@ fn existing_tasks(
            LEFT JOIN message_bodies b ON b.message_id = m.id
            WHERE m.thread_key IN (SELECT value FROM json_each(?1))
              AND coalesce(f.special_use, '') <> '\\Sent'
-             AND NOT EXISTS (SELECT 1 FROM accounts own WHERE lower(own.email) = lower(m.from_addr))
+             AND lower(coalesce(m.from_addr, '')) NOT IN (SELECT email FROM own_addresses)
          ) WHERE rn = 1",
     )?;
     let mut rows = tasks.query(params![keys])?;

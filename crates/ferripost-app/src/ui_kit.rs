@@ -7,10 +7,11 @@ use crate::theme::{Palette, Theme};
 use crate::type_scale::{TypeScale as _, kbd_font};
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, Div, ElementId, FontWeight, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Pixels, SharedString, Stateful,
+    IntoElement, ParentElement as _, Pixels, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, canvas, div, hsla, point,
     prelude::FluentBuilder as _, px, rgb,
 };
+use std::cell::Cell;
 use std::rc::Rc;
 
 /// Colors and shapes of the active theme.
@@ -407,6 +408,48 @@ pub fn measure<V: 'static>(
     .absolute()
     .inset_0()
     .into_any_element()
+}
+
+/// Asks the page around an element to scroll to it, once per `wanted`. The
+/// element must be `relative`, and the page needs [`follow_requests`].
+pub fn show_once(wanted: &Rc<Cell<bool>>) -> impl IntoElement + use<> {
+    let wanted = Rc::clone(wanted);
+    canvas(
+        move |bounds, window, _| {
+            if wanted.take() {
+                window.request_autoscroll(bounds);
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+/// The last child of a page that scrolls: brings what asked for it into view,
+/// if it isn't already.
+pub fn follow_requests(scroll: &ScrollHandle) -> impl IntoElement + use<> {
+    let scroll = scroll.clone();
+    canvas(
+        move |_, window, cx| {
+            let Some(target) = window.take_autoscroll() else {
+                return;
+            };
+            let (page, margin) = (scroll.bounds(), px(16.));
+            let below = (target.bottom() + margin - page.bottom()).max(px(0.));
+            let above = (page.top() + margin - target.top()).max(px(0.));
+            if below == above {
+                return;
+            }
+            let offset =
+                (scroll.offset().y - below + above).clamp(-scroll.max_offset().height, px(0.));
+            window.defer(cx, move |window, _| {
+                scroll.set_offset(gpui::point(px(0.), offset));
+                window.refresh();
+            });
+        },
+        |_, (), _, _| {},
+    )
 }
 
 /// Turns a view method into a click handler that also redraws the view.

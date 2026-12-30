@@ -76,7 +76,7 @@ pub fn suggest_contacts(
                               ORDER BY c.updated_at DESC LIMIT 1))
              FROM contact_stats cs
              JOIN accounts own_account ON own_account.id = cs.account_id
-             WHERE cs.addr <> lower(own_account.email)
+             WHERE cs.addr NOT IN (SELECT email FROM own_addresses WHERE account_id = own_account.id)
                AND (cs.addr LIKE ?1 ESCAPE '\\'
                     OR lower(coalesce(cs.display_name, '')) LIKE ?1 ESCAPE '\\')
              GROUP BY cs.addr
@@ -100,7 +100,7 @@ pub fn suggest_contacts(
              WHERE b.enabled = 1
                AND (e.email LIKE ?1 ESCAPE '\\' OR c.search_text LIKE ?1 ESCAPE '\\')
                AND e.email NOT IN (SELECT value FROM json_each(?3))
-               AND e.email NOT IN (SELECT lower(email) FROM accounts)
+               AND e.email NOT IN (SELECT email FROM own_addresses)
              GROUP BY e.email
              ORDER BY (e.email LIKE ?2 ESCAPE '\\' OR c.search_text LIKE ?2 ESCAPE '\\'
                        OR c.search_text LIKE '% ' || ?2 ESCAPE '\\') DESC,

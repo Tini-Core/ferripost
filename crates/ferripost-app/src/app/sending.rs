@@ -202,6 +202,7 @@ fn outbox_payload(draft: &OutgoingDraft, db: &ferripost_db::DbHandle) -> Option<
             use crate::composer::PlannedSecurity::{OpenPgp, OpenPgpPq, Smime};
             matches!(draft.planned_security, OpenPgpPq | OpenPgp | Smime).then_some(true)
         }),
+        from: Some(draft.from_addr.clone()).filter(|from| !from.is_empty()),
         to: draft.to.clone(),
         cc: draft.cc.clone(),
         bcc: draft.bcc.clone(),
@@ -374,6 +375,10 @@ impl Shell {
         }
         let services = self.services.clone();
         let queued = services.db().write(|tx| {
+            // The address may have been removed a moment ago.
+            if repos::sender_of_mail(tx, account_id, payload.from.as_deref())?.is_none() {
+                return Err(DbError::NotFound("sender address"));
+            }
             thread_headers(tx, &mut payload)?;
             let setting = repos::get_setting(tx, "compose.undoSeconds")?;
             let undo = undo_window(setting.as_deref());
@@ -643,7 +648,11 @@ impl Shell {
         OutgoingMail {
             outbox_id: row.id,
             account_id: row.account_id,
-            from_addr: account.map(|a| a.email.clone()).unwrap_or_default(),
+            from_addr: payload
+                .from
+                .clone()
+                .or_else(|| account.map(|a| a.email.clone()))
+                .unwrap_or_default(),
             to: payload.to.first().cloned(),
             subject: payload.subject.clone(),
             queued_at_ms: chrono::Local::now().timestamp_millis(),

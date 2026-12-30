@@ -29,9 +29,9 @@ pub fn calendar_account_addresses(account: &CalAccountRow) -> Vec<String> {
     out
 }
 
-/// Every address that means "me".
+/// Every address that means "me". A shared mailbox is not one person.
 pub fn my_addresses(db: &Connection) -> Result<HashSet<String>, RepoError> {
-    let mut stmt = db.prepare("SELECT email FROM accounts")?;
+    let mut stmt = db.prepare("SELECT email FROM accounts WHERE login_account_id IS NULL")?;
     let mail: Vec<String> = stmt
         .query_map([], |row| row.get(0))?
         .collect::<Result<_, _>>()?;

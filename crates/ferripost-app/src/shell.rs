@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use ferripost_core::Language;
 use ferripost_db::DbError;
-use ferripost_db::repos::AccountRecord;
+use ferripost_db::repos::{AccountRecord, SenderAddress};
 use gpui::{App, Context, Entity, FocusHandle, Window, actions, div, prelude::*, rgb};
 
 use crate::app::services::LiveAppServices;
@@ -125,6 +125,8 @@ pub struct Shell {
     pub(crate) show_onboarding: bool,
     scheduler: Arc<StartupBackgroundScheduler>,
     pub(crate) accounts: Vec<AccountRecord>,
+    /// The addresses the user writes from besides those of the accounts.
+    pub(crate) sender_addresses: Vec<SenderAddress>,
     pub(crate) mailbox: crate::app::mailbox::Mailbox,
     pub(crate) paint_watch: crate::app::performance::PaintWatch,
     pub(crate) reading: crate::app::open_thread::Reading,
