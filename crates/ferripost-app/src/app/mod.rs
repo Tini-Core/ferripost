@@ -41,6 +41,7 @@ pub(crate) mod mailbox;
 pub mod mailto;
 pub mod main_window;
 pub mod menus;
+pub(crate) mod move_mail;
 mod oauth;
 pub(crate) mod offline_mail;
 pub(crate) mod open_thread;

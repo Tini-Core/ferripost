@@ -455,3 +455,39 @@ async fn append_executes_without_uidvalidity() {
     assert_eq!(appended.len(), 1);
     assert_eq!(appended[0].0, "Sent");
 }
+
+#[tokio::test]
+async fn mail_moves_into_a_folder_of_the_same_account_only() {
+    let (db, account, inbox) = seed_db();
+    db.execute(
+        "INSERT INTO folders(id,account_id,path,gone) VALUES(70,?1,'Kunden/M&APw-ller',0),
+                                                            (71,?1,'Weg',1)",
+        [account],
+    )
+    .expect("folders");
+    let session = MockSession::with_uidvalidity(1);
+    let cancel = CancellationToken::new();
+    for (target, expected) in [
+        (70, OpOutcome::Done),
+        (71, OpOutcome::Dead(outbox_repo::DeadReason::NoTarget)),
+        (999, OpOutcome::Dead(outbox_repo::DeadReason::NoTarget)),
+    ] {
+        db.execute("DELETE FROM op_queue", []).expect("empty");
+        outbox_repo::enqueue_op(
+            &db,
+            account,
+            outbox_repo::OpKind::Move,
+            &format!(
+                r#"{{"folderId":{inbox},"uids":[5],"targetFolderId":{target},"uidValidity":1}}"#
+            ),
+        )
+        .expect("enqueue");
+        let ops = outbox_repo::list_ready_ops(&db, account, i64::MAX).expect("ready");
+        let account = AccountId::try_from(account).expect("id");
+        let outcome = execute_op(&session, &db, account, &ops[0], &cancel).await;
+        assert_eq!(outcome.expect("execute"), expected, "{target}");
+    }
+    let moved = session.moved.lock().expect("lock");
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].2, "Kunden/M&APw-ller", "the server's own name");
+}

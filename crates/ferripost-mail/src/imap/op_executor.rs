@@ -29,6 +29,7 @@ pub struct OpPayload {
     pub add: Vec<String>,
     pub remove: Vec<String>,
     pub target_special_use: Option<String>,
+    pub target_folder_id: Option<i64>,
     pub uid_validity: Option<i64>,
     pub raw_base64: Option<String>,
     pub flags: Vec<String>,
@@ -90,6 +91,7 @@ pub fn parse_op_payload(json: &str) -> Result<OpPayload, AppError> {
             .get("targetSpecialUse")
             .and_then(|v| v.as_str())
             .map(str::to_owned),
+        target_folder_id: obj.get("targetFolderId").and_then(|v| v.as_i64()),
         uid_validity: obj.get("uidValidity").and_then(|v| v.as_i64()),
         raw_base64: obj
             .get("rawBase64")
@@ -193,6 +195,18 @@ fn target_folder(db: &Connection, account_id: i64, special_use: &str) -> Result<
     resolve_special_use(db, account_id, special_use)?.ok_or(Halt::Dead(DeadReason::NoTarget))
 }
 
+/// The path of a folder that the user moves mail into.
+fn own_folder(db: &Connection, account_id: i64, folder_id: i64) -> Result<String, Halt> {
+    db.query_row(
+        "SELECT path FROM folders WHERE id = ?1 AND account_id = ?2 AND gone = 0",
+        rusqlite::params![folder_id, account_id],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(|_| AppError::Unavailable)?
+    .ok_or(Halt::Dead(DeadReason::NoTarget))
+}
+
 /// Convert validated `NonZeroU32` UIDs to the `u32` slice the session API
 /// expects. Safe: NonZeroU32 guarantees non-zero, and the value fits.
 fn uids_to_u32(uids: &[NonZeroU32]) -> Vec<u32> {
@@ -254,8 +268,13 @@ async fn execute_move(
     cancel: &CancellationToken,
 ) -> Result<OpOutcome, Halt> {
     let path = source_folder(session, db, account_id, payload, cancel).await?;
-    let special = payload.target_special_use.as_deref().unwrap_or_default();
-    let target = target_folder(db, account_id, special)?;
+    let target = match payload.target_folder_id {
+        Some(folder_id) => own_folder(db, account_id, folder_id)?,
+        None => {
+            let special = payload.target_special_use.as_deref().unwrap_or_default();
+            target_folder(db, account_id, special)?
+        }
+    };
     let uids = uids_to_u32(&payload.uids);
     settled(session.move_messages(&path, &uids, &target, cancel).await)
 }
