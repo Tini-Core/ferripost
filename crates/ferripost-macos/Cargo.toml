@@ -96,6 +96,12 @@ objc2-local-authentication = { version = "=0.3.2", default-features = false, fea
   "block2",
   "LAContext",
 ] }
+objc2-quick-look-ui = { version = "=0.3.2", default-features = false, features = [
+  "std",
+  "objc2-app-kit",
+  "QLPreviewItem",
+  "QLPreviewPanel",
+] }
 objc2-user-notifications = { version = "=0.3.2", default-features = false, features = [
   "std",
   "block2",
@@ -149,4 +155,10 @@ tempfile.workspace = true
 [[test]]
 name = "webview_main_thread"
 path = "tests/webview_main_thread.rs"
+harness = false
+
+# The preview of macOS is main-thread only as well.
+[[test]]
+name = "quick_look_main_thread"
+path = "tests/quick_look_main_thread.rs"
 harness = false

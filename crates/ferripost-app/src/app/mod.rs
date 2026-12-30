@@ -49,6 +49,7 @@ mod palette_wire;
 pub mod performance;
 pub(crate) mod planned_mail;
 mod preferences;
+pub mod previews;
 pub(crate) mod rail_wire;
 pub(crate) mod recipients;
 mod removal;

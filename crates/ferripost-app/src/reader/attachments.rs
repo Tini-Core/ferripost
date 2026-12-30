@@ -1,7 +1,7 @@
 //! Message attachments.
 //!
 //! One row per attachment with a badge, its name, kind and size, and a button
-//! that saves it. A click on the row opens the file. Both go through callbacks
+//! that saves it. A click on the row shows the file. Both go through callbacks
 //! that the shell wires to the storage service.
 
 use crate::one_line::one_line;
@@ -243,6 +243,8 @@ pub struct MessageAttachments {
     attachments: Vec<AttachmentInfo>,
     /// Per-attachment save state, keyed by attachment id.
     save_states: std::collections::HashMap<i64, AttachmentSaveState>,
+    /// The attachment that is fetched for the preview.
+    opening: Option<i64>,
     /// Whether the attachment list itself is still loading (skeleton).
     loading: bool,
     on_open: Option<AttachmentHandler>,
@@ -258,6 +260,7 @@ impl MessageAttachments {
             env,
             attachments,
             save_states: std::collections::HashMap::new(),
+            opening: None,
             loading,
             on_open: None,
             on_save: None,
@@ -293,6 +296,13 @@ impl MessageAttachments {
     pub fn set_save_state(&mut self, id: i64, state: AttachmentSaveState, cx: &mut Context<Self>) {
         self.save_states.insert(id, state);
         cx.notify();
+    }
+
+    pub fn set_opening(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
+        if self.opening != id {
+            self.opening = id;
+            cx.notify();
+        }
     }
 
     pub fn save_state(&self, id: i64) -> AttachmentSaveState {
@@ -369,7 +379,10 @@ impl MessageAttachments {
                             .fs_sm()
                             .line_height(relative(1.3))
                             .text_color(rgb(if failed { p.danger } else { p.text2 }))
-                            .child(self.env.t(attachment_kind(mime, name).label()))
+                            .child(self.env.t(match self.opening {
+                                Some(opening) if opening == id => StringKey::MailAttachmentOpening,
+                                _ => attachment_kind(mime, name).label(),
+                            }))
                             .children(format_attachment_size(attachment.size, self.env.lang)),
                     ),
             )
