@@ -36,7 +36,7 @@ spellbook = "=0.4.2"
 url.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-uuid = { version = "=1.29.3", features = ["v4"] }
+uuid = { version = "=1.30.0", features = ["v4"] }
 html5ever = "0.40"
 markup5ever = "0.40"
 markup5ever_rcdom = "0.40"

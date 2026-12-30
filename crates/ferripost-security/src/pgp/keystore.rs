@@ -356,12 +356,12 @@ pub(crate) fn relock_key(
     let new_password = Password::from(new_passphrase.as_str());
     unlocked
         .primary_key
-        .set_password(rand08::thread_rng(), &new_password)
+        .set_password(&mut rand::rng(), &new_password)
         .map_err(|_| AppError::Unavailable)?;
     for subkey in &mut unlocked.secret_subkeys {
         subkey
             .key
-            .set_password(rand08::thread_rng(), &new_password)
+            .set_password(&mut rand::rng(), &new_password)
             .map_err(|_| AppError::Unavailable)?;
     }
     if !all_packets_locked(&unlocked) {
@@ -457,7 +457,7 @@ pub fn generate_own_key_with_version(
     let key = params
         .build()
         .map_err(|_| AppError::InvalidInput)?
-        .generate(rand08::thread_rng())
+        .generate(&mut rand::rng())
         .map_err(|_| AppError::Unavailable)?;
     let key = relock_key(&key, None, &passphrase)?;
     store_own_key(
