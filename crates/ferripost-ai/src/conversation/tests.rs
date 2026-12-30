@@ -329,3 +329,25 @@ fn short_texts_leave_their_share_to_long_ones() {
     assert_eq!(fair_length(&[100, 100], 100), 50);
     assert_eq!(fair_length(&[], 100), usize::MAX);
 }
+
+/// Mail to and from sales@ is mail of the user who writes as sales@.
+#[test]
+fn an_extra_sender_address_is_the_user() {
+    let db = mailbox();
+    db.write(|tx| ferripost_db::repos::add_sender_address(tx, 1, "sales@example.invalid", ""))
+        .expect("sales");
+    let asked = mail(&db, INBOX, 1, "<1>", "Anna", "What does it cost?");
+    mail(&db, INBOX, 2, "<2>", "Sales", "Ten.");
+    db.write(|tx| {
+        Ok(tx.execute(
+            "UPDATE messages SET to_json = '[{\"address\":\"Sales@example.invalid\"}]' WHERE id = ?1",
+            [asked],
+        )?)
+    })
+    .expect("to sales");
+    let facts: Vec<_> = load(&db).mails.iter().map(|mail| mail.facts).collect();
+    assert_eq!(
+        facts,
+        ["written by someone else to the user", "written by the user"]
+    );
+}
