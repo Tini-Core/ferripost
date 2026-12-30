@@ -73,6 +73,7 @@ pub mod startup;
 pub(crate) mod storage;
 mod task_scan_wire;
 mod unsubscribe_wire;
+mod unusual_recipients;
 pub(crate) mod work_wire;
 
 pub use diagnostics_wire::is_enabled as measures_performance;
@@ -101,6 +102,8 @@ mod search_index_tests;
 mod settings_tests;
 #[cfg(test)]
 mod snooze_tests;
+#[cfg(test)]
+mod unusual_recipients_tests;
 #[cfg(test)]
 mod wiring_tests;
 #[cfg(test)]

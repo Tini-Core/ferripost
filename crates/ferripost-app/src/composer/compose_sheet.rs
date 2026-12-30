@@ -14,6 +14,7 @@ use super::ferris_bar::{FerrisVariant, NEW_NOTE_SLOT};
 use super::from_picker::{AccountSummary, FROM_AUTOPILOT_NOTE_MS, FromAccountPicker};
 use super::mail_core::{self, Actions, Composer, ComposerEvent, Envelope, MailCore};
 use super::recipient_input::RecipientInput;
+use super::reply_logic::forwarded_people;
 use super::send_state::{ComposerPhase, RestoredDraft};
 use crate::chrome::sidebar::tooltip_for;
 use crate::text_edit::TextField;
@@ -47,6 +48,7 @@ pub struct ComposeSheet {
     _auto_note_task: Option<gpui::Task<()>>,
     /// Width of the sheet after the last layout.
     width: f32,
+    scroll: gpui::ScrollHandle,
 }
 
 impl Composer for ComposeSheet {
@@ -76,6 +78,14 @@ impl Composer for ComposeSheet {
             thread_key: None,
             reply_to_message_id: None,
         }
+    }
+
+    fn conversation(&self, cx: &App) -> Vec<String> {
+        forwarded_people(self.core.editor.read(cx).document().to_plain_text())
+    }
+
+    fn address_fields(&self) -> Vec<Entity<RecipientInput>> {
+        [&self.to, &self.cc, &self.bcc].map(Clone::clone).to_vec()
     }
 
     fn focus_handle(&self) -> FocusHandle {
@@ -116,6 +126,7 @@ impl ComposeSheet {
             auto_note: None,
             _auto_note_task: None,
             width: 600.,
+            scroll: gpui::ScrollHandle::new(),
         }
     }
 
@@ -230,6 +241,7 @@ impl gpui::Render for ComposeSheet {
             .flex()
             .flex_col()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .bg(rgb(p.content))
             .text_color(rgb(p.text))
             .on_action(cx.listener(|this, _: &ComposeSend, _, cx| this.send(cx)))
@@ -282,6 +294,7 @@ impl gpui::Render for ComposeSheet {
                             .flex_shrink_0(),
                     ),
             )
+            .child(crate::ui_kit::follow_requests(&self.scroll))
     }
 }
 

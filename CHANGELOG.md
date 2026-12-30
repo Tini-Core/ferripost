@@ -4,12 +4,14 @@
 
 ### Added
 
+- Ferripost asks before an email goes to somebody it is probably not meant for: a new address that looks almost like one you know, somebody from outside among colleagues or among people of one customer, or an outsider who joins a conversation that stayed within your company. One click corrects the address or takes the person out. Whoever was on an email with these people before is no surprise, so the question stays rare.
 - Emails can be moved into any folder of their account, one or several at once: with `O`, the folder button above an email, the bar of a selection or the command palette. Type a few letters of the folder, the ones used last are on top, and one undo brings all of them back.
 - Your own folders are now read as well, once you show the folders in the sidebar or move an email into one. Their emails can be opened and found by the search. Until now these folders stayed empty.
 - Ferripost keeps running when its window is closed, with the red button or the new `⌘W`: mail still arrives, notifications and reminders come, and planned emails go out on time. A click on the icon in the Dock, on a notification or on a menu item such as "New Message" opens the window again as it was, with the email you were writing. `⌘Q` quits.
 
 ### Fixed
 
+- A question before sending, such as the one about a forgotten attachment, could be below the visible part of a long email. It now scrolls into view, and long ones are no longer cut off.
 - Very rarely, an email that was waiting for its undo time to end could be mixed up with one that arrived in the meantime, and the new one was archived or deleted instead. An internal number is now never used twice.
 - Archiving a new answer no longer takes older emails of the conversation out of the folders they were filed in.
 - Folder names with umlauts and other special letters are readable, and the sidebar remembers whether it shows the folders.

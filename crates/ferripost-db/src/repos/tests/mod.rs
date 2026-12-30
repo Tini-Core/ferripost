@@ -12,6 +12,7 @@ mod headers_security;
 mod mail_actions;
 mod messages;
 mod move_targets;
+mod recipient_history;
 mod snooze;
 mod thread_groups;
 mod threads;

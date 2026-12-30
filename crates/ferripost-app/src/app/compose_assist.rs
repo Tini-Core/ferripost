@@ -19,6 +19,7 @@ use super::draft_store;
 use super::drafts::OpenReply;
 use super::ferris_writes::Desk;
 use super::services::LiveAppServices;
+use super::unusual_recipients::recipient_check;
 
 // ---------------------------------------------------------------------------
 // Forward attachment resolution (local_path fast path + IMAP fetch_raw fallback)
@@ -145,10 +146,13 @@ impl Shell {
         let env = ComposerEnv::new(state.theme, state.mode, state.language);
         let sig = self.load_signature_for_account(account_id);
 
+        let check = recipient_check(&self.services, Some(account_id));
+
         let tk = thread_key.to_owned();
         let card = cx.new(|cx| {
             let mut card = ReplyComposerCard::new(env, &tk, messages, own_emails, mode, cx);
             card.set_signature(sig, cx);
+            card.check_recipients_with(check);
             if let Some(stored) = &stored {
                 card.restore(&stored.draft, stored.addressed, cx);
             }
