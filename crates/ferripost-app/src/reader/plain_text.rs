@@ -146,6 +146,7 @@ mod tests {
     use super::*;
     use crate::reader::webview_bridge::LinkClickDecision;
     use crate::theme::{Mode, Theme};
+    use crate::ui_kit::Hosted;
     use ferripost_core::Language;
     use ferripost_core::LinkRisk;
     use gpui::{Modifiers, TestAppContext, point};
@@ -204,12 +205,8 @@ mod tests {
             });
         });
         let (_, cx) = cx.add_window_view(|_, cx| {
-            PlainTextBody::new(
-                env(),
-                "https://example.com/p?utm_source=x&id=42\nhttps://xn--pypal-4ve.com/",
-                true,
-                cx,
-            )
+            let text = "https://example.com/p?utm_source=x&id=42\nhttps://xn--pypal-4ve.com/";
+            Hosted(cx.new(|cx| PlainTextBody::new(env(), text, true, cx)))
         });
         cx.run_until_parked();
         let body = cx.debug_bounds("plain-text-body").expect("body");

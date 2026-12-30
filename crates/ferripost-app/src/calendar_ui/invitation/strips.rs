@@ -57,7 +57,7 @@ fn summary(env: &ReaderEnv, busy: bool, text: String) -> Div {
 
 /// The stripes of a clash.
 fn hatch(env: &ReaderEnv) -> gpui::Background {
-    pattern_slash(rgb(env.palette().danger_subtle).into(), 4., 4.)
+    pattern_slash(rgb(env.palette().danger_subtle), 4., 4.)
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]

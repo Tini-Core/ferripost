@@ -459,7 +459,7 @@ fn shell_navigates_all_views_overlays_and_themes(cx: &mut TestAppContext) {
 
     let (shell, cx) = cx.add_window_view(|window, cx| {
         let shell = Shell::with_services(cx, services.clone(), scheduler.clone());
-        window.focus(&shell.focus_handle());
+        window.focus(&shell.focus_handle(), cx);
         shell
     });
     cx.run_until_parked();
@@ -609,7 +609,7 @@ fn shell_shows_onboarding_without_accounts(cx: &mut TestAppContext) {
     let scheduler = StartupBackgroundScheduler::new(Vec::new(), Duration::from_secs(60));
     let (shell, cx) = cx.add_window_view(|window, cx| {
         let shell = Shell::with_services(cx, services.clone(), scheduler.clone());
-        window.focus(&shell.focus_handle());
+        window.focus(&shell.focus_handle(), cx);
         shell
     });
     cx.run_until_parked();
@@ -852,7 +852,7 @@ fn live_shell_keyboard_and_data_in_both_themes(cx: &mut TestAppContext) {
             services.clone(),
             StartupBackgroundScheduler::new(Vec::new(), Duration::from_secs(60)),
         );
-        window.focus(&shell.focus_handle());
+        window.focus(&shell.focus_handle(), cx);
         shell
     });
     cx.run_until_parked();
@@ -1001,7 +1001,7 @@ fn calendar_rail_strip_expands_pins_and_persists_per_view(cx: &mut TestAppContex
     let scheduler = StartupBackgroundScheduler::new(Vec::new(), Duration::from_secs(60));
     let (shell, cx) = cx.add_window_view(|window, cx| {
         let shell = Shell::with_services(cx, services.clone(), scheduler.clone());
-        window.focus(&shell.focus_handle());
+        window.focus(&shell.focus_handle(), cx);
         shell
     });
     cx.run_until_parked();
@@ -1093,7 +1093,7 @@ fn undo_send_countdown_lives_in_the_toast_host(cx: &mut TestAppContext) {
     let scheduler = StartupBackgroundScheduler::new(Vec::new(), Duration::from_secs(60));
     let (shell, cx) = cx.add_window_view(|window, cx| {
         let shell = Shell::with_services(cx, services.clone(), scheduler.clone());
-        window.focus(&shell.focus_handle());
+        window.focus(&shell.focus_handle(), cx);
         shell
     });
     cx.run_until_parked();

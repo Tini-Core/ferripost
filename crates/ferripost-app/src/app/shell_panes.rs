@@ -376,7 +376,7 @@ fn pane_edge(
                         this.collapse_pane(id, cx);
                         return;
                     }
-                    window.focus(&clicked);
+                    window.focus(&clicked, cx);
                     this.begin_drag(id, side, event.position.x.into(), cx);
                 }),
             )

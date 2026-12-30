@@ -227,7 +227,7 @@ impl SettingsView {
                                 |view, _, window, cx| {
                                     if view.caldav.take().is_none() {
                                         let fields = std::array::from_fn(|_| cx.focus_handle());
-                                        window.focus(&fields[0]);
+                                        window.focus(&fields[0], cx);
                                         view.caldav = Some(Setup {
                                             fields,
                                             input: Default::default(),
@@ -328,7 +328,7 @@ impl SettingsView {
                                 .focus(|el| el.border_color(rgb(p.accent)))
                                 .cursor_text(),
                         )
-                        .on_click(move |_, window, _| window.focus(&focus))
+                        .on_click(move |_, window, cx| window.focus(&focus, cx))
                     })
                     .on_key_down(cx.listener(
                         move |view, event: &gpui::KeyDownEvent, window, cx| {
@@ -339,7 +339,7 @@ impl SettingsView {
                                 } else {
                                     1
                                 };
-                                window.focus(&form.fields[(i + step) % shown]);
+                                window.focus(&form.fields[(i + step) % shown], cx);
                                 cx.stop_propagation();
                             } else if event.keystroke.key == "enter" {
                                 view.submit_caldav(true, cx);
@@ -608,7 +608,7 @@ impl SettingsView {
                         .overflow_hidden()
                         .track_focus(&self.cal_pw_focus)
                         .cursor_text()
-                        .on_click(cx.listener(|v, _, window, _| window.focus(&v.cal_pw_focus)))
+                        .on_click(cx.listener(|v, _, window, cx| window.focus(&v.cal_pw_focus, cx)))
                         .on_key_down(cx.listener(move |v, ev: &gpui::KeyDownEvent, _, cx| {
                             cx.stop_propagation();
                             match ev.keystroke.key.as_str() {
@@ -638,7 +638,7 @@ impl SettingsView {
                 .on_click(cx.listener(move |v, _, window, cx| {
                     v.cal_pw_editing = Some(id);
                     v.cal_pw_draft = Default::default();
-                    window.focus(&v.cal_pw_focus);
+                    window.focus(&v.cal_pw_focus, cx);
                     cx.notify();
                 }))
                 .into_any_element()

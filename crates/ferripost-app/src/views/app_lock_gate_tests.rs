@@ -324,7 +324,7 @@ fn password_keyboard_input_accumulates_backspace_and_submits(cx: &mut TestAppCon
             },
             cx,
         );
-        window.focus(&gate.password_focus_handle());
+        window.focus(&gate.password_focus_handle(), cx);
         gate
     });
     let (events, _subscription) = collect(&view, cx);
@@ -366,7 +366,7 @@ fn escape_clears_the_password_input(cx: &mut TestAppContext) {
             },
             cx,
         );
-        window.focus(&gate.password_focus_handle());
+        window.focus(&gate.password_focus_handle(), cx);
         gate
     });
     let (events, _subscription) = collect(&view, cx);
@@ -427,7 +427,7 @@ fn cmd_v_pastes_clipboard_text_into_the_password_field(cx: &mut TestAppContext) 
             },
             cx,
         );
-        window.focus(&gate.password_focus_handle());
+        window.focus(&gate.password_focus_handle(), cx);
         gate
     });
     let (events, _subscription) = collect(&view, cx);
@@ -518,7 +518,7 @@ fn paper_theme_uses_square_corners_and_the_380px_card(cx: &mut TestAppContext) {
                 },
                 cx,
             );
-            window.focus(&gate.password_focus_handle());
+            window.focus(&gate.password_focus_handle(), cx);
             gate
         });
         cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(900.)));

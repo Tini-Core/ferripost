@@ -115,7 +115,7 @@ impl Shell {
     pub(crate) fn follow_folder_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.read(cx).overlay != Some(Overlay::FolderMenu) {
             if let Some(question) = self.folder_question.take() {
-                question.focus.give_back(window);
+                question.focus.give_back(window, cx);
             }
         } else if let Some(question) = &mut self.folder_question {
             let menu = self.folder_menu.read(cx).focus_handle();

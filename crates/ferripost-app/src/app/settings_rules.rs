@@ -72,7 +72,7 @@ impl Shell {
         });
         cx.spawn(async move |_, cx| {
             let res = work.await.ok().flatten();
-            let _ = settings.update(cx, |v, cx| {
+            settings.update(cx, |v, cx| {
                 v.rule_drafting = false;
                 match res {
                     Some(draft) => {

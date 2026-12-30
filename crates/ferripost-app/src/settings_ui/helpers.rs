@@ -147,7 +147,7 @@ impl SettingsView {
             self.timers.remove("account-name");
             self.account_name = None;
         }
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -161,7 +161,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         self.sig_editing_block = Some((account_id, block));
-        window.focus(&self.sig_field_focus);
+        window.focus(&self.sig_field_focus, cx);
         cx.notify();
     }
 

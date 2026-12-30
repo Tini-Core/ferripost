@@ -466,7 +466,7 @@ mod tests {
             let env = ComposerEnv::new(theme, Mode::Light, Language::En);
             let (view, cx) = cx.add_window_view(|window, cx| {
                 let pane = FerrisConversationsPane::new(env, cx);
-                window.focus(&pane.focus_handle());
+                window.focus(&pane.focus_handle(), cx);
                 pane
             });
             let (events, _subscription) = collect(&view, cx);

@@ -294,7 +294,7 @@ mod tests {
         let (_view, cx) = cx.add_window_view(|window, cx| {
             let overlay =
                 HelpOverlay::new(Theme::Ferripost, Mode::Light, Language::En).with_focus(cx);
-            window.focus(overlay.focus.as_ref().expect("focus handle"));
+            window.focus(overlay.focus.as_ref().expect("focus handle"), cx);
             overlay
         });
         cx.simulate_resize(size(px(1440.), px(900.)));
@@ -315,7 +315,7 @@ mod tests {
                     let mut overlay =
                         HelpOverlay::new(theme, Mode::Light, Language::De).with_focus(cx);
                     overlay.single_keys = single_keys;
-                    window.focus(overlay.focus.as_ref().expect("focus handle"));
+                    window.focus(overlay.focus.as_ref().expect("focus handle"), cx);
                     overlay
                 });
                 cx.simulate_resize(size(px(1440.), px(900.)));

@@ -34,7 +34,7 @@ fn editor_renders_formats_and_squiggles_in_both_themes(cx: &mut TestAppContext) 
         let env = ComposerEnv::new(theme, Mode::Light, Language::En);
         let (view, cx) = cx.add_window_view(|window, cx| {
             let view = RichEditorView::with_spellchecker(env, checker(), cx);
-            window.focus(&view.focus_handle());
+            window.focus(&view.focus_handle(), cx);
             view
         });
         cx.run_until_parked();
@@ -179,7 +179,7 @@ fn a_misspelled_word_offers_corrections(cx: &mut TestAppContext) {
     let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
     let (view, cx) = cx.add_window_view(|window, cx| {
         let view = RichEditorView::with_spellchecker(env, Arc::new(Suggests), cx);
-        window.focus(&view.focus_handle());
+        window.focus(&view.focus_handle(), cx);
         view
     });
     cx.simulate_input("Hallo Wlet");
@@ -211,7 +211,7 @@ fn editor_cursor_selection_and_clipboard(cx: &mut TestAppContext) {
     let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
     let (view, cx) = cx.add_window_view(|window, cx| {
         let view = RichEditorView::new(env, cx);
-        window.focus(&view.focus_handle());
+        window.focus(&view.focus_handle(), cx);
         view
     });
     cx.run_until_parked();

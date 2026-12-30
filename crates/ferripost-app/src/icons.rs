@@ -8,10 +8,9 @@
 //! also keeps the `h.01` dot tricks visible.
 
 use gpui::{
-    App, Bounds, Hsla, IntoElement, Path, PathBuilder, PathStyle, Pixels, Point, Window, canvas,
-    div, point, prelude::*, px,
+    App, Bounds, Hsla, IntoElement, LineCap, LineJoin, Path, PathBuilder, PathStyle, Pixels, Point,
+    StrokeOptions, Window, canvas, div, point, prelude::*, px,
 };
-use lyon::tessellation::{LineCap, LineJoin, StrokeOptions};
 
 /// One parser pass over SVG path data, building the path in window coordinates.
 struct Scanner<'a> {
@@ -100,14 +99,16 @@ fn build_svg_path(
     origin: Point<Pixels>,
     stroke: Option<f32>,
     turn: Option<(f32, Point<Pixels>)>,
-) -> Option<Path<Pixels>> {
+) -> Option<Path> {
     let mut builder = match stroke {
-        Some(width) => PathBuilder::stroke(px(width * scale)).with_style(PathStyle::Stroke(
-            StrokeOptions::DEFAULT
-                .with_line_cap(LineCap::Round)
-                .with_line_join(LineJoin::Round)
-                .with_line_width(width * scale),
-        )),
+        Some(width) => {
+            PathBuilder::stroke(px(width * scale)).with_style(PathStyle::Stroke(StrokeOptions {
+                line_width: width * scale,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                ..StrokeOptions::default()
+            }))
+        }
         None => PathBuilder::fill(),
     };
     let pt = |x: f32, y: f32| {
@@ -491,10 +492,7 @@ pub fn turned_icon(
                 let turned = (turn != 0.).then(|| (turn * 360., bounds.center()));
                 build_svg_path(data, scale, bounds.origin, Some(stroke_width), turned)
             },
-            move |_: Bounds<Pixels>,
-                  path: Option<Path<Pixels>>,
-                  window: &mut Window,
-                  _: &mut App| {
+            move |_: Bounds<Pixels>, path: Option<Path>, window: &mut Window, _: &mut App| {
                 if let Some(path) = path {
                     window.paint_path(path, color);
                 }

@@ -184,7 +184,7 @@ impl OnboardingWizard {
             self.button(id, label, first)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_form(kind, cx);
-                    window.focus(this.field(Field::AccountName));
+                    window.focus(this.field(Field::AccountName), cx);
                 }));
         let header = div()
             .flex()
@@ -388,7 +388,7 @@ impl OnboardingWizard {
             Some(i) => (i + 1) % count,
             None => 0,
         };
-        window.focus(self.field(fields[next]));
+        window.focus(self.field(fields[next]), cx);
         cx.notify();
     }
 }

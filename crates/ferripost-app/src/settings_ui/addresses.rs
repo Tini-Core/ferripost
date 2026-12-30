@@ -273,7 +273,7 @@ pub(super) fn senders_row(
                 error: None,
             });
             if !open {
-                window.focus(&view.field(format!("new-sender-{id}"), cx));
+                window.focus(&view.field(format!("new-sender-{id}"), cx), cx);
             }
             cx.notify();
         }));
@@ -403,7 +403,7 @@ fn new_sender_form(
     )
     .on_click(cx.listener(move |view, _, window, cx| {
         // An address that was refused can be corrected right away.
-        window.focus(&view.field(format!("new-sender-{id}"), cx));
+        window.focus(&view.field(format!("new-sender-{id}"), cx), cx);
         view.submit_sender(cx);
     }));
     let error = new.error.as_ref();
@@ -415,7 +415,7 @@ fn new_sender_form(
                 "enter" => view.submit_sender(cx),
                 "escape" => {
                     view.addresses.new_sender = None;
-                    window.focus(&view.focus);
+                    window.focus(&view.focus, cx);
                 }
                 _ => return,
             }

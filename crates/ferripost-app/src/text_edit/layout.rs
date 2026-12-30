@@ -6,8 +6,8 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, Hsla, Pixels, Point, ShapedLine, SharedString, Size, TextRun, Window, point, px,
-    size,
+    App, Bounds, Hsla, Pixels, Point, ShapedLine, SharedString, Size, TextAlign, TextRun, Window,
+    point, px, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -177,13 +177,13 @@ impl TextLayout {
     /// The colors behind the text. They go below the selection.
     pub fn paint_background(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
         self.each_piece(origin, window, cx, |line, at, height, window, cx| {
-            line.paint_background(at, height, window, cx)
+            line.paint_background(at, height, TextAlign::Left, None, window, cx)
         });
     }
 
     pub fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
         self.each_piece(origin, window, cx, |line, at, height, window, cx| {
-            line.paint(at, height, window, cx)
+            line.paint(at, height, TextAlign::Left, None, window, cx)
         });
     }
 

@@ -351,7 +351,7 @@ impl SettingsView {
                 let open = v.keys.import.as_ref().is_some_and(|i| i.account == account);
                 v.keys.error = None;
                 v.keys.import = (!open).then(|| {
-                    window.focus(&v.field("pgp-armor", cx));
+                    window.focus(&v.field("pgp-armor", cx), cx);
                     KeyImport {
                         account,
                         ..Default::default()
@@ -698,7 +698,7 @@ impl SettingsView {
             .overflow_hidden()
             .track_focus(&focus)
             .cursor_text()
-            .on_click(move |_, window, _| window.focus(&focus))
+            .on_click(move |_, window, cx| window.focus(&focus, cx))
             .on_key_down(cx.listener(move |v, ev: &gpui::KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "enter" {
                     submit(v, cx);

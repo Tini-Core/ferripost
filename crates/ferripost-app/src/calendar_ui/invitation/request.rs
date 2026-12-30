@@ -4,7 +4,7 @@ use ferripost_core::i18n::StringKey;
 use ferripost_dav::itip::Answer;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Corner, Div, FontWeight, HighlightStyle, Window, anchored, deferred, div,
+    Anchor, AnyElement, Context, Div, FontWeight, HighlightStyle, Window, anchored, deferred, div,
     px, rgb,
 };
 
@@ -677,7 +677,7 @@ impl InvitationCard {
         div().absolute().top_full().right_0().mt(px(4.)).child(
             deferred(
                 anchored()
-                    .anchor(Corner::TopRight)
+                    .anchor(Anchor::TopRight)
                     .snap_to_window_with_margin(px(8.))
                     .child(menu),
             )

@@ -40,7 +40,7 @@ impl gpui::Render for Form {
 fn form(multiline: bool, cx: &mut TestAppContext) -> (Entity<Form>, &mut VisualTestContext) {
     let (form, cx) = cx.add_window_view(|window, cx| {
         let focus = cx.focus_handle();
-        window.focus(&focus);
+        window.focus(&focus, cx);
         Form {
             value: String::new(),
             focus,

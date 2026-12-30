@@ -155,9 +155,9 @@ pub fn render_guest_tally(
         div()
             .h_full()
             .min_w(px(6.))
-            .flex_grow()
+            .flex_grow_1()
             .flex_basis(gpui::relative(*count as f32 / total))
-            .flex_shrink()
+            .flex_shrink(1.)
             .corner(3.)
             .bg(rgb(*color))
     });

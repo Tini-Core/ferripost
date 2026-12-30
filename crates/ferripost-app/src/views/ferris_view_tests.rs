@@ -63,7 +63,7 @@ fn ferris_view_state_machine_and_rendering_in_both_themes(cx: &mut TestAppContex
         let env = ComposerEnv::new(theme, Mode::Light, Language::En);
         let (view, cx) = cx.add_window_view(|window, cx| {
             let view = FerrisView::new(env, cx);
-            window.focus(&view.focus_handle());
+            window.focus(&view.focus_handle(), cx);
             view
         });
         let (events, _subscription) = collect_events(&view, cx);
@@ -189,7 +189,7 @@ fn sleeping_ferris_display_and_suggestions_ask_through_the_host(cx: &mut TestApp
     let env = ComposerEnv::new(Theme::Ferripost, Mode::Dark, Language::De);
     let (view, cx) = cx.add_window_view(|window, cx| {
         let view = FerrisView::new(env, cx);
-        window.focus(&view.focus_handle());
+        window.focus(&view.focus_handle(), cx);
         view
     });
     let (events, _subscription) = collect_events(&view, cx);
@@ -280,7 +280,7 @@ fn escape_clears_a_non_empty_query_and_propagates_when_empty(cx: &mut TestAppCon
     let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
     let (view, cx) = cx.add_window_view(|window, cx| {
         let view = FerrisView::new(env, cx);
-        window.focus(&view.focus_handle());
+        window.focus(&view.focus_handle(), cx);
         view
     });
     cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
@@ -311,7 +311,7 @@ fn follow_up_turns_render_as_inverted_ferris_turn_you_chips(cx: &mut TestAppCont
         let env = ComposerEnv::new(theme, Mode::Light, Language::En);
         let (view, cx) = cx.add_window_view(|window, cx| {
             let view = FerrisView::new(env, cx);
-            window.focus(&view.focus_handle());
+            window.focus(&view.focus_handle(), cx);
             view
         });
         cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));

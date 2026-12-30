@@ -222,7 +222,7 @@ impl Shell {
     pub(crate) fn follow_template_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.read(cx).overlay != Some(Overlay::TemplateMenu) {
             if let Some(question) = self.template_question.take() {
-                question.focus.give_back(window);
+                question.focus.give_back(window, cx);
             }
         } else if let Some(question) = &mut self.template_question {
             let menu = self.template_menu.read(cx).focus_handle();

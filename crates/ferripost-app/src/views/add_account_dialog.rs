@@ -432,7 +432,7 @@ impl AddAccountDialog {
             Some(i) => (i + 1) % count,
             None => 0,
         };
-        window.focus(&fields[next]);
+        window.focus(&fields[next], cx);
         cx.notify();
     }
 
@@ -520,7 +520,7 @@ mod tests {
         // Tab cycles through the IMAP fields, Shift+Tab runs backwards.
         let first = view.read_with(cx, |d, _| d.inputs[0].clone());
         let second = view.read_with(cx, |d, _| d.inputs[1].clone());
-        cx.update(|window, _| window.focus(&first));
+        cx.update(|window, cx| window.focus(&first, cx));
         cx.simulate_keystrokes("tab");
         cx.run_until_parked();
         cx.update(|window, _| assert!(second.is_focused(window)));

@@ -357,7 +357,7 @@ impl Shell {
                     decision_models: s.decision_models,
                 })
                 .collect();
-            let _ = wizard.update(cx, |w, cx| w.set_detected_local_servers(options, cx));
+            wizard.update(cx, |w, cx| w.set_detected_local_servers(options, cx));
         })
         .detach();
     }
@@ -389,7 +389,7 @@ impl Shell {
                 Some(work) => work.await.ok().flatten(),
                 None => None,
             };
-            let _ = wizard.update(cx, |w, cx| {
+            wizard.update(cx, |w, cx| {
                 if revision != w.endpoint_revision(kind) {
                     return;
                 }
@@ -430,7 +430,7 @@ impl Shell {
         cx.spawn(async move |_, cx| {
             let traits = work.await;
             drop(progress);
-            let _ = wizard.update(cx, |w, cx| match traits {
+            wizard.update(cx, |w, cx| match traits {
                 Some(traits) => w.mark_train_done(id, &traits, cx),
                 None => w.mark_train_failed(id, cx),
             });

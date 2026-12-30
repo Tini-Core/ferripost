@@ -396,7 +396,7 @@ impl gpui::Render for FromAccountPicker {
                         el.cursor_pointer()
                             .hover(|el| el.bg(rgb(p.selected)))
                             .on_click(cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
-                                window.focus(&this.focus);
+                                window.focus(&this.focus, cx);
                                 this.toggle_open(cx);
                             }))
                     })
@@ -631,6 +631,7 @@ mod tests {
                 key_char: None,
             },
             is_held: false,
+            prefer_character_input: false,
         }
     }
 

@@ -875,7 +875,7 @@ mod tests {
             assert!(toggle.is_add_key_open());
         });
         let focus = view.read_with(cx, |toggle, _| toggle.key_focus.clone());
-        cx.update(|window, _| window.focus(&focus));
+        cx.update(|window, cx| window.focus(&focus, cx));
         cx.simulate_input("--BEGIN");
         view.read_with(cx, |toggle, _| {
             assert_eq!(toggle.armored_input(), "--BEGIN");

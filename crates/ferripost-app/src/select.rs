@@ -14,6 +14,7 @@ type Pick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 type Toggle = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 /// The view around it keeps whether the list is open.
+#[derive(IntoElement)]
 pub struct Select {
     id: SharedString,
     look: Look,
@@ -225,14 +226,6 @@ impl RenderOnce for Select {
             )
             .child(icon(IconKind::Down, 14., rgb(p.text2)))
             .when(self.open, |el| el.child(self.menu()))
-    }
-}
-
-impl IntoElement for Select {
-    type Element = gpui::Component<Self>;
-
-    fn into_element(self) -> Self::Element {
-        gpui::Component::new(self)
     }
 }
 

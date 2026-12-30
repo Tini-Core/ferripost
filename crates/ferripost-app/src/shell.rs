@@ -339,11 +339,11 @@ impl gpui::Render for Shell {
             // The gate mounts this shell without a window; take the focus on
             // first paint so the key bindings reach the shell's handlers.
             if self.view(cx) == ShellView::Ferris {
-                window.focus(&self.ferris_view.read(cx).focus_handle());
+                window.focus(&self.ferris_view.read(cx).focus_handle(), cx);
             } else if self.view(cx) == ShellView::Compose {
-                window.focus(&self.compose_sheet.read(cx).focus_handle());
+                window.focus(&self.compose_sheet.read(cx).focus_handle(), cx);
             } else {
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             self.focused_once = true;
         }
@@ -354,7 +354,7 @@ impl gpui::Render for Shell {
         // closed dialog. Then the shortcuts of the shell must still work.
         cx.defer_in(window, |shell, window, cx| {
             if !shell.focus.contains_focused(window, cx) {
-                window.focus(&shell.focus);
+                window.focus(&shell.focus, cx);
             }
         });
         if !self.inbox_signalled

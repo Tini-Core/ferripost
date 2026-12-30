@@ -289,6 +289,7 @@ impl gpui::Render for DictationStrip {
 mod tests {
     use super::*;
     use crate::theme::{Mode, Theme};
+    use crate::ui_kit::Hosted;
     use ferripost_core::Language;
     use gpui::TestAppContext;
 
@@ -348,7 +349,9 @@ mod tests {
     fn strip_renders_in_both_themes(cx: &mut TestAppContext) {
         for theme in [Theme::Ferripost, Theme::Paper] {
             let env = ComposerEnv::new(theme, Mode::Light, Language::En);
-            let (view, cx) = cx.add_window_view(|_, cx| DictationStrip::new(env, cx));
+            let (host, cx) =
+                cx.add_window_view(|_, cx| Hosted(cx.new(|cx| DictationStrip::new(env, cx))));
+            let view = host.read_with(cx, |host, _| host.0.clone());
             cx.run_until_parked();
             // Idle: the strip renders empty.
             let idle = cx.debug_bounds("dictation-strip").expect("strip");

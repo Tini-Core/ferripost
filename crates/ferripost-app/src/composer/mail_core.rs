@@ -632,7 +632,7 @@ fn send_notice<C: Composer>(core: &MailCore, cx: &mut Context<C>) -> Option<AnyE
             move |window, cx| {
                 let _ = composer.update(cx, |composer, cx| {
                     if let Some(subject) = composer.fill_gaps(cx) {
-                        window.focus(&subject);
+                        window.focus(&subject, cx);
                     }
                 });
             },

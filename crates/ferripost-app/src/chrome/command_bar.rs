@@ -628,7 +628,7 @@ mod tests {
             let mut bar =
                 CommandBar::new(Theme::Ferripost, Mode::Light, Language::En).with_focus(cx);
             bar.width = 640.;
-            window.focus(bar.focus.as_ref().expect("focus handle"));
+            window.focus(bar.focus.as_ref().expect("focus handle"), cx);
             bar
         });
         let events = Rc::new(RefCell::new(Vec::new()));
@@ -687,7 +687,7 @@ mod tests {
                         unread: true,
                         flagged: true,
                     };
-                    window.focus(bar.focus.as_ref().expect("focus handle"));
+                    window.focus(bar.focus.as_ref().expect("focus handle"), cx);
                     bar
                 });
                 cx.simulate_resize(size(px(1440.), px(900.)));

@@ -117,11 +117,12 @@ impl Screen<'_> {
 #[gpui::test]
 fn clicks_pick_rows_as_in_finder(cx: &mut TestAppContext) {
     let mut screen = screen(cx, Mbox::Inbox);
-    screen.click("mail-row-t2", Modifiers::secondary_key());
+    let secondary = screen.cx.update(|_, cx| Modifiers::secondary_key(cx));
+    screen.click("mail-row-t2", secondary);
     assert_eq!(screen.picked(), ["t0", "t2"], "the open mail is part of it");
     screen.click("mail-row-t4", Modifiers::shift());
     assert_eq!(screen.picked(), ["t0", "t2", "t3", "t4"]);
-    screen.click("mail-row-t3", Modifiers::secondary_key());
+    screen.click("mail-row-t3", secondary);
     assert_eq!(screen.picked(), ["t0", "t2", "t4"]);
     assert_eq!(
         screen.open().as_deref(),

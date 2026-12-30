@@ -476,7 +476,7 @@ mod tests {
 
         // Focus the description field and type into it.
         let handle = view.read_with(cx, |d, _| d.description_input.clone());
-        cx.update(|window, _| window.focus(&handle));
+        cx.update(|window, cx| window.focus(&handle, cx));
         cx.simulate_keystrokes("h e l p");
         cx.run_until_parked();
         view.read_with(cx, |d, _| assert_eq!(d.description, "help"));

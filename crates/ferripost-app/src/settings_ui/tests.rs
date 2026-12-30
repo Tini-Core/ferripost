@@ -186,7 +186,7 @@ fn openrouter_api_key_field_receives_keystrokes_when_focused(cx: &mut gpui::Test
         view.state.ferris_mode = FerrisMode::Cloud;
         view.task_models.draft_profile = "openrouter".to_owned();
         view.state.openrouter_editing = true;
-        window.focus(&view.api_key_focus);
+        window.focus(&view.api_key_focus, cx);
         view.settings_focus = SettingsFocus::OpenRouterApiKey;
         view
     });
@@ -232,7 +232,7 @@ fn openrouter_api_key_field_receives_keystrokes_when_focused(cx: &mut gpui::Test
 fn jk_page_navigation_steps_through_the_seven_pages(cx: &mut gpui::TestAppContext) {
     let (view, cx) = cx.add_window_view(|window, cx| {
         let view = SettingsView::new(cx);
-        window.focus(&view.focus_handle());
+        window.focus(&view.focus_handle(), cx);
         view
     });
     cx.simulate_resize(gpui::size(px(1440.), px(900.)));

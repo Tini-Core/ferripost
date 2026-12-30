@@ -59,7 +59,7 @@ fn inbox_list_virtualizes_a_thousand_rows_in_both_themes(cx: &mut TestAppContext
                     snoozed: 1,
                 };
                 list.selected_key = Some("thread-5".to_owned());
-                window.focus(list.focus.as_ref().expect("focus handle"));
+                window.focus(list.focus.as_ref().expect("focus handle"), cx);
                 list
             });
             cx.simulate_resize(size(px(1440.), px(900.)));
@@ -108,7 +108,7 @@ fn empty_list_shows_the_empty_state(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|window, cx| {
         let mut list = InboxList::new(Theme::Paper, Mode::Dark, Language::De).with_focus(cx);
         list.location_label = "Posteingang".to_owned();
-        window.focus(list.focus.as_ref().expect("focus handle"));
+        window.focus(list.focus.as_ref().expect("focus handle"), cx);
         list
     });
     cx.simulate_resize(size(px(1440.), px(900.)));
@@ -144,7 +144,7 @@ fn sent_echoes_render_above_the_rows(cx: &mut TestAppContext) {
             },
         ]);
         list.location_label = "Sent".to_owned();
-        window.focus(list.focus.as_ref().expect("focus handle"));
+        window.focus(list.focus.as_ref().expect("focus handle"), cx);
         list
     });
     cx.simulate_resize(size(px(1440.), px(900.)));
@@ -159,7 +159,7 @@ fn mail_keys_emit_row_actions_for_the_selected_thread(cx: &mut TestAppContext) {
         let mut list = InboxList::new(Theme::Ferripost, Mode::Light, Language::En).with_focus(cx);
         list.rows = Arc::new(synthetic_rows(10));
         list.selected_key = Some("thread-3".to_owned());
-        window.focus(list.focus.as_ref().expect("focus handle"));
+        window.focus(list.focus.as_ref().expect("focus handle"), cx);
         list
     });
     let (events, _subscription) = collect_actions(&view, cx);
@@ -202,7 +202,7 @@ fn scrolling_near_the_bottom_emits_load_more_once_per_approach(cx: &mut TestAppC
     let (view, cx) = cx.add_window_view(|window, cx| {
         let mut list = InboxList::new(Theme::Ferripost, Mode::Light, Language::En).with_focus(cx);
         list.rows = Arc::new(synthetic_rows(40));
-        window.focus(list.focus.as_ref().expect("focus handle"));
+        window.focus(list.focus.as_ref().expect("focus handle"), cx);
         list
     });
     let (events, _subscription) = collect_actions(&view, cx);
@@ -231,7 +231,7 @@ fn filter_menu_opens_and_toggles_needs_you(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|window, cx| {
         let mut list = InboxList::new(Theme::Ferripost, Mode::Light, Language::En).with_focus(cx);
         list.rows = Arc::new(synthetic_rows(12));
-        window.focus(list.focus.as_ref().expect("focus handle"));
+        window.focus(list.focus.as_ref().expect("focus handle"), cx);
         list
     });
     let (events, _subscription) = collect_actions(&view, cx);
@@ -292,7 +292,7 @@ fn account_filter_opens_selects_and_dismisses_with_clicks(cx: &mut TestAppContex
                 color: 0xb8e0c3,
             },
         ];
-        window.focus(list.focus.as_ref().expect("focus handle"));
+        window.focus(list.focus.as_ref().expect("focus handle"), cx);
         list
     });
     let events = Rc::new(RefCell::new(Vec::new()));
@@ -354,7 +354,7 @@ fn folder_view_hides_the_account_filter_and_tabs(cx: &mut TestAppContext) {
         let mut list = InboxList::new(Theme::Ferripost, Mode::Light, Language::En).with_focus(cx);
         list.rows = Arc::new(synthetic_rows(5));
         list.show_folders = true;
-        window.focus(list.focus.as_ref().expect("focus handle"));
+        window.focus(list.focus.as_ref().expect("focus handle"), cx);
         list
     });
     cx.simulate_resize(size(px(1440.), px(900.)));

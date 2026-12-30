@@ -44,7 +44,7 @@ impl Shell {
                 });
                 cx.spawn(async move |_, cx| {
                     let res = work.await.unwrap_or(UpdateCheckOutcome::Error);
-                    let _ = settings.update(cx, |v, cx| {
+                    settings.update(cx, |v, cx| {
                         let lang = v.state.language;
                         v.state.update_checking = false;
                         v.state.update_status = Some(match res {

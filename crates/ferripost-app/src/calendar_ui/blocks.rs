@@ -101,7 +101,7 @@ fn surface(
         .when(declined || hatched, |el| el.border_dashed())
         .when(event.is_cancelled(), |el| el.opacity(0.6).line_through())
         .when(hatched, |el| {
-            let stripes = pattern_slash(rgba((color << 8) | 0x2e).into(), 1., 4.);
+            let stripes = pattern_slash(rgba((color << 8) | 0x2e), 1., 4.);
             el.child(div().absolute().inset_0().bg(stripes))
         })
         .when(!declined, |el| {

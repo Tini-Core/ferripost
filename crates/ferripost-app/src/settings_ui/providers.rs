@@ -93,7 +93,7 @@ impl SettingsView {
             // Of a provider by the organization only the key can change.
             let managed = profile.is_some_and(|profile| profile.managed);
             let first = FIELDS[if managed { 2 } else { 0 }];
-            window.focus(&self.field(first, cx));
+            window.focus(&self.field(first, cx), cx);
         }
         cx.notify();
     }
@@ -171,7 +171,7 @@ impl SettingsView {
                 let fields = FIELDS.map(|id| self.field(id, cx));
                 let at = fields.iter().position(|field| field.is_focused(window));
                 let at = at.unwrap_or(2);
-                window.focus(&fields[(at + step) % 3]);
+                window.focus(&fields[(at + step) % 3], cx);
             }
             _ => return,
         }
@@ -508,7 +508,7 @@ fn key_field(
         .track_focus(&focus)
         .focus(|el| el.border_color(rgb(p.accent)))
         .cursor_text()
-        .on_click(move |_, window, _| window.focus(&to))
+        .on_click(move |_, window, cx| window.focus(&to, cx))
         .on_key_down(cx.listener(|v, ev: &gpui::KeyDownEvent, _, cx| {
             // The editor around it takes these.
             if matches!(ev.keystroke.key.as_str(), "enter" | "tab" | "escape") {

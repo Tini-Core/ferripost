@@ -146,7 +146,7 @@ impl InboxList {
     pub(super) fn click_row(&mut self, key: &str, keys: Modifiers, cx: &mut Context<Self>) {
         if keys.shift {
             self.extend_group_to(key, cx);
-        } else if keys.secondary() {
+        } else if keys.secondary(cx) {
             // The open mail is part of what is picked first.
             let open = self.selected_key.clone().filter(|open| open != key);
             if let Some(open) = open.filter(|_| self.group.is_empty()) {

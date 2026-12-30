@@ -415,7 +415,7 @@ impl FerrisBar {
     }
 
     fn focus_mail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.editor.read(cx).focus_handle());
+        window.focus(&self.editor.read(cx).focus_handle(), cx);
     }
 
     /// Adds a dictated sentence to the note.
@@ -459,7 +459,7 @@ impl gpui::Render for FerrisBar {
         let busy = self.is_busy();
         // ⌘J from outside a composer focuses the bar once it is on screen.
         if self.store.update(cx, |store, _| store.take_pending_focus()) {
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
         }
         let look = self.env.look();
         let narrow = self.narrow;
@@ -932,7 +932,7 @@ mod tests {
             })
         });
         let focus = view.read_with(cx, |bar, _| bar.focus.clone());
-        cx.update(|window, _| window.focus(&focus));
+        cx.update(|window, cx| window.focus(&focus, cx));
         cx.simulate_input("hio");
         cx.simulate_keystrokes("backspace shift-enter");
         view.read_with(cx, |bar, cx| assert_eq!(bar.note(cx), "hi\n"));

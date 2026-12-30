@@ -27,8 +27,7 @@ use app::runtime::{AppDataDirs, AppRuntime};
 use chrono::Local;
 use ferripost_db::vault::MemoryVault;
 use gpui::{
-    AppContext, Application, Bounds, Pixels, Size, TitlebarOptions, WindowBounds, WindowOptions,
-    point, px, size,
+    AppContext, Bounds, Pixels, Size, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -401,7 +400,7 @@ fn main() {
     if let Some(file) = std::env::var_os("FERRIPOST_REVIEW_EXTRA") {
         seed_from_file(runtime.services.db(), Path::new(&file));
     }
-    Application::new()
+    gpui_platform::application()
         .with_assets(chrome::turned_text::TurnedText)
         .run(move |cx| {
             app::performance::start(runtime.dirs.diagnostics(), true, cx);
@@ -409,9 +408,9 @@ fn main() {
             cx.set_menus(app::menus::app_menus());
             cx.bind_keys(app::menus::key_bindings());
             cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.on_window_closed(|cx| cx.quit()).detach();
+            cx.on_window_closed(|cx, _| cx.quit()).detach();
             if arg.as_deref() == Some("locked") {
-                cx.open_window(window_options(cx), |_, cx| {
+                let opened = cx.open_window(window_options(cx), |_, cx| {
                     let env = views::ComposerEnv::new(
                         theme::Theme::Ferripost,
                         theme::Mode::Light,
@@ -419,11 +418,10 @@ fn main() {
                     );
                     let nothing = |cx: &mut gpui::App| cx.new(|_| gpui::EmptyView);
                     cx.new(|cx| views::AppLockGate::new(env, true, nothing, cx))
-                })
-                .expect("review window");
-                return cx.activate(true);
+                });
+                return show_window(opened, cx);
             }
-            cx.open_window(window_options(cx), move |window, cx| {
+            let opened = cx.open_window(window_options(cx), move |window, cx| {
                 let crashed = arg.as_deref() == Some("crashed");
                 let services = &runtime.services;
                 services.crashed.store(crashed, Ordering::Relaxed);
@@ -608,7 +606,7 @@ fn main() {
                     }
                     _ => {}
                 }
-                window.focus(&view.read(cx).focus_handle());
+                window.focus(&view.read(cx).focus_handle(), cx);
                 match arg.as_deref() {
                     Some("add-account") => {
                         window.dispatch_action(Box::new(app::menus::OpenAddAccount), cx);
@@ -619,8 +617,18 @@ fn main() {
                     _ => {}
                 }
                 view
-            })
-            .expect("review window");
-            cx.activate(true);
+            });
+            show_window(opened, cx);
         });
+}
+
+fn show_window<V: 'static>(
+    opened: gpui::Task<gpui::Result<gpui::WindowHandle<V>>>,
+    cx: &mut gpui::App,
+) {
+    cx.spawn(async move |cx| {
+        opened.await.expect("review window");
+        cx.update(|cx| cx.activate(true));
+    })
+    .detach();
 }

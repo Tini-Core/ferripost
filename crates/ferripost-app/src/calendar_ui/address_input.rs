@@ -3,7 +3,9 @@
 
 use ferripost_core::EmailAddress;
 use gpui::prelude::*;
-use gpui::{Context, Div, FocusHandle, FontWeight, MouseButton, Window, deferred, div, px, rgb};
+use gpui::{
+    App, Context, Div, FocusHandle, FontWeight, MouseButton, Window, deferred, div, px, rgb,
+};
 
 use super::event_editor::EventEditor;
 use crate::one_line::one_line;
@@ -51,8 +53,8 @@ impl AddressInput {
         self.active = 0;
     }
 
-    pub fn focus(&self, window: &mut Window) {
-        window.focus(&self.focus);
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
     }
 
     fn chosen(&self) -> Option<&ContactSuggestion> {
@@ -155,7 +157,7 @@ impl EventEditor {
             ("down", Some(last)) => input.active = (input.active + 1).min(last),
             ("up", Some(_)) => input.active = input.active.saturating_sub(1),
             ("escape", Some(_)) => input.suggestions.clear(),
-            ("enter" | "," | ";", _) if !event.keystroke.modifiers.secondary() => {
+            ("enter" | "," | ";", _) if !event.keystroke.modifiers.secondary(cx) => {
                 if let Some(contact) = input.chosen().cloned() {
                     self.pick_address(target, &contact.email, contact.name.as_deref());
                 } else if let Some(email) = valid_address(&input.text) {
@@ -245,7 +247,7 @@ fn render_suggestions(
                     cx.stop_propagation();
                     window.prevent_default();
                     editor.pick_address(target, &picked.email, picked.name.as_deref());
-                    editor.address_input(target).focus(window);
+                    editor.address_input(target).focus(window, cx);
                     cx.notify();
                 }),
             )

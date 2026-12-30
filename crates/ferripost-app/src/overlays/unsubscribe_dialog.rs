@@ -331,7 +331,7 @@ impl UnsubscribeDialog {
 impl Render for UnsubscribeDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.take_focus) {
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
         }
         let p = self.theme.palette(self.mode);
         let question = self.question.clone();

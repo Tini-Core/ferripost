@@ -121,7 +121,7 @@ impl gpui::Render for QuickCreate {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.focused {
             self.focused = true;
-            window.focus(&self.title_focus);
+            window.focus(&self.title_focus, cx);
         }
         self.fields.drop_left_drafts(window);
         let env = self.env.clone();

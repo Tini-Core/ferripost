@@ -63,7 +63,7 @@ pub(super) fn with_actions(root: Div, cx: &mut Context<Shell>) -> Div {
     .on_action(cx.listener(|this, _: &OpenHelp, window, cx| {
         this.show_overlay(Some(Overlay::Help), cx);
         if let Some(focus) = this.help.read(cx).focus_handle() {
-            window.focus(&focus);
+            window.focus(&focus, cx);
         }
     }))
     .on_action(cx.listener(|this, _: &OpenOverrideMenu, window, cx| {
@@ -83,7 +83,7 @@ pub(super) fn with_actions(root: Div, cx: &mut Context<Shell>) -> Div {
             menu.focus_handle()
         });
         if let Some(focus) = focus {
-            window.focus(&focus);
+            window.focus(&focus, cx);
         }
         this.show_overlay(Some(Overlay::OverrideMenu), cx);
     }))
@@ -92,14 +92,14 @@ pub(super) fn with_actions(root: Div, cx: &mut Context<Shell>) -> Div {
             dialog.open(cx);
             dialog.focus_handle()
         });
-        window.focus(&focus);
+        window.focus(&focus, cx);
     }))
     .on_action(cx.listener(|this, _: &OpenReportProblem, window, cx| {
         let focus = this.report_problem.update(cx, |dialog, cx| {
             dialog.open(cx);
             dialog.focus_handle()
         });
-        window.focus(&focus);
+        window.focus(&focus, cx);
     }))
     .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
         this.set_view(ShellView::Settings, cx);
