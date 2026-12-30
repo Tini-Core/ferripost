@@ -682,10 +682,11 @@ impl<V: TextHost> Element for TextElement<V> {
             ),
         };
         window.with_content_mask(Some(clip), |window| {
+            let text = prepared.placeholder.as_ref().unwrap_or(&prepared.layout);
+            text.paint_background(origin, window, cx);
             for area in &prepared.selection {
                 window.paint_quad(fill(*area, prepared.look.selection));
             }
-            let text = prepared.placeholder.as_ref().unwrap_or(&prepared.layout);
             text.paint(origin, window, cx);
             if let Some(mut cursor) = cursor {
                 let gap = cursor.size.height * 0.12;

@@ -12,8 +12,9 @@ fn memory_vault_lifecycle() -> std::result::Result<(), vault::VaultError> {
     Ok(())
 }
 
-/// Takes migration 068 back. Older ones need that first.
-const WITHOUT_068: &str = "DROP VIEW own_addresses; DROP TABLE sender_addresses;
+/// Takes migration 068 and the later ones back. Older ones need that first.
+const WITHOUT_068: &str =
+    "DROP TABLE mail_templates; DROP VIEW own_addresses; DROP TABLE sender_addresses;
     ALTER TABLE accounts DROP COLUMN login_account_id;
     ALTER TABLE accounts DROP COLUMN shared_root;
     ALTER TABLE accounts DROP COLUMN shared_delimiter;";
@@ -488,9 +489,9 @@ fn migration_067_keeps_every_mail_and_never_gives_an_id_out_twice() -> Result<()
 }
 
 #[test]
-fn migration_069_reads_only_closed_openpgp_mail_again() -> Result<()> {
+fn migration_070_reads_only_closed_openpgp_mail_again() -> Result<()> {
     let mut db = rusqlite::Connection::open_in_memory()?;
-    migrate::run_to(&mut db, 68)?;
+    migrate::run_to(&mut db, 69)?;
     db.execute_batch(
         "INSERT INTO accounts(id,account_name,email,provider,credential_type,imap_host,imap_port,
                               smtp_host,smtp_port,created_at)

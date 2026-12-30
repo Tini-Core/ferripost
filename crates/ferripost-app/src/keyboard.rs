@@ -25,6 +25,7 @@ actions!(
         GoCalendar,
         GoFerris,
         Dictate,
+        PickTemplate,
         ToggleFerrisBar,
         SendMail,
         UndoAction,
@@ -293,6 +294,7 @@ pub static SHORTCUTS: LazyLock<Vec<ShortcutHelp>> = LazyLock::new(|| {
         shortcut(G::Write, &["mod+shift+a"], K::HelpReplyScopeToggle),
         shortcut(G::Write, &["mod+shift+c", "mod+shift+b"], K::HelpRevealCcBcc),
         shortcut(G::Write, &["mod+d", "v"], K::HelpDictate),
+        shortcut(G::Write, &["mod+shift+t"], K::ComposeTemplate),
         shortcut(G::Write, &["mod+j"], K::HelpIdeaToMail),
         shortcut(G::Write, mail(MailKeyAction::Redraft), K::HelpRedraft),
         shortcut(G::Write, mail(MailKeyAction::Forward), K::HelpForward),
@@ -432,6 +434,8 @@ pub enum Overlay {
     TimeMenu,
     /// Asks for a folder to move mail into.
     FolderMenu,
+    /// Chooses a text template for the mail that is being written.
+    TemplateMenu,
     /// Asks before a newsletter is left.
     Unsubscribe,
 }
@@ -787,7 +791,7 @@ mod tests {
     fn shortcut_table_is_complete_and_consistent() {
         assert_eq!(ShortcutGroup::ALL.len(), 5);
         // Five shortcut groups.
-        assert_eq!(SHORTCUTS.len(), 42);
+        assert_eq!(SHORTCUTS.len(), 43);
         for group in ShortcutGroup::ALL {
             assert!(
                 SHORTCUTS.iter().any(|e| e.group == group),

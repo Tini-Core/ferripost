@@ -284,19 +284,33 @@ pub fn forward_body(message: &ForwardMessage, lang: Language) -> String {
     format!("\n\n{}\n\n{text}", header.join("\n"))
 }
 
+/// The first line of a forwarded mail, as [`forward_body`] writes it.
+fn is_forward_marker(line: &str) -> bool {
+    line.starts_with("---------- ") && line.ends_with(" ----------") && line.len() < 60
+}
+
+/// The user's own words, without the mail that is forwarded below them.
+pub(super) fn own_text(text: &str) -> &str {
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if is_forward_marker(line.trim_end_matches('\n')) {
+            return &text[..at];
+        }
+        at += line.len();
+    }
+    text
+}
+
 /// Everybody named in the header of the forwarded mail that `text` holds, as
 /// [`forward_body`] writes it.
 pub(super) fn forwarded_people(text: &str) -> Vec<String> {
-    let marker = |line: &&str| {
-        line.starts_with("---------- ") && line.ends_with(" ----------") && line.len() < 60
-    };
     let is_person_line = |line: &&str| {
         ["Von: ", "From: ", "An: ", "To: ", "CC: "]
             .iter()
             .any(|field| line.starts_with(field))
     };
     text.lines()
-        .skip_while(|line| !marker(line))
+        .skip_while(|line| !is_forward_marker(line))
         .take_while(|line| !line.trim().is_empty())
         .filter(is_person_line)
         .flat_map(|line| line.split(|c: char| c.is_whitespace() || "<>,;".contains(c)))

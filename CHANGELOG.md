@@ -4,6 +4,7 @@
 
 ### Added
 
+- Text templates for answers you write often: press `⌘⇧T` while writing (in the inbox it opens a reply), type a few letters of the name and press Enter. First name, last name and today's date are filled in, and any other text in curly brackets, such as `{amount}`, stays marked until you fill it in. `Tab` goes to the next one. If something is still open when you send, Ferripost asks first and leads you there. A name that is not certain, or a mail to several people, leaves the gap for you. Create templates under Settings, Email, or from the email you are writing.
 - An account can write from more than one address, such as info@ or sales@: Settings, Accounts, "Sender addresses". A reply comes from the address the email was sent to, and the "From" line shows and changes it. If an address was removed in the meantime, Ferripost asks before an email goes out from another one. Each address can have a name that recipients see, also the one of the account itself.
 - Mailboxes that others share with you open with your own sign-in: Settings, Accounts, "Shared mailboxes". Ferripost finds them on the mail server, and with Microsoft their address is enough. Each has its own inbox and folders in the sidebar, and copies of sent emails go to its Sent folder.
 - Ferripost asks before an email goes to somebody it is probably not meant for: a new address that looks almost like one you know, somebody from outside among colleagues or among people of one customer, or an outsider who joins a conversation that stayed within your company. One click corrects the address or takes the person out. Whoever was on an email with these people before is no surprise, so the question stays rare.
@@ -19,6 +20,7 @@
 
 - Encrypted emails in the newer format of GnuPG 2.4, which it uses by default for keys it created, can be opened. Emails that stayed closed because of it are read again once after the update.
 - OpenPGP keys that name only an email address and no person, as GnuPG creates them on request, can be imported for a contact, and their signatures are recognized.
+- The buttons for text size and links in the formatting bar no longer cover each other.
 - A question before sending, such as the one about a forgotten attachment, could be below the visible part of a long email. It now scrolls into view, and long ones are no longer cut off.
 - Ferris or a dictation could go on writing in the next email when another one was opened in the compose view.
 - A click on `mailto:` followed by an address in an email without formatting warned of a wrong target.

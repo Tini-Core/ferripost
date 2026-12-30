@@ -116,7 +116,7 @@ impl RichEditorView {
         };
         let size = |id: &'static str, label: &'static str, name: StringKey, step: FontSizeStep| {
             format_button(look, id, format.size == step)
-                .min_w(px(36.))
+                .w(px(38.))
                 .px(px(8.))
                 .tooltip(tooltip_for(
                     self.env.t(name).to_owned(),
@@ -181,6 +181,9 @@ impl RichEditorView {
                 .child(
                     div()
                         .flex()
+                        .flex_none()
+                        // Without a width the next button covers the last one.
+                        .w(px(3. * 38. - 2.))
                         .child(
                             size(
                                 "format-size-small",
@@ -227,9 +230,10 @@ impl RichEditorView {
                     )),
                 )
             })
+            // An auto margin would swallow the gaps of the row.
+            .child(div().flex_1())
             .child(
                 format_button(look, "format-close", false)
-                    .ml_auto()
                     .min_w(px(38.))
                     .rounded(look.control())
                     .tooltip(tooltip_for(

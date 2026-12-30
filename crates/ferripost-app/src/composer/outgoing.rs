@@ -30,6 +30,8 @@ pub enum SendBlocker {
     OtherSender(String),
     /// Probably not who the mail is meant for.
     UnusualRecipient(UnusualRecipient),
+    /// Placeholders that nobody filled in, as they stand in the mail.
+    OpenPlaceholders(Vec<String>),
     EncryptionBlocked,
     AttachmentTooMany,
     AttachmentTooLarge,
@@ -48,6 +50,7 @@ impl SendBlocker {
                 | Self::UnusedFerrisNote
                 | Self::OtherSender(_)
                 | Self::UnusualRecipient(_)
+                | Self::OpenPlaceholders(_)
         )
     }
 }
@@ -108,6 +111,11 @@ pub fn warning_text(env: &ComposerEnv, blocker: &SendBlocker) -> String {
             };
             let addresses = found.addresses().join(", ");
             let text = fmt(env.language, key, &[("addr", &addresses), ("other", other)]);
+            format!("{text} {}", env.t(StringKey::ComposeAskAgain))
+        }
+        SendBlocker::OpenPlaceholders(gaps) => {
+            let gaps = gaps.join(", ");
+            let text = fmt(env.language, StringKey::ComposeOpenGaps, &[("gaps", &gaps)]);
             format!("{text} {}", env.t(StringKey::ComposeAskAgain))
         }
         SendBlocker::EncryptionBlocked => env.t(StringKey::PgpComposeBlocked).to_owned(),
