@@ -53,6 +53,7 @@ impl Shell {
             help,
             override_menu,
             time_menu,
+            folder_menu,
             unsubscribe
         );
         macro_rules! apply_env {
@@ -425,6 +426,7 @@ pub(crate) fn render_overlays(
             Overlay::Help => ("help-overlay", shell.help.clone().into()),
             Overlay::OverrideMenu => ("override-menu-overlay", shell.override_menu.clone().into()),
             Overlay::TimeMenu => ("time-menu-overlay", shell.time_menu.clone().into()),
+            Overlay::FolderMenu => ("folder-menu-overlay", shell.folder_menu.clone().into()),
             Overlay::Unsubscribe => ("unsubscribe-overlay", shell.unsubscribe.clone().into()),
         };
         overlays.push(

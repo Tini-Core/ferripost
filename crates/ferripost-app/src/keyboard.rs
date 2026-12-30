@@ -73,6 +73,7 @@ actions!(
 pub enum MailKeyAction {
     File,
     Snooze,
+    Move,
     Reply,
     ReplyAll,
     Redraft,
@@ -119,6 +120,7 @@ pub const MAIL_KEYS: &[(&str, MailKeyBinding)] = &[
     // Held down, it would go on with the mails below a group.
     ("e", binding(MailKeyAction::File, true, true, true)),
     ("b", binding(MailKeyAction::Snooze, true, true, true)),
+    ("o", binding(MailKeyAction::Move, false, true, true)),
     ("r", binding(MailKeyAction::Reply, true, true, false)),
     ("a", binding(MailKeyAction::ReplyAll, true, true, false)),
     ("R", binding(MailKeyAction::Redraft, true, true, false)),
@@ -304,6 +306,7 @@ pub static SHORTCUTS: LazyLock<Vec<ShortcutHelp>> = LazyLock::new(|| {
         shortcut(G::Organize, &["mod+a"], K::HelpSelectAll),
         shortcut(G::Organize, mail(MailKeyAction::File), K::HelpFile),
         shortcut(G::Organize, mail(MailKeyAction::Snooze), K::HelpSnooze),
+        shortcut(G::Organize, mail(MailKeyAction::Move), K::Move),
         shortcut(G::Organize, mail(MailKeyAction::Delete), K::HelpDelete),
         shortcut(G::Organize, mail(MailKeyAction::ToggleRead), K::HelpToggleRead),
         shortcut(G::Organize, mail(MailKeyAction::ToggleFlag), K::HelpFlag),
@@ -427,6 +430,8 @@ pub enum Overlay {
     OverrideMenu,
     /// Asks for a day and a time.
     TimeMenu,
+    /// Asks for a folder to move mail into.
+    FolderMenu,
     /// Asks before a newsletter is left.
     Unsubscribe,
 }
@@ -782,7 +787,7 @@ mod tests {
     fn shortcut_table_is_complete_and_consistent() {
         assert_eq!(ShortcutGroup::ALL.len(), 5);
         // Five shortcut groups.
-        assert_eq!(SHORTCUTS.len(), 41);
+        assert_eq!(SHORTCUTS.len(), 42);
         for group in ShortcutGroup::ALL {
             assert!(
                 SHORTCUTS.iter().any(|e| e.group == group),

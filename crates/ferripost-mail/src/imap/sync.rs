@@ -581,6 +581,7 @@ pub async fn sync_folder_list(
         .unchecked_transaction()
         .map_err(|_| AppError::Unavailable)?;
 
+    let mut listed = Vec::new();
     for (info, special_use) in list.iter().zip(special_uses.iter()) {
         let skip = info
             .flags
@@ -598,9 +599,11 @@ pub async fn sync_folder_list(
                 folder_repo::SyncMode::Full
             }
             Some("\\Trash") => folder_repo::SyncMode::Flags,
+            // The user's own folders are decided on below.
             _ => folder_repo::SyncMode::Off,
         };
 
+        listed.push(info.path.as_str());
         folder_repo::upsert_folder(
             &tx,
             &folder_repo::UpsertFolder {
@@ -614,6 +617,8 @@ pub async fn sync_folder_list(
         .map_err(|_| AppError::Unavailable)?;
     }
 
+    ferripost_db::repos::choose_own_folders(&tx, account_id, &listed)
+        .map_err(|_| AppError::Unavailable)?;
     tx.commit().map_err(|_| AppError::Unavailable)?;
     folder_repo::list_folders(db, account_id).map_err(|_| AppError::Unavailable)
 }

@@ -1,4 +1,4 @@
-//! Actions on stored mail: read, flag, archive, spam, delete.
+//! Actions on stored mail: read, flag, archive, move, spam, delete.
 //!
 //! The local rows change at once and the matching server operation is queued
 //! in the same transaction, so the list never waits for the network.
@@ -25,24 +25,36 @@ pub enum MailAction {
     Spam,
     NotSpam,
     Delete,
+    /// Into this folder of the same account.
+    MoveTo(i64),
+}
+
+/// Where an action moves mail.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    /// The mailbox with this role.
+    Role(&'static str),
+    Folder(i64),
 }
 
 impl MailAction {
     /// The mailbox the message moves to, or `None` for flag changes.
-    fn target(self) -> Option<&'static str> {
+    fn target(self) -> Option<Target> {
         match self {
-            Self::Archive => Some("\\Archive"),
-            Self::Spam => Some("\\Junk"),
-            Self::NotSpam => Some("\\Inbox"),
-            Self::Delete => Some("\\Trash"),
+            Self::Archive => Some(Target::Role("\\Archive")),
+            Self::Spam => Some(Target::Role("\\Junk")),
+            Self::NotSpam => Some(Target::Role("\\Inbox")),
+            Self::Delete => Some(Target::Role("\\Trash")),
+            Self::MoveTo(folder) => Some(Target::Folder(folder)),
             Self::MarkRead | Self::MarkUnread | Self::Flag | Self::Unflag => None,
         }
     }
 
     /// Whether mail leaves this folder. The user's own sent mail in a thread
-    /// stays where it is unless the whole thread is deleted.
+    /// stays where it is unless the whole thread is deleted, or the user picked
+    /// it to be moved, see [`super::messages_to_move`].
     fn moves_from(self, group: &FolderGroup) -> bool {
-        self == Self::Delete
+        matches!(self, Self::Delete | Self::MoveTo(_))
             || !matches!(
                 group.special_use.as_deref(),
                 Some("\\Sent" | "\\Drafts" | "\\All")
@@ -68,7 +80,13 @@ pub fn apply_mail_action(tx: &Transaction<'_>, ids: &[i64], action: MailAction) 
         let message_ids: Vec<i64> = group.messages.iter().map(|(id, _)| *id).collect();
         let uids: Vec<i64> = group.messages.iter().map(|(_, uid)| *uid).collect();
         let (kind, mut payload) = if let Some(target) = action.target() {
-            if group.special_use.as_deref() == Some(target) || !action.moves_from(&group) {
+            let there = match target {
+                Target::Role(role) => group.special_use.as_deref() == Some(role),
+                Target::Folder(id) => {
+                    group.folder_id == id || !take_in(tx, id, group.account_id, group.gmail)?
+                }
+            };
+            if there || !action.moves_from(&group) {
                 continue;
             }
             delete_messages_by_ids(tx, &message_ids)?;
@@ -77,9 +95,11 @@ pub fn apply_mail_action(tx: &Transaction<'_>, ids: &[i64], action: MailAction) 
                 let payload = serde_json::json!({"folderId": group.folder_id});
                 (OpKind::Delete, payload)
             } else {
-                let payload = serde_json::json!({
-                    "folderId": group.folder_id, "targetSpecialUse": target,
-                });
+                let mut payload = serde_json::json!({"folderId": group.folder_id});
+                match target {
+                    Target::Role(role) => payload["targetSpecialUse"] = role.into(),
+                    Target::Folder(id) => payload["targetFolderId"] = id.into(),
+                }
                 (OpKind::Move, payload)
             }
         } else {
@@ -109,6 +129,22 @@ pub fn apply_mail_action(tx: &Transaction<'_>, ids: &[i64], action: MailAction) 
         applied += uids.len();
     }
     Ok(applied)
+}
+
+/// Prepares a folder for mail that the user moves there: from now on it is
+/// read like the archive, or the mail would be gone from the app. Returns
+/// whether it is a folder of the account.
+fn take_in(tx: &Transaction<'_>, folder_id: i64, account_id: i64, gmail: bool) -> Result<bool> {
+    // Gmail shows one mail under several labels, and only one of them is
+    // stored. A mail that had this label before stays as it is on the server,
+    // so it is only found by reading the folder again.
+    let changed = tx.execute(
+        "UPDATE folders SET filed_at = ?3, sync_mode = 'full',
+           uidnext = CASE WHEN ?4 THEN NULL ELSE uidnext END
+         WHERE id = ?1 AND account_id = ?2 AND gone = 0",
+        params![folder_id, account_id, ferripost_core::now_ms(), gmail],
+    )?;
+    Ok(changed > 0)
 }
 
 fn folder_groups(tx: &Transaction<'_>, ids: &[i64]) -> Result<Vec<FolderGroup>> {

@@ -1,6 +1,7 @@
 //! Search, command palette, keyboard help, category overrides and empty states.
 
 pub(crate) mod card;
+pub mod folder_menu;
 pub mod help_overlay;
 pub mod override_menu;
 pub mod palette;
@@ -9,6 +10,7 @@ pub mod sheet_empty;
 pub mod time_menu;
 pub mod unsubscribe_dialog;
 
+pub use folder_menu::FolderMenu;
 pub use help_overlay::HelpOverlay;
 pub use override_menu::{
     AiCategory, OVERRIDE_OPTIONS, OverrideEvent, OverrideMenu, OverrideOption,

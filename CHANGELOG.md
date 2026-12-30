@@ -4,10 +4,15 @@
 
 ### Added
 
+- Emails can be moved into any folder of their account, one or several at once: with `O`, the folder button above an email, the bar of a selection or the command palette. Type a few letters of the folder, the ones used last are on top, and one undo brings all of them back.
+- Your own folders are now read as well, once you show the folders in the sidebar or move an email into one. Their emails can be opened and found by the search. Until now these folders stayed empty.
 - Ferripost keeps running when its window is closed, with the red button or the new `⌘W`: mail still arrives, notifications and reminders come, and planned emails go out on time. A click on the icon in the Dock, on a notification or on a menu item such as "New Message" opens the window again as it was, with the email you were writing. `⌘Q` quits.
 
 ### Fixed
 
+- Very rarely, an email that was waiting for its undo time to end could be mixed up with one that arrived in the meantime, and the new one was archived or deleted instead. An internal number is now never used twice.
+- Archiving a new answer no longer takes older emails of the conversation out of the folders they were filed in.
+- Folder names with umlauts and other special letters are readable, and the sidebar remembers whether it shows the folders.
 - The window froze for a moment when thousands of emails were deleted, archived or reported as junk at once. They are now stored in the background, and quitting right after it still finishes the job.
 - Minimize, Zoom and Enter Full Screen in the Window menu did nothing.
 - macOS asked for the password of the Mac once for every password and key that Ferripost keeps in the Keychain, after every update and in between if "Always Allow" wasn't chosen. They are now in one entry that is read once per start, so macOS asks once after an update. Existing entries move over the first time they are read, and macOS asks for each of them one last time.

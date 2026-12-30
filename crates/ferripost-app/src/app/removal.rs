@@ -25,8 +25,7 @@ pub(crate) struct Leaving {
 
 struct Removal {
     action: MailAction,
-    /// Locked while a part is stored, so that no part is stored twice: SQLite
-    /// may give the id of a deleted mail to a new one.
+    /// Locked while a part is stored, so that no part is stored twice.
     ids: Mutex<Vec<i64>>,
 }
 
