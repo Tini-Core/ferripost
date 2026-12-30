@@ -99,7 +99,10 @@ fn single_mailbox(address: &Address<'_>) -> Option<String> {
 }
 
 pub fn extract_address(value: Option<&str>) -> Option<String> {
-    let value = MessageStream::new(value?.as_bytes()).parse_address();
+    // The parser reads header lines: without the line end it drops an address
+    // that has no angle brackets, as in "anna@example.org".
+    let line = format!("{}\n", value?);
+    let value = MessageStream::new(line.as_bytes()).parse_address();
     single_mailbox(value.as_address()?)
 }
 
@@ -553,6 +556,14 @@ mod tests {
             extract_address(Some("Anna Example <Anna@Example.ORG>")).as_deref(),
             Some("anna@example.org")
         );
+        // GnuPG makes keys without a name when it is only given an address.
+        assert_eq!(
+            extract_address(Some("Anna@Example.ORG")).as_deref(),
+            Some("anna@example.org")
+        );
+        for none in ["Anna Example", "a@example.test, b@example.test", ""] {
+            assert_eq!(extract_address(Some(none)), None, "{none}");
+        }
     }
 
     #[test]

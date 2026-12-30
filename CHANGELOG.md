@@ -18,6 +18,8 @@
 
 ### Fixed
 
+- Encrypted emails in the newer format of GnuPG 2.4, which it uses by default for keys it created, can be opened. Emails that stayed closed because of it are read again once after the update.
+- OpenPGP keys that name only an email address and no person, as GnuPG creates them on request, can be imported for a contact, and their signatures are recognized.
 - The buttons for text size and links in the formatting bar no longer cover each other.
 - A question before sending, such as the one about a forgotten attachment, could be below the visible part of a long email. It now scrolls into view, and long ones are no longer cut off.
 - Ferris or a dictation could go on writing in the next email when another one was opened in the compose view.
