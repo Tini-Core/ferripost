@@ -1,5 +1,6 @@
 //! What the user does with one thread or a group: read, flag, archive, delete,
-//! spam. Snoozing is in [`super::snooze`].
+//! spam. Snoozing is in [`super::snooze`], storing removals in
+//! [`super::removal`].
 //!
 //! What moves a thread first hides it for [`REMOVAL_UNDO`] or [`GROUP_UNDO`],
 //! so the user can take it back. Marks apply at once.
@@ -324,11 +325,8 @@ impl Shell {
             return;
         };
         self.dismiss_toast(last.toast_id, cx);
-        if let Step::Remove { ids, action } = last.step
-            && !self.act_on_messages(&ids, action, cx)
-        {
-            // Nothing was moved, so the threads show again.
-            self.load_mailbox(cx);
+        if let Step::Remove { ids, action } = last.step {
+            self.store_removal(last.thread_keys, ids, action, cx);
         }
     }
 

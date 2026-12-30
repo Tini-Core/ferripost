@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- The window froze for a moment when thousands of emails were deleted, archived or reported as junk at once. They are now stored in the background, and quitting right after it still finishes the job.
 - Minimize, Zoom and Enter Full Screen in the Window menu did nothing.
 - macOS asked for the password of the Mac once for every password and key that Ferripost keeps in the Keychain, after every update and in between if "Always Allow" wasn't chosen. They are now in one entry that is read once per start, so macOS asks once after an update. Existing entries move over the first time they are read, and macOS asks for each of them one last time.
 
