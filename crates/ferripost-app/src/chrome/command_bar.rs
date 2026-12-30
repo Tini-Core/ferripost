@@ -51,6 +51,7 @@ pub enum CmdAction {
     Dictate,
     File,
     Snooze,
+    Move,
     Delete,
     Spam,
     NotSpam,
@@ -123,6 +124,14 @@ pub fn items_for(mbox: Mbox) -> Vec<Vec<CmdItem>> {
             )],
             vec![
                 item(
+                    CmdAction::Move,
+                    IconKind::Folder,
+                    StringKey::Move,
+                    Some("O"),
+                    false,
+                    false,
+                ),
+                item(
                     CmdAction::Delete,
                     IconKind::Trash,
                     StringKey::BarDelete,
@@ -149,6 +158,14 @@ pub fn items_for(mbox: Mbox) -> Vec<Vec<CmdItem>> {
                     IconKind::Meeting,
                     StringKey::OtSchedule,
                     None,
+                    false,
+                    false,
+                ),
+                item(
+                    CmdAction::Move,
+                    IconKind::Folder,
+                    StringKey::Move,
+                    Some("O"),
                     false,
                     false,
                 ),
@@ -217,6 +234,14 @@ pub fn items_for(mbox: Mbox) -> Vec<Vec<CmdItem>> {
                         StringKey::Snooze
                     },
                     Some("B"),
+                    false,
+                    false,
+                ),
+                item(
+                    CmdAction::Move,
+                    IconKind::Folder,
+                    StringKey::Move,
+                    Some("O"),
                     false,
                     false,
                 ),
@@ -477,11 +502,9 @@ impl Render for CommandBar {
         let groups = items_for(self.mbox);
         let density = self.density(width, &groups, window);
         // In a very narrow window the icons move closer together.
-        let narrowest = if self.needed_width(density, &groups, window) > width {
-            30.
-        } else {
-            34.
-        };
+        let buttons = groups.iter().map(Vec::len).sum::<usize>().max(1) as f32;
+        let missing = self.needed_width(density, &groups, window) - width;
+        let narrowest = (34. - missing.max(0.) / buttons).floor().max(26.);
         div()
             .debug_selector(|| "command-bar".into())
             .id("command-bar")
@@ -577,6 +600,10 @@ mod tests {
             .map(|i| i.action)
             .collect();
         assert!(inbox.contains(&CmdAction::Reply));
+        for mbox in [Mbox::Inbox, Mbox::Sent, Mbox::Spam] {
+            let mut all = items_for(mbox).into_iter().flatten();
+            assert!(all.any(|i| i.action == CmdAction::Move), "{mbox:?}");
+        }
         assert!(inbox.contains(&CmdAction::Dictate));
         assert!(inbox.contains(&CmdAction::Spam));
         let sent: Vec<CmdAction> = items_for(Mbox::Sent)
@@ -620,6 +647,7 @@ mod tests {
             "cmd-click-dictate",
             "cmd-click-file",
             "cmd-click-snooze",
+            "cmd-click-move",
             "cmd-click-delete",
             "cmd-click-spam",
             "cmd-click-toggleread",

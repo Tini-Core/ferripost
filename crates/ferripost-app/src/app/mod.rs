@@ -41,6 +41,7 @@ mod mail_sync_state;
 pub(crate) mod mailbox;
 pub mod main_window;
 pub mod menus;
+pub(crate) mod move_mail;
 mod oauth;
 pub(crate) mod offline_mail;
 pub(crate) mod open_thread;

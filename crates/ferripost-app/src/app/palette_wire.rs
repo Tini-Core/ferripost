@@ -101,6 +101,7 @@ impl Shell {
                 commands.push(fixed("snooze", StringKey::CmdSnooze, None, "b"));
             }
             commands.extend([
+                fixed("move", StringKey::Move, None, "o"),
                 fixed(
                     "summarize",
                     StringKey::CmdSummarize,
@@ -236,6 +237,12 @@ impl Shell {
             "snooze" => {
                 if let Some(thread) = self.thread_for_command(cx) {
                     self.choose_snooze_time(&[thread], cx);
+                }
+            }
+            "move" => {
+                if self.thread_for_command(cx).is_some() {
+                    let targets = self.inbox_list.read(cx).targets();
+                    self.choose_folder(&targets, cx);
                 }
             }
             "task-accept" => self.decide_thread_task_suggestion(true, cx),

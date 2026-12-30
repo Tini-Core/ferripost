@@ -42,6 +42,8 @@ pub fn sidebar_counts(db: &Connection) -> Result<SidebarCounts> {
          FROM folders f LEFT JOIN messages m ON m.folder_id = f.id
            AND m.id NOT IN (SELECT message_id FROM snoozed_messages WHERE wake_at > ?1)
          WHERE f.sync_mode = 'full'
+            -- Deleted on the server, but its mails are still here.
+            OR (f.gone = 1 AND f.special_use IS NULL AND m.id IS NOT NULL)
          GROUP BY f.id
          ORDER BY f.account_id, f.path COLLATE NOCASE",
     )?;

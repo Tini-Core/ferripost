@@ -152,6 +152,7 @@ impl Shell {
         match binding.action {
             MailKeyAction::File => self.archive_threads(&targets, cx),
             MailKeyAction::Snooze => self.choose_snooze_time(&targets, cx),
+            MailKeyAction::Move => self.choose_folder(&targets, cx),
             MailKeyAction::Delete => self.delete_threads(&targets, cx),
             MailKeyAction::ToggleRead => self.toggle_read(&targets, cx),
             MailKeyAction::ToggleFlag => self.toggle_flagged(&targets, cx),
