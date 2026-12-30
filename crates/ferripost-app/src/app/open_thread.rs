@@ -121,6 +121,13 @@ pub(crate) struct Reading {
 }
 
 impl Reading {
+    /// The open conversation and the date of its newest email.
+    pub(super) fn conversation(&self) -> Option<(&str, Option<i64>)> {
+        let shown = self.shown.as_ref()?;
+        let newest = shown.messages.iter().filter_map(|mail| mail.date).max();
+        Some((&shown.key, newest))
+    }
+
     pub(super) fn shown_thread(&self) -> Option<&str> {
         self.shown.as_ref().map(|shown| shown.key.as_str())
     }
@@ -221,6 +228,7 @@ impl Shell {
         });
         self.email_sheet
             .update(cx, |sheet, cx| sheet.set_suggested_task(suggested, cx));
+        self.show_summary(cx);
         let unsent = self.drafts.reopen.as_ref() == Some(&key);
         if refreshed && !unsent {
             // An open reply stays as the user left it.
@@ -488,6 +496,12 @@ impl Shell {
                 EmailSheetEvent::DismissTask => {
                     shell.decide_thread_task_suggestion(false, cx);
                 }
+                EmailSheetEvent::Summarize => {
+                    if let Some(selected) = shell.inbox_list.read(cx).selected_key.clone() {
+                        shell.summarize(&selected, cx);
+                    }
+                }
+                EmailSheetEvent::CloseSummary => shell.close_summary(cx),
                 EmailSheetEvent::Message(message, MessageBoxEvent::AttachmentOpen(id)) => {
                     shell.preview_attachment(*message, *id, cx)
                 }

@@ -17,6 +17,8 @@
 use std::cell::RefCell;
 use std::sync::LazyLock;
 
+use ferripost_core::contained;
+use ferripost_db::repos::html_to_text;
 use ferripost_security::MAX_DOM_DEPTH;
 use markup5ever::interface::QuirksMode;
 use markup5ever::tendril::TendrilSink;
@@ -77,6 +79,35 @@ pub fn split_text_quote(text: &str) -> (String, Option<String>) {
         Some(quoted.to_owned())
     };
     (visible.to_owned(), quoted)
+}
+
+/// What the sender of a reply wrote, for a model that reads the whole
+/// conversation anyway. Unlike [`split_text_quote`] it keeps answers that stand
+/// between the quoted lines.
+pub fn own_words(plain: Option<&str>, html: Option<&str>) -> String {
+    let Some(text) = plain.filter(|text| !text.trim().is_empty()) else {
+        return contained(|| html_to_text(&split_html_quote(html.unwrap_or("")).0))
+            .unwrap_or_default();
+    };
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    let is_quoted = |line: &str| line.trim_start().starts_with('>');
+    let mut own: Vec<&str> = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        if is_quoted(line) {
+            continue;
+        }
+        if TEXT_MARKERS.iter().any(|rx| rx.is_match(line.trim())) {
+            let next = lines[at + 1..].iter().find(|line| !line.trim().is_empty());
+            if next.is_some_and(|next| is_quoted(next)) {
+                continue;
+            }
+            // Outlook quotes without marks: everything below is history.
+            break;
+        }
+        own.push(line);
+    }
+    let own = own.join("\n").trim().to_owned();
+    if own.is_empty() { text.to_owned() } else { own }
 }
 
 /// Class tokens that mark a quote container (the renderer's
@@ -542,6 +573,25 @@ mod tests {
         let (visible, quoted) = split_html_quote(html);
         assert_eq!(visible, html);
         assert_eq!(quoted, None);
+    }
+
+    #[test]
+    fn own_words_keep_answers_between_quotes() {
+        let own = |text| own_words(Some(text), None);
+        assert_eq!(
+            own("Hi,\n\nOn Mon, Anna wrote:\n> 500 pieces?\nYes.\n> Blue?\nNo, red."),
+            "Hi,\n\nYes.\nNo, red."
+        );
+        assert_eq!(
+            own("Passt.\n\nVon: Anna Berg\nBetreff: Angebot\n\nKaufen wir?"),
+            "Passt."
+        );
+        // Nothing but a quote is better than nothing.
+        assert_eq!(own("> only this"), "> only this");
+        let html = "<p>Fine.</p><blockquote type=\"cite\">Shall we?</blockquote>";
+        assert_eq!(own_words(None, Some(html)), "Fine.");
+        assert_eq!(own_words(Some(" "), Some("<p>Hello</p>")), "Hello");
+        assert_eq!(own_words(None, None), "");
     }
 
     #[test]
