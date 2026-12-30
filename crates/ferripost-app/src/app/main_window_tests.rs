@@ -22,13 +22,13 @@ use crate::shell::{Shell, ShellView};
 use crate::theme::{Mode, Theme};
 use crate::views::{AppLockEvent, AppLockGate};
 
-struct Running {
+pub(super) struct Running {
     _dir: TempDir,
-    services: Arc<LiveAppServices>,
-    gate: Entity<AppLockGate<Shell>>,
+    pub(super) services: Arc<LiveAppServices>,
+    pub(super) gate: Entity<AppLockGate<Shell>>,
 }
 
-fn run(cx: &mut TestAppContext) -> Running {
+pub(super) fn run(cx: &mut TestAppContext) -> Running {
     let dir = tempfile::tempdir().expect("dir");
     let (services, _lock, db) = test_services(&dir).expect("services");
     seed_mail(&db).expect("seed");
@@ -53,7 +53,7 @@ fn run(cx: &mut TestAppContext) -> Running {
 }
 
 impl Running {
-    fn shell(&self, cx: &TestAppContext) -> Entity<Shell> {
+    pub(super) fn shell(&self, cx: &TestAppContext) -> Entity<Shell> {
         self.gate
             .read_with(cx, |gate, _| gate.child().cloned())
             .expect("unlocked")
@@ -61,13 +61,13 @@ impl Running {
 }
 
 /// The open window. There is never more than one.
-fn window(cx: &TestAppContext) -> VisualTestContext {
+pub(super) fn window(cx: &TestAppContext) -> VisualTestContext {
     let windows = cx.windows();
     assert_eq!(windows.len(), 1);
     VisualTestContext::from_window(windows[0], cx)
 }
 
-fn close(cx: &mut TestAppContext) {
+pub(super) fn close(cx: &mut TestAppContext) {
     window(cx).simulate_keystrokes("cmd-w");
     cx.run_until_parked();
     assert!(cx.windows().is_empty(), "⌘W closes the window");

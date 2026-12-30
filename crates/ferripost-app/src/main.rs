@@ -47,11 +47,11 @@ use ferripost_core::{AppError, AppEvent, Language, ORG_CONFIG};
 use ferripost_security::AppLockManager;
 use gpui::{App, AppContext, Application, Entity, Global, actions};
 
-use app::main_window;
 use app::menus::LockNow;
 use app::runtime::{AppDataDirs, AppRuntime, disk_vault};
 use app::services::LiveAppServices;
 use app::startup::StartupBackgroundScheduler;
+use app::{mailto, main_window};
 use composer::ComposerEnv;
 use shell::Shell;
 use theme::{Mode, Theme};
@@ -130,6 +130,7 @@ fn main() {
     let app = Application::new().with_assets(chrome::turned_text::TurnedText);
     // A click on the icon in the Dock.
     app.on_reopen(main_window::reopen);
+    let clicks = mailto::listen(&app);
     app.run(move |cx: &mut App| {
         // Own the lock monitor AND the Tokio runtime for the
         // entire process lifetime via a GPUI global. The monitor locks the
@@ -168,6 +169,7 @@ fn main() {
             cx.quit();
             return;
         }
+        mailto::start(clicks, cx);
         cx.activate(true);
     });
 }

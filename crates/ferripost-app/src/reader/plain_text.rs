@@ -17,9 +17,10 @@ use crate::reader::ReaderEnv;
 use crate::reader::webview_bridge::{MailLinkClicked, evaluate_link_click};
 
 /// The auto-link pattern: the renderer's `/(https?:\/\/[^\s<>"]+)/g` plus
-/// `mailto:` (the task requires mailto links to be clickable too).
+/// `mailto:` and bare mail addresses.
 static LINK_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"https?://[^\s<>"]+|mailto:[^\s<>"]+"#).expect("valid link regex")
+    Regex::new(r#"https?://[^\s<>"]+|mailto:[^\s<>"]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"#)
+        .expect("valid link regex")
 });
 
 /// One piece of linkified plain text.
@@ -71,8 +72,15 @@ impl PlainTextBody {
             match part {
                 TextPart::Text(piece) => offset += piece.len(),
                 TextPart::Link(url) => {
-                    links.push((offset..offset + url.len(), url.clone()));
-                    offset += url.len();
+                    let range = offset..offset + url.len();
+                    offset = range.end;
+                    // Only a bare address has no scheme.
+                    let href = if url.contains(':') {
+                        url
+                    } else {
+                        format!("mailto:{url}")
+                    };
+                    links.push((range, href));
                 }
             }
         }
@@ -165,6 +173,14 @@ mod tests {
         assert_eq!(
             linkify_text("plain"),
             vec![TextPart::Text("plain".to_owned())]
+        );
+        assert_eq!(
+            linkify_text("Ask ada+x@mail.example.com. Not @ada or a@b"),
+            vec![
+                TextPart::Text("Ask ".to_owned()),
+                TextPart::Link("ada+x@mail.example.com".to_owned()),
+                TextPart::Text(". Not @ada or a@b".to_owned()),
+            ]
         );
         // A URL ends at whitespace, <, > and quotes (the renderer's class).
         let parts = linkify_text("<https://example.com>");

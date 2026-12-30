@@ -1,8 +1,8 @@
-//! What a click on a link in a mail does: it opens in the browser, or a
-//! notice says first why the link looks suspicious (ref: `openAnchor`).
+//! What a click on a link in a mail does: it opens in the browser, a mail
+//! address starts a mail, or a notice says first why the link looks suspicious (ref: `openAnchor`).
 
 use ferripost_core::i18n::{StringKey, fmt, t};
-use ferripost_core::{Language, LinkRisk};
+use ferripost_core::{Language, LinkRisk, is_mail_link};
 use gpui::Context;
 
 use crate::chrome::toast::{Toast, ToastAction, ToastCommand};
@@ -13,7 +13,7 @@ impl Shell {
     pub(crate) fn follow_mail_link(&mut self, clicked: &LinkClickDecision, cx: &mut Context<Self>) {
         let lang = self.state.read(cx).language;
         let (href, text) = match clicked {
-            LinkClickDecision::OpenExternal(url) => return cx.open_url(url),
+            LinkClickDecision::OpenExternal(url) => return self.open_mail_link(url, cx),
             LinkClickDecision::Refuse => return,
             LinkClickDecision::ConfirmSuspicious {
                 href,
@@ -38,7 +38,15 @@ impl Shell {
 
     pub(crate) fn open_suspicious_link(&mut self, cx: &mut Context<Self>) {
         if let Some(href) = self.reading.suspicious_link.take() {
-            cx.open_url(&href);
+            self.open_mail_link(&href, cx);
+        }
+    }
+
+    fn open_mail_link(&mut self, href: &str, cx: &mut Context<Self>) {
+        if is_mail_link(href) {
+            self.start_mail_from_open_mail(href, cx);
+        } else {
+            cx.open_url(href);
         }
     }
 }

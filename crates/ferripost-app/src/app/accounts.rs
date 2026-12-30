@@ -591,6 +591,7 @@ impl Shell {
                 }
                 shell.load_mailbox(cx);
                 shell.load_calendar(cx);
+                shell.open_waiting_mail_links(cx);
                 cx.notify();
             }
             OnboardingEvent::DetectLocal => shell.detect_local_ai(cx),

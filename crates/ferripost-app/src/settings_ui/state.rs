@@ -102,6 +102,8 @@ pub struct SettingsState {
     pub density: Density,
     pub expert: bool,
     pub single_keys: bool,
+    /// `None` if this copy of the app can't be the default.
+    pub is_default_mail_app: Option<bool>,
     pub auto_update: bool,
     pub update_checking: bool,
     pub update_status: Option<String>,
@@ -178,6 +180,7 @@ impl SettingsState {
             auto_update: false,
             update_checking: false,
             update_status: None,
+            is_default_mail_app: None,
             show_folders: false,
             auto_junk: false,
             ferris_mode: FerrisMode::Local,
