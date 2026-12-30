@@ -244,7 +244,7 @@ fn detached_and_inline_signatures_verify() {
     let fixture = own_fixture("tim@me.example");
     let content = b"Content-Type: text/plain\r\n\r\nHello detached.\r\n";
     let signature = DetachedSignature::sign_binary_data(
-        rand08::thread_rng(),
+        &mut rand::rng(),
         &fixture.secret.primary_key,
         &Password::from(fixture.passphrase.as_str()),
         HashAlgorithm::Sha256,
@@ -287,7 +287,7 @@ fn detached_and_inline_signatures_verify() {
     );
 
     let cleartext = CleartextSignedMessage::sign(
-        rand08::thread_rng(),
+        &mut rand::rng(),
         "Hello inline.",
         &fixture.secret.primary_key,
         &Password::from(fixture.passphrase.as_str()),

@@ -57,7 +57,12 @@ pub(crate) async fn fetch(
     if expected.is_some_and(|expected| expected != received) {
         return Err(unavailable("a file is incomplete"));
     }
-    if sha256.is_some_and(|sha256| format!("{:x}", hash.finalize()) != sha256) {
+    let digest: String = hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if sha256.is_some_and(|sha256| digest != sha256) {
         return Err(unavailable("a file is not the expected one"));
     }
     file.sync_all().await.map_err(unavailable)?;

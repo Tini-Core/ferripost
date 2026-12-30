@@ -32,8 +32,6 @@ markup5ever_rcdom = "0.40"
 idna = "1"
 hex = "0.4"
 rand = "0.10"
-# rPGP (pgp 0.22) is built on rand 0.8; its API takes rand 0.8 RNGs.
-rand08 = { package = "rand", version = "0.8" }
 sha2 = "0.11"
 sha1 = "0.11"
 hmac = "0.13"

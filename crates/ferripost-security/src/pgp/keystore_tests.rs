@@ -547,7 +547,7 @@ fn a_revoked_key_encrypts_nothing() {
     assert!(find(&public).is_some());
 
     let revocation = SignatureConfig::from_key(
-        rand08::thread_rng(),
+        &mut rand::rng(),
         &secret.primary_key,
         SignatureType::KeyRevocation,
     )
