@@ -500,8 +500,17 @@ impl EventDrivenOutboxWorker {
 }
 
 /// Queues the copy of a sent mail for the Sent folder. Only plain IMAP servers
-/// need it, the others keep a copy themselves.
+/// need it, the others keep a copy themselves. The copy of a shared mailbox lies
+/// there, or in the user's own Sent folder when it has none.
 pub fn file_sent_copy(tx: &Connection, account_id: i64, raw: &[u8]) -> ferripost_db::Result<()> {
+    let account_id = tx.query_row(
+        "SELECT CASE WHEN login_account_id IS NULL OR EXISTS (
+                  SELECT 1 FROM folders WHERE account_id = ?1 AND special_use = '\\Sent')
+                THEN id ELSE login_account_id END
+         FROM accounts WHERE id = ?1",
+        [account_id],
+        |row| row.get(0),
+    )?;
     let provider: String = tx.query_row(
         "SELECT provider FROM accounts WHERE id = ?1",
         [account_id],
