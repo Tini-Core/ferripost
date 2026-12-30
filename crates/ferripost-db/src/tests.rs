@@ -473,3 +473,30 @@ fn migration_067_keeps_every_mail_and_never_gives_an_id_out_twice() -> Result<()
     assert_eq!(db.last_insert_rowid(), 10, "9 belongs to the deleted mail");
     Ok(())
 }
+
+#[test]
+fn migration_068_reads_only_closed_openpgp_mail_again() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    migrate::run_to(&mut db, 67)?;
+    db.execute_batch(
+        "INSERT INTO accounts(id,account_name,email,provider,credential_type,imap_host,imap_port,
+                              smtp_host,smtp_port,created_at)
+           VALUES(1,'a','a@example.invalid','imap','password','h',993,'h',465,0);
+         INSERT INTO folders(id,account_id,path) VALUES(1,1,'INBOX');
+         INSERT INTO messages(id,account_id,folder_id,uid,thread_key,body_state,body_attempts)
+           VALUES(1,1,1,1,'t','full',3),(2,1,1,2,'t','full',3),(3,1,1,3,'t','full',3),
+                 (4,1,1,4,'t','full',3),(5,1,1,5,'t','full',3);
+         INSERT INTO message_security(message_id,format,encrypted,decryption,checked_at)
+           VALUES(1,'pgp-mime',1,'failed',0),(2,'inline',1,'failed',0),(3,'pgp-mime',1,'ok',0),
+                 (4,'smime',1,'failed',0);",
+    )?;
+    migrate::run(&mut db, None)?;
+    let queued: String = db.query_row(
+        "SELECT group_concat(id, ' ') FROM
+           (SELECT id FROM messages WHERE body_state = 'none' AND body_attempts = 0 ORDER BY id)",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(queued, "1 2");
+    Ok(())
+}

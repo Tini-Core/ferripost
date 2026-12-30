@@ -8,8 +8,8 @@ use std::time::SystemTime;
 
 use mail_parser::{Header, Message as MimeMessage};
 use pgp::composed::{
-    CleartextSignedMessage, Deserializable, DetachedSignature, Message, SignedPublicKey,
-    SignedSecretKey,
+    CleartextSignedMessage, DecryptionOptions, Deserializable, DetachedSignature, Message,
+    SignedPublicKey, TheRing,
 };
 use pgp::packet::Signature;
 use pgp::types::{KeyDetails, Password};
@@ -97,9 +97,16 @@ impl PgpIncoming<'_> {
             .iter()
             .map(|(_, passphrase)| Password::from(passphrase.as_str()))
             .collect();
-        let password_refs: Vec<&Password> = passwords.iter().collect();
-        let key_refs: Vec<&SignedSecretKey> = own.iter().map(|(key, _)| key).collect();
-        let mut decrypted = message.decrypt_with_keys(password_refs, key_refs).ok()?;
+        let ring = TheRing {
+            secret_keys: own.iter().map(|(key, _)| key).collect(),
+            key_passwords: passwords.iter().collect(),
+            // GnuPG 2.4 encrypts to its own keys in a format of LibrePGP that is
+            // not in the OpenPGP standard. It is authenticated like the others;
+            // the old format without any such protection stays refused.
+            decrypt_options: DecryptionOptions::new().enable_gnupg_aead(),
+            ..Default::default()
+        };
+        let (mut decrypted, _) = message.decrypt_the_ring(ring, true).ok()?;
         if decrypted.is_compressed() {
             decrypted = decrypted.decompress().ok()?;
         }

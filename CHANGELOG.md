@@ -11,6 +11,8 @@
 
 ### Fixed
 
+- Encrypted emails in the newer format of GnuPG 2.4, which it uses by default for keys it created, can be opened. Emails that stayed closed because of it are read again once after the update.
+- OpenPGP keys that name only an email address and no person, as GnuPG creates them on request, can be imported for a contact, and their signatures are recognized.
 - Very rarely, an email that was waiting for its undo time to end could be mixed up with one that arrived in the meantime, and the new one was archived or deleted instead. An internal number is now never used twice.
 - Archiving a new answer no longer takes older emails of the conversation out of the folders they were filed in.
 - Folder names with umlauts and other special letters are readable, and the sidebar remembers whether it shows the folders.

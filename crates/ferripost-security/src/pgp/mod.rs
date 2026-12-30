@@ -8,6 +8,8 @@ pub mod process;
 mod encryption_key;
 
 #[cfg(test)]
+mod gnupg_tests;
+#[cfg(test)]
 mod keystore_tests;
 #[cfg(test)]
 mod tests;
