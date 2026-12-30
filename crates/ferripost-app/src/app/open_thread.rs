@@ -315,7 +315,7 @@ impl Shell {
     }
 
     /// Asks where to save an attachment, then fetches and writes it.
-    fn save_attachment(&mut self, message: usize, id: i64, cx: &mut Context<Self>) {
+    pub(super) fn save_attachment(&mut self, message: usize, id: i64, cx: &mut Context<Self>) {
         let Some(runtime) = self.services.tokio() else {
             return;
         };
@@ -482,10 +482,12 @@ impl Shell {
                 EmailSheetEvent::DismissTask => {
                     shell.decide_thread_task_suggestion(false, cx);
                 }
-                EmailSheetEvent::Message(
-                    message,
-                    MessageBoxEvent::AttachmentOpen(id) | MessageBoxEvent::AttachmentSave(id),
-                ) => shell.save_attachment(*message, *id, cx),
+                EmailSheetEvent::Message(message, MessageBoxEvent::AttachmentOpen(id)) => {
+                    shell.preview_attachment(*message, *id, cx)
+                }
+                EmailSheetEvent::Message(message, MessageBoxEvent::AttachmentSave(id)) => {
+                    shell.save_attachment(*message, *id, cx)
+                }
                 EmailSheetEvent::Message(_, MessageBoxEvent::Invitation(event)) => {
                     shell.on_invitation_event(event, cx);
                 }
