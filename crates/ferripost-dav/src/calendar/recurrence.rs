@@ -443,6 +443,7 @@ impl Occurrence {
 mod tests {
     use super::*;
     use crate::calendar::ics::parse_calendar;
+    use crate::calendar::tz::format_utc_ics;
 
     #[test]
     fn daily_rrule_expansion() {
@@ -470,7 +471,19 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(occs.len(), 6);
+        // 2027-06-01 is a Tuesday.
+        let days: Vec<_> = occs.iter().map(|o| format_utc_ics(o.start_utc)).collect();
+        assert_eq!(
+            days,
+            [
+                "20270602T100000Z",
+                "20270604T100000Z",
+                "20270607T100000Z",
+                "20270609T100000Z",
+                "20270611T100000Z",
+                "20270614T100000Z",
+            ]
+        );
     }
 
     #[test]
@@ -485,7 +498,11 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(occs.len(), 3);
+        let days: Vec<_> = occs.iter().map(|o| format_utc_ics(o.start_utc)).collect();
+        assert_eq!(
+            days,
+            ["20270131T100000Z", "20270228T100000Z", "20270328T100000Z"]
+        );
     }
 
     #[test]

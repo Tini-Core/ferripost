@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use ferripost_core::AppError;
+use ferripost_core::{AppError, AppEvent};
 use futures_util::FutureExt as _;
 use tokio_util::sync::CancellationToken;
 
@@ -35,11 +35,25 @@ async fn sync_calendar_accounts(
     Ok(())
 }
 
+/// Moves the dates of all series on with the calendar.
+fn refresh_series(services: &LiveAppServices) {
+    let now_ms = chrono::Local::now().timestamp_millis();
+    let refreshed = services
+        .db()
+        .write_err(|tx| ferripost_dav::calendar::repo::refresh_series(tx, now_ms));
+    match refreshed {
+        Ok(true) => services.events().publish(AppEvent::CalendarsRefreshed),
+        Ok(false) => {}
+        Err(error) => services.report("dates of series", &error),
+    }
+}
+
 /// Sends local calendar changes and fetches what is new, every few minutes and
 /// whenever something asks for it.
 pub(crate) async fn run_calendar_loop(services: Arc<LiveAppServices>, cancel: CancellationToken) {
     let mut backoff = SUPERVISE_MIN_BACKOFF;
     while !cancel.is_cancelled() {
+        refresh_series(&services);
         let result = tokio::select! {
             _ = cancel.cancelled() => return,
             result = sync_calendar_accounts(&services, &cancel) => result,

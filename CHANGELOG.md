@@ -19,6 +19,9 @@
 
 ### Fixed
 
+- Repeating events that name their weekdays, such as "every Monday, Wednesday and Friday" or "the last Sunday of the month", were shown a day too early, and those on Mondays were missing. The dates of all series are worked out again once after the update. If you moved or deleted a single date of such a series in Ferripost, please check that one.
+- A series that nobody changes no longer ends in the calendar after about 18 months.
+
 - Encrypted emails in the newer format of GnuPG 2.4, which it uses by default for keys it created, can be opened. Emails that stayed closed because of it are read again once after the update.
 - OpenPGP keys that name only an email address and no person, as GnuPG creates them on request, can be imported for a contact, and their signatures are recognized.
 - The buttons for text size and links in the formatting bar no longer cover each other.

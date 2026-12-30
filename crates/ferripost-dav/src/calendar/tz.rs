@@ -417,7 +417,7 @@ pub fn add_days(w: Wall, days: i64) -> Wall {
 /// Day of week: 0 = Monday … 6 = Sunday (ISO 8601).
 pub fn day_of_week(w: Wall) -> Option<u8> {
     let date = Date::new(w.y, w.m, w.d).ok()?;
-    Some(date.weekday() as u8)
+    u8::try_from(date.weekday().to_monday_zero_offset()).ok()
 }
 
 /// Days in the given month.
@@ -438,6 +438,15 @@ mod tests {
         let ms = w.as_utc_ms();
         let zone = Zone::utc();
         assert_eq!(zone.utc_to_wall(ms), w);
+    }
+
+    #[test]
+    fn weeks_start_on_monday_as_day_zero() {
+        // 2027-06-21 is a Monday.
+        for day in 0..7u8 {
+            let date = add_days(Wall::date(2027, 6, 21), i64::from(day));
+            assert_eq!(day_of_week(date), Some(day));
+        }
     }
 
     #[test]
