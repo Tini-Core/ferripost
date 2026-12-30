@@ -331,7 +331,7 @@ impl Shell {
         shell.connect_diagnostics(cx);
         // An archive or delete still counts when the app quits right after it.
         cx.on_app_quit(|shell, cx| {
-            shell.commit_removal(cx);
+            shell.finish_removals(cx);
             shell.stop_ferris_writing(cx);
             shell.save_drafts(cx);
             async {}

@@ -49,6 +49,7 @@ pub(crate) mod planned_mail;
 mod preferences;
 pub(crate) mod rail_wire;
 pub(crate) mod recipients;
+mod removal;
 pub mod runtime;
 mod search_wire;
 pub(crate) mod sending;

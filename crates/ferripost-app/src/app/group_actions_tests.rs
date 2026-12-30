@@ -412,3 +412,106 @@ fn a_failed_removal_shows_the_mails_again(cx: &mut TestAppContext) {
     assert_eq!(app.stored("1"), ALL);
     assert_eq!(app.shown().len(), 8);
 }
+
+/// 600 more mails, `b1000` to `b1599`, which take several parts to remove.
+fn delete_600(app: &mut App<'_>) {
+    app.db
+        .write(|tx| {
+            Ok(tx.execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1000 UNION ALL SELECT i + 1 FROM n WHERE i < 1599)
+                 INSERT INTO messages(account_id,folder_id,uid,thread_key,from_addr,date)
+                 SELECT 1, 1, i, 'b' || i, 'bob@example.invalid', i FROM n",
+            )?)
+        })
+        .expect("more mail");
+    let threads: Vec<String> = (1000..1600).map(|i| format!("b{i}")).collect();
+    let shell = app.shell.clone();
+    shell.update(app.cx, |shell, cx| shell.delete_threads(&threads, cx));
+    app.cx.run_until_parked();
+    assert_eq!(app.stored("1").len(), 609, "nothing is final yet");
+    shell.update(app.cx, |shell, cx| shell.commit_removal(cx));
+}
+
+/// Runs the app until the first part of a removal is stored.
+fn store_one_part(app: &mut App<'_>) {
+    while app.ops().is_empty() {
+        assert!(app.cx.executor().tick(), "nothing was stored");
+    }
+    assert_eq!(app.stored("1").len(), 359);
+}
+
+fn told_to_the_server(app: &App<'_>) -> Vec<i64> {
+    let ops = app.ops();
+    let uids = ops.iter().filter_map(|op| op["uids"].as_array()).flatten();
+    let mut uids: Vec<i64> = uids.filter_map(serde_json::Value::as_i64).collect();
+    uids.sort_unstable();
+    uids
+}
+
+#[gpui::test]
+fn a_large_removal_is_stored_in_the_background(cx: &mut TestAppContext) {
+    let mut app = app(cx);
+    delete_600(&mut app);
+    assert_eq!(
+        app.stored("1").len(),
+        609,
+        "the window does not wait for it"
+    );
+    store_one_part(&mut app);
+    // A list that loads meanwhile does not show what is still to go.
+    let shell = app.shell.clone();
+    shell.update(app.cx, |shell, cx| shell.load_mailbox(cx));
+    while app.stored("1").len() > 9 {
+        assert!(app.cx.executor().tick(), "not everything was stored");
+        assert_eq!(app.shown().len(), 8);
+    }
+    app.cx.run_until_parked();
+    assert_eq!(app.shown().len(), 8);
+    assert_eq!(app.stored("1"), ALL);
+    assert_eq!(told_to_the_server(&app), (1000..1600).collect::<Vec<_>>());
+    shell.read_with(app.cx, |shell, _| assert!(shell.mailbox.leaving.is_empty()));
+}
+
+#[gpui::test]
+fn quitting_finishes_a_removal_and_stores_no_part_twice(cx: &mut TestAppContext) {
+    let mut app = app(cx);
+    delete_600(&mut app);
+    store_one_part(&mut app);
+    app.cx.cx.update(|cx| cx.shutdown());
+    assert_eq!(app.stored("1"), ALL);
+    // SQLite gives the ids of the deleted mails to these new ones.
+    app.db
+        .write(|tx| {
+            Ok(tx.execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 599)
+                 INSERT INTO messages(account_id,folder_id,uid,thread_key,date)
+                 SELECT 1, 1, 2000 + i, 'new' || i, i FROM n",
+            )?)
+        })
+        .expect("new mail");
+    app.cx.run_until_parked();
+    assert_eq!(app.stored("thread_key LIKE 'new%'").len(), 600);
+    assert_eq!(told_to_the_server(&app), (1000..1600).collect::<Vec<_>>());
+}
+
+#[gpui::test]
+fn a_removal_that_fails_halfway_shows_the_rest_again(cx: &mut TestAppContext) {
+    let mut app = app(cx);
+    delete_600(&mut app);
+    store_one_part(&mut app);
+    app.db
+        .write(|tx| {
+            Ok(tx.execute_batch(
+                "CREATE TRIGGER refuse BEFORE INSERT ON op_queue
+                 BEGIN SELECT raise(ABORT, 'disk full'); END",
+            )?)
+        })
+        .expect("trigger");
+    app.cx.run_until_parked();
+    // Each mail is either gone with an order to the server or still there.
+    let stored = app.stored("1").len();
+    let told = told_to_the_server(&app).len();
+    assert_eq!(stored + told, 609);
+    assert!(told < 600);
+    assert_eq!(app.shown().len(), stored - 1, "all but the spam");
+}
