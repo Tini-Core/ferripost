@@ -1,11 +1,12 @@
 //! Compares the installed language models: how well and how fast each one
-//! sorts mail and writes replies. All mails are made up.
+//! sorts mail, writes replies and summarizes a conversation. All mails are made up.
 
 use std::error::Error;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
+use ferripost_ai::conversation::{Conversation, Point};
 use ferripost_ai::drafts::{DraftEngine, DraftEvent, DraftRequest, DraftTask};
 use ferripost_ai::providers::local_detect::{detect_local_servers, is_chat_model_name};
 use ferripost_ai::providers::registry::ProfileRegistry;
@@ -83,6 +84,33 @@ const MAILS: &[Mail] = &[
     },
 ];
 
+/// One conversation, oldest first: who writes, and what. `None` is the user.
+/// Right is: 500 on plain paper for 1,840 euros are decided, the English version
+/// is open, and the user owes print files and address by Friday.
+const CONVERSATION: &[(Option<&str>, &str)] = &[
+    (
+        Some("Sofia Brandt"),
+        "Hallo zusammen,\n\nfür die Messe brauchen wir 500 Broschüren. Jan, was kostet das, und \
+         wie lange dauert der Druck?\n\nViele Grüße\nSofia",
+    ),
+    (
+        Some("Jan Peters"),
+        "Hallo Sofia,\n\n500 Stück kosten 1.840 Euro, auf Recyclingpapier 1.990 Euro. Der Druck \
+         dauert zwei Wochen.\n\nGruß\nJan",
+    ),
+    (
+        None,
+        "Hallo Jan,\n\nwir nehmen die 500 Stück auf normalem Papier. Die Druckdaten schicke ich \
+         dir.\n\nMia",
+    ),
+    (
+        Some("Sofia Brandt"),
+        "Hallo Mia,\n\ndanke, 1.840 Euro sind freigegeben. Bitte schick Jan bis Freitag die \
+         Druckdaten und die Lieferadresse. Ob wir auch eine englische Fassung brauchen, klärt der \
+         Vertrieb noch.\n\nViele Grüße\nSofia",
+    ),
+];
+
 /// The first mails, with a note for the answer as a user would type it.
 const NOTES: &[&str] = &[
     "ja annehmen, aber nach 5 % rabatt fragen",
@@ -112,6 +140,10 @@ pub async fn compare(search: &Search) -> Result<(), Box<dyn Error>> {
                 println!("  writing could not be measured: {error}");
                 bench.explain().await?;
             }
+        }
+        if let Err(error) = bench.summarize().await {
+            println!("  the summary could not be measured: {error}");
+            bench.explain().await?;
         }
         println!();
     }
@@ -261,6 +293,39 @@ impl Bench {
         Ok(())
     }
 
+    /// Prints the summary of a conversation, for a person to judge.
+    async fn summarize(&self) -> Result<(), AppError> {
+        let task = resolve_task(&self.registry, AiTask::Draft, Lane::Foreground)?
+            .map_err(|_| AppError::Unavailable)?;
+        let plain = |plain: Option<&str>, _: Option<&str>| plain.unwrap_or("").to_owned();
+        let conversation = self
+            .db
+            .read_err(|conn| Conversation::load(conn, "conversation", plain))?
+            .ok_or(AppError::Unavailable)?;
+        let started = Instant::now();
+        let policy = self.registry.ai_policy_gate().current();
+        let summary = conversation
+            .summarize(&self.db, &task, policy, &self.cancel)
+            .await?;
+        show(
+            "  summarize a conversation",
+            format!("{:.1?}", started.elapsed()),
+        );
+        println!("    | {}", summary.gist);
+        let lists = [
+            ("decided", summary.decided),
+            ("open", summary.open),
+            ("expected of you", summary.expected_of_user),
+        ];
+        for (name, points) in lists {
+            for Point { text, due, .. } in points {
+                let due = due.map_or_else(String::new, |due| format!(" ({due})"));
+                println!("    | {name}: {text}{due}");
+            }
+        }
+        Ok(())
+    }
+
     /// The app only shows that a model failed; here the reason matters.
     async fn explain(&self) -> Result<(), Box<dyn Error>> {
         let Ok(task) = resolve_task(&self.registry, AiTask::Draft, Lane::Foreground)? else {
@@ -309,6 +374,29 @@ fn fill(db: &DbHandle) -> Result<(), DbError> {
             tx.execute(
                 "INSERT INTO message_bodies(message_id, text_plain) VALUES(?1, ?2)",
                 params![id, mail.text],
+            )?;
+        }
+        for (number, (from, text)) in (0..).zip(CONVERSATION) {
+            let id: i64 = tx.query_row(
+                "INSERT INTO messages(account_id, folder_id, uid, thread_key, subject, from_addr,
+                                      from_name, to_json, date, body_state)
+                 SELECT ?1, ?2, ?3, 'conversation', 'Broschüre für die Messe',
+                        CASE WHEN ?4 IS NULL THEN email ELSE 'other@example.invalid' END, ?4,
+                        '[{\"address\":\"me@example.invalid\"}]', ?5, 'full'
+                 FROM accounts WHERE id = ?1
+                 RETURNING id",
+                params![
+                    account,
+                    inbox,
+                    1_000 + number,
+                    from,
+                    now - (CONVERSATION.len() as i64 - number) * 86_400_000,
+                ],
+                |row| row.get(0),
+            )?;
+            tx.execute(
+                "INSERT INTO message_bodies(message_id, text_plain) VALUES(?1, ?2)",
+                params![id, text],
             )?;
         }
         Ok(())

@@ -6,7 +6,7 @@
 //! responds and `ai.triageModel` / `ai.draftModel` are blank, installs picked
 //! local models automatically.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,6 +27,8 @@ pub(crate) struct Assistant {
     pub(super) answer: Option<gpui::Task<()>>,
     pub(super) writing: Option<super::ferris_writes::FerrisWriting>,
     pub(super) task_scan: Option<gpui::Task<()>>,
+    /// By the key of the conversation.
+    pub(super) summaries: HashMap<String, super::conversation_summary::Summary>,
     /// Counts how far the search index is.
     pub(super) index_status: Option<gpui::Task<()>>,
 }
