@@ -1,0 +1,38 @@
+ProductName:		macOS
+ProductVersion:		26.7.3
+BuildVersion:		25G342
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s
+     Running tests/t.rs (/Users/runner/work/ferripost/ferripost/crates/target/debug/build/qlchk/16075e5c6b461b9a/out/t-16075e5c6b461b9a)
+
+thread 'main' (9008) panicked at tests/t.rs:73:13:
+assertion `left == right` failed
+  left: None
+ right: Some("first.txt")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: test failed, to rerun pass `--test t`
+TEST FAILED
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running `/Users/runner/work/ferripost/ferripost/crates/target/debug/examples/probe /Users/runner/work/ferripost/ferripost/quicklook-probe/locked/invoice.pdf/invoice.pdf /Users/runner/work/ferripost/ferripost/quicklook-probe/locked/letter.docx/letter.docx /Users/runner/work/ferripost/ferripost/quicklook-probe/locked/note.rtf/note.rtf /Users/runner/work/ferripost/ferripost/quicklook-probe/locked/picture.png/picture.png /Users/runner/work/ferripost/ferripost/quicklook-probe/locked/prices.csv/prices.csv /Users/runner/work/ferripost/ferripost/quicklook-probe/locked/readme.txt/readme.txt /Users/runner/work/ferripost/ferripost/quicklook-probe/locked/slides.pptx/slides.pptx /Users/runner/work/ferripost/ferripost/quicklook-probe/locked/table.xlsx/table.xlsx /Users/runner/work/ferripost/ferripost/quicklook-probe/locked/text.odt/text.odt /Users/runner/work/ferripost/ferripost/quicklook-probe/locked/zz-control.html/zz-control.html /Users/runner/work/ferripost/ferripost/quicklook-probe/locked/zz-control.svg/zz-control.svg`
+invoice.pdf: Ok(())
+   shows true
+letter.docx: Ok(())
+   shows true
+note.rtf: Ok(())
+   shows true
+picture.png: Ok(())
+   shows true
+prices.csv: Ok(())
+   shows true
+readme.txt: Ok(())
+   shows true
+slides.pptx: Ok(())
+   shows true
+table.xlsx: Ok(())
+   shows true
+text.odt: Ok(())
+   shows true
+zz-control.html: Ok(())
+   shows true
+zz-control.svg: Ok(())
+   shows true
+   1 controlprobe.example.com
