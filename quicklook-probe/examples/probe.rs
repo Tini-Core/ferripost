@@ -3,7 +3,17 @@ use objc2::{MainThreadMarker, MainThreadOnly as _};
 use objc2_app_kit::*;
 use objc2_foundation::*;
 use std::process::Command;
-fn pass(s: f64) { NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(s)); }
+fn pass(s: f64) {
+    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+    let end = NSDate::dateWithTimeIntervalSinceNow(s);
+    while let Some(e) = app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&end), unsafe { NSDefaultRunLoopMode }, true) { app.sendEvent(&e); }
+}
+fn state() {
+    let mtm = MainThreadMarker::new().unwrap();
+    let app = NSApplication::sharedApplication(mtm);
+    let p = unsafe { objc2_quick_look_ui::QLPreviewPanel::sharedPreviewPanel(mtm) }.unwrap();
+    println!("   active {} main {} controller {} source {}", app.isActive(), app.mainWindow().is_some(), unsafe { p.currentController() }.is_some(), unsafe { p.dataSource() }.is_some());
+}
 fn main() {
     let mtm = MainThreadMarker::new().unwrap();
     let app = NSApplication::sharedApplication(mtm);
@@ -19,8 +29,8 @@ fn main() {
         let name = p.file_name().unwrap().to_str().unwrap().to_owned();
         let _ = Command::new("logger").arg(format!("PROBE {name}")).status();
         println!("{name}: {:?}", QuickLook.show(&p)); pass(5.);
-        println!("   shows {}", QuickLook.shows(&p));
+        println!("   shows {}", QuickLook.shows(&p)); state();
         let _ = Command::new("screencapture").args(["-x","-t","jpg",&format!("out/{name}.jpg")]).status();
     }
-    QuickLook.close(); pass(1.);
+    QuickLook.close(); pass(1.); state();
 }

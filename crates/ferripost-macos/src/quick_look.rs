@@ -189,10 +189,15 @@ mod macos {
         let panel =
             unsafe { QLPreviewPanel::sharedPreviewPanel(mtm) }.ok_or(AppError::Unavailable)?;
         panel.makeKeyAndOrderFront(None);
-        // SAFETY: called on the main thread. The controller just accepted.
+        // SAFETY: called on the main thread, and the controller is never freed.
         #[allow(unsafe_code)]
         unsafe {
             panel.updateController();
+            // While another app is in front there is no main window, so the
+            // panel finds nobody and would stay empty.
+            if panel.dataSource().is_none() {
+                panel.setDataSource(Some(ProtocolObject::from_ref(&*controller)));
+            }
             panel.reloadData();
         }
         Ok(())
