@@ -32,7 +32,7 @@
     }
   ],
   "oauth": {
-    "google": { "clientId": "123456789-example.apps.googleusercontent.com" },
+    "google": { "clientId": "123456789-example.apps.googleusercontent.com", "clientSecret": "example" },
     "microsoft": { "clientId": "00000000-0000-0000-0000-000000000000" }
   },
   "hideOpenRouterOnboarding": true,

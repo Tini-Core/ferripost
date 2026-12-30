@@ -21,6 +21,7 @@ mod invitations;
 pub(crate) use accounts_page::{grouped, short_time};
 pub use addresses::MailboxChoice;
 pub(crate) use caldav::{CalDavInput, CalDavRequest, CalendarTemplate, CalendarsFound};
+pub(crate) use events::provider_name;
 pub use events::{
     AccountAction, AddressBookView, AiAction, AiProfileView, AwayRequest, CalAccountCardView,
     CalItemView, CalendarAction, DiagnosticsAction, DiagnosticsJob, DraftRulePreview, KeyAction,
@@ -152,6 +153,8 @@ pub struct SettingsView {
     pub(crate) cal_pw_draft: zeroize::Zeroizing<String>,
     pub(crate) cal_pw_focus: FocusHandle,
     pub(crate) cal_remove_armed: Option<i64>,
+    /// Waits for the browser to sign in to this calendar account again.
+    pub(crate) cal_sign_in: Option<(i64, gpui::Task<()>)>,
     pub(crate) jitsi_focus: FocusHandle,
     pub(crate) rooms_error: bool,
     /// The currently selected page (`setSel`).
@@ -266,6 +269,7 @@ impl SettingsView {
             cal_pw_draft: zeroize::Zeroizing::new(String::new()),
             cal_pw_focus: cx.focus_handle(),
             cal_remove_armed: None,
+            cal_sign_in: None,
             jitsi_focus: cx.focus_handle(),
             rooms_error: false,
             page: SettingsPageId::General,
@@ -414,6 +418,7 @@ impl SettingsView {
 
     pub(crate) fn clear_sensitive_fields(&mut self) {
         self.caldav = None;
+        self.cal_sign_in = None;
         self.api_key.clear();
         for field in &mut self.lock_fields {
             field.clear();

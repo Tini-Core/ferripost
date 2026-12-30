@@ -1,11 +1,16 @@
 //! Keeps the address books of a calendar account in step with the server. They
 //! are only read, with the sign-in of the calendar account.
+//!
+//! Google and Microsoft also know the people of the user's company. They are
+//! kept as an address book with an address of its own.
 
 use std::collections::HashMap;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::contacts::{ContactsError, get_contacts_account, parse_vcard, upsert_contact};
+use crate::contacts::{
+    ContactsError, ParsedVCard, get_contacts_account, parse_vcard, upsert_contact,
+};
 use crate::dav::discovery::MultigetOutcome;
 use crate::dav::xml::{escape_xml, ns};
 use crate::dav::{
@@ -15,6 +20,21 @@ use crate::dav::{
     last_url_segment, multiget_resources, prop_etag, same_collection,
     supports_sync_collection_report,
 };
+use crate::google::GoogleClient;
+use crate::microsoft::{GraphClient, sync_people};
+
+/// The company directory of a Google account.
+pub const DIRECTORY_BOOK: &str = "directory:google";
+/// The people a Microsoft account works with.
+pub const COLLEAGUES_BOOK: &str = "directory:microsoft";
+
+/// Where the contacts of an account are.
+#[derive(Clone, Copy)]
+pub enum ContactsSource<'a> {
+    CardDav(SignIn<'a>),
+    Google(&'a GoogleClient),
+    Microsoft(&'a GraphClient),
+}
 
 /// Cards beyond this are left out, so one address book cannot fill the disk.
 const MAX_CONTACTS_PER_BOOK: usize = 50_000;
@@ -44,11 +64,110 @@ struct RemoteBook {
     supports_sync: bool,
 }
 
-struct LocalBook {
+pub(crate) struct LocalBook {
     id: i64,
     ctag: Option<String>,
-    sync_token: Option<String>,
-    enabled: bool,
+    pub sync_token: Option<String>,
+    pub enabled: bool,
+}
+
+/// People from a service that has no vCards.
+pub(crate) struct Listing {
+    pub people: Vec<Listed>,
+    /// Everybody is listed: who is missing is gone.
+    pub complete: bool,
+    /// What the service calls this state.
+    pub state: Option<String>,
+}
+
+pub(crate) struct Listed {
+    pub id: String,
+    pub etag: Option<String>,
+    /// `None`: deleted.
+    pub card: Option<ParsedVCard>,
+}
+
+pub(crate) fn local_book(
+    db: &Connection,
+    account_id: i64,
+    url: &str,
+) -> rusqlite::Result<Option<LocalBook>> {
+    db.query_row(
+        "SELECT id, ctag, sync_token, enabled FROM addressbooks
+         WHERE account_id = ?1 AND url = ?2",
+        params![account_id, url],
+        read_book,
+    )
+    .optional()
+}
+
+fn read_book(row: &rusqlite::Row<'_>) -> rusqlite::Result<LocalBook> {
+    Ok(LocalBook {
+        id: row.get("id")?,
+        ctag: row.get("ctag")?,
+        sync_token: row.get("sync_token")?,
+        enabled: row.get("enabled")?,
+    })
+}
+
+/// Takes over what a service listed, in an address book that is made for it.
+pub(crate) fn store_listing(
+    db: &Connection,
+    account_id: i64,
+    url: &str,
+    name: &str,
+    listing: &Listing,
+    now_ms: i64,
+) -> Result<(), ContactsSyncError> {
+    let tx = db.unchecked_transaction()?;
+    let book = tx.query_row(
+        "INSERT INTO addressbooks(account_id, url, display_name, supports_sync, enabled)
+         VALUES (?1, ?2, ?3, 0, 1)
+         ON CONFLICT(account_id, url) DO UPDATE SET display_name = excluded.display_name
+         RETURNING id, ctag, sync_token, enabled",
+        params![account_id, url, name],
+        read_book,
+    )?;
+    // Switched off while the service was asked.
+    if !book.enabled {
+        return Ok(());
+    }
+    let mut known: HashMap<String, Option<String>> = tx
+        .prepare("SELECT href, etag FROM dav_contacts WHERE addressbook_id = ?1")?
+        .query_map([book.id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut count = known.len();
+    let mut remove =
+        tx.prepare("DELETE FROM dav_contacts WHERE addressbook_id = ?1 AND href = ?2")?;
+    for person in &listing.people {
+        let before = known.remove(&person.id);
+        let Some(card) = &person.card else {
+            remove.execute(params![book.id, person.id])?;
+            continue;
+        };
+        if before.is_none() {
+            if count >= MAX_CONTACTS_PER_BOOK {
+                continue;
+            }
+            count += 1;
+        } else if person.etag.is_some() && before.flatten() == person.etag {
+            continue;
+        }
+        let etag = person.etag.as_deref();
+        upsert_contact(&tx, book.id, &person.id, etag, card, None, now_ms)?;
+    }
+    if listing.complete {
+        for gone in known.keys() {
+            remove.execute(params![book.id, gone])?;
+        }
+    }
+    drop(remove);
+    tx.execute(
+        "UPDATE addressbooks SET sync_token = ?1, last_sync = ?2 WHERE id = ?3",
+        params![listing.state, now_ms, book.id],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// Looks for the address books that belong to a calendar account.
@@ -99,30 +218,30 @@ pub fn disable_contacts(db: &Connection, account_id: i64) -> rusqlite::Result<()
 pub async fn sync_contacts(
     db: &Connection,
     account_id: i64,
-    sign_in: SignIn<'_>,
+    source: ContactsSource<'_>,
     now_ms: i64,
 ) -> Result<(), ContactsSyncError> {
     let state = get_contacts_account(db, account_id)?;
     let Some(home) = state.filter(|state| state.enabled).and_then(|s| s.home_url) else {
         return Ok(());
     };
-    let result = async {
-        let client = sign_in.client(&home)?;
-        let mut first_error = None;
-        for (book, remote) in refresh_books(db, account_id, &client, &home).await? {
-            if !book.enabled {
-                continue;
-            }
-            // The rest would only repeat a refused password.
-            match sync_book(db, &client, &book, &remote, now_ms).await {
-                Ok(()) => {}
-                Err(ContactsSyncError::Dav(DavError::Auth)) => return Err(DavError::Auth.into()),
-                Err(error) => first_error = first_error.or(Some(error)),
+    let result = match source {
+        ContactsSource::CardDav(sign_in) => {
+            sync_books(db, account_id, sign_in, &home, now_ms).await
+        }
+        ContactsSource::Google(google) => {
+            let sign_in = SignIn::Token(google.token());
+            let books = sync_books(db, account_id, sign_in, &home, now_ms).await;
+            match books {
+                Err(ContactsSyncError::Dav(error)) if error.stops_sync() => Err(error.into()),
+                books => {
+                    let directory = google.sync_directory(db, account_id, now_ms).await;
+                    books.and(directory)
+                }
             }
         }
-        first_error.map_or(Ok(()), Err)
-    }
-    .await;
+        ContactsSource::Microsoft(graph) => sync_people(db, graph, account_id, now_ms).await,
+    };
     match &result {
         Ok(()) => db.execute(
             "UPDATE contacts_accounts SET error = NULL, last_sync = ?1 WHERE account_id = ?2",
@@ -134,6 +253,29 @@ pub async fn sync_contacts(
         ),
     }?;
     result
+}
+
+async fn sync_books(
+    db: &Connection,
+    account_id: i64,
+    sign_in: SignIn<'_>,
+    home: &str,
+    now_ms: i64,
+) -> Result<(), ContactsSyncError> {
+    let client = sign_in.client(home)?;
+    let mut first_error = None;
+    for (book, remote) in refresh_books(db, account_id, &client, home).await? {
+        if !book.enabled {
+            continue;
+        }
+        // The rest would only repeat a refused password.
+        match sync_book(db, &client, &book, &remote, now_ms).await {
+            Ok(()) => {}
+            Err(ContactsSyncError::Dav(DavError::Auth)) => return Err(DavError::Auth.into()),
+            Err(error) => first_error = first_error.or(Some(error)),
+        }
+    }
+    first_error.map_or(Ok(()), Err)
 }
 
 async fn list_books(client: &DavHttpClient, home: &str) -> Result<Vec<RemoteBook>, DavError> {
@@ -174,7 +316,8 @@ async fn refresh_books(
         let urls: Vec<&str> = remote.iter().map(|book| book.url.as_str()).collect();
         tx.execute(
             "DELETE FROM addressbooks
-             WHERE account_id = ?1 AND url NOT IN (SELECT value FROM json_each(?2))",
+             WHERE account_id = ?1 AND url LIKE 'http%'
+               AND url NOT IN (SELECT value FROM json_each(?2))",
             params![account_id, serde_json::json!(urls).to_string()],
         )?;
     }
@@ -187,14 +330,7 @@ async fn refresh_books(
                SET display_name = excluded.display_name, supports_sync = excluded.supports_sync
              RETURNING id, ctag, sync_token, enabled",
             params![account_id, book.url, book.name, book.supports_sync],
-            |row| {
-                Ok(LocalBook {
-                    id: row.get(0)?,
-                    ctag: row.get(1)?,
-                    sync_token: row.get(2)?,
-                    enabled: row.get(3)?,
-                })
-            },
+            read_book,
         )?;
         books.push((local, book));
     }

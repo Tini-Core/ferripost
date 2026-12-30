@@ -108,7 +108,12 @@ fn set_or_remove(comp: &mut Component, name: &str, value: Option<&str>) {
     }
 }
 
-fn make_time_prop(name: &str, all_day: bool, wall: Wall, tzid: Option<&str>) -> Property {
+pub(crate) fn make_time_prop(
+    name: &str,
+    all_day: bool,
+    wall: Wall,
+    tzid: Option<&str>,
+) -> Property {
     let mut prop = Property::new(name, "");
     if all_day {
         prop.set_param("VALUE", "DATE");

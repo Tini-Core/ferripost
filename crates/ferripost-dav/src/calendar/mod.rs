@@ -12,7 +12,7 @@ mod reminders;
 pub mod repo;
 pub mod sync;
 pub mod tz;
-mod vtimezone;
+pub(crate) mod vtimezone;
 
 pub use edit::{
     DeleteResult, EditError, EditScope, EventPatch, EventTimePatch, PatchAttendee, PatchOrganizer,

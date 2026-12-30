@@ -59,7 +59,7 @@ pub struct AiProfile {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OAuth {
-    pub google: Option<PublicClient>,
+    pub google: Option<GoogleClient>,
     pub microsoft: Option<PublicClient>,
 }
 
@@ -67,6 +67,15 @@ pub struct OAuth {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PublicClient {
     pub client_id: String,
+}
+
+/// Google wants the "client secret" of a desktop app too, and does not treat it
+/// as a secret: everybody who has the app has it.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GoogleClient {
+    pub client_id: String,
+    pub client_secret: Option<String>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -214,13 +223,20 @@ impl OrgConfig {
         {
             return Err("invalid links");
         }
-        if let Some(oauth) = &cfg.oauth
-            && [&oauth.google, &oauth.microsoft]
+        if let Some(oauth) = &cfg.oauth {
+            let google = oauth.google.as_ref();
+            let ids = [
+                google.map(|client| &client.client_id),
+                google.and_then(|client| client.client_secret.as_ref()),
+                oauth.microsoft.as_ref().map(|client| &client.client_id),
+            ];
+            if ids
                 .into_iter()
                 .flatten()
-                .any(|client| !(1..=200).contains(&client.client_id.len()))
-        {
-            return Err("invalid public client ID");
+                .any(|id| !(1..=200).contains(&id.len()))
+            {
+                return Err("invalid public client ID");
+            }
         }
         let mut ids = HashSet::new();
         if cfg.ai_profiles.len() > 20 {

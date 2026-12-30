@@ -4,6 +4,7 @@
 
 ### Added
 
+- Calendars and contacts of Google and Microsoft 365: Settings, Calendar, "Add calendar", "Sign in with Google" or "Sign in with Microsoft". Events, invitations and answers go both ways, the editor shows when colleagues are busy, and your contacts and the people of your company are suggested as recipients. The sign-in is one of its own beside the one for email. It needs a build that is registered with Google or Microsoft; see `docs/ORG-CONFIG.md`. Nextcloud and other CalDAV servers work as before.
 - Text templates for answers you write often: press `⌘⇧T` while writing (in the inbox it opens a reply), type a few letters of the name and press Enter. First name, last name and today's date are filled in, and any other text in curly brackets, such as `{amount}`, stays marked until you fill it in. `Tab` goes to the next one. If something is still open when you send, Ferripost asks first and leads you there. A name that is not certain, or a mail to several people, leaves the gap for you. Create templates under Settings, Email, or from the email you are writing.
 - Out-of-office replies: Settings, Accounts, "Out-of-office reply". Choose the first and last day and write a text, and the mail server answers for you, even when your Mac is off. Everyone gets the reply at most once a week, newsletters, mailing lists and spam get none, and it ends on its own after the last day. Rules that you already have on the server keep running and are never changed. This works with servers that offer ManageSieve, such as mailcow. For Gmail, Microsoft and Proton, a link shows how to set it on their website.
 - An account can write from more than one address, such as info@ or sales@: Settings, Accounts, "Sender addresses". A reply comes from the address the email was sent to, and the "From" line shows and changes it. If an address was removed in the meantime, Ferripost asks before an email goes out from another one. Each address can have a name that recipients see, also the one of the account itself.
@@ -21,13 +22,13 @@
 
 - Repeating events that name their weekdays, such as "every Monday, Wednesday and Friday" or "the last Sunday of the month", were shown a day too early, and those on Mondays were missing. The dates of all series are worked out again once after the update. If you moved or deleted a single date of such a series in Ferripost, please check that one.
 - A series that nobody changes no longer ends in the calendar after about 18 months.
-
 - Encrypted emails in the newer format of GnuPG 2.4, which it uses by default for keys it created, can be opened. Emails that stayed closed because of it are read again once after the update.
 - OpenPGP keys that name only an email address and no person, as GnuPG creates them on request, can be imported for a contact, and their signatures are recognized.
 - The buttons for text size and links in the formatting bar no longer cover each other.
 - A question before sending, such as the one about a forgotten attachment, could be below the visible part of a long email. It now scrolls into view, and long ones are no longer cut off.
 - Ferris or a dictation could go on writing in the next email when another one was opened in the compose view.
 - A click on `mailto:` followed by an address in an email without formatting warned of a wrong target.
+- An event that reached the calendar server although its answer got lost no longer stands in the calendar twice.
 - Very rarely, an email that was waiting for its undo time to end could be mixed up with one that arrived in the meantime, and the new one was archived or deleted instead. An internal number is now never used twice.
 - Archiving a new answer no longer takes older emails of the conversation out of the folders they were filed in.
 - Folder names with umlauts and other special letters are readable, and the sidebar remembers whether it shows the folders.

@@ -6,6 +6,7 @@ use ferripost_ai::providers::ApiStyle;
 use ferripost_ai::providers::registry::is_loopback_url;
 use ferripost_core::i18n::StringKey;
 use ferripost_core::{BudgetReport, LoadSample, SlowEvent, TimingSummary};
+use ferripost_dav::calendar::repo::CalProvider;
 use ferripost_db::repos::MailTemplate;
 use zeroize::Zeroizing;
 
@@ -207,6 +208,15 @@ pub enum TemplateAction {
     Delete(i64),
 }
 
+/// The name of a service with its own sign-in, `None` for CalDAV.
+pub(crate) fn provider_name(provider: CalProvider) -> Option<&'static str> {
+    match provider {
+        CalProvider::CalDav => None,
+        CalProvider::Google => Some("Google"),
+        CalProvider::Microsoft => Some("Microsoft"),
+    }
+}
+
 /// Calendar accounts and what they bring: contacts, tasks, invitations.
 #[derive(Clone)]
 pub enum CalendarAction {
@@ -223,6 +233,10 @@ pub enum CalendarAction {
     UpdatePassword {
         account_id: i64,
         password: Zeroizing<String>,
+    },
+    /// For accounts that sign in through the browser.
+    SignInAgain {
+        account_id: i64,
     },
     Remove {
         account_id: i64,
@@ -416,6 +430,7 @@ pub struct AddressBookView {
 #[derive(Clone, Debug)]
 pub struct CalAccountCardView {
     pub id: i64,
+    pub provider: CalProvider,
     pub name: String,
     pub username: String,
     pub host: String,

@@ -585,6 +585,18 @@ fn main() {
                         });
                         view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
                     }
+                    Some(scene @ ("calendar-add" | "calendar-browser")) => {
+                        view.update(cx, |v, cx| v.set_view(shell::ShellView::Settings, cx));
+                        view.read(cx).settings.clone().update(cx, |v, cx| {
+                            v.page = settings_ui::rows::SettingsPageId::Calendar;
+                            v.open_calendar_form(window, cx);
+                            if scene == "calendar-browser"
+                                && let Some(form) = &mut v.caldav
+                            {
+                                form.waits_for_browser(Ok(gpui::Task::ready(())));
+                            }
+                        });
+                    }
                     Some("privacy-settings") => {
                         view.read(cx).settings.clone().update(cx, |v, cx| {
                             v.state.expert = true;

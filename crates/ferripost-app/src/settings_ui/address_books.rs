@@ -5,7 +5,7 @@ use ferripost_core::i18n::{self, StringKey, t};
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
 
 use super::SettingsView;
-use super::events::{CalAccountCardView, CalendarAction, SettingsAction};
+use super::events::{CalAccountCardView, CalendarAction, SettingsAction, provider_name};
 use super::rows::{small_switch, stack};
 use crate::theme::Palette;
 
@@ -18,6 +18,7 @@ pub fn render_address_books_panel(
     let lang = view.state.language;
     let id = account.id;
     let on = account.carddav_enabled;
+    let provider = provider_name(account.provider);
     let row = |name: &str, note: Option<(String, u32)>| {
         div()
             .flex()
@@ -103,7 +104,16 @@ pub fn render_address_books_panel(
                             cx.notify();
                         })),
                 )
-                .child(row(t(lang, StringKey::CardSync), synced)),
+                .child(row(
+                    t(
+                        lang,
+                        match provider {
+                            Some(_) => StringKey::CardSyncPlain,
+                            None => StringKey::CardSync,
+                        },
+                    ),
+                    synced,
+                )),
         )
         .child(stack().pl(px(4.)).children(books))
         .children(
@@ -117,6 +127,11 @@ pub fn render_address_books_panel(
             div()
                 .mt(px(2.))
                 .text_color(rgb(p.text3))
-                .child(t(lang, StringKey::CardNote)),
+                .child(match provider {
+                    Some(name) => {
+                        i18n::fmt(lang, StringKey::CardNoteProvider, &[("provider", name)])
+                    }
+                    None => t(lang, StringKey::CardNote).to_owned(),
+                }),
         )
 }

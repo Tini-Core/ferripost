@@ -6,7 +6,7 @@ use std::sync::Arc;
 use ferripost_core::{AppError, EmailAddress};
 use ferripost_dav::itip;
 
-use super::caldav::{sign_in_password, stored_account};
+use super::calendar_access::Access;
 use super::services::LiveAppServices;
 use crate::calendar_ui::{BusyLoader, BusyQuery, BusyTimes};
 
@@ -59,13 +59,11 @@ async fn ask_server(
     services: &LiveAppServices,
     query: BusyQuery,
 ) -> Option<std::collections::HashMap<String, Vec<itip::BusyInterval>>> {
-    let account = stored_account(services, query.account_id).ok()?;
-    let outbox = account.schedule_outbox_url.clone()?;
+    let access = Access::open(services, query.account_id).await.ok()?;
     let organizer = services
         .db()
-        .read(|conn| Ok(itip::own_address_of(conn, &account)?))
+        .read(|conn| Ok(itip::own_address_of(conn, &access.account)?))
         .ok()??;
-    let password = sign_in_password(services, account.id)?;
     let request = itip::FreeBusyRequestOptions {
         organizer,
         attendees: query
@@ -79,9 +77,8 @@ async fn ask_server(
         uid: super::calendar::new_uid().ok()?,
         now_ms: chrono::Utc::now().timestamp_millis(),
     };
-    let client = password.sign_in(&account).client(&outbox).ok()?;
-    match itip::ask_free_busy(&client, &outbox, &request).await {
-        Ok(busy) => Some(busy),
+    match access.free_busy(&request).await {
+        Ok(busy) => busy,
         Err(error) => {
             services.report("free times", &error);
             None

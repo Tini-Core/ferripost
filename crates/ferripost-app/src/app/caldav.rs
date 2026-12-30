@@ -1,20 +1,25 @@
 //! Connects calendar accounts, keeps them in sync and finds their address books.
+use super::accounts::both;
+use super::calendar_access::{Access, password_label, token_key};
 use super::calendar_organizer::InvitationOutbox;
 use super::services::LiveAppServices;
 use crate::{
-    settings_ui::{CalDavInput, CalDavRequest, CalendarTemplate, CalendarsFound},
+    settings_ui::{CalDavInput, CalDavRequest, CalendarTemplate, CalendarsFound, provider_name},
     shell::Shell,
 };
 use ferripost_core::i18n::{StringKey, fmt, t};
 use ferripost_core::{AppError, AppEvent, Language, UserFacingError, is_loopback_host};
-use ferripost_dav::calendar::{repo, sync};
+use ferripost_dav::calendar::{repo, repo::CalProvider, sync};
 use ferripost_dav::contacts_sync;
 use ferripost_dav::dav::{DavError, DavLocation, DavService, SignIn, find_service};
 use ferripost_dav::vtodo;
 use ferripost_db::DbError;
 use ferripost_db::repos::{AccountRecord, CredentialType, Provider};
+use ferripost_db::vault::VaultError;
+use ferripost_mail::oauth::PkceOAuthClient;
 use gpui::Context;
 use rusqlite::params;
+use std::sync::Arc;
 use zeroize::Zeroizing;
 
 /// Lets calendar changes start a sync at once and keeps two syncs of the
@@ -58,24 +63,29 @@ pub(super) fn template_of(mail: &AccountRecord) -> CalendarTemplate {
     }
 }
 
-struct Discovery {
-    location: DavLocation,
-    auto_schedule: bool,
-    calendars: sync::CalendarListOutcome,
+/// The calendars behind a sign-in.
+pub(super) struct Discovery {
+    pub location: DavLocation,
+    pub auto_schedule: bool,
+    pub calendars: sync::CalendarListOutcome,
 }
 
 async fn discover(input: &CalDavInput) -> Result<Discovery, DavError> {
-    let sign_in = SignIn {
-        username: input.username.trim(),
-        password: &input.password,
-    };
-    if sign_in.username.is_empty() || sign_in.password.is_empty() {
+    let username = input.username.trim();
+    if username.is_empty() || input.password.is_empty() {
         return Err(DavError::Auth);
     }
-    let service = DavService::Calendars;
+    let sign_in = SignIn::Password {
+        username,
+        password: &input.password,
+    };
+    discover_at(&input.server, sign_in).await
+}
+
+pub(super) async fn discover_at(server: &str, sign_in: SignIn<'_>) -> Result<Discovery, DavError> {
     find_service(
-        service,
-        &input.server,
+        DavService::Calendars,
+        server,
         None,
         sign_in,
         async |location, client| {
@@ -100,27 +110,60 @@ async fn discover(input: &CalDavInput) -> Result<Discovery, DavError> {
     .await
 }
 
-fn store(
+/// What opens a new account from now on.
+pub(super) enum NewSecret<'a> {
+    Password(&'a str),
+    /// A sign-in in the browser at one of the providers.
+    Refresh(CalProvider, &'a PkceOAuthClient, &'a str),
+}
+
+/// Keeps a new account with its calendars and what opens it.
+pub(super) fn store(
     services: &LiveAppServices,
-    input: &CalDavInput,
-    info: Discovery,
-) -> Result<i64, AppError> {
-    let user = input.username.trim();
+    name: &str,
+    user: &str,
+    info: &Discovery,
+    secret: &NewSecret<'_>,
+    contacts_home: Option<&str>,
+) -> Result<i64, UserFacingError> {
+    let not_saved = || both(StringKey::ToastNotSaved);
     let place = &info.location;
-    let url = url::Url::parse(&place.server).map_err(|_| AppError::InvalidInput)?;
-    let name = if input.name.trim().is_empty() {
-        url.host_str().ok_or(AppError::InvalidInput)?
-    } else {
-        input.name.trim()
+    let addresses = serde_json::to_string(&place.addresses).map_err(|_| not_saved())?;
+    let provider = match secret {
+        NewSecret::Password(_) => CalProvider::CalDav,
+        NewSecret::Refresh(provider, ..) => *provider,
     };
-    let addresses = serde_json::to_string(&place.addresses).map_err(|_| AppError::InvalidInput)?;
-    let mut stored = None;
     let mut stored_id = None;
-    let result = services.db().write(|tx|{
-        let id:i64=tx.query_row("INSERT INTO cal_accounts(name,server_url,home_url,principal_url,username,user_addresses,auto_schedule,state,created_at,schedule_outbox_url)
-            SELECT ?8,?2,?3,?4,?1,?5,?6,'idle',?7,?9 WHERE NOT EXISTS (SELECT 1 FROM cal_accounts WHERE home_url=?3 AND username=?1) RETURNING id",
-            params![user,place.server,place.home,place.principal,addresses,info.auto_schedule,chrono::Utc::now().timestamp_millis(),name,place.schedule_outbox],|r|r.get(0))?;
-        let account = repo::get_cal_account(tx,id)?.ok_or(DbError::NotFound("calendar account"))?;
+    let mut known = false;
+    let result = services.db().write(|tx| {
+        known = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM cal_accounts WHERE home_url = ?1 AND username = ?2)",
+            params![place.home, user],
+            |row| row.get(0),
+        )?;
+        if known {
+            return Err(DbError::NotFound("new calendar account"));
+        }
+        let id: i64 = tx.query_row(
+            "INSERT INTO cal_accounts(name, server_url, home_url, principal_url, username,
+                 user_addresses, auto_schedule, state, created_at, schedule_outbox_url, provider)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'idle', ?8, ?9, ?10) RETURNING id",
+            params![
+                name,
+                place.server,
+                place.home,
+                place.principal,
+                user,
+                addresses,
+                info.auto_schedule,
+                chrono::Utc::now().timestamp_millis(),
+                place.schedule_outbox,
+                provider.as_str()
+            ],
+            |row| row.get(0),
+        )?;
+        let account =
+            repo::get_cal_account(tx, id)?.ok_or(DbError::NotFound("calendar account"))?;
         // The mail account of the same address sends the invitations.
         for address in ferripost_dav::itip::calendar_account_addresses(&account) {
             let linked = tx.execute(
@@ -132,45 +175,36 @@ fn store(
                 break;
             }
         }
-        sync::apply_calendar_list(tx,&account,&info.calendars)?;
-        let label = password_label(id);
-        services.vault().put(&label,Zeroizing::new(input.password.as_bytes().to_vec()))?;
-        stored=Some(label);
-        stored_id=Some(id);
+        sync::apply_calendar_list(tx, &account, &info.calendars)?;
+        if let Some(home) = contacts_home {
+            contacts_sync::enable_contacts(tx, id, home)?;
+        }
+        match secret {
+            NewSecret::Password(password) => services.vault().put(
+                &password_label(id),
+                Zeroizing::new(password.as_bytes().to_vec()),
+            )?,
+            NewSecret::Refresh(_, client, refresh) => client
+                .store_refresh_token(&token_key(id), refresh)
+                .map_err(|_| DbError::Vault(VaultError))?,
+        }
+        stored_id = Some(id);
         Ok(())
     });
-    if result.is_err()
-        && let Some(label) = stored
-    {
-        let _ = services.vault().remove(&label);
+    if known {
+        return Err(both(StringKey::CalAlready));
     }
-    result.map_err(|_| AppError::Unavailable)?;
-    stored_id.ok_or(AppError::Unavailable)
-}
-
-/// Vault label of the password of a calendar account.
-pub(super) fn password_label(account_id: i64) -> String {
-    format!("cal-account:{account_id}:password")
-}
-
-/// The password of a calendar account from the vault.
-pub(super) struct SavedPassword(Zeroizing<String>);
-
-impl SavedPassword {
-    pub(super) fn sign_in<'a>(&'a self, account: &'a repo::CalAccountRow) -> SignIn<'a> {
-        SignIn {
-            username: &account.username,
-            password: &self.0,
+    if let Err(error) = result {
+        services.report("calendar account", &error);
+        if let Some(id) = stored_id {
+            let _ = match secret {
+                NewSecret::Password(_) => services.vault().remove(&password_label(id)).is_ok(),
+                NewSecret::Refresh(_, client, _) => client.forget(&token_key(id)).is_ok(),
+            };
         }
+        return Err(not_saved());
     }
-}
-
-pub(super) fn sign_in_password(
-    services: &LiveAppServices,
-    account_id: i64,
-) -> Option<SavedPassword> {
-    let password = super::background::vault_string(services, &password_label(account_id)).ok()?;
-    Some(SavedPassword(Zeroizing::new(password)))
+    stored_id.ok_or_else(not_saved)
 }
 
 pub(super) fn stored_account(
@@ -218,15 +252,46 @@ pub(super) async fn sync_account_now(
 ) -> Result<(), AppError> {
     let _running = services.calendar_sync.running.lock().await;
     let _work = ferripost_core::work("calendar.sync");
-    let account = stored_account(services, account_id)?;
-    // Without a password there is nothing to try.
-    let Some(password) = sign_in_password(services, account_id) else {
-        return Ok(());
+    let access = match Access::open(services, account_id).await {
+        Ok(access) => access,
+        Err(error) => return not_opened(services, account_id, &error),
     };
-    let client = password
-        .sign_in(&account)
-        .client(&account.home_url)
-        .map_err(|_| AppError::Unavailable)?;
+    sync_opened(services, &access).await
+}
+
+/// Notes at the account why it could not be opened.
+fn not_opened(
+    services: &LiveAppServices,
+    account_id: i64,
+    error: &DavError,
+) -> Result<(), AppError> {
+    let account = stored_account(services, account_id)?;
+    let state = match error {
+        // Without a password there is nothing to try.
+        DavError::Auth if account.provider == CalProvider::CalDav => return Ok(()),
+        DavError::Auth => "needs-reauth",
+        _ => "error",
+    };
+    let text = error.to_string();
+    let noted = services
+        .db()
+        .write(|tx| Ok(repo::set_account_state(tx, account_id, state, Some(&text))?));
+    if let Err(error) = noted {
+        services.report("calendar account", &error);
+    }
+    services.events().publish(AppEvent::CalendarsRefreshed);
+    // Nothing changes before the user signs in, so nothing is tried again soon.
+    if state == "needs-reauth" {
+        return Ok(());
+    }
+    Err(AppError::Unavailable)
+}
+
+pub(super) async fn sync_opened(
+    services: &LiveAppServices,
+    access: &Access,
+) -> Result<(), AppError> {
+    let account_id = access.account.id;
     let conn = services
         .db()
         .dedicated_connection()
@@ -236,7 +301,7 @@ pub(super) async fn sync_account_now(
     services.events().publish(AppEvent::CalendarsSyncing);
     // Queues what changed here for the upload, then takes over what came back.
     reconcile_tasks(services, account_id, now_ms);
-    let result = sync::sync_account(&conn, &client, &account, false, now_ms).await;
+    let result = access.sync(&conn, now_ms).await;
     if reconcile_tasks(services, account_id, now_ms) && result.is_ok() {
         services.calendar_sync.request();
     }
@@ -250,13 +315,22 @@ pub(super) async fn sync_account_now(
         Ok(_) => services.outbox.wake(),
         Err(error) => services.report("invitation mails", &error),
     }
-    let sign_in = password.sign_in(&account);
-    let contacts = contacts_sync::sync_contacts(&conn, account_id, sign_in, now_ms).await;
-    if let Err(error) = contacts {
+    if let Err(error) = access.sync_contacts(&conn, now_ms).await {
         services.report("address books", &error);
     }
     services.events().publish(AppEvent::CalendarsRefreshed);
-    result.map(|_| ()).map_err(|_| AppError::Unavailable)
+    result.map_err(|_| AppError::Unavailable)
+}
+
+/// The first sync of an account does not wait for the next round. It holds a
+/// connection that must stay on one thread.
+pub(super) fn first_sync(services: &Arc<LiveAppServices>, account_id: i64) {
+    let services = services.clone();
+    super::background::spawn_dedicated("ferripost-caldav-connect", move || async move {
+        if let Err(error) = sync_account_now(&services, account_id).await {
+            services.report("first calendar sync", &error);
+        }
+    });
 }
 
 /// Signs in and counts the calendars.
@@ -264,10 +338,8 @@ pub(super) async fn test_account(
     services: &LiveAppServices,
     account_id: i64,
 ) -> Result<usize, DavError> {
-    let (account, password) = account_with_password(services, account_id)?;
-    let client = password.sign_in(&account).client(&account.home_url)?;
-    let found = sync::list_calendars(&client, &account.home_url).await?;
-    Ok(found.calendars().len())
+    let access = Access::open(services, account_id).await?;
+    Ok(access.calendars().await?.calendars().len())
 }
 
 /// Looks for the address books of a calendar account and switches them on.
@@ -275,38 +347,32 @@ pub(super) async fn connect_contacts(
     services: &LiveAppServices,
     account_id: i64,
 ) -> Result<(), DavError> {
-    let (account, password) = account_with_password(services, account_id)?;
-    let found = contacts_sync::find_address_books(
-        &account.server_url,
-        account.principal_url.as_deref(),
-        password.sign_in(&account),
-    )
-    .await?;
+    let access = Access::open(services, account_id).await?;
+    let home = access.contacts_home().await?;
     services
         .db()
-        .write(|tx| Ok(contacts_sync::enable_contacts(tx, account_id, &found.home)?))
+        .write(|tx| Ok(contacts_sync::enable_contacts(tx, account_id, &home)?))
         .map_err(|_| DavError::NoService)
 }
 
-fn account_with_password(
-    services: &LiveAppServices,
-    account_id: i64,
-) -> Result<(repo::CalAccountRow, SavedPassword), DavError> {
-    let account = stored_account(services, account_id).map_err(|_| DavError::NoService)?;
-    let password = sign_in_password(services, account_id).ok_or(DavError::Auth)?;
-    Ok((account, password))
-}
-
 /// Why a calendar or address book server could not be used.
-pub(super) fn describe_dav_error(lang: Language, error: &DavError) -> String {
-    let key = match error {
-        DavError::Auth => StringKey::DavErrSignIn,
-        DavError::Url(_) => StringKey::DavErrAddress,
-        DavError::MovedElsewhere(to) => {
+pub(super) fn describe_dav_error(
+    lang: Language,
+    provider: CalProvider,
+    error: &DavError,
+) -> String {
+    let key = match (error, provider_name(provider)) {
+        (DavError::Auth, None) => StringKey::DavErrSignIn,
+        (DavError::Auth, Some(_)) => StringKey::DavErrSignInAgain,
+        (DavError::Http { status: 403, .. }, Some(name)) => {
+            return fmt(lang, StringKey::DavErrForbidden, &[("provider", name)]);
+        }
+        (DavError::Url(_), _) => StringKey::DavErrAddress,
+        (DavError::MovedElsewhere(to), _) => {
             let host = to.host_str().unwrap_or_default();
             return fmt(lang, StringKey::DavErrMoved, &[("host", host)]);
         }
-        DavError::Transport(_) | DavError::Timeout => StringKey::DavErrUnreachable,
+        (DavError::Transport(_) | DavError::Timeout, _) => StringKey::DavErrUnreachable,
         _ => StringKey::DavErrNotFound,
     };
     t(lang, key).to_owned()
@@ -335,6 +401,9 @@ impl Shell {
             return;
         };
         let services = self.services.clone();
+        let provider = stored_account(&services, account_id)
+            .map(|account| account.provider)
+            .unwrap_or_default();
         let work = runtime.spawn(async move { connect_contacts(&services, account_id).await });
         cx.spawn(async move |shell, cx| {
             let result = work.await;
@@ -342,7 +411,7 @@ impl Shell {
                 match result {
                     Ok(Ok(())) => shell.services.calendar_sync.request(),
                     Ok(Err(error)) => {
-                        let text = |lang| describe_dav_error(lang, &error);
+                        let text = |lang| describe_dav_error(lang, provider, &error);
                         let error = UserFacingError {
                             de: text(Language::De),
                             en: text(Language::En),
@@ -362,6 +431,10 @@ impl Shell {
             let (input, connect) = match event {
                 CalDavRequest::Connect(input) => (input.clone(), true),
                 CalDavRequest::Test(input) => (input.clone(), false),
+                CalDavRequest::SignIn(provider) => {
+                    shell.sign_in_to_calendars(*provider, cx);
+                    return;
+                }
             };
             shell.look_for_calendars(input, connect, cx);
         })
@@ -438,7 +511,7 @@ impl Shell {
             Some(Ok(found)) if !self.services.lock_manager().is_locked() => found,
             Some(Err(error)) => {
                 self.services.report("calendar sign-in", &error);
-                return Err(describe_dav_error(lang, &error));
+                return Err(describe_dav_error(lang, CalProvider::CalDav, &error));
             }
             _ => return Err(failed()),
         };
@@ -457,19 +530,21 @@ impl Shell {
                 sends_invitations: info.auto_schedule,
             }));
         }
-        let account_id = store(&self.services, &input, info).map_err(|error| {
-            self.services.report("calendar account", &error);
-            failed()
-        })?;
+        let host = url::Url::parse(&info.location.server).ok();
+        let host = host
+            .as_ref()
+            .and_then(url::Url::host_str)
+            .unwrap_or_default();
+        let name = match input.name.trim() {
+            "" => host,
+            name => name,
+        };
+        let secret = NewSecret::Password(&input.password);
+        let user = input.username.trim();
+        let account_id = store(&self.services, name, user, &info, &secret, None)
+            .map_err(|error| error.localized(lang).to_owned())?;
         self.services.events().publish(AppEvent::CalendarsRefreshed);
-        // The new account does not wait for the next round. The sync holds a
-        // connection that must stay on one thread.
-        let services = self.services.clone();
-        super::background::spawn_dedicated("ferripost-caldav-connect", move || async move {
-            if let Err(error) = sync_account_now(&services, account_id).await {
-                services.report("first calendar sync", &error);
-            }
-        });
+        first_sync(&self.services, account_id);
         let text = fmt(lang, StringKey::CalConnected, &[("n", &count.to_string())]);
         self.push_info_toast(text, chrono::Local::now().timestamp_millis(), cx);
         Ok(None)
@@ -555,7 +630,8 @@ mod provisioning {
         let result = discover(&input).await.expect("discover");
         responder.abort();
         assert_eq!(result.location.home, format!("{base}/home/"));
-        store(&services, &input, result).expect("commit");
+        let secret = NewSecret::Password(&input.password);
+        store(&services, "Work", "owner", &result, &secret, None).expect("commit");
         db.read(|conn| {
             let account = repo::get_cal_account(conn, 1)
                 .expect("read account")
@@ -653,7 +729,8 @@ mod provisioning {
         let toast = shell.update(cx, |shell, _| shell.toasts.current.take());
         assert!(toast.expect("notice").text.contains('1'));
         // Its own copy: the calendar goes on when the mail account is gone.
-        assert!(sign_in_password(&services, 1).is_some());
+        let label = password_label(1);
+        assert!(services.vault().get(&label).expect("vault").is_some());
     }
 
     #[test]

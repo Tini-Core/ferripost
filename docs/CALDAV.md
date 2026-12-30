@@ -9,6 +9,15 @@ Add a calendar account in Settings with its HTTPS server URL and account details
 3. Servers that support sync tokens can return incremental changes. Otherwise the client compares ETags and fetches changed resources. An incomplete listing must never authorize bulk deletion.
 4. The calendar views read local instances. [Recurrence expansion](../crates/ferripost-dav/src/calendar/recurrence_expand.rs) handles recurring events and exceptions. [VTODO reconciliation](../crates/ferripost-dav/src/vtodo.rs) tracks task changes separately.
 
+## Google and Microsoft 365
+
+These accounts sign in through the browser. The build has to be [registered with the provider](ORG-CONFIG.md#sign-in-with-google-and-microsoft). The sign-in is separate from the one for mail, asks only for calendars and contacts, and keeps its refresh token in the vault. [`calendar_login.rs`](../crates/ferripost-app/src/app/calendar_login.rs) connects accounts, and [`calendar_access.rs`](../crates/ferripost-app/src/app/calendar_access.rs) opens them for every later request.
+
+- **Google** speaks CalDAV and CardDAV, so its calendars run through the same code as those of any other server. [`google.rs`](../crates/ferripost-dav/src/google.rs) adds free times and the directory of a Google Workspace. Google lists shared calendars for CalDAV only when they are ticked at <https://calendar.google.com/calendar/syncselect>.
+- **Microsoft** has no CalDAV. [`microsoft/`](../crates/ferripost-dav/src/microsoft/) translates between Microsoft Graph and iCalendar behind the trait `CalendarServer`, so the local calendar, the queue of changes and the handling of conflicts are the same. A change sends only the fields that differ. What Outlook can't store is refused and shown, never dropped silently.
+
+Both send invitations and updates to guests themselves, so Ferripost never mails them on top. When a sign-in ends, waiting changes stay and go out after the next one.
+
 ## Invitations
 
 The [iTIP handlers](../crates/ferripost-dav/src/itip/) interpret requests, replies and cancellations. Changes from an email require a verified sender domain or explicit confirmation. Check the organizer and the scope of recurring edits before applying them.

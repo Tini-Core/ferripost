@@ -91,6 +91,7 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::IvSetSenderServerOff, "Not available: this server does not send invitations itself.", "Nicht verfügbar: Dieser Server verschickt Einladungen nicht selbst."),
     (StringKey::IvSetSenderFerripost, "Ferripost, by email", "Ferripost, per E-Mail"),
     (StringKey::IvSetSenderFerripostSub, "Invitations go out through your email account.", "Einladungen gehen über dein E-Mail-Konto raus."),
+    (StringKey::IvSetSenderAlways, "Not available: {provider} always sends invitations itself.", "Nicht verfügbar: {provider} verschickt Einladungen immer selbst."),
     (StringKey::IvSetNoAccounts, "Connect a calendar first.", "Verbinde zuerst einen Kalender."),
     (StringKey::IvSetChanges, "Changes to events with guests", "Änderungen an Terminen mit Gästen"),
     (StringKey::IvSetAsk, "Ask every time", "Jedes Mal fragen"),

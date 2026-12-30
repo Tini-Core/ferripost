@@ -14,9 +14,38 @@ pub const WINDOW_FORWARD_MS: i64 = 548 * super::tz::DAY_MS; // ~18 months
 pub const MAX_CAL_OP_ATTEMPTS: i64 = 10;
 pub const DEAD_OP_RETENTION_MS: i64 = 30 * super::tz::DAY_MS;
 
-#[derive(Debug, Clone)]
+/// Who runs the calendars of an account, and so how they are reached.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CalProvider {
+    #[default]
+    CalDav,
+    Google,
+    Microsoft,
+}
+
+impl CalProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CalDav => "caldav",
+            Self::Google => "google",
+            Self::Microsoft => "microsoft",
+        }
+    }
+
+    /// The table takes no other names.
+    fn from_name(name: &str) -> Self {
+        match name {
+            "google" => Self::Google,
+            "microsoft" => Self::Microsoft,
+            _ => Self::CalDav,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct CalAccountRow {
     pub id: i64,
+    pub provider: CalProvider,
     pub name: String,
     pub server_url: String,
     pub principal_url: Option<String>,
@@ -121,6 +150,7 @@ impl From<RepoError> for ferripost_db::DbError {
 fn row_to_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<CalAccountRow> {
     Ok(CalAccountRow {
         id: row.get("id")?,
+        provider: CalProvider::from_name(&row.get::<_, String>("provider")?),
         name: row.get("name")?,
         server_url: row.get("server_url")?,
         principal_url: row.get("principal_url")?,
@@ -199,7 +229,7 @@ fn row_to_pending_op(row: &rusqlite::Row<'_>) -> rusqlite::Result<PendingOpRow> 
     })
 }
 
-const ACCOUNT_COLS: &str = "id, name, server_url, principal_url, home_url, username, \
+const ACCOUNT_COLS: &str = "id, provider, name, server_url, principal_url, home_url, username, \
     schedule_inbox_url, schedule_outbox_url, user_addresses, auto_schedule, itip_sender, mail_account_id, state, \
     last_error, last_sync";
 const CALENDAR_COLS: &str = "id, account_id, url, display_name, color, components, \

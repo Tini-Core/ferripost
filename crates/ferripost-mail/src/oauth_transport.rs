@@ -106,6 +106,10 @@ fn parse_token_response(body: &str) -> Result<TokenResponse, AppError> {
             .get("id_token")
             .and_then(|v| v.as_str())
             .map(str::to_owned),
+        scope: json
+            .get("scope")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
         error: json
             .get("error")
             .and_then(|v| v.as_str())

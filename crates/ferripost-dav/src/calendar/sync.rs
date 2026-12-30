@@ -8,15 +8,16 @@ use rusqlite::Connection;
 
 use crate::dav::client::{DavError, DavHttpClient};
 use crate::dav::discovery::{
-    EtagEntry, XML_HEAD, extract_etag_entries, last_url_segment, multiget_resources, prop_etag,
-    same_collection,
+    EtagEntry, MultigetOutcome, XML_HEAD, extract_etag_entries, last_url_segment,
+    multiget_resources, prop_etag, same_collection,
 };
 use crate::dav::sync_collection::{
-    CollectOptions, SyncError, collect_collection_changes, is_collection_unchanged,
+    CollectOptions, SyncBatch, SyncError, collect_collection_changes, is_collection_unchanged,
 };
 use crate::dav::xml::{escape_xml, ns};
 use crate::itip::record_schedule_status;
 
+use super::ics::parse_calendar;
 use super::push;
 use super::repo::{self, CalAccountRow, CalendarRow, RepoError};
 
@@ -84,9 +85,9 @@ pub struct FetchedObject {
 /// was discovered).
 #[derive(Debug, Clone)]
 pub struct CalendarListOutcome {
-    home_url: String,
-    calendars: Vec<DavCalendarInfo>,
-    failed_or_skipped: usize,
+    pub(crate) home_url: String,
+    pub(crate) calendars: Vec<DavCalendarInfo>,
+    pub(crate) failed_or_skipped: usize,
 }
 
 impl CalendarListOutcome {
@@ -114,6 +115,141 @@ pub enum SyncFailure {
     Db(#[from] ferripost_db::DbError),
     #[error(transparent)]
     Sql(#[from] rusqlite::Error),
+}
+
+/// What a server made of an uploaded event.
+pub struct Written {
+    pub etag: Option<String>,
+    /// Its own version, when that is not what was sent.
+    pub ics: Option<String>,
+    /// Where it put a new event, when that is not where it was asked to.
+    pub href: Option<String>,
+}
+
+/// What changed in a calendar.
+pub struct CalendarChanges {
+    pub batch: SyncBatch,
+    /// The server turned out not to know `sync-collection`.
+    pub sync_unsupported: bool,
+}
+
+/// Where the calendars of an account live. Events travel as iCalendar text
+/// with their ETag, whatever the server speaks.
+pub trait CalendarServer: Sync {
+    fn calendars(
+        &self,
+        home_url: &str,
+    ) -> impl Future<Output = Result<CalendarListOutcome, DavError>> + Send;
+
+    /// The events that changed since `sync_token`, or all of them.
+    fn changes(
+        &self,
+        calendar_url: &str,
+        supports_sync: bool,
+        sync_token: Option<&str>,
+    ) -> impl Future<Output = Result<CalendarChanges, SyncError>>;
+
+    fn objects(
+        &self,
+        calendar_url: &str,
+        hrefs: &[String],
+    ) -> impl Future<Output = Result<MultigetOutcome<FetchedObject>, DavError>>;
+
+    fn read(
+        &self,
+        url: &str,
+    ) -> impl Future<Output = Result<(String, Option<String>), DavError>> + Send;
+
+    /// Stores an event. Answers 412 when it is not the version `base_etag`
+    /// any more, or when a new event (`create`) already exists.
+    fn write(
+        &self,
+        url: &str,
+        ics: &str,
+        base_etag: Option<&str>,
+        create: bool,
+    ) -> impl Future<Output = Result<Written, DavError>> + Send;
+
+    fn remove(
+        &self,
+        url: &str,
+        base_etag: Option<&str>,
+    ) -> impl Future<Output = Result<(), DavError>> + Send;
+}
+
+impl CalendarServer for DavHttpClient {
+    async fn calendars(&self, home_url: &str) -> Result<CalendarListOutcome, DavError> {
+        list_calendars(self, home_url).await
+    }
+
+    async fn changes(
+        &self,
+        calendar_url: &str,
+        supports_sync: bool,
+        sync_token: Option<&str>,
+    ) -> Result<CalendarChanges, SyncError> {
+        let mut sync_unsupported = false;
+        let mut on_unsupported = || sync_unsupported = true;
+        let mut fallback =
+            || -> crate::dav::EtagFallbackFuture<'_> { Box::pin(query_etags(self, calendar_url)) };
+        let options = CollectOptions {
+            client: self,
+            collection_url: calendar_url,
+            supports_sync,
+            sync_token,
+            max_pages: 50,
+        };
+        let batch =
+            collect_collection_changes(&options, &mut on_unsupported, &mut fallback).await?;
+        Ok(CalendarChanges {
+            batch,
+            sync_unsupported,
+        })
+    }
+
+    async fn objects(
+        &self,
+        calendar_url: &str,
+        hrefs: &[String],
+    ) -> Result<MultigetOutcome<FetchedObject>, DavError> {
+        multiget(self, calendar_url, hrefs).await
+    }
+
+    async fn read(&self, url: &str) -> Result<(String, Option<String>), DavError> {
+        self.get(url).await.map(|(text, etag, _)| (text, etag))
+    }
+
+    async fn write(
+        &self,
+        url: &str,
+        ics: &str,
+        base_etag: Option<&str>,
+        create: bool,
+    ) -> Result<Written, DavError> {
+        let (_, etag) = self
+            .put(url, ics, ICS_CONTENT_TYPE, base_etag, create)
+            .await?;
+        let mut written = Written {
+            etag,
+            ics: None,
+            href: None,
+        };
+        // Without an ETag the server changed what it stored, for example to
+        // report how it delivered the invitations.
+        if written.etag.is_none() {
+            if let Ok((text, etag, _)) = self.get(url).await {
+                written.etag = etag;
+                written.ics = parse_calendar(&text).is_ok().then_some(text);
+            } else {
+                written.etag = fetch_etag(self, url).await;
+            }
+        }
+        Ok(written)
+    }
+
+    async fn remove(&self, url: &str, base_etag: Option<&str>) -> Result<(), DavError> {
+        self.delete(url, base_etag).await.map(|_| ())
+    }
 }
 
 enum CalendarParse {
@@ -187,7 +323,7 @@ fn parse_calendar_response(r: &crate::dav::xml::DavResponse) -> CalendarParse {
     }
     let subscribed = rt.child_names().any(|n| n == "subscribed");
     let comp_set = r.ok_prop(ns::CALDAV, "supported-calendar-component-set");
-    let components: Vec<String> = match comp_set {
+    let mut components: Vec<String> = match comp_set {
         Some(cs) => cs
             .children_named(ns::CALDAV, "comp")
             .filter_map(|c| c.attr("name"))
@@ -196,6 +332,10 @@ fn parse_calendar_response(r: &crate::dav::xml::DavResponse) -> CalendarParse {
             .collect(),
         None => vec!["VEVENT".to_owned(), "VTODO".to_owned()],
     };
+    // Google takes no tasks here, whatever it says about a calendar.
+    if url::Url::parse(&r.url).is_ok_and(|url| crate::google::is_calendar_host(&url)) {
+        components.retain(|component| component != "VTODO");
+    }
     if components.is_empty() || !components.iter().any(|c| c == "VEVENT" || c == "VTODO") {
         return CalendarParse::UnsupportedComponents;
     }
@@ -352,29 +492,17 @@ fn prepare_calendar_sync(
 }
 
 async fn fetch_calendar_sync(
-    client: &DavHttpClient,
+    server: &impl CalendarServer,
     plan: CalendarSyncPlan,
 ) -> Result<FetchedCalendarSync, SyncFailure> {
     let cal_url = plan.cal.url.clone();
     let supports_sync = plan.info.supports_sync_collection || plan.cal.supports_sync;
-    let sync_token = plan.cal.sync_token.clone();
-
-    let mut sync_collection_unsupported = false;
-    let collected: crate::dav::sync_collection::SyncBatch = {
-        let mut on_sync_unsupported = || {
-            sync_collection_unsupported = true;
-        };
-        let mut fallback =
-            || -> crate::dav::EtagFallbackFuture<'_> { Box::pin(query_etags(client, &cal_url)) };
-        let opts = CollectOptions {
-            client,
-            collection_url: &cal_url,
-            supports_sync,
-            sync_token: sync_token.as_deref(),
-            max_pages: 50,
-        };
-        collect_collection_changes(&opts, &mut on_sync_unsupported, &mut fallback).await?
-    };
+    let CalendarChanges {
+        batch: collected,
+        sync_unsupported: sync_collection_unsupported,
+    } = server
+        .changes(&cal_url, supports_sync, plan.cal.sync_token.as_deref())
+        .await?;
 
     // Determine what to fetch.
     let mut to_fetch: HashSet<String> = HashSet::new();
@@ -407,7 +535,7 @@ async fn fetch_calendar_sync(
             unsolicited_hrefs: Vec::new(),
         }
     } else {
-        multiget(client, &plan.cal.url, &to_fetch_vec).await?
+        server.objects(&plan.cal.url, &to_fetch_vec).await?
     };
 
     Ok(FetchedCalendarSync {
@@ -417,6 +545,21 @@ async fn fetch_calendar_sync(
         to_fetch: to_fetch_vec,
         fetched,
     })
+}
+
+/// Whether this is an event made here whose upload got through without its
+/// answer. The next attempt finds it; until then it would show twice.
+fn waits_for_upload(db: &Connection, calendar_id: i64, ics: &str) -> Result<bool, SyncFailure> {
+    let uid = parse_calendar(ics)
+        .ok()
+        .and_then(|root| super::ics::extract_object_fields(&root).ok())
+        .map(|fields| fields.uid);
+    Ok(db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM cal_pending_ops
+          WHERE calendar_id = ?1 AND uid = ?2 AND kind = 'create' AND status = 'pending')",
+        rusqlite::params![calendar_id, uid],
+        |row| row.get(0),
+    )?)
 }
 
 fn apply_calendar_sync(
@@ -446,6 +589,9 @@ fn apply_calendar_sync(
     let mut changed = false;
     let tx = db.unchecked_transaction()?;
     for obj in &fetched.fetched {
+        if !plan.local.contains_key(&obj.href) && waits_for_upload(&tx, plan.cal.id, &obj.ics)? {
+            continue;
+        }
         let listed_etag = collected.entries().get(&obj.href).cloned().flatten();
         let etag = obj.etag.clone().or(listed_etag);
         repo::upsert_object(
@@ -518,7 +664,7 @@ fn apply_calendar_sync(
 /// data and never advances either cursor.
 pub async fn sync_calendar(
     db: &Connection,
-    client: &DavHttpClient,
+    server: &impl CalendarServer,
     cal: &CalendarRow,
     info: &DavCalendarInfo,
     force: bool,
@@ -527,7 +673,7 @@ pub async fn sync_calendar(
     let Some(plan) = prepare_calendar_sync(db, cal, info, force)? else {
         return Ok(false);
     };
-    let fetched = fetch_calendar_sync(client, plan).await?;
+    let fetched = fetch_calendar_sync(server, plan).await?;
     apply_calendar_sync(db, fetched, now_ms)
 }
 
@@ -631,12 +777,12 @@ pub fn apply_calendar_list(
 /// Syncs an account and records in it how that went.
 pub async fn sync_account(
     db: &Connection,
-    client: &DavHttpClient,
+    server: &impl CalendarServer,
     account: &CalAccountRow,
     force: bool,
     now_ms: i64,
 ) -> Result<Vec<i64>, SyncFailure> {
-    let result = run_sync(db, client, account, force, now_ms).await;
+    let result = run_sync(db, server, account, force, now_ms).await;
     let (state, detail) = match &result {
         Ok((_, None)) => ("idle", None),
         Ok((_, Some(failures))) => ("error", Some(failures.clone())),
@@ -657,13 +803,13 @@ pub async fn sync_account(
 /// calendars still sync.
 async fn run_sync(
     db: &Connection,
-    client: &DavHttpClient,
+    server: &impl CalendarServer,
     account: &CalAccountRow,
     force: bool,
     now_ms: i64,
 ) -> Result<(Vec<i64>, Option<String>), SyncFailure> {
-    push::push_pending_ops(db, client, account, now_ms).await?;
-    let list_outcome = list_calendars(client, &account.home_url).await?;
+    push::push_pending_ops(db, server, account, now_ms).await?;
+    let list_outcome = server.calendars(&account.home_url).await?;
     let list_changed = refresh_calendar_list(db, account, &list_outcome)?;
     let calendars = repo::list_calendars(db, account.id)?;
 
@@ -684,7 +830,7 @@ async fn run_sync(
     let mut fetch_stream = stream::iter(plans)
         .map(|plan| {
             let cal_id = plan.cal.id;
-            async move { (cal_id, fetch_calendar_sync(client, plan).await) }
+            async move { (cal_id, fetch_calendar_sync(server, plan).await) }
         })
         .buffer_unordered(MAX_CONCURRENT_CALENDAR_SYNCS);
 
@@ -720,11 +866,5 @@ async fn run_sync(
 }
 
 fn is_auth_error(e: &SyncFailure) -> bool {
-    matches!(
-        e,
-        SyncFailure::Dav(DavError::Auth)
-            | SyncFailure::Dav(DavError::CrossOriginAuth(_))
-            | SyncFailure::Dav(DavError::Transport(_))
-            | SyncFailure::Dav(DavError::Timeout)
-    )
+    matches!(e, SyncFailure::Dav(error) if error.stops_sync())
 }

@@ -141,7 +141,7 @@ fn posix_rule(zone: &Component) -> Option<String> {
 /// Adds the definition of every zone the events use and the calendar does
 /// not define yet: other programs may not know the names (RFC 5545 §3.6.5
 /// asks for it).
-pub(super) fn define_zones(root: &mut Component) {
+pub(crate) fn define_zones(root: &mut Component) {
     let mut missing: BTreeSet<(String, i16)> = BTreeSet::new();
     for event in root.children.iter().filter(|c| c.name != "VTIMEZONE") {
         for prop in &event.props {

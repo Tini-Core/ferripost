@@ -38,6 +38,10 @@ const MAX_CALLBACK_REQUEST_BYTES: usize = 16 * 1024;
 /// Per-connection read timeout on the loopback callback server.
 const CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Google lets the user leave out single permissions; without this one there
+/// are no calendars.
+const GOOGLE_CALENDAR_SCOPE: &str = "https://www.googleapis.com/auth/calendar";
+
 /// OAuth provider endpoints.
 #[derive(Debug, Clone)]
 pub struct OAuthEndpoints {
@@ -67,6 +71,29 @@ impl OAuthEndpoints {
             scope: "https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send offline_access".to_owned(),
             // Microsoft takes one value only and asks for consent when needed.
             prompt: "select_account",
+        }
+    }
+
+    /// Calendars, contacts and the colleagues of a company. A sign-in of its
+    /// own, so that nobody who only wants mail is asked for these.
+    pub fn google_calendars() -> Self {
+        Self {
+            scope: format!(
+                "{GOOGLE_CALENDAR_SCOPE} https://www.googleapis.com/auth/carddav \
+                 https://www.googleapis.com/auth/directory.readonly openid email"
+            ),
+            ..Self::google()
+        }
+    }
+
+    pub fn microsoft_calendars() -> Self {
+        Self {
+            scope: "https://graph.microsoft.com/Calendars.ReadWrite \
+                    https://graph.microsoft.com/Contacts.Read \
+                    https://graph.microsoft.com/People.Read \
+                    offline_access openid email profile"
+                .to_owned(),
+            ..Self::microsoft()
         }
     }
 }
@@ -156,6 +183,8 @@ pub struct TokenResponse {
     pub refresh_token: Option<Zeroizing<String>>,
     pub expires_in: Option<u64>,
     pub id_token: Option<String>,
+    /// What the user allowed, when the provider says so.
+    pub scope: Option<String>,
     pub error: Option<String>,
     pub error_description: Option<String>,
 }
@@ -173,9 +202,21 @@ impl fmt::Debug for TokenResponse {
             )
             .field("expires_in", &self.expires_in)
             .field("id_token", &self.id_token.as_ref().map(|_| "<redacted>"))
+            .field("scope", &self.scope)
             .field("error", &self.error)
             .field("error_description", &self.error_description)
             .finish()
+    }
+}
+
+impl TokenResponse {
+    /// Whether the user left out the calendars at Google's sign-in.
+    pub fn lacks_google_calendars(&self) -> bool {
+        self.scope.as_deref().is_some_and(|scope| {
+            !scope
+                .split_whitespace()
+                .any(|scope| scope == GOOGLE_CALENDAR_SCOPE)
+        })
     }
 }
 
@@ -187,7 +228,10 @@ pub fn email_from_id_token_unverified_hint(id_token: &str) -> Option<String> {
     let payload = id_token.split('.').nth(1)?;
     let decoded = URL_SAFE_NO_PAD.decode(payload).ok()?;
     let json: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
-    let email = json.get("email")?.as_str()?;
+    // Microsoft leaves out "email" for accounts without a mail address on file.
+    let email = ["email", "preferred_username"]
+        .iter()
+        .find_map(|claim| json.get(claim)?.as_str())?;
     if email.contains('@') {
         Some(email.to_lowercase())
     } else {
@@ -513,7 +557,8 @@ impl PkceOAuthClient {
         }
     }
 
-    fn refresh_key(email: &str) -> String {
+    /// Vault label of the refresh token.
+    pub fn refresh_key(email: &str) -> String {
         // Native accounts share the desktop vault namespace. Email-based
         // callers retain the original label, including across upgrades.
         if let Some(id) = email

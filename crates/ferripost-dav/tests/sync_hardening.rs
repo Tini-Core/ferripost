@@ -139,6 +139,7 @@ fn seed_account(db: &TestDb, base: &str) -> repo::CalAccountRow {
         )
         .expect("seed account");
     repo::CalAccountRow {
+        provider: Default::default(),
         id,
         name: "test".to_owned(),
         server_url,

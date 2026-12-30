@@ -34,7 +34,7 @@ Replace `inbox` with `calendar`, `compose`, `ferris`, `settings` or `onboarding`
 Run `cargo run --locked -p ferripost-app` to open the regular app. Start with a test account. The regular app connects to real services and saves changes.
 
 - **Mail** uses IMAP and SMTP. Search combines full-text matches, sender names and optional local embeddings. The embedding model, about 300 MB, is downloaded from Hugging Face once and runs on your Mac. The reader blocks remote images by default.
-- **Calendar** supports [CalDAV](docs/CALDAV.md), invitations and recurring events. [CardDAV contacts](docs/CARDDAV.md) provide recipient suggestions.
+- **Calendar** supports [CalDAV, Google and Microsoft 365](docs/CALDAV.md), invitations and recurring events. [CardDAV contacts](docs/CARDDAV.md) provide recipient suggestions.
 - **Ferris** defaults to a local Ollama profile at `http://127.0.0.1:11434/v1`. Start Ollama with a model installed to try local assistance. Without a local server, Apple's on-device model sorts new mail where it is available. You can turn AI off or configure a provider in Settings. Cloud providers receive the content used for their requests.
 - **Dictation** (`⌘D`) uses the speech recognition of macOS, on your Mac only. Settings also offers Parakeet Ultra, a speech model for 25 European languages that is downloaded once from Hugging Face (about 670 MB), or a provider.
 - **Storage** uses SQLCipher for the local database and macOS Keychain for secrets. The app also supports OpenPGP, S/MIME and an optional app lock.
