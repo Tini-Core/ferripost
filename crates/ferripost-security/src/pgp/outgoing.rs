@@ -26,7 +26,7 @@ pub fn encrypt_armored(
     if recipients.is_empty() {
         return Err(AppError::InvalidInput);
     }
-    let mut rng = rand08::thread_rng();
+    let mut rng = rand::rng();
     let mut builder = MessageBuilder::from_bytes("", inner.to_vec())
         .seipd_v1(&mut rng, SymmetricKeyAlgorithm::AES256);
     let now = std::time::SystemTime::now();

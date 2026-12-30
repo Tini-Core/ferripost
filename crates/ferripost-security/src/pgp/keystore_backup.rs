@@ -73,13 +73,13 @@ pub fn export_own_key_backup(
     // rPGP's byte-source API takes an owned buffer; the source buffer above
     // remains zeroized while the builder encrypts its owned copy.
     let mut builder = MessageBuilder::from_bytes("", plain.to_vec())
-        .seipd_v1(rand08::thread_rng(), SymmetricKeyAlgorithm::AES256);
-    let s2k = StringToKey::new_default(&mut rand08::thread_rng());
+        .seipd_v1(&mut rand::rng(), SymmetricKeyAlgorithm::AES256);
+    let s2k = StringToKey::new_default(&mut rand::rng());
     builder
         .encrypt_with_password(s2k, &Password::from(recovery.as_str()))
         .map_err(|_| AppError::Unavailable)?;
     let armored = builder
-        .to_armored_string(rand08::thread_rng(), Default::default())
+        .to_armored_string(&mut rand::rng(), Default::default())
         .map_err(|_| AppError::Unavailable)?;
 
     let _guard = super::own::OWN_KEY_COMMIT_LOCK
@@ -225,7 +225,7 @@ pub fn add_post_quantum_subkey(
     let (mut key, passphrase) =
         unlock_own_key(store, vault, fingerprint).ok_or(AppError::InvalidInput)?;
     let failed = |_: pgp::errors::Error| AppError::Unavailable;
-    let mut rng = rand08::thread_rng();
+    let mut rng = rand::rng();
     let password = Password::from(passphrase.as_str());
     let algorithm = KeyType::MlKem768X25519;
     let (public, secret) = algorithm.generate(&mut rng).map_err(failed)?;
