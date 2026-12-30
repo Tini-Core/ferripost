@@ -109,7 +109,8 @@ impl NativeSurface {
             host.set_overlay_active(true);
             if let Some((area, picture)) = picture {
                 let place = Bounds::new(bounds.origin + area.origin, area.size);
-                let _ = window.paint_image(place, Corners::default(), picture.clone(), 0, false);
+                let corners = Corners::default();
+                let _ = window.paint_image(place, place, corners, picture.clone(), 0, false);
             }
             return;
         }
