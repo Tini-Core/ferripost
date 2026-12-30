@@ -14,6 +14,7 @@ mod messages;
 mod move_targets;
 mod recipient_history;
 mod snooze;
+mod templates;
 mod thread_groups;
 mod threads;
 
