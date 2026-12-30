@@ -172,6 +172,11 @@ impl ComposeSheet {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn shows_bcc(&self) -> bool {
+        self.show_bcc
+    }
+
     pub fn toggle_bcc(&mut self, cx: &mut Context<Self>) {
         self.show_bcc = !self.show_bcc;
         cx.notify();

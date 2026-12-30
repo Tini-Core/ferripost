@@ -65,6 +65,7 @@ impl Shell {
             }
             SettingsAction::Keys(action) => self.handle_key_action(action, cx),
             SettingsAction::Diagnostics(action) => self.handle_diagnostics_action(action, cx),
+            SettingsAction::BecomeDefaultMailApp => self.become_default_mail_app(cx),
             SettingsAction::ResetPaneWidths => {
                 self.reset_pane_widths(cx);
             }

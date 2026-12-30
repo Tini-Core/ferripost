@@ -403,6 +403,8 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::ComposeTakeOut, "Remove from email", "Aus der E-Mail entfernen"),
     (StringKey::ComposeHalfTyped, "One address isn’t complete yet.", "Eine Adresse ist noch nicht vollständig."),
     (StringKey::ComposeStillWriting, "The text isn’t finished yet. Nothing was sent.", "Der Text ist noch nicht fertig. Es wurde nichts gesendet."),
+    (StringKey::MailLinkUnreadable, "This email link can’t be read.", "Dieser E-Mail-Link ist nicht lesbar."),
+    (StringKey::MailLinkRecipientLeftOut, "The link names a recipient that is no email address. It was left out.", "Der Link nennt einen Empfänger, der keine E-Mail-Adresse ist. Er wurde weggelassen."),
     (StringKey::ComposeStillPreparing, "This email is still being prepared for sending.", "Diese E-Mail wird noch für den Versand vorbereitet."),
     (StringKey::ToastDraftNotSaved, "Your draft can’t be saved right now. Keep this window open and check the free disk space.", "Dein Entwurf lässt sich gerade nicht speichern. Lass das Fenster offen und prüfe den freien Speicherplatz."),
     (StringKey::ToastStillWaiting, "Not sent yet: “{subject}” to {name}. Sending in {n}s", "Noch nicht gesendet: „{subject}“ an {name}. Versand in {n} s"),

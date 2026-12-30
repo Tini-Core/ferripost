@@ -120,6 +120,12 @@ pub(crate) struct Reading {
     pub(super) suspicious_link: Option<String>,
 }
 
+impl Reading {
+    pub(super) fn shown_thread(&self) -> Option<&str> {
+        self.shown.as_ref().map(|shown| shown.key.as_str())
+    }
+}
+
 impl Shell {
     pub(crate) fn open_thread(&mut self, key: String, cx: &mut Context<Self>) {
         if self.drafts.reply_thread() != Some(key.as_str()) {

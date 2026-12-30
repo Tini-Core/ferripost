@@ -113,6 +113,19 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <string>Ferripost uses speech recognition to turn dictated notes and emails into text. Audio never leaves the device unless a cloud model is explicitly enabled.</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>Ferripost uses the microphone for dictation (Dictate, ⌘D).</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>Email address</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>mailto</string>
+      </array>
+    </dict>
+  </array>
   <key>LSFileQuarantineEnabled</key>
   <true/>
 </dict>

@@ -100,6 +100,14 @@ impl Shell {
         true
     }
 
+    pub(crate) fn stop_ferris_writing_new_mail(&mut self, cx: &mut Context<Self>) {
+        let bar = self.compose_sheet.read(cx).ferris_bar().downgrade();
+        let writing = self.assistant.writing.as_ref();
+        if writing.is_some_and(|writing| writing.bar == bar) {
+            self.stop_ferris_writing(cx);
+        }
+    }
+
     /// ⌘J: to the note for Ferris.
     pub(crate) fn focus_ferris_note(&mut self, cx: &mut Context<Self>) {
         if let Some((_, parts)) = self.current_desk(cx) {
