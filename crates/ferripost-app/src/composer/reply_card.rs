@@ -133,6 +133,19 @@ impl Composer for ReplyComposerCard {
         }
     }
 
+    fn conversation(&self, _: &App) -> Vec<String> {
+        let everybody = |message: &ReplyMessage| {
+            let mut people = [&message.to[..], &message.cc, &message.reply_to].concat();
+            people.extend(message.from_addr.clone());
+            people
+        };
+        self.messages.iter().flat_map(everybody).collect()
+    }
+
+    fn address_fields(&self) -> Vec<Entity<RecipientInput>> {
+        self.recipient_fields()
+    }
+
     fn focus_handle(&self) -> FocusHandle {
         self.focus.clone()
     }

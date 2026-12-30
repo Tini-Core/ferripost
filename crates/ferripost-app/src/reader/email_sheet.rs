@@ -75,6 +75,7 @@ pub struct EmailSheet {
     messages: Vec<Entity<MessageBox>>,
     /// The inline reply composer slot (above the conversation).
     reply_card: Option<Entity<ReplyComposerCard>>,
+    scroll: gpui::ScrollHandle,
     /// The mailbox the thread lives in (drives the context banner).
     mbox: MailboxKind,
     /// Why the sheet is empty, if not because the mailbox is.
@@ -106,6 +107,7 @@ impl EmailSheet {
             subject: subject.into(),
             messages,
             reply_card: None,
+            scroll: gpui::ScrollHandle::new(),
             mbox: MailboxKind::Inbox,
             empty_note: None,
             suggested_task: None,
@@ -283,6 +285,7 @@ impl Render for EmailSheet {
             .flex_1()
             .min_w(px(0.))
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .child(
                 div()
                     .flex()
@@ -372,6 +375,7 @@ impl Render for EmailSheet {
                         }))
                     }),
             )
+            .child(crate::ui_kit::follow_requests(&self.scroll))
     }
 }
 
