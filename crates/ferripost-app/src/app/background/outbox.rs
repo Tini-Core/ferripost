@@ -74,6 +74,9 @@ async fn prepare_delivery_async(
         .into_iter()
         .find(|record| record.id == account_id)
         .ok_or_else(|| send_failure(AppError::Unavailable))?;
+    let sender = services
+        .sender_of(account_id, payload.from.clone())
+        .map_err(send_failure)?;
 
     services
         .oauth
@@ -99,7 +102,7 @@ async fn prepare_delivery_async(
     };
     let config = build_smtp_config(&services, &account, probed_implicit).map_err(send_failure)?;
     let envelope = OutgoingEnvelope::new(
-        &account.email,
+        &sender.email,
         payload.to.clone(),
         payload.cc.clone(),
         payload.bcc.clone(),
@@ -116,12 +119,12 @@ async fn prepare_delivery_async(
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     let wire_entity = build_rfc5322_message(&OutgoingMessageInput {
-        from_name: account
-            .display_name
+        from_name: sender
+            .name
             .as_deref()
             .map(str::trim)
             .filter(|name| !name.is_empty()),
-        from_addr: &account.email,
+        from_addr: &sender.email,
         to: &payload.to,
         cc: &payload.cc,
         subject: &payload.subject,

@@ -133,6 +133,8 @@ pub enum AddresseeVerdict {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AddresseeContext<'a> {
     pub account_email: Option<&'a str>,
+    /// All addresses the account writes from, in lower case.
+    pub own_addresses: &'a [String],
     pub display_name: Option<&'a str>,
     pub account_name: Option<&'a str>,
     pub to_json: Option<&'a str>,
@@ -154,19 +156,20 @@ fn address_list(json: Option<&str>) -> Option<Vec<String>> {
     )
 }
 
-/// Where the account stands in the envelope. Without usable data the answer is
-/// `To`, so incomplete old rows do not suppress anything.
+/// Where the account, by any of its addresses, stands in the envelope. Without
+/// usable data the answer is `To`, so incomplete old rows suppress nothing.
 pub fn recipient_placement(
-    account_email: Option<&str>,
+    own_addresses: &[String],
     to_json: Option<&str>,
     cc_json: Option<&str>,
 ) -> RecipientPlacement {
-    let email = account_email.unwrap_or("").trim().to_lowercase();
     let (to, cc) = (address_list(to_json), address_list(cc_json));
-    if email.is_empty() || (to.is_none() && cc.is_none()) {
+    if own_addresses.is_empty() || (to.is_none() && cc.is_none()) {
         return RecipientPlacement::To;
     }
-    let contains = |list: Option<Vec<String>>| list.is_some_and(|list| list.contains(&email));
+    let contains = |list: Option<Vec<String>>| {
+        list.is_some_and(|list| list.iter().any(|address| own_addresses.contains(address)))
+    };
     if contains(to) {
         RecipientPlacement::To
     } else if contains(cc) {
@@ -295,7 +298,7 @@ pub fn task_addressee_verdict(ctx: &AddresseeContext<'_>) -> AddresseeVerdict {
             AddresseeVerdict::Nobody
         };
     }
-    if recipient_placement(ctx.account_email, ctx.to_json, ctx.cc_json) != RecipientPlacement::To {
+    if recipient_placement(ctx.own_addresses, ctx.to_json, ctx.cc_json) != RecipientPlacement::To {
         AddresseeVerdict::Nobody
     } else if ctx.addressed_to_me {
         AddresseeVerdict::Create
@@ -325,19 +328,21 @@ mod tests {
     #[test]
     fn placement_reads_the_envelope() {
         use RecipientPlacement::*;
-        let me = Some("tim@volt.example");
-        let place = |to: Option<&str>, cc: Option<&str>| recipient_placement(me, to, cc);
+        let me = ["sales@volt.example", "tim@volt.example"].map(str::to_owned);
+        let place = |to: Option<&str>, cc: Option<&str>| recipient_placement(&me, to, cc);
         let own = list(&["a@b.example", "TIM@VOLT.EXAMPLE"]);
         let other = list(&["liste@volt.example"]);
         assert_eq!(place(Some(&own), Some("[]")), To);
         assert_eq!(place(Some(&own), Some(&own)), To);
         assert_eq!(place(Some(&other), Some(&own)), Cc);
         assert_eq!(place(Some(&other), None), Absent);
+        let sales = list(&["Sales@volt.example"]);
+        assert_eq!(place(Some(&sales), Some(&own)), To, "any own address");
         assert_eq!(place(Some("[]"), None), Absent);
         // Nothing usable: neutral.
         assert_eq!(place(None, None), To);
         assert_eq!(place(Some("no json"), Some("neither")), To);
-        assert_eq!(recipient_placement(None, Some(&other), None), To);
+        assert_eq!(recipient_placement(&[], Some(&other), None), To);
     }
 
     #[test]
@@ -404,9 +409,11 @@ mod tests {
         use AddresseeVerdict::*;
         let me = list(&["lena.hartmann@example.org"]);
         let club = list(&["verteiler@verein.example"]);
+        let own = ["lena.hartmann@example.org".to_owned()];
         let verdict = |to: &str, cc: Option<&str>, body: &str, addressed_to_me: bool| {
             task_addressee_verdict(&AddresseeContext {
                 account_email: Some("lena.hartmann@example.org"),
+                own_addresses: &own,
                 display_name: Some("Lena Hartmann"),
                 account_name: Some("Hotmail"),
                 to_json: Some(to),
