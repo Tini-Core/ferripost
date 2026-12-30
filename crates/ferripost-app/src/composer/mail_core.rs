@@ -30,6 +30,7 @@ use super::rich_editor::RichEditorView;
 use super::send_guard::{MailCheck, SendGuard};
 use super::send_state::{ComposerPhase, RestoredDraft};
 use super::signature_view::{Signature, SignatureView};
+use super::templates::{NameLookup, Templates as _};
 use super::{ComposerEnv, parts};
 use crate::ui_kit::ListenerAction as _;
 
@@ -47,6 +48,8 @@ pub enum ComposerEvent {
     Ferris(FerrisBarEvent),
     /// ⌘D or the Dictate button: start or stop dictating.
     DictateRequested,
+    /// The Templates button: choose a text to insert.
+    PickTemplate,
 }
 
 /// Who a mail comes from and goes to, and what it answers.
@@ -90,7 +93,9 @@ pub struct MailCore {
     guard: SendGuard,
     /// Needs the mails of the user, which the window has.
     recipient_check: Option<RecipientCheck>,
-    last_send_blocked: Option<SendBlocker>,
+    /// Needs the mails and address books of the user.
+    pub(super) name_of: Option<NameLookup>,
+    pub(super) last_send_blocked: Option<SendBlocker>,
     /// The reason was not on the screen yet. A second press must not answer a
     /// question that nobody could see.
     show_notice: Rc<Cell<bool>>,
@@ -144,6 +149,7 @@ impl MailCore {
             signature: None,
             guard: SendGuard::default(),
             recipient_check: None,
+            name_of: None,
             last_send_blocked: None,
             show_notice: Rc::default(),
             asked_for_later: false,
@@ -236,6 +242,7 @@ impl MailCore {
         let unusual = recipient_check.map_or_else(Vec::new, |find| find(&envelope, conversation));
         let document = self.editor.read(cx).document();
         let typed_text = document.to_plain_text().to_owned();
+        let gaps = self.gap_labels(envelope.reply_to_message_id.is_none(), cx);
         let check = MailCheck {
             addressed: !(envelope.to.is_empty()
                 && envelope.cc.is_empty()
@@ -253,6 +260,7 @@ impl MailCore {
                 .written_as
                 .as_ref()
                 .map(|_| envelope.from_addr.as_str()),
+            gaps: &gaps,
         };
         let now = cx.background_executor().now();
         if let Some(blocker) = self.guard.check(&check, now) {
@@ -310,6 +318,12 @@ pub trait Composer: EventEmitter<ComposerEvent> + Sized + 'static {
     fn conversation(&self, cx: &App) -> Vec<String>;
     fn address_fields(&self) -> Vec<Entity<RecipientInput>>;
     fn focus_handle(&self) -> FocusHandle;
+
+    /// The subject, where the user writes it. A reply keeps the one of the
+    /// conversation.
+    fn subject_field(&self) -> Option<FocusHandle> {
+        None
+    }
 
     fn subject(&self) -> &str {
         &self.core().subject
@@ -609,6 +623,21 @@ fn send_notice<C: Composer>(core: &MailCore, cx: &mut Context<C>) -> Option<AnyE
             cx.listener_action(move |composer: &mut C, cx| composer.fix_recipients(&found, cx)),
         ));
     }
+    if let SendBlocker::OpenPlaceholders(_) = core.last_send_blocked.as_ref()? {
+        let composer = cx.entity().downgrade();
+        ways = ways.child(parts::notice_action(
+            env,
+            "fill-gaps",
+            env.t(StringKey::ComposeFillGaps),
+            move |window, cx| {
+                let _ = composer.update(cx, |composer, cx| {
+                    if let Some(subject) = composer.fill_gaps(cx) {
+                        window.focus(&subject);
+                    }
+                });
+            },
+        ));
+    }
     if is_question {
         ways = ways.child(parts::notice_action(
             env,
@@ -654,6 +683,7 @@ fn action_row<C: Composer>(core: &MailCore, actions: Actions, cx: &mut Context<C
             || dictation == DictationState::Transcribing
             || core.ferris_bar.read(cx).is_busy(),
         later: true,
+        template: true,
         attach: true,
         format_open: core.editor.read(cx).is_format_bar_visible(),
         note: actions
@@ -668,6 +698,7 @@ fn action_row<C: Composer>(core: &MailCore, actions: Actions, cx: &mut Context<C
             parts::ComposerAction::Send => composer.send(cx),
             parts::ComposerAction::SendLater => composer.send_later(cx),
             parts::ComposerAction::Dictate => cx.emit(ComposerEvent::DictateRequested),
+            parts::ComposerAction::Template => cx.emit(ComposerEvent::PickTemplate),
             parts::ComposerAction::Attach => cx.emit(ComposerEvent::PickAttachments),
             parts::ComposerAction::Format => composer
                 .editor()

@@ -78,6 +78,7 @@ pub(crate) mod snooze;
 pub mod startup;
 pub(crate) mod storage;
 mod task_scan_wire;
+pub(crate) mod templates;
 mod unsubscribe_wire;
 mod unusual_recipients;
 pub(crate) mod work_wire;

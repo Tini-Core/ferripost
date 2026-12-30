@@ -6,6 +6,7 @@ use ferripost_ai::providers::ApiStyle;
 use ferripost_ai::providers::registry::is_loopback_url;
 use ferripost_core::i18n::StringKey;
 use ferripost_core::{BudgetReport, LoadSample, SlowEvent, TimingSummary};
+use ferripost_db::repos::MailTemplate;
 use zeroize::Zeroizing;
 
 /// All user-initiated actions emitted by `SettingsView` to the Shell.
@@ -20,6 +21,7 @@ pub enum SettingsAction {
     Style(StyleAction),
     Ai(AiAction),
     Rule(RuleAction),
+    Template(TemplateAction),
     Calendar(CalendarAction),
     Keys(KeyAction),
     Diagnostics(DiagnosticsAction),
@@ -195,6 +197,14 @@ pub enum RuleAction {
     Delete {
         id: i64,
     },
+}
+
+/// Text templates.
+#[derive(Clone)]
+pub enum TemplateAction {
+    /// A new one for id 0.
+    Save(MailTemplate),
+    Delete(i64),
 }
 
 /// Calendar accounts and what they bring: contacts, tasks, invitations.

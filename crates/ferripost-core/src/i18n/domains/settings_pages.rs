@@ -179,7 +179,7 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::SetLocalThinking, "Let local models think", "Lokale Modelle nachdenken lassen"),
     (StringKey::SetLocalThinkingDesc, "Better drafts from reasoning models, but slower.", "Bessere Entwürfe mit Denkmodellen, aber langsamer."),
     (StringKey::SetSearchModel, "Search model", "Suchmodell"),
-    (StringKey::SetMailSub, "How the inbox looks, junk and Ferris’s rules.", "Wie der Posteingang aussieht, Spam und Ferris’ Regeln."),
+    (StringKey::SetMailSub, "How the inbox looks, templates, junk and Ferris’s rules.", "Wie der Posteingang aussieht, Vorlagen, Spam und Ferris’ Regeln."),
     (StringKey::SetInboxHead, "Inbox", "Posteingang"),
     (StringKey::SetShowFoldersDesc, "Show every folder in the sidebar instead of one inbox for all accounts.", "Alle Ordner in der Seitenleiste statt eines Posteingangs für alle Konten."),
     (StringKey::SetAutoJunk, "Move junk automatically", "Spam automatisch verschieben"),

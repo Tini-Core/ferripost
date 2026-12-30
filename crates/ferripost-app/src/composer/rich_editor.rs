@@ -35,7 +35,8 @@ actions!(
         EditorSizeSmall,
         EditorSizeNormal,
         EditorSizeLarge,
-        EditorLinkPopover
+        EditorLinkPopover,
+        NextGap
     ]
 );
 
@@ -61,6 +62,7 @@ impl RichEditorView {
             gpui::KeyBinding::new("cmd-b", EditorBold, scope),
             gpui::KeyBinding::new("cmd-i", EditorItalic, scope),
             gpui::KeyBinding::new("cmd-u", EditorUnderline, scope),
+            gpui::KeyBinding::new("tab", NextGap, scope),
         ]);
         Self {
             env,
@@ -239,6 +241,11 @@ impl gpui::Render for RichEditorView {
             .on_action(cx.listener(|this, _: &EditorSizeLarge, _, cx| {
                 this.set_size(FontSizeStep::Large, cx);
             }))
+            .on_action(cx.listener(|this, _: &NextGap, _, cx| {
+                if this.core.locked || !this.go_to_gap(cx) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &EditorLinkPopover, _, cx| {
                 this.open_link_popover(cx);
             }))
@@ -309,6 +316,12 @@ impl TextHost for RichEditorView {
                     FontSizeStep::Large => size * 1.25,
                 },
                 style,
+            });
+        }
+        for gap in super::templates::open_gaps(self.core.doc.to_plain_text()) {
+            split_runs(&mut runs, &self.core.bytes(&gap.range), |style| {
+                style.color = rgb(p.warning).into();
+                style.background_color = Some(rgb(p.warning_subtle).into());
             });
         }
         for mark in self.shown_marks(focused) {

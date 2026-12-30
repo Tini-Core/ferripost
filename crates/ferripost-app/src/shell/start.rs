@@ -18,7 +18,7 @@ use crate::chrome::{CommandBar, Sidebar, ToastQueue, TopBar};
 use crate::composer::{ComposeSheet, ComposerEnv};
 use crate::lists::{InboxList, TasksList, WaitingList};
 use crate::overlays::{
-    FolderMenu, HelpOverlay, OverrideMenu, PaperPalette, TimeMenu, UnsubscribeDialog,
+    FolderMenu, HelpOverlay, OverrideMenu, PaperPalette, TemplateMenu, TimeMenu, UnsubscribeDialog,
 };
 use crate::reader::{EmailSheet, FerrisRail, FerrisRailData, ReaderEnv, TaskSheet, WaitingSheet};
 use crate::settings_ui::SettingsView;
@@ -307,6 +307,8 @@ impl Shell {
             time_question: None,
             folder_menu: cx.new(|cx| FolderMenu::new(theme, mode, language, cx)),
             folder_question: None,
+            template_menu: cx.new(|cx| TemplateMenu::new(theme, mode, language, cx)),
+            template_question: None,
             unsubscribe: cx.new(|cx| UnsubscribeDialog::new(theme, mode, language, cx)),
             add_account: cx.new(|cx| AddAccountDialog::new(env, cx)),
             report_problem: cx.new(|cx| {
@@ -339,6 +341,7 @@ impl Shell {
             shell.finish_removals(cx);
             shell.stop_ferris_writing(cx);
             shell.save_drafts(cx);
+            shell.save_open_template(cx);
             shell.previews.close();
             async {}
         })
@@ -356,6 +359,7 @@ impl Shell {
         shell.connect_work(cx);
         shell.connect_time_menu(cx);
         shell.connect_folder_menu(cx);
+        shell.connect_template_menu(cx);
         shell.connect_unsubscribe(cx);
         shell.pick_up_outbox(cx);
         shell.show_crash_notice(cx);

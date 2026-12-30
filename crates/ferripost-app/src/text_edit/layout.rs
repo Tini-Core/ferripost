@@ -174,7 +174,26 @@ impl TextLayout {
             .collect()
     }
 
+    /// The colors behind the text. They go below the selection.
+    pub fn paint_background(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        self.each_piece(origin, window, cx, |line, at, height, window, cx| {
+            line.paint_background(at, height, window, cx)
+        });
+    }
+
     pub fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        self.each_piece(origin, window, cx, |line, at, height, window, cx| {
+            line.paint(at, height, window, cx)
+        });
+    }
+
+    fn each_piece(
+        &self,
+        origin: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+        paint: impl Fn(&ShapedLine, Point<Pixels>, Pixels, &mut Window, &mut App) -> gpui::Result<()>,
+    ) {
         let visible = window.content_mask().bounds;
         for row in &self.rows {
             let top = origin.y + row.top;
@@ -189,7 +208,7 @@ impl TextLayout {
             for piece in &row.pieces {
                 let at = point(origin.x + piece.x, top + baseline - ascent(piece));
                 // A glyph that is missing in the font atlas is no reason to stop.
-                let _ = piece.line.paint(at, row.height, window, cx);
+                let _ = paint(&piece.line, at, row.height, window, cx);
             }
         }
     }

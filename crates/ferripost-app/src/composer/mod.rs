@@ -22,6 +22,7 @@ mod send_guard;
 pub mod send_state;
 pub mod signature_view;
 pub mod spell;
+pub(crate) mod templates;
 
 #[cfg(test)]
 mod compose_sheet_tests;

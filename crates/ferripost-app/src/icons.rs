@@ -302,6 +302,7 @@ pub enum IconKind {
     X,
     Folder,
     Clip,
+    Template,
     Cloud,
     Image,
     User,
@@ -322,7 +323,7 @@ pub enum IconKind {
 }
 
 impl IconKind {
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 50] = [
         Self::Search,
         Self::Inbox,
         Self::Clock,
@@ -355,6 +356,7 @@ impl IconKind {
         Self::X,
         Self::Folder,
         Self::Clip,
+        Self::Template,
         Self::Cloud,
         Self::Image,
         Self::User,
@@ -414,6 +416,7 @@ impl IconKind {
             Self::Check => "M5 12l5 5 9-10",
             Self::X => "M6 6l12 12M18 6L6 18",
             Self::Folder => "M3 6h6l2 2h10v11H3z",
+            Self::Template => "M6 3h8l5 5v13H6z M14 3v5h5 M9.5 13h6 M9.5 17h4",
             Self::Clip => "M20 11l-8 8a5 5 0 0 1-7-7l8-8a3.5 3.5 0 0 1 5 5l-8 8a2 2 0 0 1-3-3l7-7",
             Self::Cloud => "M7 18h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.2 9.6 4.2 4.2 0 0 0 7 18z",
             Self::Image => "M4 5h16v14H4zM4 15l4-4 4 4 3-3 5 5M15 9h.01",

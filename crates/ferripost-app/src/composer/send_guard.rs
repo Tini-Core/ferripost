@@ -30,6 +30,8 @@ pub(crate) struct MailCheck<'a> {
     pub(crate) unusual: &'a [UnusualRecipient],
     /// The address that took the place of the one the mail was written as.
     pub(crate) other_sender: Option<&'a str>,
+    /// Placeholders that nobody filled in.
+    pub(crate) gaps: &'a [String],
 }
 
 impl MailCheck<'_> {
@@ -58,10 +60,13 @@ impl MailCheck<'_> {
         ]
         .into_iter()
         .filter_map(|(found, blocker)| found.then_some(blocker));
+        let gaps = (!self.gaps.is_empty()).then(|| self.gaps.to_vec());
+        let gaps = gaps.map(SendBlocker::OpenPlaceholders).into_iter();
         let sender = self.other_sender.map(str::to_owned);
         let sender = sender.map(SendBlocker::OtherSender).into_iter();
         sender
             .chain(unusual.map(SendBlocker::UnusualRecipient))
+            .chain(gaps)
             .chain(others)
     }
 }
@@ -126,6 +131,7 @@ mod tests {
         note_unused: false,
         unusual: &[],
         other_sender: None,
+        gaps: &[],
     };
 
     /// Every combination of findings, with every sequence of quick and slow
@@ -137,7 +143,8 @@ mod tests {
             address: "lena@orchrad.example".to_owned(),
             known: "lena@orchard.example".to_owned(),
         }];
-        for bits in 0..1024_u32 {
+        let gaps = ["{first name}".to_owned()];
+        for bits in 0..2048_u32 {
             let on = |bit: u32| bits & (1 << bit) != 0;
             let mail = MailCheck {
                 addressed: !on(0),
@@ -154,6 +161,7 @@ mod tests {
                 note_unused: on(7),
                 unusual: if on(8) { &lookalike } else { &[] },
                 other_sender: on(9).then_some("nils@linden.example"),
+                gaps: if on(10) { &gaps } else { &[] },
             };
             let refused = mail.refusal().is_some();
             let questions = mail.questions().count();

@@ -1,5 +1,5 @@
 //! Launch the native shell with rich synthetic data or a fresh onboarding wizard.
-//! cargo run -p ferripost-app --example visual-review [-- inbox|paper|reply|compose|waiting|tasks|calendar|ferris|settings|accounts-settings|ferris-settings|calendar-settings|privacy-settings|onboarding]
+//! cargo run -p ferripost-app --example visual-review [-- inbox|paper|reply|compose|templates|open-placeholder|template-settings|waiting|tasks|calendar|ferris|settings|accounts-settings|ferris-settings|calendar-settings|privacy-settings|onboarding]
 #![forbid(unsafe_code)]
 pub mod app;
 pub mod calendar_ui;
@@ -283,6 +283,102 @@ fn window_options(cx: &gpui::App) -> WindowOptions {
     }
 }
 
+/// The templates in the menu, in a mail with a gap, or in the settings.
+fn show_templates(shell: &mut shell::Shell, scene: &str, cx: &mut gpui::Context<shell::Shell>) {
+    use ferripost_db::repos::{self, MailTemplate};
+    let german = shell.state.read(cx).language == ferripost_core::Language::De;
+    let texts = if german {
+        [
+            (
+                "Angebot nachfassen",
+                "Unser Angebot",
+                "Hallo {Vorname},\n\nam {Tag} haben wir dir unser Angebot über {Betrag} geschickt. Passt es für dich?\n\nViele Grüße",
+            ),
+            (
+                "Danke für die Anfrage",
+                "",
+                "Guten Tag {Name},\n\nvielen Dank für Ihre Anfrage.",
+            ),
+            (
+                "Rechnung",
+                "Rechnung",
+                "Hallo {Vorname},\n\nanbei die Rechnung vom {Datum}.",
+            ),
+        ]
+    } else {
+        [
+            (
+                "Follow up on an offer",
+                "Our offer",
+                "Hello {first name},\n\non {day} we sent you our offer of {amount}. Does it work for you?\n\nKind regards",
+            ),
+            (
+                "Thanks for the inquiry",
+                "",
+                "Dear {name},\n\nthank you for your inquiry.",
+            ),
+            (
+                "Invoice",
+                "Invoice",
+                "Hello {first name},\n\nhere is the invoice of {date}.",
+            ),
+        ]
+    };
+    let stored = shell.services.db().write(|tx| {
+        tx.execute_batch(
+            "INSERT OR REPLACE INTO contact_stats(account_id, addr, display_name, sent_count)
+             VALUES(1, 'ben@example.invalid', 'Ben Carter', 3)",
+        )?;
+        let mut ids = Vec::new();
+        for (name, subject, text) in texts {
+            let template = MailTemplate {
+                name: name.to_owned(),
+                subject: subject.to_owned(),
+                body_text: text.to_owned(),
+                ..MailTemplate::default()
+            };
+            ids.push(MailTemplate {
+                id: repos::save_template(tx, &template, 1)?,
+                ..template
+            });
+        }
+        Ok(ids)
+    });
+    let Some(offer) = stored.ok().and_then(|list| list.into_iter().next()) else {
+        return;
+    };
+    shell.load_templates(cx);
+    if scene == "template-settings" {
+        shell.set_view(shell::ShellView::Settings, cx);
+        shell.settings.update(cx, |view, cx| {
+            view.show_templates(cx);
+            view.open_template(offer, cx);
+        });
+        return;
+    }
+    let draft = composer::RestoredDraft {
+        account_id: Some(1),
+        to: vec!["ben@example.invalid".to_owned()],
+        ..composer::RestoredDraft::default()
+    };
+    shell.open_compose(&draft, cx);
+    if scene == "templates" {
+        shell.pick_template(cx);
+        return;
+    }
+    let sheet = shell.compose_sheet.clone();
+    sheet.update(cx, |sheet, cx| {
+        composer::templates::Templates::insert_template(sheet, &offer, cx);
+    });
+    // The line about encryption comes first.
+    cx.spawn(async move |_, cx| {
+        let pause = std::time::Duration::from_secs(2);
+        cx.background_executor().timer(pause).await;
+        sheet.update(cx, composer::Composer::send)
+    })
+    .detach();
+}
+
 fn main() {
     ferripost_mail::loopback_tls::install_hybrid_tls_provider();
     let dir = tempfile::tempdir().expect("temporary profile");
@@ -398,6 +494,9 @@ fn main() {
                             })
                             .detach();
                         });
+                    }
+                    Some(scene @ ("templates" | "open-placeholder" | "template-settings")) => {
+                        view.update(cx, |v, cx| show_templates(v, scene, cx));
                     }
                     Some("compose") => {
                         view.update(cx, |v, cx| v.new_compose(cx));

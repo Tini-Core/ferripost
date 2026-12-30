@@ -20,6 +20,7 @@ pub fn render_mail(
 ) -> Div {
     page(&view.state, StringKey::SetMail, StringKey::SetMailSub)
         .children(inbox(view, p, cx))
+        .children(super::templates::templates(view, p, cx))
         .when(view.ferris_on(), |el| el.children(rules(view, p, cx)))
 }
 
