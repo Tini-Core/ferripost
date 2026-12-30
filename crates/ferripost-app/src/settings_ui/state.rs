@@ -71,6 +71,21 @@ pub struct AccountEntry {
     pub shared_offer: SharedOffer,
     /// Addresses of the shared mailboxes that its sign-in opens.
     pub opens: Vec<String>,
+    pub away: AwayOffer,
+    /// First and last day of the out-of-office reply that was on last.
+    pub away_days: Option<(chrono::NaiveDate, chrono::NaiveDate)>,
+}
+
+/// Where the out-of-office reply of an account is set.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AwayOffer {
+    /// A shared mailbox has none of its own.
+    #[default]
+    None,
+    /// On the mail server.
+    Server,
+    /// Only on the website of the provider. This page explains how.
+    Website(&'static str),
 }
 
 /// How the shared mailboxes of an account can be found.

@@ -220,6 +220,15 @@ pub fn month_year(lang: Language, d: NaiveDate) -> String {
     format!("{} {}", month_long(lang, d.month()), d.year())
 }
 
+/// A date as it stands in a letter: "5 January 2027" / "5. Januar 2027".
+pub fn letter_date(lang: Language, d: NaiveDate) -> String {
+    let mon = month_long(lang, d.month());
+    match lang {
+        Language::En => format!("{} {mon} {}", d.day(), d.year()),
+        Language::De => format!("{}. {mon} {}", d.day(), d.year()),
+    }
+}
+
 /// A full day name for headings: "Monday, 6 July" / "Montag, 6. Juli".
 pub fn full_day(lang: Language, d: NaiveDate) -> String {
     let wd = weekday_long(lang, d);

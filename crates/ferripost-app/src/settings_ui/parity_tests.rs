@@ -148,6 +148,8 @@ fn accounts_page_renders_signature_editor_and_style_controls(cx: &mut TestAppCon
             login: None,
             shared_offer: super::SharedOffer::Search,
             opens: Vec::new(),
+            away: super::AwayOffer::Server,
+            away_days: None,
         });
         v.state.toggle_signature_editing(7);
         v
@@ -199,6 +201,8 @@ fn the_signature_editor_arranges_blocks_and_the_image(cx: &mut TestAppContext) {
             login: None,
             shared_offer: super::SharedOffer::Search,
             opens: Vec::new(),
+            away: super::AwayOffer::Server,
+            away_days: None,
         });
         v.state.toggle_signature_editing(7);
         v

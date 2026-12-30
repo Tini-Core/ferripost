@@ -202,6 +202,8 @@ pub enum KeyPattern {
     StyleProfile,
     /// ai.styleMeta.<id> — readonly, computed by main.
     StyleMeta,
+    /// away.<id> — readonly, the out-of-office reply as the server had it last.
+    Away,
 }
 
 impl KeyPattern {
@@ -212,13 +214,14 @@ impl KeyPattern {
             Self::StyleLearn => "ai.style.learn.",
             Self::StyleProfile => "ai.styleProfile.",
             Self::StyleMeta => "ai.styleMeta.",
+            Self::Away => "away.",
         }
     }
 
     pub fn access(self) -> Access {
         match self {
             Self::Signature | Self::StyleInstructions | Self::StyleLearn => Access::Writable,
-            Self::StyleProfile | Self::StyleMeta => Access::Readonly,
+            Self::StyleProfile | Self::StyleMeta | Self::Away => Access::Readonly,
         }
     }
 
@@ -231,17 +234,18 @@ impl KeyPattern {
                 max_utf16_units: MAX_STYLE_INSTRUCTIONS_UNITS,
             }),
             Self::StyleLearn => Some(BOOL),
-            Self::StyleProfile | Self::StyleMeta => None,
+            Self::StyleProfile | Self::StyleMeta | Self::Away => None,
         }
     }
 }
 
-const ALL_PATTERNS: [KeyPattern; 5] = [
+const ALL_PATTERNS: [KeyPattern; 6] = [
     KeyPattern::Signature,
     KeyPattern::StyleInstructions,
     KeyPattern::StyleLearn,
     KeyPattern::StyleProfile,
     KeyPattern::StyleMeta,
+    KeyPattern::Away,
 ];
 
 fn valid_account_id(id: &str) -> bool {

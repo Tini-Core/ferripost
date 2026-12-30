@@ -326,6 +326,8 @@ fn settings_index_matches_rendered_rows(cx: &mut gpui::TestAppContext) {
             login: None,
             shared_offer: super::SharedOffer::Search,
             opens: Vec::new(),
+            away: super::AwayOffer::Server,
+            away_days: None,
         });
         view.state.block_images = true;
         view.state.verified_only = true;
