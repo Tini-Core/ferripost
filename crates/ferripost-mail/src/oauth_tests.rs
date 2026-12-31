@@ -92,6 +92,23 @@ fn email_from_jwt_is_unverified_hint() {
         Some("user@example.com")
     );
     assert!(email_from_id_token_unverified_hint("not-a-jwt").is_none());
+    let payload = URL_SAFE_NO_PAD.encode(b"{\"preferred_username\":\"ann@example.com\"}");
+    assert_eq!(
+        email_from_id_token_unverified_hint(&format!("h.{payload}.s")).as_deref(),
+        Some("ann@example.com")
+    );
+}
+
+#[test]
+fn a_box_left_empty_at_google_is_noticed() {
+    let answer = |scope: Option<&str>| TokenResponse {
+        scope: scope.map(str::to_owned),
+        ..Default::default()
+    };
+    assert!(!answer(None).lacks_google_calendars());
+    assert!(!answer(Some(&OAuthEndpoints::google_calendars().scope)).lacks_google_calendars());
+    let contacts = "openid https://www.googleapis.com/auth/carddav";
+    assert!(answer(Some(contacts)).lacks_google_calendars());
 }
 
 #[test]
@@ -101,6 +118,7 @@ fn token_response_debug_is_redacted() {
         refresh_token: Some(Zeroizing::new("SYNTHETIC-REFRESH-SECRET".to_owned())),
         expires_in: Some(3600),
         id_token: Some("SYNTHETIC-ID-TOKEN".to_owned()),
+        scope: None,
         error: None,
         error_description: None,
     };

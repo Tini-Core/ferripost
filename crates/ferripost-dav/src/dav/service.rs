@@ -8,7 +8,9 @@ use hickory_resolver::TokioResolver;
 use hickory_resolver::proto::rr::RData;
 use url::Url;
 
-use super::client::{DavClientOptions, DavError, DavHttpClient};
+use zeroize::Zeroizing;
+
+use super::client::{DavClientOptions, DavCredentials, DavError, DavHttpClient};
 use super::discovery::{collection_url, looks_like_bare_domain, looks_like_email};
 use super::url::{ApprovedOrigin, is_related_host, parse_server_input};
 use super::xml::{DavResponse, ns};
@@ -79,19 +81,30 @@ pub struct DavLocation {
 
 /// The sign-in of a calendar account.
 #[derive(Clone, Copy)]
-pub struct SignIn<'a> {
-    pub username: &'a str,
-    pub password: &'a str,
+pub enum SignIn<'a> {
+    Password {
+        username: &'a str,
+        password: &'a str,
+    },
+    /// An OAuth access token.
+    Token(&'a str),
 }
 
 impl SignIn<'_> {
-    /// A client that sends the password to the host of `url` only.
+    /// Options that send the secret to the host of `url` only.
+    fn options(self, url: &str) -> Result<DavClientOptions, DavError> {
+        let credentials = match self {
+            Self::Password { username, password } => {
+                DavCredentials::new(username.to_owned(), password.to_owned())
+            }
+            Self::Token(token) => DavCredentials::Token(Zeroizing::new(token.to_owned())),
+        };
+        DavClientOptions::signed_in(credentials, url)
+    }
+
+    /// A client that sends the secret to the host of `url` only.
     pub fn client(self, url: &str) -> Result<DavHttpClient, DavError> {
-        DavHttpClient::new(DavClientOptions::new(
-            self.username.to_owned(),
-            self.password.to_owned(),
-            url,
-        )?)
+        DavHttpClient::new(self.options(url)?)
     }
 }
 
@@ -184,11 +197,7 @@ async fn locate(
 async fn ask(start: &str, sign_in: SignIn<'_>) -> Result<Option<(Url, DavResponse)>, DavError> {
     let mut url = parse_server_input(start)?;
     for _ in 0..MAX_MOVES {
-        let mut options = DavClientOptions::new(
-            sign_in.username.to_owned(),
-            sign_in.password.to_owned(),
-            url.as_str(),
-        )?;
+        let mut options = sign_in.options(url.as_str())?;
         options.timeout = TIMEOUT;
         let client = DavHttpClient::new(options)?;
         match client.propfind(url.as_str(), PRINCIPAL, "0").await {

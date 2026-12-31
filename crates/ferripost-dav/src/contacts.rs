@@ -35,6 +35,48 @@ pub struct ParsedVCard {
     pub phones: Vec<VCardValue>,
 }
 
+impl ParsedVCard {
+    /// A person from a directory that has no vCards. Values are cleaned like
+    /// those of a card. `None` for someone without a name and an address.
+    pub(crate) fn of_person(
+        name: Option<&str>,
+        org: Option<&str>,
+        emails: &[&str],
+        phones: &[(&str, &str)],
+    ) -> Option<Self> {
+        let text = |value: Option<&str>| value.map(clip).filter(|value| !value.is_empty());
+        let value = |value: String, value_type: Option<&str>, pref| VCardValue {
+            value,
+            value_type: value_type.map(str::to_owned),
+            pref,
+        };
+        let mut addresses: Vec<String> = Vec::new();
+        for email in emails.iter().filter_map(|email| normalize_email(email)) {
+            if !addresses.contains(&email) && addresses.len() < MAX_VALUES {
+                addresses.push(email);
+            }
+        }
+        Some(Self {
+            version: None,
+            uid: None,
+            full_name: text(name).or_else(|| addresses.first().cloned())?,
+            given_name: None,
+            family_name: None,
+            org: text(org),
+            emails: addresses
+                .into_iter()
+                .enumerate()
+                .map(|(i, email)| value(email, None, i == 0))
+                .collect(),
+            phones: phones
+                .iter()
+                .filter_map(|(kind, number)| Some(value(text(Some(number))?, Some(kind), false)))
+                .take(MAX_VALUES)
+                .collect(),
+        })
+    }
+}
+
 #[derive(Debug)]
 struct Line {
     name: String,

@@ -41,11 +41,16 @@ mod tests {
         assert!(!config.encryption.manages(SettingsKey::Autocrypt));
         for json in [
             r#"{"unknown":true}"#,
+            r#"{"oauth":{"microsoft":{"clientId":"id","clientSecret":"no"}}}"#,
+            r#"{"oauth":{"google":{"clientId":"id","clientSecret":""}}}"#,
             r#"{"encryption":{"enforc":true}}"#,
             r#"{"updates":{"mode":"url","url":"http://example.invalid"}}"#,
             r#"{"security":{"trustedDomains":["-invalid"]}}"#,
         ] {
             assert!(OrgConfig::parse(json).is_err());
         }
+        // Google wants both, and the second is no secret for a desktop app.
+        let google = r#"{"oauth":{"google":{"clientId":"id","clientSecret":"known"}}}"#;
+        assert!(OrgConfig::parse(google).is_ok());
     }
 }

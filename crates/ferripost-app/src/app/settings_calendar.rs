@@ -8,6 +8,7 @@ use ferripost_db::repos;
 use gpui::Context;
 use zeroize::Zeroizing;
 
+use super::calendar_access::{password_label, secret_label, token_key};
 use crate::settings_ui::CalendarAction;
 use crate::shell::Shell;
 
@@ -52,6 +53,9 @@ impl Shell {
                     return;
                 };
                 let services = self.services.clone();
+                let provider = super::caldav::stored_account(&services, account_id)
+                    .map(|account| account.provider)
+                    .unwrap_or_default();
                 let work = runtime
                     .spawn(async move { super::caldav::test_account(&services, account_id).await });
                 cx.spawn(async move |shell, cx| {
@@ -66,7 +70,9 @@ impl Shell {
                                 shell.push_info_toast(text, now, cx);
                                 None
                             }
-                            Ok(Err(error)) => Some(super::caldav::describe_dav_error(lang, &error)),
+                            Ok(Err(error)) => {
+                                Some(super::caldav::describe_dav_error(lang, provider, &error))
+                            }
                             Err(_) => Some(t(lang, StringKey::SyncFailed).to_owned()),
                         };
                         shell.settings.update(cx, |view, cx| {
@@ -89,7 +95,7 @@ impl Shell {
                 account_id,
                 password,
             } => {
-                let label = super::caldav::password_label(account_id);
+                let label = password_label(account_id);
                 let password = super::accounts::without_spaces(&password);
                 let secret = Zeroizing::new(password.as_bytes().to_vec());
                 let saved = self.services.vault().put(&label, secret).is_ok()
@@ -107,15 +113,28 @@ impl Shell {
                 self.handle_calendar_action(CalendarAction::Refresh { account_id }, cx);
             }
 
+            CalendarAction::SignInAgain { account_id } => {
+                self.calendar_sign_in_again(account_id, cx);
+            }
+
             CalendarAction::Remove { account_id } => {
                 // The password goes last, and is queued for that: an account
                 // that could not be removed still needs it.
-                let label = super::caldav::password_label(account_id);
+                let provider = super::caldav::stored_account(&self.services, account_id)
+                    .map(|account| account.provider)
+                    .unwrap_or_default();
+                let label = secret_label(provider, account_id);
                 let removed = self.save_setting(cx, |tx| {
                     cal_repo::delete_cal_account(tx, account_id)?;
                     repos::record_pending_vault_delete(tx, &label)
                 });
                 if removed {
+                    // A token in memory would open the account a little longer.
+                    if let Some(client) = self.services.oauth.for_calendars(provider)
+                        && let Err(error) = client.forget(&token_key(account_id))
+                    {
+                        self.services.report("old calendar sign-in", &error);
+                    }
                     let vault = self.services.vault().clone();
                     let swept = self
                         .services

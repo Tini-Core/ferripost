@@ -132,15 +132,38 @@ pub fn build_network_connections(input: &NetworkConnectionsInput) -> Vec<Network
 
     for cal in &input.calendar_accounts {
         let host = url_host(&cal.server_url).unwrap_or_else(|| cal.server_url.clone());
-        let scope = host_scope(&host);
-        rows.push(NetworkConnection {
-            kind: ConnectionKind::Calendar,
-            label: cal.label.clone(),
-            host,
-            scope,
-            status: ConnectionStatus::Active,
-            tasks: Vec::new(),
-        });
+        // Google and Microsoft sign in through the browser, and Google keeps
+        // contacts and free times elsewhere.
+        let (host, sign_in) = match host.as_str() {
+            "apidata.googleusercontent.com" => (
+                format!("{host} / www.googleapis.com / people.googleapis.com"),
+                Some("oauth2.googleapis.com"),
+            ),
+            "graph.microsoft.com" => (host, Some("login.microsoftonline.com")),
+            _ => (host, None),
+        };
+        let mut row = |kind, host: String, scope| {
+            rows.push(NetworkConnection {
+                kind,
+                label: cal.label.clone(),
+                host,
+                scope,
+                status: ConnectionStatus::Active,
+                tasks: Vec::new(),
+            });
+        };
+        let scope = match sign_in {
+            Some(_) => ConnectionScope::External,
+            None => host_scope(&host),
+        };
+        row(ConnectionKind::Calendar, host, scope);
+        if let Some(host) = sign_in {
+            row(
+                ConnectionKind::OAuth,
+                host.to_owned(),
+                ConnectionScope::External,
+            );
+        }
     }
 
     for ai in &input.ai_profiles {
@@ -280,6 +303,38 @@ fn host_scope(host: &str) -> ConnectionScope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendars_of_google_and_microsoft_name_every_host() {
+        let calendar = |label: &str, server: &str| CalendarConnectionInput {
+            label: label.into(),
+            server_url: server.into(),
+        };
+        let rows = build_network_connections(&NetworkConnectionsInput {
+            calendar_accounts: vec![
+                calendar("Nextcloud", "cloud.example.org"),
+                calendar("Google", "apidata.googleusercontent.com"),
+                calendar("Microsoft", "graph.microsoft.com"),
+            ],
+            ..Default::default()
+        });
+        let hosts = |label| {
+            let rows = rows.iter().filter(move |row| row.label == label);
+            rows.map(|row| row.host.as_str()).collect::<Vec<_>>()
+        };
+        assert_eq!(hosts("Nextcloud"), ["cloud.example.org"]);
+        assert_eq!(
+            hosts("Google"),
+            [
+                "apidata.googleusercontent.com / www.googleapis.com / people.googleapis.com",
+                "oauth2.googleapis.com"
+            ]
+        );
+        assert_eq!(
+            hosts("Microsoft"),
+            ["graph.microsoft.com", "login.microsoftonline.com"]
+        );
+    }
 
     #[test]
     fn local_only_blocks_external_ai_and_updates_but_keeps_local_ai() {

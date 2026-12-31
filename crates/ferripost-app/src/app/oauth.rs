@@ -7,6 +7,7 @@ use super::{
 use crate::{shell::Shell, views::OAuthProvider};
 use ferripost_core::i18n::{StringKey, fmt};
 use ferripost_core::{AppError, Language, ORG_CONFIG, UserFacingError};
+use ferripost_dav::calendar::repo::CalProvider;
 use ferripost_db::{
     DbError,
     repos::{self, CredentialType, NewAccount},
@@ -27,28 +28,49 @@ use zeroize::Zeroizing;
 pub(super) struct Clients {
     google: Option<Arc<PkceOAuthClient>>,
     microsoft: Option<Arc<PkceOAuthClient>>,
+    google_calendars: Option<Arc<PkceOAuthClient>>,
+    microsoft_calendars: Option<Arc<PkceOAuthClient>>,
 }
 
 impl Clients {
     pub(super) fn new(vault: &Arc<dyn SecretVault>) -> Self {
         let config = ORG_CONFIG.oauth.as_ref();
-        let create = |endpoints, id: String| {
-            Arc::new(PkceOAuthClient::new(
+        let google = |endpoints| {
+            let client = config?.google.as_ref()?;
+            let secret = client.client_secret.clone().unwrap_or_default();
+            let id = client.client_id.clone();
+            Some(Arc::new(PkceOAuthClient::new(
+                endpoints,
+                id,
+                secret,
+                vault.clone(),
+            )))
+        };
+        let microsoft = |endpoints| {
+            let id = config?.microsoft.as_ref()?.client_id.clone();
+            Some(Arc::new(PkceOAuthClient::new(
                 endpoints,
                 id,
                 String::new(),
                 vault.clone(),
-            ))
+            )))
         };
+        let mut microsoft_mail = OAuthEndpoints::microsoft();
+        microsoft_mail.scope.push_str(" openid email profile");
         Self {
-            google: config
-                .and_then(|c| c.google.as_ref())
-                .map(|c| create(OAuthEndpoints::google(), c.client_id.clone())),
-            microsoft: config.and_then(|c| c.microsoft.as_ref()).map(|c| {
-                let mut endpoints = OAuthEndpoints::microsoft();
-                endpoints.scope.push_str(" openid email profile");
-                create(endpoints, c.client_id.clone())
-            }),
+            google: google(OAuthEndpoints::google()),
+            microsoft: microsoft(microsoft_mail),
+            google_calendars: google(OAuthEndpoints::google_calendars()),
+            microsoft_calendars: microsoft(OAuthEndpoints::microsoft_calendars()),
+        }
+    }
+
+    /// `None` for CalDAV, and when this build knows no client of the provider.
+    pub(super) fn for_calendars(&self, provider: CalProvider) -> Option<&Arc<PkceOAuthClient>> {
+        match provider {
+            CalProvider::CalDav => None,
+            CalProvider::Google => self.google_calendars.as_ref(),
+            CalProvider::Microsoft => self.microsoft_calendars.as_ref(),
         }
     }
 
@@ -109,11 +131,21 @@ fn account(provider: OAuthProvider, name: String, days: Option<u32>) -> NewAccou
     }
 }
 
-async fn authorize(
+/// What the browser brought back.
+pub(super) struct SignedIn {
+    pub email: String,
+    pub refresh: Zeroizing<String>,
+    pub access: Zeroizing<String>,
+    /// The user did not allow the calendars.
+    pub no_calendars: bool,
+}
+
+/// Waits for the user in the browser, which opens at the address that goes to
+/// `ready`.
+pub(super) async fn sign_in(
     client: Arc<PkceOAuthClient>,
-    host: String,
     ready: tokio::sync::oneshot::Sender<String>,
-) -> Result<(String, Zeroizing<String>), AppError> {
+) -> Result<SignedIn, AppError> {
     let state = oauth::random_state();
     let pair = oauth::pkce_pair();
     let (server, redirect) = LoopbackCallbackServer::bind("/", state.clone()).await?;
@@ -130,6 +162,7 @@ async fn authorize(
             Arc::new(ReqwestTokenExchange::new()?),
         )
         .await?;
+    let no_calendars = tokens.lacks_google_calendars();
     let email = tokens
         .id_token
         .as_deref()
@@ -145,13 +178,33 @@ async fn authorize(
         .refresh_token
         .filter(|s| !s.is_empty())
         .ok_or(AppError::Unavailable)?;
+    Ok(SignedIn {
+        email,
+        refresh,
+        access: tokens.access_token.ok_or(AppError::Unavailable)?,
+        no_calendars,
+    })
+}
+
+/// Signs in and checks that the mailbox opens.
+async fn authorize(
+    client: Arc<PkceOAuthClient>,
+    host: String,
+    ready: tokio::sync::oneshot::Sender<String>,
+) -> Result<(String, Zeroizing<String>), AppError> {
+    let SignedIn {
+        email,
+        refresh,
+        access,
+        ..
+    } = sign_in(client, ready).await?;
     let session = WireImapSession::new(WireImapConfig {
         host,
         port: 993,
         tls_mode: ImapTlsMode::ImplicitTls,
         auth: ImapAuth::XOAuth2 {
             user: email.clone(),
-            access_token: tokens.access_token.ok_or(AppError::Unavailable)?,
+            access_token: access,
         },
         loopback_pinning: None,
         connect_timeout: IMAP_CONNECT_TIMEOUT,
@@ -186,6 +239,21 @@ fn save(services: &LiveAppServices, record: &NewAccount, refresh: &str) -> Resul
         client.forget(&key)?;
     }
     result.map_err(|error| not_added(&error).into())
+}
+
+/// The browser may be signed in to another account.
+pub(super) fn same_account(expected: &str, email: &str) -> Result<(), UserFacingError> {
+    if expected.eq_ignore_ascii_case(email) {
+        return Ok(());
+    }
+    let text = |lang| {
+        let values = [("addr", email), ("expected", expected)];
+        fmt(lang, StringKey::ReauthWrongAccount, &values)
+    };
+    Err(UserFacingError {
+        de: text(Language::De),
+        en: text(Language::En),
+    })
 }
 
 impl Shell {
@@ -317,16 +385,7 @@ impl Shell {
         let Some(account) = account else {
             return Err(both(StringKey::AddLoginFailed));
         };
-        if !account.email.eq_ignore_ascii_case(email) {
-            let text = |lang| {
-                let values = [("addr", email), ("expected", &account.email)];
-                fmt(lang, StringKey::ReauthWrongAccount, &values)
-            };
-            return Err(UserFacingError {
-                de: text(Language::De),
-                en: text(Language::En),
-            });
-        }
+        same_account(&account.email, email)?;
         client
             .store_refresh_token(&format!("account:{account_id}"), refresh)
             .map_err(|_| both(StringKey::ToastNotSaved))

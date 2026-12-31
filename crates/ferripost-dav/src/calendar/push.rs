@@ -12,14 +12,23 @@
 
 use rusqlite::{Connection, OptionalExtension};
 
-use crate::dav::client::{DavError, DavHttpClient};
+use crate::dav::client::DavError;
 use crate::itip::record_schedule_status;
 
-use super::ics::parse_calendar;
 use super::repo::{self, CalAccountRow, CalendarRow, PendingOpRow};
-use super::sync::{ICS_CONTENT_TYPE, SyncFailure, object_url};
+use super::sync::{CalendarServer, SyncFailure, object_url};
 
 const PERMANENT_STATUS: [u16; 4] = [403, 405, 409, 415];
+
+/// Sending the change again would fail the same way.
+fn is_permanent(error: &DavError) -> bool {
+    match error {
+        DavError::Unsupported(_) => true,
+        error => error
+            .status()
+            .is_some_and(|status| PERMANENT_STATUS.contains(&status)),
+    }
+}
 
 /// Outcome of pushing a single op.
 pub enum PushOutcome {
@@ -31,13 +40,13 @@ pub enum PushOutcome {
 /// Fetch the server version of a resource without applying it. Returns
 /// `None` when the resource no longer exists there.
 async fn fetch_server_version(
-    client: &DavHttpClient,
+    server: &impl CalendarServer,
     cal: &CalendarRow,
     href: &str,
 ) -> Result<Option<(String, Option<String>)>, SyncFailure> {
     let url = object_url(cal, href)?;
-    match client.get(&url).await {
-        Ok((text, etag, _)) => Ok(Some((text, etag))),
+    match server.read(&url).await {
+        Ok((text, etag)) => Ok(Some((text, etag))),
         Err(DavError::Http { status, .. }) if status == 404 || status == 410 => Ok(None),
         Err(e) => Err(SyncFailure::Dav(e)),
     }
@@ -46,7 +55,7 @@ async fn fetch_server_version(
 /// Push one pending op to the server.
 pub async fn push_op(
     db: &Connection,
-    client: &DavHttpClient,
+    server: &impl CalendarServer,
     _account: &CalAccountRow,
     op: &PendingOpRow,
     cal: &CalendarRow,
@@ -59,7 +68,7 @@ pub async fn push_op(
     let url = object_url(cal, &op.href)?;
 
     if op.kind == "delete" {
-        match client.delete(&url, op.base_etag.as_deref()).await {
+        match server.remove(&url, op.base_etag.as_deref()).await {
             Ok(_) => {
                 let tx = db.unchecked_transaction()?;
                 if let Some(o) = &obj {
@@ -81,7 +90,7 @@ pub async fn push_op(
             Err(DavError::Http { status: 412, .. }) => {
                 // Server state changed: adopt remote + record conflict in ONE
                 // transaction; the local ICS snapshot stays in the op row.
-                let remote = fetch_server_version(client, cal, &op.href).await?;
+                let remote = fetch_server_version(server, cal, &op.href).await?;
                 let tx = db.unchecked_transaction()?;
                 match &remote {
                     Some((text, etag)) => {
@@ -145,11 +154,10 @@ pub async fn push_op(
         return Ok(PushOutcome::Pushed);
     };
 
-    let result = client
-        .put(
+    let result = server
+        .write(
             &url,
             &upload_payload,
-            ICS_CONTENT_TYPE,
             if op.kind == "update" {
                 op.base_etag.as_deref()
             } else {
@@ -160,20 +168,38 @@ pub async fn push_op(
         .await;
 
     match result {
-        Ok((_status, etag)) => {
-            let mut final_etag = etag;
-            // Without an ETag the server changed what it stored, for example
-            // to report how it delivered the invitations.
-            let mut stored = None;
-            if final_etag.is_none() {
-                if let Ok((text, etag, _)) = client.get(&url).await {
-                    final_etag = etag;
-                    stored = parse_calendar(&text).is_ok().then_some(text);
-                } else {
-                    final_etag = super::sync::fetch_etag(client, &url).await;
-                }
-            }
+        Ok(written) => {
+            let (final_etag, stored) = (written.etag, written.ics);
+            let href = written.href.unwrap_or_else(|| op.href.clone());
             let tx = db.unchecked_transaction()?;
+            if href != op.href {
+                // An attempt whose answer got lost had made the event, and a
+                // sync since then may have fetched it.
+                let fetched: Option<(i64, bool)> = tx
+                    .query_row(
+                        "SELECT id, pending_op IS NOT NULL FROM cal_objects
+                         WHERE calendar_id = ?1 AND href = ?2 AND id != ?3",
+                        rusqlite::params![cal.id, href, obj.id],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?;
+                match fetched {
+                    // The user went on with that copy. What was sent now is on
+                    // the server, so theirs is the one to keep.
+                    Some((_, true)) => {
+                        repo::delete_pending_op(&tx, op.id)?;
+                        repo::delete_object(&tx, obj.id)?;
+                        tx.commit()?;
+                        return Ok(PushOutcome::Pushed);
+                    }
+                    Some((id, false)) => repo::delete_object(&tx, id)?,
+                    None => {}
+                }
+                tx.execute(
+                    "UPDATE cal_objects SET href = ?1 WHERE id = ?2",
+                    rusqlite::params![href, obj.id],
+                )?;
+            }
             // Re-read the op's CURRENT stored revision: did a newer local
             // edit coalesce while the PUT was in flight?
             let current_ics: Option<String> = tx
@@ -193,7 +219,7 @@ pub async fn push_op(
                     &tx,
                     &repo::UpsertObjectInput {
                         calendar_id: cal.id,
-                        href: &op.href,
+                        href: &href,
                         etag: final_etag.as_deref(),
                         ics: stored.as_deref().unwrap_or(&upload_payload),
                         pending_op: None,
@@ -208,13 +234,19 @@ pub async fn push_op(
                 // A newer edit coalesced during the PUT: keep it pending for
                 // the next push. Record the server's new ETag as the base for
                 // the next attempt; pending protection stays in place.
+                // The event exists on the server now, so what is left is an
+                // update of it.
                 tx.execute(
-                    "UPDATE cal_objects SET etag = ?1 WHERE id = ?2",
+                    "UPDATE cal_objects SET etag = ?1,
+                       pending_op = CASE pending_op WHEN 'create' THEN 'update' ELSE pending_op END
+                     WHERE id = ?2",
                     rusqlite::params![final_etag, obj.id],
                 )?;
                 tx.execute(
-                    "UPDATE cal_pending_ops SET base_etag = ?1 WHERE id = ?2",
-                    rusqlite::params![final_etag, op.id],
+                    "UPDATE cal_pending_ops SET base_etag = ?1, href = ?2,
+                       kind = CASE kind WHEN 'create' THEN 'update' ELSE kind END
+                     WHERE id = ?3",
+                    rusqlite::params![final_etag, href, op.id],
                 )?;
             }
             tx.commit()?;
@@ -223,7 +255,7 @@ pub async fn push_op(
         Err(DavError::Http { status: 412, .. }) => {
             // Conflict: persist the local ICS snapshot AND the remote state
             // in ONE transaction before releasing pending protection.
-            let remote = fetch_server_version(client, cal, &op.href).await?;
+            let remote = fetch_server_version(server, cal, &op.href).await?;
             let tx = db.unchecked_transaction()?;
             match &remote {
                 Some((text, etag)) => {
@@ -266,14 +298,17 @@ pub async fn push_op(
                 },
             })
         }
-        Err(DavError::Http { status, .. }) if PERMANENT_STATUS.contains(&status) => {
+        Err(error) if is_permanent(&error) => {
             // Permanent failure: persist the local ICS snapshot in the dead
             // op row BEFORE releasing pending protection (one transaction).
             // A local create keeps its object row and is marked in
             // `cal_failed_creates` so subsequent syncs do not re-fetch its
             // nonexistent href or delete the user's only local copy.
             let tx = db.unchecked_transaction()?;
-            let reason = format!("HTTP {status}");
+            let reason = match error.status() {
+                Some(status) => format!("HTTP {status}"),
+                None => error.to_string(),
+            };
             repo::mark_op_dead(&tx, op.id, "forbidden", &reason, Some(&upload_payload))?;
             tx.execute(
                 "UPDATE cal_objects SET etag = NULL, pending_op = NULL WHERE id = ?1",
@@ -288,6 +323,15 @@ pub async fn push_op(
                 reason: "forbidden",
             })
         }
+        Err(DavError::PartlyDone { etag, source }) => {
+            // The rest goes on top of what the server has now. Without this
+            // the next attempt would take our own steps for a conflict.
+            db.execute(
+                "UPDATE cal_pending_ops SET base_etag = ?1 WHERE id = ?2 AND kind = 'update'",
+                rusqlite::params![etag, op.id],
+            )?;
+            Err(SyncFailure::Dav(*source))
+        }
         Err(e) => Err(SyncFailure::Dav(e)),
     }
 }
@@ -298,7 +342,7 @@ pub async fn push_op(
 /// releases pending protection — an exhausted create never loses its copy.
 pub async fn push_pending_ops(
     db: &Connection,
-    client: &DavHttpClient,
+    server: &impl CalendarServer,
     account: &CalAccountRow,
     now_ms: i64,
 ) -> Result<usize, SyncFailure> {
@@ -309,15 +353,10 @@ pub async fn push_pending_ops(
             repo::delete_pending_op(db, op.id)?;
             continue;
         };
-        match push_op(db, client, account, op, &cal, now_ms).await {
+        match push_op(db, server, account, op, &cal, now_ms).await {
             Ok(PushOutcome::Pushed) => pushed += 1,
             Ok(PushOutcome::Conflict { .. }) | Ok(PushOutcome::Dead { .. }) => pushed += 1,
-            Err(e @ SyncFailure::Dav(DavError::Auth))
-            | Err(e @ SyncFailure::Dav(DavError::CrossOriginAuth(_)))
-            | Err(e @ SyncFailure::Dav(DavError::Transport(_)))
-            | Err(e @ SyncFailure::Dav(DavError::Timeout)) => {
-                return Err(e);
-            }
+            Err(SyncFailure::Dav(e)) if e.stops_sync() => return Err(e.into()),
             Err(e) => {
                 // Burn an attempt; mark dead after MAX_CAL_OP_ATTEMPTS.
                 let attempts = op.attempts + 1;

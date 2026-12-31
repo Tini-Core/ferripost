@@ -7,7 +7,7 @@ use ferripost_core::{MAX_MEETING_ROOMS, MeetingRoom, https_address};
 use gpui::{Context, Div, SharedString, div, prelude::*, px, rgb};
 
 use super::SettingsView;
-use super::events::{CalendarAction, SettingsAction};
+use super::events::{CalendarAction, SettingsAction, provider_name};
 use super::rows::{block_help, block_label, radio_row, stack};
 use crate::text_edit::TextField;
 use crate::theme::Palette;
@@ -60,8 +60,14 @@ fn sender(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsVie
     let mut accounts = Vec::new();
     for account in &view.cal_account_cards {
         let id = account.id;
+        let provider = provider_name(account.provider);
         let can_server = account.auto_schedule;
-        let server = can_server && account.itip_sender != "ferripost";
+        // Google and Microsoft leave no choice: a second mail would come on top.
+        let server = provider.is_some() || (can_server && account.itip_sender != "ferripost");
+        let ferripost_note = match provider {
+            Some(name) => i18n::fmt(lang, StringKey::IvSetSenderAlways, &[("provider", name)]),
+            None => t(lang, StringKey::IvSetSenderFerripostSub).to_owned(),
+        };
         let server_note = if can_server {
             StringKey::IvSetSenderServerSub
         } else {
@@ -71,20 +77,20 @@ fn sender(view: &SettingsView, p: &'static Palette, cx: &mut Context<SettingsVie
             (
                 "server",
                 StringKey::IvSetSenderServer,
-                server_note,
+                t(lang, server_note).to_owned(),
                 server,
                 can_server,
             ),
             (
                 "ferripost",
                 StringKey::IvSetSenderFerripost,
-                StringKey::IvSetSenderFerripostSub,
+                ferripost_note,
                 !server,
-                true,
+                provider.is_none(),
             ),
         ];
         let choices = choices.map(|(sender, label, note, on, enabled)| {
-            radio_row(p, t(lang, label), t(lang, note), on, enabled)
+            radio_row(p, t(lang, label), &note, on, enabled)
                 .id(SharedString::from(format!("inv-sender-{sender}-{id}")))
                 .debug_selector(move || format!("inv-sender-{sender}-{id}"))
                 .when(enabled, |el| {

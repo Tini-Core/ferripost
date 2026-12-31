@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 
 //! Ferripost DAV: hardened WebDAV, CalDAV/Calendar/iTIP, CardDAV contacts and
-//! Tasks VTODO bidirectional sync.
+//! Tasks VTODO bidirectional sync, and the calendars and contacts of Google
+//! and Microsoft accounts.
 //!
 //! Security properties:
 //! - XXE-immune XML via `roxmltree` (rejects `<!DOCTYPE`/`<!ENTITY`) with
@@ -25,5 +26,7 @@ pub mod calendar;
 pub mod contacts;
 pub mod contacts_sync;
 pub mod dav;
+pub mod google;
 pub mod itip;
+pub mod microsoft;
 pub mod vtodo;

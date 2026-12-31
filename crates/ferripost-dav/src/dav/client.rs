@@ -9,7 +9,7 @@
 //! - Private request bodies (`PUT`/`POST`/`REPORT`/`PROPFIND` with a body)
 //!   are never replayed to a foreign origin
 //! - HTTPS→HTTP downgrade rejected on every hop
-//! - The Basic auth value is held in `Zeroizing<String>` and attached as a
+//! - The `Authorization` value (Basic or Bearer) is held in `Zeroizing<String>` and attached as a
 //!   `HeaderValue` marked `set_sensitive(true)`; `Debug` redacts credentials
 //! - 401 from a foreign origin → [`DavError::CrossOriginAuth`]
 //! - HTTPS-only for all non-loopback hosts
@@ -72,11 +72,43 @@ pub enum DavError {
     InvalidXml(String),
     #[error("unexpected status {0} (207 expected)")]
     UnexpectedStatus(u16),
+    /// The calendar service cannot store this, however often it is sent.
+    #[error("the calendar service does not support {0}")]
+    Unsupported(&'static str),
+    #[error("the answer of the calendar service cannot be read")]
+    InvalidAnswer,
+    /// Some steps of a change were made before one failed. What is left can
+    /// be sent again on top of `etag`.
+    #[error("only a part of the change was made: {source}")]
+    PartlyDone {
+        etag: Option<String>,
+        source: Box<DavError>,
+    },
     #[error(transparent)]
     Url(#[from] super::url::UrlError),
 }
 
 impl DavError {
+    /// The request did not get through, the sign-in was refused or the server
+    /// asked for a break: the next request would fail as well.
+    pub fn stops_sync(&self) -> bool {
+        matches!(
+            self,
+            Self::Auth
+                | Self::CrossOriginAuth(_)
+                | Self::Transport(_)
+                | Self::Timeout
+                | Self::Http { status: 429, .. }
+        )
+    }
+
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Self::Http { status, .. } => Some(*status),
+            _ => None,
+        }
+    }
+
     fn http(status: u16, dav_error: Option<String>, retry_after_ms: Option<u64>) -> Self {
         let dav_error = match dav_error {
             Some(e) => format!(" ({e})"),
@@ -96,40 +128,50 @@ impl From<XmlError> for DavError {
     }
 }
 
-/// Credentials for a DAV account, bound to one [`ApprovedOrigin`]. The
-/// password and the derived Basic auth value are zeroized on drop and
-/// redacted in `Debug`.
+/// Credentials for a calendar account, bound to one [`ApprovedOrigin`]. The
+/// secret and the header value made from it are zeroized on drop and redacted
+/// in `Debug`.
 #[derive(Clone)]
-pub struct DavCredentials {
-    pub username: String,
-    password: Zeroizing<String>,
+pub enum DavCredentials {
+    Password {
+        username: String,
+        password: Zeroizing<String>,
+    },
+    /// An OAuth access token.
+    Token(Zeroizing<String>),
 }
 
 impl fmt::Debug for DavCredentials {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DavCredentials")
-            .field("username", &self.username)
-            .field("password", &"<redacted>")
-            .finish()
+        match self {
+            Self::Password { username, .. } => f
+                .debug_struct("DavCredentials")
+                .field("username", username)
+                .field("password", &"<redacted>")
+                .finish(),
+            Self::Token(_) => f.write_str("DavCredentials(<redacted>)"),
+        }
     }
 }
 
 impl DavCredentials {
     pub fn new(username: String, password: String) -> Self {
-        Self {
+        Self::Password {
             username,
             password: Zeroizing::new(password),
         }
     }
 
-    /// The Basic auth header value, zeroized on drop.
+    /// The `Authorization` header value, zeroized on drop.
     fn auth_header(&self) -> Zeroizing<String> {
-        let token = base64::engine::general_purpose::STANDARD.encode(format!(
-            "{}:{}",
-            self.username,
-            self.password.as_str()
-        ));
-        Zeroizing::new(format!("Basic {token}"))
+        Zeroizing::new(match self {
+            Self::Password { username, password } => {
+                let pair = Zeroizing::new(format!("{username}:{}", password.as_str()));
+                let encoded = base64::engine::general_purpose::STANDARD.encode(pair.as_bytes());
+                format!("Basic {encoded}")
+            }
+            Self::Token(token) => format!("Bearer {}", token.as_str()),
+        })
     }
 }
 
@@ -164,11 +206,16 @@ impl fmt::Debug for DavClientOptions {
 impl DavClientOptions {
     /// Create options bound to the origin of `base_url`.
     pub fn new(username: String, password: String, base_url: &str) -> Result<Self, DavError> {
+        Self::signed_in(DavCredentials::new(username, password), base_url)
+    }
+
+    /// Options that send `credentials` to the origin of `base_url` only.
+    pub fn signed_in(credentials: DavCredentials, base_url: &str) -> Result<Self, DavError> {
         let base = Url::parse(base_url).map_err(|_| DavError::Transport("invalid URL".into()))?;
         let approved_origin =
             ApprovedOrigin::of(&base).ok_or_else(|| DavError::Transport("invalid URL".into()))?;
         Ok(Self {
-            credentials: DavCredentials::new(username, password),
+            credentials,
             approved_origin,
             timeout: DEFAULT_TIMEOUT,
             max_response_bytes: DEFAULT_MAX_BYTES,
@@ -517,9 +564,24 @@ fn http_error(res: &DavResponseRaw) -> DavError {
         {
             dav_error = root.children.first().map(|c| c.name.clone());
         }
+    } else if content_type.contains("json") {
+        dav_error = json_error_code(&res.body);
     }
     let retry_after = res.header("retry-after").and_then(parse_retry_after);
     DavError::http(res.status, dav_error, retry_after)
+}
+
+/// The code in the error answer of a Google or Microsoft service. Its message
+/// can quote what the user wrote, so it is left out.
+fn json_error_code(body: &[u8]) -> Option<String> {
+    let answer: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let error = answer.get("error")?;
+    let code = error
+        .get("status")
+        .or_else(|| error.get("code"))?
+        .as_str()?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+    (code.len() <= 100 && code.chars().all(plain)).then(|| code.to_owned())
 }
 
 fn parse_retry_after(value: &str) -> Option<u64> {

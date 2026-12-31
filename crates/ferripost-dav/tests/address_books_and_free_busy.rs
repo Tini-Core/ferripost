@@ -6,14 +6,14 @@ mod support;
 use std::sync::{Arc, Mutex};
 
 use ferripost_dav::contacts_sync::{
-    disable_contacts, enable_contacts, find_address_books, sync_contacts,
+    ContactsSource, disable_contacts, enable_contacts, find_address_books, sync_contacts,
 };
 use ferripost_dav::dav::{DavError, DavService, SignIn, find_service};
 use ferripost_dav::itip::{FreeBusyRequestOptions, ask_free_busy};
 use ferripost_test_harness::TestDb;
 use support::{MockResponse, MockServer, RecordedRequest};
 
-const SIGN_IN: SignIn<'_> = SignIn {
+const SIGN_IN: SignIn<'_> = SignIn::Password {
     username: "ann",
     password: "synthetic",
 };
@@ -144,12 +144,16 @@ async fn contacts_follow_the_server() {
         .await
         .expect("address books");
     enable_contacts(&db.conn, 1, &found.home).expect("enable");
-    sync_contacts(&db.conn, 1, SIGN_IN, 1).await.expect("sync");
+    sync_contacts(&db.conn, 1, ContactsSource::CardDav(SIGN_IN), 1)
+        .await
+        .expect("sync");
     assert_eq!(people(), ["Ada ada@example.com", "Bob bob@example.com"]);
 
     // Nothing changed: one look at the list is enough.
     let before = server.requests().len();
-    sync_contacts(&db.conn, 1, SIGN_IN, 2).await.expect("sync");
+    sync_contacts(&db.conn, 1, ContactsSource::CardDav(SIGN_IN), 2)
+        .await
+        .expect("sync");
     assert_eq!(server.requests().len(), before + 1);
 
     // One card changed, one is gone, one is new.
@@ -165,7 +169,9 @@ async fn contacts_follow_the_server() {
             "FN:Cy\nEMAIL:cy@example.com",
         ),
     ];
-    sync_contacts(&db.conn, 1, SIGN_IN, 3).await.expect("sync");
+    sync_contacts(&db.conn, 1, ContactsSource::CardDav(SIGN_IN), 3)
+        .await
+        .expect("sync");
     assert_eq!(people(), ["Ada L ada@example.com", "Cy cy@example.com"]);
 
     disable_contacts(&db.conn, 1).expect("disable");

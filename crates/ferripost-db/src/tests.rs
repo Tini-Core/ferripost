@@ -13,8 +13,8 @@ fn memory_vault_lifecycle() -> std::result::Result<(), vault::VaultError> {
 }
 
 /// Takes migration 068 and the later ones back. Older ones need that first.
-const WITHOUT_068: &str =
-    "DROP TABLE mail_templates; DROP VIEW own_addresses; DROP TABLE sender_addresses;
+const WITHOUT_068: &str = "ALTER TABLE cal_accounts DROP COLUMN provider;
+    DROP TABLE mail_templates; DROP VIEW own_addresses; DROP TABLE sender_addresses;
     ALTER TABLE accounts DROP COLUMN login_account_id;
     ALTER TABLE accounts DROP COLUMN shared_root;
     ALTER TABLE accounts DROP COLUMN shared_delimiter;";

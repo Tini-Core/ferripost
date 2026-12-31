@@ -5,7 +5,7 @@
 
 use super::SettingsView;
 use super::address_books::render_address_books_panel;
-use super::events::{CalAccountCardView, CalendarAction, SettingsAction};
+use super::events::{CalAccountCardView, CalendarAction, SettingsAction, provider_name};
 use super::rows::{ROW_PY, link_text, small_switch, stack};
 use crate::corners::Corners as _;
 use crate::text_edit::TextField;
@@ -16,7 +16,8 @@ use crate::{
     theme::Palette,
 };
 use ferripost_core::i18n::{self, StringKey, t};
-use gpui::{Context, Div, FocusHandle, FontWeight, div, prelude::*, px, relative, rgb};
+use ferripost_dav::calendar::repo::CalProvider;
+use gpui::{Context, Div, FocusHandle, FontWeight, Window, div, prelude::*, px, relative, rgb};
 use zeroize::Zeroizing;
 
 /// How long "Yes, disconnect" waits for the second click.
@@ -54,8 +55,17 @@ pub(crate) struct CalendarsFound {
 pub(crate) enum CalDavRequest {
     Test(CalDavInput),
     Connect(CalDavInput),
+    /// Opens the browser.
+    SignIn(CalProvider),
 }
 impl gpui::EventEmitter<CalDavRequest> for SettingsView {}
+
+/// The sign-in at Google or Microsoft.
+pub(crate) enum BrowserSignIn {
+    Idle,
+    Waiting,
+    Failed(String),
+}
 
 pub(crate) struct Setup {
     fields: [FocusHandle; 4],
@@ -65,9 +75,25 @@ pub(crate) struct Setup {
     pub task: Option<gpui::Task<()>>,
     /// What the test found, or what went wrong.
     pub feedback: Option<Result<CalendarsFound, String>>,
+    pub browser: BrowserSignIn,
 }
 
 impl Setup {
+    /// Closing the form drops the task, which ends the sign-in.
+    pub(crate) fn waits_for_browser(&mut self, started: Result<gpui::Task<()>, String>) {
+        self.feedback = None;
+        match started {
+            Ok(task) => {
+                self.task = Some(task);
+                self.browser = BrowserSignIn::Waiting;
+            }
+            Err(problem) => {
+                self.task = None;
+                self.browser = BrowserSignIn::Failed(problem);
+            }
+        }
+    }
+
     fn ready(&self) -> bool {
         self.task.is_none()
             && !self.input.server.trim().is_empty()
@@ -92,6 +118,20 @@ impl Setup {
 }
 
 impl SettingsView {
+    pub(crate) fn open_calendar_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let fields = std::array::from_fn(|_| cx.focus_handle());
+        window.focus(&fields[0], cx);
+        self.caldav = Some(Setup {
+            fields,
+            input: Default::default(),
+            template: None,
+            task: None,
+            feedback: None,
+            browser: BrowserSignIn::Idle,
+        });
+        cx.notify();
+    }
+
     fn submit_caldav(&self, connect: bool, cx: &mut Context<Self>) {
         let Some(form) = self.caldav.as_ref().filter(|form| form.ready()) else {
             return;
@@ -226,15 +266,7 @@ impl SettingsView {
                             .on_click(cx.listener(
                                 |view, _, window, cx| {
                                     if view.caldav.take().is_none() {
-                                        let fields = std::array::from_fn(|_| cx.focus_handle());
-                                        window.focus(&fields[0], cx);
-                                        view.caldav = Some(Setup {
-                                            fields,
-                                            input: Default::default(),
-                                            template: None,
-                                            task: None,
-                                            feedback: None,
-                                        });
+                                        view.open_calendar_form(window, cx);
                                     }
                                     cx.notify();
                                 },
@@ -258,6 +290,89 @@ impl SettingsView {
                 },
             )
     }
+
+    /// Google and Microsoft have no password for other apps.
+    fn browser_sign_in(&self, form: &Setup, p: &'static Palette, cx: &mut Context<Self>) -> Div {
+        let lang = self.state.language;
+        if matches!(form.browser, BrowserSignIn::Waiting) {
+            return div()
+                .debug_selector(|| "calendar-browser-waits".into())
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .text_color(rgb(p.text2))
+                .child(t(lang, StringKey::WaitingForBrowser))
+                .child(
+                    link_text(p, t(lang, StringKey::Cancel), false, false)
+                        .id("calendar-browser-cancel")
+                        .debug_selector(|| "calendar-browser-cancel".into())
+                        .cursor_pointer()
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            // Dropping the task ends the wait.
+                            if let Some(form) = &mut view.caldav {
+                                form.task = None;
+                                form.browser = BrowserSignIn::Idle;
+                            }
+                            cx.notify();
+                        })),
+                );
+        }
+        let look = Look::new(self.state.theme, p);
+        let free = form.task.is_none();
+        let buttons = [
+            ("calendar-google", CalProvider::Google),
+            ("calendar-microsoft", CalProvider::Microsoft),
+        ]
+        .map(|(id, provider)| {
+            let name = provider_name(provider).unwrap_or_default();
+            let label = i18n::fmt(lang, StringKey::CalSignInWith, &[("provider", name)]);
+            look.small_outline(id, &label)
+                .h(px(34.))
+                .px(px(14.))
+                .corner(6.)
+                .fs_md()
+                .bg(rgb(p.raised))
+                .debug_selector(move || id.into())
+                .when(!free, |el| el.opacity(0.55))
+                .when(free, |el| {
+                    el.on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(CalDavRequest::SignIn(provider))),
+                    )
+                })
+        });
+        let problem = match &form.browser {
+            BrowserSignIn::Failed(problem) => Some(problem.clone()),
+            _ => None,
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(div().flex().flex_wrap().gap(px(8.)).children(buttons))
+            .children(problem.map(|problem| {
+                div()
+                    .debug_selector(|| "calendar-browser-problem".into())
+                    .text_color(rgb(p.danger))
+                    .child(problem)
+            }))
+    }
+
+    /// Signing in again worked, or `problem` says why not.
+    pub(crate) fn calendar_signed_in(
+        &mut self,
+        id: i64,
+        problem: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cal_sign_in.as_ref().is_some_and(|(of, _)| *of == id) {
+            self.cal_sign_in = None;
+        }
+        if let Some(account) = self.cal_account_cards.iter_mut().find(|a| a.id == id) {
+            account.problem = problem;
+        }
+        cx.notify();
+    }
+
     /// The form that connects a calendar account.
     fn caldav_form(&self, p: &'static Palette, cx: &mut Context<Self>) -> Option<Div> {
         let form = self.caldav.as_ref()?;
@@ -267,6 +382,17 @@ impl SettingsView {
             .flex_col()
             .gap(px(8.))
             .mb(px(10.))
+            .child(self.browser_sign_in(form, p, cx));
+        if matches!(form.browser, BrowserSignIn::Waiting) {
+            return Some(panel);
+        }
+        panel = panel
+            .child(
+                div()
+                    .mt(px(4.))
+                    .text_color(rgb(p.text2))
+                    .child(t(lang, StringKey::CalOtherServer)),
+            )
             .children(self.template_select(form, p, cx));
         // The password of the mail account takes the place of the last field.
         let shown = if form.input.password_of.is_some() {
@@ -538,13 +664,12 @@ impl SettingsView {
                                     .text_color(rgb(p.text))
                                     .child(account.name.clone()),
                             )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_color(rgb(p.text3))
-                                    .child(format!("{} · {}", account.username, account.host)),
-                            ),
+                            .child(div().flex_1().min_w_0().text_color(rgb(p.text3)).child(
+                                match provider_name(account.provider) {
+                                    Some(_) => account.username.clone(),
+                                    None => format!("{} · {}", account.username, account.host),
+                                },
+                            )),
                     )
                     .child(
                         div()
@@ -559,6 +684,12 @@ impl SettingsView {
                     .last_error
                     .as_deref()
                     .filter(|_| failed)
+                    .map(|text| match provider_name(account.provider) {
+                        Some(_) if account.state == "needs-reauth" => {
+                            t(lang, StringKey::DavErrSignInAgain)
+                        }
+                        _ => text,
+                    })
                     .map(|text| {
                         error(text).debug_selector(move || format!("cal-account-err-{id}"))
                     }),
@@ -591,7 +722,37 @@ impl SettingsView {
         let idle = !account.busy;
         let armed = self.cal_remove_armed == Some(id);
 
-        let password = if self.cal_pw_editing == Some(id) {
+        let password = if provider_name(account.provider).is_some() {
+            let waiting = self.cal_sign_in.as_ref().is_some_and(|(of, _)| *of == id);
+            let color = if failed { p.text } else { p.accent };
+            let key = if waiting {
+                StringKey::CredCancel
+            } else {
+                StringKey::CredSignInAgain
+            };
+            let link = button("cal-sign-in", key, color, true).on_click(cx.listener(
+                move |v, _, _, cx| {
+                    // Dropping the task ends the wait for the browser.
+                    v.cal_sign_in = None;
+                    if !waiting {
+                        cx.emit(SettingsAction::Calendar(CalendarAction::SignInAgain {
+                            account_id: id,
+                        }));
+                    }
+                    cx.notify();
+                },
+            ));
+            let wait = t(lang, StringKey::WaitingForBrowser);
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .when(waiting, |el| {
+                    el.child(div().text_color(rgb(p.text2)).child(wait))
+                })
+                .child(link)
+                .into_any_element()
+        } else if self.cal_pw_editing == Some(id) {
             let ready = idle && !self.cal_pw_draft.is_empty();
             let shown = "•".repeat(self.cal_pw_draft.chars().count());
             let hint = t(lang, StringKey::CredNewPassword);

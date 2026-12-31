@@ -7,7 +7,8 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use zeroize::Zeroizing;
 
 use super::accounts::create_imap_account;
-use super::caldav::{password_label, sync_account_now};
+use super::caldav::sync_account_now;
+use super::calendar_access::password_label;
 use super::wiring_tests::{seed_calendar, seed_mail, test_services, test_shell};
 use crate::settings_ui::{
     AccountAction, AiAction, CalendarAction, FerrisMode, SettingsAction, StyleAction,

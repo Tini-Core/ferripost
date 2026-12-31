@@ -4,14 +4,15 @@
 use ferripost_ai::dictation::APPLE;
 use ferripost_ai::providers::ProfilePreset;
 use ferripost_ai::tasks::{AiTask, BlockReason, task_block};
-use ferripost_core::i18n::{self, StringKey};
+use ferripost_core::i18n::{self, StringKey, t};
 use ferripost_core::{
-    AiConnectionInput, CalendarConnectionInput, MailConnectionInput, NetworkConnectionsInput,
-    NetworkTask, ORG_CONFIG, Updates, build_network_connections, parse_meeting_rooms,
-    parse_signature_config,
+    AiConnectionInput, CalendarConnectionInput, Language, MailConnectionInput,
+    NetworkConnectionsInput, NetworkTask, ORG_CONFIG, Updates, build_network_connections,
+    parse_meeting_rooms, parse_signature_config,
 };
 use ferripost_dav::calendar::repo as cal_repo;
 use ferripost_dav::contacts as card_repo;
+use ferripost_dav::{contacts_sync, microsoft};
 use ferripost_db::{DbError, repos};
 use gpui::Context;
 
@@ -20,6 +21,17 @@ use crate::settings_ui::{
     TaskModelAssignments, VtodoCalendarChoice, WritingStyleView,
 };
 use crate::shell::Shell;
+
+/// The books that Google and Microsoft have no name for.
+fn book_name(lang: Language, url: &str) -> Option<&'static str> {
+    let key = match url {
+        contacts_sync::DIRECTORY_BOOK => StringKey::CardDirectory,
+        contacts_sync::COLLEAGUES_BOOK => StringKey::CardColleagues,
+        url if url.strip_prefix(microsoft::HOME_URL) == Some("contacts") => StringKey::CardMain,
+        _ => return None,
+    };
+    Some(t(lang, key))
+}
 
 impl Shell {
     /// Refreshes all live Settings panels (signatures, writing styles, AI
@@ -33,6 +45,7 @@ impl Shell {
         let lock_mgr = self.services.lock_manager().clone();
         let biometrics = lock_mgr.biometrics_available();
         let has_pw = lock_mgr.has_password();
+        let lang = self.state.read(cx).language;
         let default_mail_app = ferripost_macos::default_mail_app::is_this();
 
         let read = db.read(|conn| {
@@ -131,7 +144,7 @@ impl Shell {
                     .into_iter()
                     .map(|b| AddressBookView {
                         id: b.id,
-                        display_name: b.display_name,
+                        display_name: book_name(lang, &b.url).map_or(b.display_name, str::to_owned),
                         enabled: b.enabled,
                         contact_count: b.contact_count,
                     })
@@ -142,6 +155,7 @@ impl Shell {
                     .unwrap_or_else(|| acc.server_url.clone());
                 cal_cards.push(CalAccountCardView {
                     id: acc.id,
+                    provider: acc.provider,
                     name: acc.name,
                     username: acc.username,
                     host,
