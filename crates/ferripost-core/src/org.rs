@@ -53,4 +53,29 @@ mod tests {
         let google = r#"{"oauth":{"google":{"clientId":"id","clientSecret":"known"}}}"#;
         assert!(OrgConfig::parse(google).is_ok());
     }
+
+    #[test]
+    fn own_clients_fill_in_what_the_organization_leaves_out() {
+        let ids = |json: &str| {
+            let own = r#"{"google":{"clientId":"own","clientSecret":"s"},"microsoft":{"clientId":"own"}}"#;
+            let mut config = OrgConfig::parse(json).expect("config");
+            config.add_own_clients(OAuth::parse(own).expect("clients"));
+            let oauth = config.oauth.unwrap_or_default();
+            (
+                oauth.google.map(|c| (c.client_id, c.client_secret)),
+                oauth.microsoft.map(|c| c.client_id),
+            )
+        };
+        let own = || Some("own".to_owned());
+        let google = Some(("own".to_owned(), Some("s".to_owned())));
+        assert_eq!(ids("{}"), (google, own()));
+        // Never the organization's ID with Ferripost's secret.
+        let other = Some(("org".to_owned(), None));
+        let config = r#"{"oauth":{"google":{"clientId":"org"}}}"#;
+        assert_eq!(ids(config), (other, own()));
+        // The browser would name Ferripost, not this app.
+        assert_eq!(ids(r#"{"productName":"Acme Mail"}"#), (None, None));
+        assert!(OAuth::parse(r#"{"microsoft":{"clientId":""}}"#).is_err());
+        assert!(OAuth::parse(r#"{"gogle":{"clientId":"id"}}"#).is_err());
+    }
 }

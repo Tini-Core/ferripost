@@ -329,6 +329,11 @@ impl OnboardingWizard {
                     .then(|| self.render_lookup())
                     .flatten(),
             )
+            .children(self.connect_error.clone().map(|error| {
+                self.note(error)
+                    .debug_selector(|| "ob-connect-error".into())
+                    .text_color(rgb(self.env.palette().danger))
+            }))
             .child(
                 div()
                     .flex()
@@ -430,6 +435,7 @@ impl OnboardingWizard {
             return;
         }
         self.form = Some(kind);
+        self.connect_error = None;
         cx.notify();
     }
 
@@ -508,6 +514,7 @@ impl OnboardingWizard {
         if self.busy.is_some() {
             return;
         }
+        self.connect_error = None;
         let account_name = self.account_name.trim().to_owned();
         if account_name.is_empty() {
             self.notify_user(StringKey::ToastAccountNameRequired, cx);
@@ -614,7 +621,7 @@ impl OnboardingWizard {
 
     pub fn mark_connect_failed(&mut self, message: &str, cx: &mut Context<Self>) {
         self.busy = None;
-        cx.emit(OnboardingEvent::Notice(message.to_owned()));
+        self.connect_error = Some(message.to_owned());
         cx.notify();
     }
 

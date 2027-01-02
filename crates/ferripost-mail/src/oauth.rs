@@ -51,6 +51,9 @@ pub struct OAuthEndpoints {
     /// Always lets the user choose the account, or a second one would end up
     /// in the login that the browser remembers.
     pub prompt: &'static str,
+    /// Where the browser comes back to, without the port. The registration at
+    /// the provider has to name it.
+    pub redirect: &'static str,
 }
 
 impl OAuthEndpoints {
@@ -61,6 +64,7 @@ impl OAuthEndpoints {
             scope: "https://mail.google.com/ openid email".to_owned(),
             // Without "consent" a repeated login brings no refresh token.
             prompt: "consent select_account",
+            redirect: "http://127.0.0.1",
         }
     }
 
@@ -71,6 +75,9 @@ impl OAuthEndpoints {
             scope: "https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send offline_access".to_owned(),
             // Microsoft takes one value only and asks for consent when needed.
             prompt: "select_account",
+            // Microsoft's form refuses 127.0.0.1, and promises to ignore the
+            // port only for this name.
+            redirect: "http://localhost",
         }
     }
 
@@ -220,14 +227,29 @@ impl TokenResponse {
     }
 }
 
+/// The tenant that Microsoft puts all private accounts in.
+const PRIVATE_MICROSOFT_TENANT: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
+
+/// The payload of an OIDC `id_token`, unverified.
+fn id_token_payload(id_token: &str) -> Option<serde_json::Value> {
+    let payload = id_token.split('.').nth(1)?;
+    let decoded = URL_SAFE_NO_PAD.decode(payload).ok()?;
+    serde_json::from_slice(&decoded).ok()
+}
+
+/// Whether this is a private account at Microsoft (Outlook.com, Hotmail, Live)
+/// and none of a company. Unverified like the address below: it only chooses
+/// between two servers of Microsoft.
+pub fn is_private_microsoft_hint(id_token: &str) -> bool {
+    id_token_payload(id_token).is_some_and(|json| json["tid"] == PRIVATE_MICROSOFT_TENANT)
+}
+
 /// Extract the email address from an OIDC `id_token` JWT payload.
 ///
 /// UNVERIFIED HINT ONLY: the signature, issuer, audience and nonce are NOT
 /// checked here. Never use for authentication/authorization decisions.
 pub fn email_from_id_token_unverified_hint(id_token: &str) -> Option<String> {
-    let payload = id_token.split('.').nth(1)?;
-    let decoded = URL_SAFE_NO_PAD.decode(payload).ok()?;
-    let json: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
+    let json = id_token_payload(id_token)?;
     // Microsoft leaves out "email" for accounts without a mail address on file.
     let email = ["email", "preferred_username"]
         .iter()
@@ -276,7 +298,10 @@ pub struct LoopbackCallbackServer {
 
 impl LoopbackCallbackServer {
     /// Bind an ephemeral loopback port with a mandatory non-empty `expected_state`.
+    /// `redirect` is [`OAuthEndpoints::redirect`]; the address comes back with
+    /// the port in it.
     pub async fn bind(
+        redirect: &str,
         callback_path: &str,
         expected_state: String,
     ) -> Result<(Self, String), AppError> {
@@ -290,11 +315,7 @@ impl LoopbackCallbackServer {
             .local_addr()
             .map_err(|_| AppError::Unavailable)?
             .port();
-        let redirect_uri = if callback_path == "/" {
-            format!("http://127.0.0.1:{port}/")
-        } else {
-            format!("http://127.0.0.1:{port}{callback_path}")
-        };
+        let redirect_uri = format!("{redirect}:{port}{callback_path}");
         Ok((
             Self {
                 listener,
@@ -760,6 +781,10 @@ impl PkceOAuthClient {
             }
             exchange.exchange(&endpoints.token_url, &params).await
         })
+    }
+
+    pub fn redirect(&self) -> &'static str {
+        self.endpoints.redirect
     }
 
     /// The authorization URL for the interactive login (leg 1).

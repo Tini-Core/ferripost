@@ -458,7 +458,9 @@ pub(crate) static STRINGS: &[(StringKey, &str, &str)] = &[
     (StringKey::NotifyHiddenMail, "New email", "Neue E-Mail"),
     (StringKey::NotifyHiddenReminder, "Upcoming reminder", "Anstehende Erinnerung"),
     (StringKey::OverrideSet, "Category updated", "Kategorie festgelegt"),
-    (StringKey::OauthNotInBuild, "OAuth isn’t configured in this build. Use IMAP.", "OAuth ist in diesem Build nicht eingerichtet. IMAP verwenden."),
+    (StringKey::OauthNoGoogle, "This copy of Ferripost isn’t registered with Google yet. Gmail works with an app password instead: choose IMAP and sign in with that.", "Diese Ausgabe von Ferripost ist noch nicht bei Google registriert. Gmail funktioniert stattdessen mit einem App-Passwort: Wähle IMAP und melde dich damit an."),
+    (StringKey::OauthNoMicrosoft, "This copy of Ferripost isn’t registered with Microsoft yet, and Microsoft no longer accepts passwords from mail apps. So these addresses can’t be added here.", "Diese Ausgabe von Ferripost ist noch nicht bei Microsoft registriert, und Microsoft nimmt von Mail-Apps keine Passwörter mehr an. Diese Adressen lassen sich hier deshalb nicht hinzufügen."),
+    (StringKey::OauthOutlookImapOff, "You are signed in, but the mailbox didn’t open. Outlook.com keeps IMAP off at first: on outlook.com, open Settings, Mail, Forwarding and IMAP, turn on “Let devices and apps use IMAP”, save, and sign in again.", "Du bist angemeldet, aber das Postfach ließ sich nicht öffnen. Bei Outlook.com ist IMAP anfangs aus: Öffne auf outlook.com Einstellungen, E-Mail, Weiterleitung und IMAP, erlaube Geräten und Apps die Verwendung von IMAP, speichere und melde dich erneut an."),
     (StringKey::OauthSignInFailed, "Sign-in failed. Check permissions and IMAP access.", "Anmeldung fehlgeschlagen. Berechtigungen und IMAP-Zugriff prüfen."),
     (StringKey::OauthPageFailed, "Sign-in failed.", "Anmeldung fehlgeschlagen."),
 ];

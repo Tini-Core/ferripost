@@ -84,6 +84,15 @@ fn wizard_walks_the_four_steps_in_both_themes(cx: &mut TestAppContext) {
             }]
         );
         assert_eq!(view.read_with(cx, |w, _| w.busy()), Some(FormKind::Gmail));
+
+        // The reason stays in the form, and trying again clears it.
+        assert!(cx.debug_bounds("ob-connect-error").is_none());
+        view.update(cx, |w, cx| w.mark_connect_failed("nope", cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ob-connect-error").is_some());
+        assert!(view.read_with(cx, |w, _| w.has_connect_error()));
+        view.update(cx, |w, cx| w.submit_form(cx));
+        assert!(!view.read_with(cx, |w, _| w.has_connect_error()));
         view.update(cx, |w, cx| {
             w.set_accounts(vec![account(1, AccountProvider::Gmail)], cx);
             w.mark_connected(1, cx);
