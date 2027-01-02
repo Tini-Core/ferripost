@@ -261,14 +261,11 @@ impl<V: gpui::Render> AppLockGate<V> {
         if locked {
             self.idle_timer = None;
             self.child.take();
-            // A fresh lock cycle: the automatic Touch ID prompt may ask once.
+            // Locking itself never asks: the user is away or works in another
+            // app, and the prompt of macOS covers everything. The button asks,
+            // or the next window once.
             self.lock.touch_id_attempted = false;
             cx.notify();
-            // Without a window the question would come out of nowhere. The next
-            // window asks it.
-            if !cx.windows().is_empty() {
-                self.auto_touch_id(cx);
-            }
         } else {
             self.lock = LockScreenState {
                 touch_id_available: self.lock.touch_id_available,
@@ -280,9 +277,9 @@ impl<V: gpui::Render> AppLockGate<V> {
         }
     }
 
-    /// Asks Touch ID right away where it exists (port of the LockScreen
-    /// mount effect) — exactly once per lock cycle, never while busy, and
-    /// never when biometrics are unavailable.
+    /// Asks Touch ID without a click, for a window that the user just opened.
+    /// Exactly once per lock cycle, never while busy, and never when biometrics
+    /// are unavailable.
     pub fn auto_touch_id(&mut self, cx: &mut Context<Self>) {
         if !self.locked
             || self.lock.busy

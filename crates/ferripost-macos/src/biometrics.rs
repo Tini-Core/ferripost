@@ -58,6 +58,13 @@ impl BiometricAuth for LocalAuthBiometrics {
     }
 }
 
+/// The answer to a prompt. One that nobody answered in time is a "no" and not
+/// [`AppError::Unavailable`], which would take Touch ID off the lock screen.
+#[cfg(any(target_os = "macos", test))]
+fn answer_within(answer: &std::sync::mpsc::Receiver<bool>, timeout: std::time::Duration) -> bool {
+    answer.recv_timeout(timeout).unwrap_or(false)
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use std::sync::mpsc::sync_channel;
@@ -71,7 +78,7 @@ mod imp {
     use objc2_local_authentication::{LAContext, LAPolicy};
 
     /// Upper bound for one Touch ID prompt. Beyond this the prompt is
-    /// abandoned and the caller falls back to the password path.
+    /// abandoned and counts as not authenticated.
     const AUTH_TIMEOUT: Duration = Duration::from_secs(60);
 
     /// Creates a fresh evaluation context.
@@ -123,10 +130,9 @@ mod imp {
 
         // Keep `context` alive across the wait: releasing it mid-evaluation
         // would cancel the prompt (per Apple's `LAContext` contract).
-        match rx.recv_timeout(AUTH_TIMEOUT) {
-            Ok(authenticated) => Ok(authenticated),
-            Err(_) => Err(AppError::Unavailable),
-        }
+        let authenticated = super::answer_within(&rx, AUTH_TIMEOUT);
+        drop(context);
+        Ok(authenticated)
     }
 
     #[allow(unsafe_code)]
@@ -208,6 +214,17 @@ mod tests {
         // The result itself is platform-dependent; the invariant is that
         // the call completes without panicking or aborting.
         let _ = result;
+    }
+
+    #[test]
+    fn an_unanswered_prompt_is_a_no() {
+        let wait = std::time::Duration::from_millis(1);
+        let (answer, prompt) = std::sync::mpsc::sync_channel(1);
+        assert!(!answer_within(&prompt, wait));
+        answer.send(true).expect("open");
+        assert!(answer_within(&prompt, wait));
+        drop(answer);
+        assert!(!answer_within(&prompt, wait));
     }
 
     #[test]

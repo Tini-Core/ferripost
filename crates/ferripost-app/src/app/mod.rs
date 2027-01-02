@@ -8,6 +8,7 @@
 //! `views::AppLockGate` with the interactive [`crate::shell::Shell`] as its
 //! workspace.
 
+pub mod about;
 mod accounts;
 pub(crate) mod ai_health;
 mod ai_setup;
