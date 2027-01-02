@@ -17,7 +17,8 @@ use ferripost_ai::apple_fm::AppleFmSidecar;
 use ferripost_ai::providers::registry::ProfileRegistry;
 use ferripost_ai::queue::AiQueue;
 use ferripost_core::{
-    AppError, ErrorLog, ErrorRecordInput, EventBus, Language, SettingsValue, SharedErrorLog,
+    AppError, ErrorLog, ErrorRecordInput, EventBus, Language, LanguageDefault, ORG_CONFIG,
+    SettingsValue, SharedErrorLog,
 };
 use ferripost_db::repos;
 use ferripost_db::{DbHandle, vault::SecretVault};
@@ -338,6 +339,23 @@ impl LiveAppServices {
             ..notification
         })?;
         Ok(gated)
+    }
+
+    /// The language of the interface, also while the app is locked.
+    pub fn language(&self) -> Language {
+        let stored = self
+            .db
+            .read(|conn| repos::get_setting(conn, "ui.language"))
+            .ok()
+            .flatten();
+        match stored.as_deref() {
+            Some("de") => Language::De,
+            Some("en") => Language::En,
+            _ => match ORG_CONFIG.defaults.as_ref().and_then(|d| d.language) {
+                Some(LanguageDefault::De) => Language::De,
+                _ => Language::En,
+            },
+        }
     }
 
     /// The account records behind the shell's folder tree and pickers, via
