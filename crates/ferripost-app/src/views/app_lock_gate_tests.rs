@@ -286,6 +286,13 @@ fn touch_id_flow_and_failure_mapping(cx: &mut TestAppContext) {
     view.update(cx, |g, cx| g.request_touch_id(cx));
     cx.run_until_parked();
     assert_eq!(events.borrow().as_slice(), [AppLockEvent::UnlockTouchId]);
+    // A "no", also from a prompt that nobody answered: the button stays.
+    view.update(cx, |g, cx| {
+        let failure = UnlockFailure::from_biometric_result(&AppError::PolicyDenied);
+        g.unlock_result(Err(failure), cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("app-lock-touchid").is_some());
     // Biometrics unavailable: the button disappears and the error shows.
     view.update(cx, |g, cx| {
         g.unlock_result(
@@ -456,7 +463,7 @@ fn cmd_v_pastes_clipboard_text_into_the_password_field(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn touch_id_auto_asks_exactly_once_per_lock_cycle(cx: &mut TestAppContext) {
+fn touch_id_asks_once_for_a_new_window_and_never_because_of_the_lock(cx: &mut TestAppContext) {
     let env = ComposerEnv::new(Theme::Ferripost, Mode::Light, Language::En);
     let (view, cx) = cx.add_window_view(|_, cx| {
         AppLockGate::new(
@@ -474,7 +481,7 @@ fn touch_id_auto_asks_exactly_once_per_lock_cycle(cx: &mut TestAppContext) {
     view.update(cx, |g, cx| g.set_touch_id_available(true, cx));
     cx.run_until_parked();
 
-    // The mount-time auto prompt asks once...
+    // A new window asks once...
     view.update(cx, |g, cx| g.auto_touch_id(cx));
     view.update(cx, |g, cx| g.auto_touch_id(cx));
     cx.run_until_parked();
@@ -484,18 +491,17 @@ fn touch_id_auto_asks_exactly_once_per_lock_cycle(cx: &mut TestAppContext) {
         "exactly one automatic Touch ID prompt per lock cycle"
     );
 
-    // ...and a fresh lock cycle may ask again.
+    // ...and locking again asks nothing until the user wants to unlock.
     view.update(cx, |g, cx| {
         g.unlock_result(Err(UnlockFailure::Failed), cx);
         g.set_locked(false, cx);
         g.set_locked(true, cx);
     });
     cx.run_until_parked();
-    assert_eq!(
-        events.borrow().len(),
-        2,
-        "a new lock cycle asks Touch ID once more"
-    );
+    assert_eq!(events.borrow().len(), 1, "locking must not ask");
+    let button = cx.debug_bounds("app-lock-touchid").expect("button");
+    cx.simulate_click(button.center(), gpui::Modifiers::default());
+    assert_eq!(events.borrow().len(), 2, "the button asks");
 }
 
 #[gpui::test]

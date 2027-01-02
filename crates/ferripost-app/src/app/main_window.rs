@@ -125,7 +125,7 @@ fn open(cx: &mut App) -> Task<gpui::Result<()>> {
                 cx.global_mut::<MainWindow>().place = display.map(|id| (id, bounds));
             })
             .detach();
-            // A lock that came without a window asks for the finger now.
+            // Who opens the window of a locked app wants to unlock it.
             gate.auto_touch_id(cx);
         });
         // The lock screen has an own field for the keyboard.
