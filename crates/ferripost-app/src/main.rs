@@ -43,7 +43,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use ferripost_core::{AppError, AppEvent, Language, ORG_CONFIG};
+use ferripost_core::{AppError, AppEvent, Language};
 use ferripost_security::AppLockManager;
 use gpui::{App, AppContext, Entity, Global, actions};
 
@@ -277,6 +277,7 @@ fn app_gate(
     // transition must not emit into the void). The window then asks Touch ID
     // where it exists — exactly once per lock cycle.
     connect_lock_events(&gate, &services, cx);
+    app::about::connect(services.clone(), cx);
     // The macOS menu's Lock Screen item locks through the manager and
     // unmounts the shell via the gate.
     let lock_now = services.lock_manager().clone();
@@ -354,15 +355,7 @@ fn boot_appearance(
         Some("dark") => Mode::Dark,
         _ => system_mode,
     };
-    let language = match read("ui.language").as_deref() {
-        Some("de") => Language::De,
-        Some("en") => Language::En,
-        _ => match ORG_CONFIG.defaults.as_ref().and_then(|d| d.language) {
-            Some(ferripost_core::LanguageDefault::De) => Language::De,
-            _ => Language::En,
-        },
-    };
-    (theme, mode, language)
+    (theme, mode, services.language())
 }
 
 /// Boots the composition root for one profile (dev vs release data dirs):

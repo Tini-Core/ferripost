@@ -77,14 +77,21 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
   "block2",
   "NSApplication",
   "NSAttributedString",
+  "NSColor",
+  "NSControl",
   "NSEvent",
+  "NSFont",
   "NSGraphics",
   "NSImage",
   "NSOpenPanel",
   "NSPanel",
+  "NSParagraphStyle",
   "NSPasteboard",
   "NSResponder",
   "NSSavePanel",
+  "NSText",
+  "NSTextField",
+  "NSTextView",
   "NSView",
   "NSWindow",
   "NSWorkspace",
@@ -161,4 +168,10 @@ harness = false
 [[test]]
 name = "quick_look_main_thread"
 path = "tests/quick_look_main_thread.rs"
+harness = false
+
+# So is the "About" window.
+[[test]]
+name = "about_panel_main_thread"
+path = "tests/about_panel_main_thread.rs"
 harness = false

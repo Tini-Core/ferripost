@@ -7,6 +7,7 @@
 //! plain data type so that `ferripost-app` and `ferripost-security` can keep
 //! `#![forbid(unsafe_code)]`:
 //!
+//! - [`about_panel`]: the "About" window (`NSApplication`).
 //! - [`biometrics`]: Touch ID via `LocalAuthentication` (`LAContext`).
 //! - [`default_mail_app`]: the app for `mailto:` links (`NSWorkspace`).
 //! - [`lock_monitor`]: macOS sleep & screen-lock notifications.
@@ -28,6 +29,7 @@
 //! `unsafe` is denied crate-wide and allowed only on the minimal FFI blocks,
 //! each carrying a `// SAFETY:` comment.
 
+pub mod about_panel;
 pub mod biometrics;
 pub mod default_mail_app;
 pub mod file_picker;
