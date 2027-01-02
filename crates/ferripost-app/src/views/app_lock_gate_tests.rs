@@ -286,6 +286,13 @@ fn touch_id_flow_and_failure_mapping(cx: &mut TestAppContext) {
     view.update(cx, |g, cx| g.request_touch_id(cx));
     cx.run_until_parked();
     assert_eq!(events.borrow().as_slice(), [AppLockEvent::UnlockTouchId]);
+    // A "no", also from a prompt that nobody answered: the button stays.
+    view.update(cx, |g, cx| {
+        let failure = UnlockFailure::from_biometric_result(&AppError::PolicyDenied);
+        g.unlock_result(Err(failure), cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("app-lock-touchid").is_some());
     // Biometrics unavailable: the button disappears and the error shows.
     view.update(cx, |g, cx| {
         g.unlock_result(
