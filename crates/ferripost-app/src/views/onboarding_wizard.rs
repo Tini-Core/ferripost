@@ -282,6 +282,8 @@ pub struct OnboardingWizard {
     /// Looks for the servers when the address is typed.
     address_left: crate::ui_kit::BlurWatch,
     busy: Option<FormKind>,
+    /// Why the open form did not connect. Stays until the next try.
+    connect_error: Option<String>,
     // Step 3 state.
     ai_choice: AiChoice,
     apple_available: bool,
@@ -332,6 +334,7 @@ impl OnboardingWizard {
             lookup: ServerLookup::default(),
             address_left: Default::default(),
             busy: None,
+            connect_error: None,
             ai_choice: AiChoice::Local,
             apple_available: false,
             cloud_kind: CloudKind::OpenRouter,
@@ -449,6 +452,11 @@ impl OnboardingWizard {
     pub fn committing(&self) -> bool {
         self.committing
     }
+    #[cfg(test)]
+    pub fn has_connect_error(&self) -> bool {
+        self.connect_error.is_some()
+    }
+
     pub fn busy(&self) -> Option<FormKind> {
         self.busy
     }

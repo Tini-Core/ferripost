@@ -14,13 +14,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .as_deref()
             .unwrap_or_else(|| "build/org-config.json".as_ref()),
     );
-    let config = if selected.is_none() && !path.try_exists()? {
+    let mut config = if selected.is_none() && !path.try_exists()? {
         println!("cargo:rerun-if-changed=../../build");
         schema::OrgConfig::default()
     } else {
         println!("cargo:rerun-if-changed={}", path.display());
         schema::OrgConfig::parse(&fs::read_to_string(path)?)?
     };
+    let clients = root.join("build/oauth-clients.json");
+    println!("cargo:rerun-if-changed={}", clients.display());
+    config.add_own_clients(schema::OAuth::parse(&fs::read_to_string(clients)?)?);
     fs::write(
         PathBuf::from(env::var("OUT_DIR")?).join("org.json"),
         serde_json::to_vec(&config)?,

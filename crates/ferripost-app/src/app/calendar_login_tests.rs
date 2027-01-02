@@ -22,6 +22,7 @@ fn signed_in(email: &str, refresh: &str) -> SignedIn {
         refresh: Zeroizing::new(refresh.to_owned()),
         access: Zeroizing::new("access".to_owned()),
         no_calendars: false,
+        private_microsoft: false,
     }
 }
 

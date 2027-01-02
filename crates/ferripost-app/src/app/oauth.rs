@@ -95,6 +95,9 @@ impl Clients {
     }
 }
 
+/// Microsoft sends the mail of private accounts through a server of its own.
+const PRIVATE_MICROSOFT_SMTP: &str = "smtp-mail.outlook.com";
+
 fn account(provider: OAuthProvider, name: String, days: Option<u32>) -> NewAccount {
     let (provider, credential_type, imap, smtp, smtp_port) = match provider {
         OAuthProvider::Gmail => (
@@ -131,6 +134,15 @@ fn account(provider: OAuthProvider, name: String, days: Option<u32>) -> NewAccou
     }
 }
 
+/// The account as the browser named it.
+fn signed_in_as(mut record: NewAccount, signed_in: &SignedIn) -> NewAccount {
+    record.email.clone_from(&signed_in.email);
+    if signed_in.private_microsoft {
+        record.smtp_host = PRIVATE_MICROSOFT_SMTP.into();
+    }
+    record
+}
+
 /// What the browser brought back.
 pub(super) struct SignedIn {
     pub email: String,
@@ -138,6 +150,8 @@ pub(super) struct SignedIn {
     pub access: Zeroizing<String>,
     /// The user did not allow the calendars.
     pub no_calendars: bool,
+    /// Outlook.com, Hotmail or Live, and no account of a company.
+    pub private_microsoft: bool,
 }
 
 /// Waits for the user in the browser, which opens at the address that goes to
@@ -148,7 +162,8 @@ pub(super) async fn sign_in(
 ) -> Result<SignedIn, AppError> {
     let state = oauth::random_state();
     let pair = oauth::pkce_pair();
-    let (server, redirect) = LoopbackCallbackServer::bind("/", state.clone()).await?;
+    let (server, redirect) =
+        LoopbackCallbackServer::bind(client.redirect(), "/", state.clone()).await?;
     ready
         .send(client.auth_url(&redirect, &pair.challenge, &state))
         .map_err(|_| AppError::Cancelled)?;
@@ -163,9 +178,9 @@ pub(super) async fn sign_in(
         )
         .await?;
     let no_calendars = tokens.lacks_google_calendars();
-    let email = tokens
-        .id_token
-        .as_deref()
+    let id_token = tokens.id_token.as_deref();
+    let private_microsoft = id_token.is_some_and(oauth::is_private_microsoft_hint);
+    let email = id_token
         .and_then(oauth::email_from_id_token_unverified_hint)
         .filter(|s| {
             s.len() <= 254
@@ -183,6 +198,7 @@ pub(super) async fn sign_in(
         refresh,
         access: tokens.access_token.ok_or(AppError::Unavailable)?,
         no_calendars,
+        private_microsoft,
     })
 }
 
@@ -191,28 +207,34 @@ async fn authorize(
     client: Arc<PkceOAuthClient>,
     host: String,
     ready: tokio::sync::oneshot::Sender<String>,
-) -> Result<(String, Zeroizing<String>), AppError> {
-    let SignedIn {
-        email,
-        refresh,
-        access,
-        ..
-    } = sign_in(client, ready).await?;
+) -> Result<SignedIn, AppError> {
+    let signed_in = sign_in(client, ready).await?;
     let session = WireImapSession::new(WireImapConfig {
         host,
         port: 993,
         tls_mode: ImapTlsMode::ImplicitTls,
         auth: ImapAuth::XOAuth2 {
-            user: email.clone(),
-            access_token: access,
+            user: signed_in.email.clone(),
+            access_token: signed_in.access.clone(),
         },
         loopback_pinning: None,
         connect_timeout: IMAP_CONNECT_TIMEOUT,
         io_timeout: IMAP_IO_TIMEOUT,
         max_literal_bytes: 64 * 1024 * 1024,
     });
-    session.list_folders(&CancellationToken::new()).await?;
-    Ok((email, refresh))
+    let opened = session.list_folders(&CancellationToken::new()).await;
+    opened.map_err(|error| not_opened(signed_in.private_microsoft, error))?;
+    Ok(signed_in)
+}
+
+/// Why the mailbox stays closed although the browser said yes. Outlook.com has
+/// IMAP switched off until the user allows it.
+fn not_opened(private_microsoft: bool, error: AppError) -> AppError {
+    if private_microsoft {
+        both(StringKey::OauthOutlookImapOff).into()
+    } else {
+        error
+    }
 }
 
 fn save(services: &LiveAppServices, record: &NewAccount, refresh: &str) -> Result<i64, AppError> {
@@ -269,7 +291,7 @@ impl Shell {
             self.account_failed(from, &both(StringKey::AccountNameTaken), cx);
             return;
         }
-        let mut record = account(provider, name, days);
+        let record = account(provider, name, days);
         let Some((client, runtime)) = self
             .services
             .oauth
@@ -277,7 +299,11 @@ impl Shell {
             .cloned()
             .zip(self.services.tokio())
         else {
-            self.login_failed(from, true, cx);
+            let missing = match provider {
+                OAuthProvider::Gmail => StringKey::OauthNoGoogle,
+                OAuthProvider::Microsoft => StringKey::OauthNoMicrosoft,
+            };
+            self.account_failed(from, &both(missing), cx);
             return;
         };
         let (ready, url) = tokio::sync::oneshot::channel();
@@ -297,15 +323,18 @@ impl Shell {
             }
             let auth = result.await;
             let _ = shell.update(cx, |shell, cx| {
-                let Ok(Ok((email, refresh))) = auth else {
-                    shell.login_failed(from, false, cx);
-                    return;
-                };
-                record.email = email;
-                match save(&shell.services, &record, &refresh) {
+                let saved = auth
+                    .unwrap_or(Err(AppError::Unavailable))
+                    .and_then(|signed_in| {
+                        let record = signed_in_as(record, &signed_in);
+                        save(&shell.services, &record, &signed_in.refresh)
+                    });
+                match saved {
                     Ok(id) => shell.account_added(id, from, cx),
                     Err(AppError::User(reason)) => shell.account_failed(from, &reason, cx),
-                    Err(_) => shell.login_failed(from, false, cx),
+                    Err(_) => {
+                        shell.account_failed(from, &both(StringKey::OauthSignInFailed), cx);
+                    }
                 }
             });
         }));
@@ -342,7 +371,7 @@ impl Shell {
         let result = runtime.spawn(async move {
             tokio::select! {
                 _ = cancel.cancelled() => Err(AppError::Cancelled),
-                r = authorize(client.clone(), imap_host, ready) => r.map(|(email, refresh)| (client, email, refresh)),
+                r = authorize(client.clone(), imap_host, ready) => r.map(|signed_in| (client, signed_in)),
             }
         });
         self.oauth_task = Some(cx.spawn(async move |shell, cx| {
@@ -353,9 +382,10 @@ impl Shell {
             let auth = result.await;
             let _ = shell.update(cx, |shell, cx| {
                 let kept = match auth {
-                    Ok(Ok((client, email, refresh))) => {
+                    Ok(Ok((client, SignedIn { email, refresh, .. }))) => {
                         shell.signed_in_again(account_id, &client, &email, &refresh)
                     }
+                    Ok(Err(AppError::User(reason))) => Err(reason),
                     _ => Err(both(StringKey::AddLoginFailed)),
                 };
                 let language = shell.state.read(cx).language;
@@ -390,13 +420,34 @@ impl Shell {
             .store_refresh_token(&format!("account:{account_id}"), refresh)
             .map_err(|_| both(StringKey::ToastNotSaved))
     }
+}
 
-    fn login_failed(&self, from: AddedFrom, missing: bool, cx: &mut Context<Self>) {
-        let error = super::accounts::both(if missing {
-            StringKey::OauthNotInBuild
-        } else {
-            StringKey::OauthSignInFailed
-        });
-        self.account_failed(from, &error, cx);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_microsoft_accounts_get_their_server_and_a_hint() {
+        let signed_in = |private_microsoft| SignedIn {
+            email: "ann@example.com".to_owned(),
+            refresh: Zeroizing::default(),
+            access: Zeroizing::default(),
+            no_calendars: false,
+            private_microsoft,
+        };
+        let record = |private| {
+            let record = account(OAuthProvider::Microsoft, "Ann".to_owned(), None);
+            signed_in_as(record, &signed_in(private))
+        };
+        assert_eq!(record(true).smtp_host, PRIVATE_MICROSOFT_SMTP);
+        assert_eq!(record(true).email, "ann@example.com");
+        assert_eq!(record(false).smtp_host, "smtp.office365.com");
+
+        let AppError::User(hint) = not_opened(true, AppError::Unavailable) else {
+            panic!("no hint");
+        };
+        assert!(hint.en.contains("IMAP"));
+        let company = not_opened(false, AppError::Unavailable);
+        assert!(matches!(company, AppError::Unavailable));
     }
 }

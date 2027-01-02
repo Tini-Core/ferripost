@@ -100,6 +100,35 @@ fn email_from_jwt_is_unverified_hint() {
 }
 
 #[test]
+fn private_microsoft_accounts_are_told_from_those_of_companies() {
+    let token = |tenant: &str| {
+        let payload = URL_SAFE_NO_PAD.encode(format!("{{\"tid\":\"{tenant}\"}}"));
+        format!("h.{payload}.s")
+    };
+    assert!(is_private_microsoft_hint(&token(PRIVATE_MICROSOFT_TENANT)));
+    assert!(!is_private_microsoft_hint(&token(
+        "00000000-0000-0000-0000-000000000000"
+    )));
+    assert!(!is_private_microsoft_hint("not-a-jwt"));
+}
+
+#[tokio::test]
+async fn the_browser_comes_back_to_the_registered_address() {
+    for (endpoints, start) in [
+        (OAuthEndpoints::google(), "http://127.0.0.1:"),
+        (OAuthEndpoints::microsoft(), "http://localhost:"),
+        (OAuthEndpoints::microsoft_calendars(), "http://localhost:"),
+    ] {
+        let (_server, address) =
+            LoopbackCallbackServer::bind(endpoints.redirect, "/", "state".to_owned())
+                .await
+                .expect("bind");
+        let port = address.strip_prefix(start).expect("registered address");
+        assert!(port.trim_end_matches('/').parse::<u16>().is_ok());
+    }
+}
+
+#[test]
 fn a_box_left_empty_at_google_is_noticed() {
     let answer = |scope: Option<&str>| TokenResponse {
         scope: scope.map(str::to_owned),
@@ -141,12 +170,12 @@ fn escape_html_neutralizes_markup() {
 #[tokio::test]
 async fn bind_rejects_empty_expected_state() {
     assert!(
-        LoopbackCallbackServer::bind("/callback", String::new())
+        LoopbackCallbackServer::bind("http://127.0.0.1", "/callback", String::new())
             .await
             .is_err()
     );
     assert!(
-        LoopbackCallbackServer::bind("/callback", "   ".to_owned())
+        LoopbackCallbackServer::bind("http://127.0.0.1", "/callback", "   ".to_owned())
             .await
             .is_err()
     );
@@ -154,9 +183,10 @@ async fn bind_rejects_empty_expected_state() {
 
 #[tokio::test]
 async fn loopback_captures_code_and_redirects() {
-    let (server, redirect_uri) = LoopbackCallbackServer::bind("/callback", "xyz".to_owned())
-        .await
-        .expect("bind");
+    let (server, redirect_uri) =
+        LoopbackCallbackServer::bind("http://127.0.0.1", "/callback", "xyz".to_owned())
+            .await
+            .expect("bind");
     assert!(redirect_uri.starts_with("http://127.0.0.1:"));
     assert!(redirect_uri.ends_with("/callback"));
 
@@ -190,9 +220,10 @@ async fn loopback_captures_code_and_redirects() {
 
 #[tokio::test]
 async fn loopback_error_response_requires_state_and_escapes_html() {
-    let (server, redirect_uri) = LoopbackCallbackServer::bind("/callback", "good-state".to_owned())
-        .await
-        .expect("bind");
+    let (server, redirect_uri) =
+        LoopbackCallbackServer::bind("http://127.0.0.1", "/callback", "good-state".to_owned())
+            .await
+            .expect("bind");
     let port = redirect_uri
         .trim_start_matches("http://127.0.0.1:")
         .trim_end_matches("/callback")
@@ -240,10 +271,13 @@ async fn loopback_error_response_requires_state_and_escapes_html() {
 
 #[tokio::test]
 async fn wrong_state_rejected_without_consuming() {
-    let (server, redirect_uri) =
-        LoopbackCallbackServer::bind("/callback", "expected-state-123".to_owned())
-            .await
-            .expect("bind");
+    let (server, redirect_uri) = LoopbackCallbackServer::bind(
+        "http://127.0.0.1",
+        "/callback",
+        "expected-state-123".to_owned(),
+    )
+    .await
+    .expect("bind");
     let port = redirect_uri
         .trim_start_matches("http://127.0.0.1:")
         .trim_end_matches("/callback")
@@ -285,9 +319,10 @@ async fn wrong_state_rejected_without_consuming() {
 
 #[tokio::test]
 async fn fragmented_request_is_fully_read() {
-    let (server, redirect_uri) = LoopbackCallbackServer::bind("/callback", "s".to_owned())
-        .await
-        .expect("bind");
+    let (server, redirect_uri) =
+        LoopbackCallbackServer::bind("http://127.0.0.1", "/callback", "s".to_owned())
+            .await
+            .expect("bind");
     let port = redirect_uri
         .trim_start_matches("http://127.0.0.1:")
         .trim_end_matches("/callback")

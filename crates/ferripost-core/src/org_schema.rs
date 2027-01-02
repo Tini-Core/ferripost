@@ -56,7 +56,7 @@ pub struct AiProfile {
     pub tasks: BTreeMap<AiTask, String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OAuth {
     pub google: Option<GoogleClient>,
@@ -177,7 +177,43 @@ fn slug(value: &str, max: usize) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 
+impl OAuth {
+    /// Reads Ferripost's own registrations, `build/oauth-clients.json`.
+    pub fn parse(json: &str) -> Result<Self, &'static str> {
+        let clients: Self = serde_json::from_str(json).map_err(|_| "invalid OAuth clients")?;
+        clients.validate()?;
+        Ok(clients)
+    }
+
+    fn validate(&self) -> Result<(), &'static str> {
+        let google = self.google.as_ref();
+        let ids = [
+            google.map(|client| &client.client_id),
+            google.and_then(|client| client.client_secret.as_ref()),
+            self.microsoft.as_ref().map(|client| &client.client_id),
+        ];
+        let valid = |id: &String| (1..=200).contains(&id.len());
+        if ids.into_iter().flatten().all(valid) {
+            Ok(())
+        } else {
+            Err("invalid public client ID")
+        }
+    }
+}
+
 impl OrgConfig {
+    /// Fills in Ferripost's own registrations where the organization has none.
+    /// They name Ferripost in the browser, so a build under another name or ID
+    /// goes without them. Google's ID and secret are only ever taken together.
+    pub fn add_own_clients(&mut self, own: OAuth) {
+        if self.product_name.is_some() || self.app_id.is_some() {
+            return;
+        }
+        let oauth = self.oauth.get_or_insert_default();
+        oauth.google = oauth.google.take().or(own.google);
+        oauth.microsoft = oauth.microsoft.take().or(own.microsoft);
+    }
+
     /// Never echo raw input or deserializer diagnostics into build logs.
     pub fn parse(json: &str) -> Result<Self, &'static str> {
         let mut cfg: Self =
@@ -224,19 +260,7 @@ impl OrgConfig {
             return Err("invalid links");
         }
         if let Some(oauth) = &cfg.oauth {
-            let google = oauth.google.as_ref();
-            let ids = [
-                google.map(|client| &client.client_id),
-                google.and_then(|client| client.client_secret.as_ref()),
-                oauth.microsoft.as_ref().map(|client| &client.client_id),
-            ];
-            if ids
-                .into_iter()
-                .flatten()
-                .any(|id| !(1..=200).contains(&id.len()))
-            {
-                return Err("invalid public client ID");
-            }
+            oauth.validate()?;
         }
         let mut ids = HashSet::new();
         if cfg.ai_profiles.len() > 20 {
